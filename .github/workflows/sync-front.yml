@@ -25,14 +25,14 @@ jobs:
 
       - name: Sync front branch
         env:
-          UPSTREAM_REPO: 9front/9front
+          UPSTREAM_URL: git://git.9front.org/plan9front/9front
           UPSTREAM_BRANCH: front
           TARGET_BRANCH: front
         run: |
           set -euo pipefail
 
-          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || \
-            git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git remote add upstream "${UPSTREAM_URL}" 2>/dev/null || \
+            git remote set-url upstream "${UPSTREAM_REPO}"
 
           git fetch upstream "${UPSTREAM_BRANCH}"
           git checkout "${TARGET_BRANCH}"
