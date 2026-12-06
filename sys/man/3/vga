@@ -101,6 +101,12 @@ It is the job of
 to recognize which particular chip is being used and to initialize it
 appropriately.
 .TP
+.BI pcidev " tbdf"
+Select a PCI device identified by
+.I tbdf
+(a hexadecimal number)
+as the graphics controller.
+.TP
 .BI hwgc " gc"
 Set the type of hardware graphics cursor being used.
 .I Gc
