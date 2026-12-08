@@ -1337,10 +1337,11 @@ pow2(int n)
 /*
  * Draw par's triangles into par->dst, clipped to clipr; the depth
  * of dst pixel p is at p+zoff in par->zbuf. memltriangles calls
- * this with the screen or a layer's backing store as dst.
+ * this, through memtridraw, with the screen or a layer's backing
+ * store as dst.
  */
 void
-memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+_memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	Tri t;
 	Memimage *s;

@@ -22,6 +22,7 @@ OFILES=\
 	string.$O\
 	subfont.$O\
 	tri.$O\
+	tridraw.$O\
 	unload.$O\
 	write.$O\
 	warp.$O\

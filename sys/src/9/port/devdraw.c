@@ -1540,6 +1540,140 @@ printmesg(char *fmt, uchar *a, int plsprnt)
 	iprint("%.*s", (int)(q-buf), buf);
 }
 
+/*
+ * Triangles ('T') in bands of rows shared out among kprocs, one for
+ * each processor but this one. Bands touch disjoint pixels of dst and
+ * the depth buffer, so the result is that of one _memtridraw. The
+ * caller holds drawlock and waits for the bands, so the images stay.
+ * A message is often less work than an idle processor takes to
+ * notice a woken kproc, so the caller draws most bands itself.
+ */
+enum
+{
+	Minband	= 16,	/* rows */
+	Minarea	= 64*64,	/* pixels: smaller areas are not split */
+	Maxhelp	= 15,
+};
+
+typedef struct Tjob Tjob;
+typedef struct Thelp Thelp;
+
+struct Tjob
+{
+	Lock;
+	Memtriparam	*par;
+	Rectangle	r;
+	Point	zoff;
+	int	h;	/* rows per band */
+	int	nband;
+	int	next;
+};
+
+struct Thelp
+{
+	Rendez;
+	Tjob	*j;
+};
+
+static Thelp	thelp[Maxhelp];
+static int	nthelp;
+/* static, not in the Tjob: a helper may wake tdone after memtridraw returns */
+static Ref	tactive;	/* helpers at work */
+static Rendez	tdone;
+
+static void
+tbands(Tjob *j)
+{
+	Rectangle r;
+	int b;
+
+	for(;;){
+		lock(j);
+		b = j->next++;
+		unlock(j);
+		if(b >= j->nband)
+			return;
+		r = j->r;
+		r.min.y += b*j->h;
+		if(r.min.y + j->h < r.max.y)
+			r.max.y = r.min.y + j->h;
+		_memtridraw(j->par, r, j->zoff);
+	}
+}
+
+static int
+thasjob(void *a)
+{
+	return ((Thelp*)a)->j != nil;
+}
+
+static int
+tidle(void*)
+{
+	return tactive.ref == 0;
+}
+
+static void
+thelper(void *a)
+{
+	Thelp *h;
+	Tjob *j;
+
+	h = a;
+	for(;;){
+		while(waserror())
+			;
+		sleep(h, thasjob, h);
+		poperror();
+		j = h->j;
+		tbands(j);
+		h->j = nil;
+		if(decref(&tactive) == 0)
+			wakeup(&tdone);
+	}
+}
+
+void
+memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	static int started;
+	Tjob j;
+	int i, k, n;
+
+	if(!started){
+		started = 1;
+		nthelp = conf.nmach-1;
+		if(nthelp > Maxhelp)
+			nthelp = Maxhelp;
+		for(i=0; i<nthelp; i++)
+			kproc("drawtri", thelper, &thelp[i]);
+	}
+	n = Dy(clipr)/Minband;
+	if(nthelp == 0 || n < 2 || Dx(clipr)*Dy(clipr) < Minarea){
+		_memtridraw(par, clipr, zoff);
+		return;
+	}
+	if(n > 4*(nthelp+1))
+		n = 4*(nthelp+1);
+	memset(&j, 0, sizeof j);
+	j.par = par;
+	j.r = clipr;
+	j.zoff = zoff;
+	j.h = (Dy(clipr)+n-1)/n;
+	j.nband = (Dy(clipr)+j.h-1)/j.h;
+	k = nthelp < j.nband-1 ? nthelp : j.nband-1;
+	tactive.ref = k;
+	for(i=0; i<k; i++){
+		thelp[i].j = &j;
+		wakeup(&thelp[i]);
+	}
+	tbands(&j);
+	while(waserror())
+		;
+	sleep(&tdone, tidle, nil);
+	poperror();
+}
+
 void
 drawmesg(Client *client, void *av, int n)
 {
