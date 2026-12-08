@@ -15,6 +15,7 @@ OFILES=\
 	lsetrefresh.$O\
 	ltofront.$O\
 	ltorear.$O\
+	tri.$O\
 	unload.$O\
 
 HFILES=\

@@ -15,6 +15,7 @@ typedef struct	RGB RGB;
 typedef struct	Screen Screen;
 typedef struct	Subfont Subfont;
 typedef struct	Warp Warp;
+typedef struct	Vertex Vertex;
 
 #pragma incomplete Mouse
 
@@ -118,6 +119,9 @@ enum {
 	CAlpha,
 	CMap,
 	CIgnore,
+
+	/* buffer channels: not colours, refused by draw */
+	CDepth,		/* z */
 	NChan,
 };
 
@@ -146,6 +150,11 @@ enum {
 	BGR24	= CHAN3(CBlue, 8, CGreen, 8, CRed, 8),
 	ABGR32	= CHAN4(CAlpha, 8, CBlue, 8, CGreen, 8, CRed, 8),
 	XBGR32	= CHAN4(CIgnore, 8, CBlue, 8, CGreen, 8, CRed, 8),
+
+	/* depth buffers */
+	Z16	= CHAN2(CDepth, 8, CDepth, 8),
+	Z24X8	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CIgnore, 8),
+	ZAUTO	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CDepth, 8),
 };
 
 /*
@@ -160,6 +169,8 @@ enum {
 extern	char*	chantostr(char*, ulong);
 extern	ulong	strtochan(char*);
 extern	int	chantodepth(ulong);
+extern	int	buftodepth(ulong);
+extern	int	isbufchan(ulong);
 
 struct	Point
 {
@@ -171,6 +182,37 @@ struct Rectangle
 {
 	Point	min;
 	Point	max;
+};
+
+/*
+ * A vertex of 'T' (triangles), already in screen space.
+ */
+struct Vertex
+{
+	Point	xy;	/* 28.4 */
+	u32int	z;	/* 0.32, 0 nearest */
+	u32int	q;	/* 0.32, 1/w scaled by the client, > 0 */
+	Point	uv;	/* 16.16 texels from sp */
+	u32int	c;	/* RGBA32, premultiplied */
+};
+
+/* triangles mode */
+enum
+{
+	Zless	= 1<<0,	/* the depth test passes if any relation set here holds */
+	Zequal	= 1<<1,
+	Zgreater	= 1<<2,
+	Zalways	= Zless|Zequal|Zgreater,
+	Zfuncmask	= Zalways,
+	Zwrite	= 1<<3,
+	Noback	= 1<<4,
+	Nofront	= 2<<4,
+	Cullmask	= 3<<4,
+	Tcw	= 1<<6,	/* front faces are clockwise on screen */
+	Tsmooth	= 1<<7,	/* bilinear sampling */
+	Tmodemask	= 0xFF,
+
+	Zbuf	= Zless|Zwrite,
 };
 
 typedef void	(*Reffn)(Image*, Rectangle, void*);
@@ -434,6 +476,8 @@ extern void	poly(Image*, Point*, int, int, int, int, Image*, Point);
 extern void	polyop(Image*, Point*, int, int, int, int, Image*, Point, Drawop);
 extern void	fillpoly(Image*, Point*, int, int, Image*, Point);
 extern void	fillpolyop(Image*, Point*, int, int, Image*, Point, Drawop);
+extern int	triangles(Image*, Image*, Image*, Point, Vertex*, int, ulong);
+extern int	trianglesop(Image*, Image*, Image*, Point, Vertex*, int, ulong, Drawop);
 extern Point	string(Image*, Point, Image*, Point, Font*, char*);
 extern Point	stringop(Image*, Point, Image*, Point, Font*, char*, Drawop);
 extern Point	stringn(Image*, Point, Image*, Point, Font*, char*, int);

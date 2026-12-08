@@ -7,6 +7,7 @@ typedef struct	Memsubfont Memsubfont;
 typedef struct	Memlayer Memlayer;
 typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
+typedef struct	Memtriparam	Memtriparam;
 
 #pragma incomplete Memlayer
 
@@ -34,6 +35,7 @@ enum {
 	Falpha	= 1<<3,	/* has explicit alpha */
 	Fcmap	= 1<<4,	/* has cmap channel */
 	Fbytes	= 1<<5,	/* has only 8-bit channels */
+	Fbuf	= 1<<6,	/* is a buffer (depth), refused by draw */
 };
 
 struct Memimage
@@ -133,6 +135,10 @@ extern int		drawclipnorepl(Memimage*, Rectangle*, Memimage*, Point*, Memimage*, 
 extern int		drawclip(Memimage*, Rectangle*, Memimage*, Point*, Memimage*, Point*, Rectangle*, Rectangle*);
 extern void	memfillcolor(Memimage*, ulong);
 extern int		memsetchan(Memimage*, ulong);
+extern int		membufcopy(Memimage*, Rectangle, Memimage*, Point);
+extern ulong	_imgtorgba(Memimage*, ulong);
+extern ulong	_rgbatoimg(Memimage*, ulong);
+extern ulong	_pixelbits(Memimage*, Point);
 
 /*
  * Graphics
@@ -144,6 +150,27 @@ extern void	memfillpoly(Memimage*, Point*, int, int, Memimage*, Point, int);
 extern void	_memfillpolysc(Memimage*, Point*, int, int, Memimage*, Point, int, int, int);
 extern void	memimagedraw(Memimage*, Rectangle, Memimage*, Point, Memimage*, Point, int);
 extern int	hwdraw(Memdrawparam*);
+
+/*
+ * Triangles ('T')
+ */
+struct Memtriparam
+{
+	Memimage	*dst;
+	Memimage	*zbuf;
+	Memimage	*src;
+	Point	sp;
+	Vertex	*v;
+	int	n;
+	ulong	mode;
+	int	op;
+	Rectangle	r;	/* the area being drawn */
+};
+
+extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
+extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
+extern void	memtridraw(Memtriparam*, Rectangle, Point);
+extern int	hwtriangles(Memtriparam*);
 extern void	memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, int);
 extern void	_memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, Rectangle, int);
 extern Point	memimagestring(Memimage*, Point, Memimage*, Point, Memsubfont*, char*);

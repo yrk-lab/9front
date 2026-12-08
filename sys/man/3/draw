@@ -709,6 +709,85 @@ image
 .IR id s
 are moved as a group, maintaining their own order within the stack.
 .HP
+.B T
+.IR dstid [4]
+.IR zid [4]
+.IR srcid [4]
+.IR sp [2*4]
+.IR mode [4]
+.IR n [2]
+.IR n*vertex
+.br
+Draw the
+.IR n /3
+triangles of the
+.I n
+vertices into image
+.IR dstid ,
+as
+.I trianglesop
+does (see
+.IR draw (2)),
+with the depth buffer
+.I zid
+(0 for none) and the texture
+.I srcid
+at
+.IR sp .
+A vertex is seven fields,
+.IR x ,
+.IR y ,
+.IR z ,
+.IR q ,
+.IR u ,
+.I v
+and
+.IR c ,
+in that order.
+Each is the difference from the same field of the vertex before it
+in the message (0 before the first),
+a two's complement number, big-endian, in 1 to 4 bytes:
+the leading 1 bits of the first byte, at most 3,
+count the bytes that follow, and the bits after them
+hold the difference, 7, 14, 21 or 28 bits wide.
+A first byte of
+.B 0xF0
+is followed instead by the field's own value in 4 bytes.
+The whole message is checked before anything is drawn:
+.I n
+must be a multiple of 3,
+.I x
+and
+.I y
+lie in [\-2^30, 2^30),
+.I q
+is not 0,
+.I mode
+has only the bits of
+.IR draw (2),
+and not both
+.B Noback
+and
+.BR Nofront ,
+and
+.IR zid ,
+if not 0, is a depth buffer that covers the pixels drawn.
+Depth buffers are images allocated by
+.B b
+with the channel
+.BR Z16 ,
+.B Z24X8
+or
+.BR ZAUTO .
+Every other message refuses them with
+.LR "misused buffer" ,
+except reads, writes and
+.BR d ,
+which copies one to another of the same channel
+under
+.B S
+with an opaque mask.
+.HP
 .B v
 .br
 Flush changes from a soft screen, if any, to the display buffer.

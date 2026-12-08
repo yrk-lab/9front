@@ -97,6 +97,25 @@ static ulong imgtorgba(Memimage*, ulong);
 static ulong rgbatoimg(Memimage*, ulong);
 static ulong pixelbits(Memimage*, Point);
 
+/* the conversions, for tri.c */
+ulong
+_imgtorgba(Memimage *i, ulong v)
+{
+	return imgtorgba(i, v);
+}
+
+ulong
+_rgbatoimg(Memimage *i, ulong v)
+{
+	return rgbatoimg(i, v);
+}
+
+ulong
+_pixelbits(Memimage *i, Point p)
+{
+	return pixelbits(i, p);
+}
+
 void
 memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask, Point p1, int op)
 {
@@ -263,6 +282,9 @@ _drawclipnorepl(Rectangle *dr, Rectangle *dclipr, Rectangle *r,
 int
 drawclipnorepl(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, Point *p1, Rectangle *sr, Rectangle *mr)
 {
+	/* buffers are not colours; membufcopy copies them */
+	if((dst->flags|src->flags)&Fbuf || (mask != nil && mask->flags&Fbuf))
+		return 0;
 	return _drawclipnorepl(&dst->r, &dst->clipr, r, src, p0, mask, p1, sr, mr);
 }
 
@@ -2377,7 +2399,13 @@ memfillcolor(Memimage *i, ulong val)
 	if(val == DNofill)
 		return;
 
-	bits = rgbatoimg(i, val);
+	if(i->flags&Fbuf){
+		/* stored raw: the low depth bits, replicated */
+		bits = val;
+		if(i->depth < 32)
+			bits &= (1<<i->depth)-1;
+	}else
+		bits = rgbatoimg(i, val);
 	switch(i->depth){
 	case 24:	/* 24-bit images suck */
 		for(y=i->r.min.y; y<i->r.max.y; y++)

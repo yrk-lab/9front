@@ -2,14 +2,58 @@
 #include <libc.h>
 #include <draw.h>
 
-static char channames[] = "rgbkamx";
+static char channames[] = "rgbkamxz";
+
+/* the types a descriptor uses, as a bit mask; 0 if it is malformed */
+static int
+chantypes(ulong c)
+{
+	int t;
+
+	for(t=0; c; c>>=8){
+		if(TYPE(c) >= NChan || NBITS(c) > 8 || NBITS(c) <= 0)
+			return 0;
+		t |= 1<<TYPE(c);
+	}
+	return t;
+}
+
+/* colour and buffer types do not mix; x may pad either */
+static int
+chanmixed(int t)
+{
+	t &= ~(1<<CIgnore);
+	return (t & ((1<<CDepth)-1)) && (t >> CDepth);
+}
+
+static int
+chandepth(ulong c)
+{
+	int n, t;
+
+	t = chantypes(c);
+	if(t == 0 || chanmixed(t))
+		return 0;
+	for(n=0; c; c>>=8)
+		n += NBITS(c);
+	if(n==0 || (n>8 && n%8) || (n<8 && 8%n))
+		return 0;
+	return n;
+}
+
+int
+isbufchan(ulong c)
+{
+	return (chantypes(c) >> CDepth) != 0;
+}
+
 char*
 chantostr(char *buf, ulong cc)
 {
 	ulong c, rc;
 	char *p;
 
-	if(chantodepth(cc) == 0)
+	if(chandepth(cc) == 0)
 		return nil;
 
 	/* reverse the channel descriptor so we can easily generate the string in the right order */
@@ -53,7 +97,7 @@ strtochan(char *s)
 		if((q = strchr(channames, p[0])) == nil) 
 			return 0;
 		t = q-channames;
-		if(t != CIgnore && usedt & (1<<t))
+		if(t != CIgnore && t != CDepth && usedt & (1<<t))
 			return 0;
 		if(p[1] < '0' || p[1] > '9')
 			return 0;
@@ -65,20 +109,19 @@ strtochan(char *s)
 	}
 	if(d==0 || (d>8 && d%8) || (d<8 && 8%d))
 		return 0;
+	if(chanmixed(chantypes(c)))
+		return 0;
 	return c;
 }
 
 int
 chantodepth(ulong c)
 {
-	int n;
+	return isbufchan(c) ? 0 : chandepth(c);
+}
 
-	for(n=0; c; c>>=8){
-		if(TYPE(c) >= NChan || NBITS(c) > 8 || NBITS(c) <= 0)
-			return 0;
-		n += NBITS(c);
-	}
-	if(n==0 || (n>8 && n%8) || (n<8 && 8%n))
-		return 0;
-	return n;
+int
+buftodepth(ulong c)
+{
+	return isbufchan(c) ? chandepth(c) : 0;
 }

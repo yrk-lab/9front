@@ -3,7 +3,7 @@
 memdraw, memlalloc, memldelete, memlexpose, memlfree, memlhide,
 memline, memlnorefresh, memload, memunload, memlorigin,
 memlsetrefresh, memltofront, memltofrontn, memltorear, memltorearn,
-memlaffinewarp \- windows of memory-resident images
+memlaffinewarp, memltriangles \- windows of memory-resident images
 .SH SYNOPSIS
 .nf
 .B #include <u.h>
@@ -109,6 +109,12 @@ void	memlaffinewarp(Memimage *dst, Point dp, Rectangle r,
 .br
 .B
 		Warp *w, int smooth, Drawop op)
+.PP
+.B
+void	memltriangles(Memimage *dst, Memimage *zbuf, Memimage *src,
+.br
+.B
+		Point sp, Vertex *v, int n, ulong mode, int op)
 .SH DESCRIPTION
 These functions build upon the
 .IR memdraw (2)
@@ -275,16 +281,18 @@ When a window is created, its logical and physical coordinates are the same, so
 would be a no-op.
 .PP
 .IR Memdraw ,
-.I memline
-and
+.IR memline ,
 .I memlaffinewarp
+and
+.I memltriangles
 are implemented in the layer library but provide the main entry points for drawing on
 memory-resident windows.
 They have the signatures of
 .IR memimagedraw ,
-.I memimageline
-and
+.IR memimageline ,
 .I memaffinewarp
+and
+.I memtriangles
 (see
 .IR memdraw (2))
 but accept
