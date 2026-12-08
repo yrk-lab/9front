@@ -1544,15 +1544,22 @@ printmesg(char *fmt, uchar *a, int plsprnt)
  * Triangles ('T') in bands of rows shared out among kprocs, one for
  * each processor but this one. Bands touch disjoint pixels of dst and
  * the depth buffer, so the result is that of one _memtridraw. The
- * caller holds drawlock and waits for the bands, so the images stay.
- * A message is often less work than an idle processor takes to
- * notice a woken kproc, so the caller draws most bands itself.
+ * caller holds drawlock, so there is one job at a time.
+ *
+ * The caller draws bands until none is left unclaimed, and then waits
+ * only for bands a helper has begun: a helper slow to run, its
+ * processor busy, finds nothing left and costs the caller nothing.
+ * A message is often less work than an idle processor takes to notice
+ * a woken kproc, so helpers stay awake, yielding to other processes,
+ * until the client's flush ('v') ends the frame, or for Spin ticks
+ * without a band.
  */
 enum
 {
 	Minband	= 16,	/* rows */
 	Minarea	= 64*64,	/* pixels: smaller areas are not split */
 	Maxhelp	= 15,
+	Spin	= 2,	/* ticks */
 };
 
 typedef struct Tjob Tjob;
@@ -1566,70 +1573,90 @@ struct Tjob
 	Point	zoff;
 	int	h;	/* rows per band */
 	int	nband;
-	int	next;
+	int	next;	/* the next band to claim */
+	int	busy;	/* bands helpers are drawing */
+	Rendez	done;
 };
 
 struct Thelp
 {
 	Rendez;
-	Tjob	*j;
+	int	go;
 };
 
+static Tjob	tjob;
 static Thelp	thelp[Maxhelp];
 static int	nthelp;
-/* static, not in the Tjob: a helper may wake tdone after memtridraw returns */
-static Ref	tactive;	/* helpers at work */
-static Rendez	tdone;
+static int	tframe;	/* bands drawn since the last flush */
 
+/* claim and draw bands until none is left; a helper counts its own */
 static void
-tbands(Tjob *j)
+tbands(int helper)
 {
+	Tjob *j;
 	Rectangle r;
-	int b;
+	int b, idle;
 
+	j = &tjob;
 	for(;;){
 		lock(j);
-		b = j->next++;
-		unlock(j);
-		if(b >= j->nband)
+		if(j->next >= j->nband){
+			unlock(j);
 			return;
+		}
+		b = j->next++;
+		j->busy += helper;
 		r = j->r;
 		r.min.y += b*j->h;
 		if(r.min.y + j->h < r.max.y)
 			r.max.y = r.min.y + j->h;
+		unlock(j);
 		_memtridraw(j->par, r, j->zoff);
+		if(helper){
+			lock(j);
+			idle = --j->busy == 0;
+			unlock(j);
+			if(idle)
+				wakeup(&j->done);
+		}
 	}
 }
 
 static int
-thasjob(void *a)
+tgo(void *a)
 {
-	return ((Thelp*)a)->j != nil;
+	return ((Thelp*)a)->go;
 }
 
 static int
 tidle(void*)
 {
-	return tactive.ref == 0;
+	return tjob.busy == 0;
 }
 
 static void
 thelper(void *a)
 {
 	Thelp *h;
-	Tjob *j;
+	ulong t;
 
 	h = a;
 	for(;;){
+		t = m->ticks;
+		while(!h->go && tframe && m->ticks - t < Spin){
+			if(tjob.next < tjob.nband){
+				tbands(1);
+				t = m->ticks;
+			}
+			yield();
+			coherence();
+		}
 		while(waserror())
 			;
-		sleep(h, thasjob, h);
+		sleep(h, tgo, h);
 		poperror();
-		j = h->j;
-		tbands(j);
-		h->j = nil;
-		if(decref(&tactive) == 0)
-			wakeup(&tdone);
+		h->go = 0;
+		tbands(1);
 	}
 }
 
@@ -1637,8 +1664,8 @@ void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	static int started;
-	Tjob j;
-	int i, k, n;
+	Tjob *j;
+	int i, n;
 
 	if(!started){
 		started = 1;
@@ -1655,22 +1682,25 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	}
 	if(n > 4*(nthelp+1))
 		n = 4*(nthelp+1);
-	memset(&j, 0, sizeof j);
-	j.par = par;
-	j.r = clipr;
-	j.zoff = zoff;
-	j.h = (Dy(clipr)+n-1)/n;
-	j.nband = (Dy(clipr)+j.h-1)/j.h;
-	k = nthelp < j.nband-1 ? nthelp : j.nband-1;
-	tactive.ref = k;
-	for(i=0; i<k; i++){
-		thelp[i].j = &j;
+	j = &tjob;
+	lock(j);
+	j->par = par;
+	j->r = clipr;
+	j->zoff = zoff;
+	j->h = (Dy(clipr)+n-1)/n;
+	j->nband = (Dy(clipr)+j->h-1)/j->h;
+	j->next = 0;
+	unlock(j);
+	tframe = 1;
+	for(i=0; i<nthelp && i<j->nband-1; i++){
+		thelp[i].go = 1;
 		wakeup(&thelp[i]);
 	}
-	tbands(&j);
+	tbands(0);
 	while(waserror())
 		;
-	sleep(&tdone, tidle, nil);
+	while(!tidle(nil))
+		sleep(&j->done, tidle, nil);
 	poperror();
 }
 
@@ -2286,6 +2316,7 @@ drawmesg(Client *client, void *av, int n)
 			printmesg(fmt="", a, 0);
 			m = 1;
 			drawflush();
+			tframe = 0;
 			continue;
 
 		/* apply affine transform: 'w' dstid[4] P[2*4] R[4*4] srcid[4] P[2*4] mskid[4] P[2*4] M[3*3*4] flags[1] */
