@@ -26,6 +26,122 @@ static	int	zcompare(void*, void*);
 static	void	xscan(Memimage*, Seg**, Seg*, int, int, Memimage*, Point, int, int, int);
 static	void	yscan(Memimage*, Seg**, Seg*, int, int, Memimage*, Point, int, int);
 
+/*
+ * Spans of one value that hides what is under it (S, or SoverD with
+ * an opaque src) need not go through memdraw one by one: _memfillfast
+ * works out dst's pixel once, by memdraw, and _memfillspan stores it.
+ * The pixels are memdraw's. Not for a layer or depths below 8.
+ */
+static uchar	fastpix[4];
+static int	fastnb;
+static ulong	fastkeep;	/* bits of an ignored channel (x8r8g8b8's x): left as they are */
+
+int
+_memfillfast(Memimage *dst, Memimage *src, int op)
+{
+	static Memimage *one, *probe;
+
+	ulong c;
+	int sh;
+
+	fastnb = 0;
+	if(dst->layer != nil || dst->depth < 8 || dst->depth%8 != 0)
+		return 0;
+	fastkeep = 0;
+	sh = 0;
+	for(c=dst->chan; c; c>>=8){
+		if(TYPE(c) == CIgnore)
+			fastkeep |= ((1<<NBITS(c))-1) << sh;
+		sh += NBITS(c);
+	}
+	if(fastkeep != 0 && dst->depth != 32)
+		return 0;
+	if(!(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1)
+		return 0;
+	if(op != S){
+		if(op != SoverD)
+			return 0;
+		if(src->flags&Falpha){
+			/* src's alpha, through an RGBA32 pixel (A the low byte) */
+			if(probe == nil && (probe = allocmemimage(Rect(0, 0, 1, 1), RGBA32)) == nil)
+				return 0;
+			memimagedraw(probe, probe->r, src, src->r.min, nil, ZP, S);
+			if(*byteaddr(probe, ZP) != 0xFF)
+				return 0;
+		}
+	}
+	if(one == nil || one->chan != dst->chan){
+		freememimage(one);
+		one = allocmemimage(Rect(0, 0, 1, 1), dst->chan);
+		if(one == nil)
+			return 0;
+	}
+	memimagedraw(one, one->r, src, src->r.min, nil, ZP, S);
+	fastnb = dst->depth/8;
+	memmove(fastpix, byteaddr(one, ZP), fastnb);
+	return 1;
+}
+
+/* pixels left to right-1 of row y, within dst->clipr */
+void
+_memfillspan(Memimage *dst, int left, int right, int y)
+{
+	uchar *p;
+	ulong v, *w;
+	int n;
+
+	if(y < dst->clipr.min.y || y >= dst->clipr.max.y)
+		return;
+	if(left < dst->clipr.min.x)
+		left = dst->clipr.min.x;
+	if(right > dst->clipr.max.x)
+		right = dst->clipr.max.x;
+	if((n = right - left) <= 0)
+		return;
+	p = byteaddr(dst, Pt(left, y));
+	switch(fastnb){
+	case 1:
+		memset(p, fastpix[0], n);
+		break;
+	case 4:
+		if(((uintptr)p & 3) == 0){
+			v = fastpix[0] | fastpix[1]<<8 | fastpix[2]<<16 | fastpix[3]<<24;
+			w = (ulong*)p;
+			if(fastkeep == 0)
+				while(n-- > 0)
+					*w++ = v;
+			else{
+				v &= ~fastkeep;
+				while(n-- > 0){
+					*w = (*w & fastkeep) | v;
+					w++;
+				}
+			}
+			break;
+		}
+		if(fastkeep != 0){
+			uchar k[4];
+
+			k[0] = fastkeep; k[1] = fastkeep>>8; k[2] = fastkeep>>16; k[3] = fastkeep>>24;
+			while(n-- > 0){
+				p[0] = (p[0]&k[0]) | (fastpix[0]&~k[0]);
+				p[1] = (p[1]&k[1]) | (fastpix[1]&~k[1]);
+				p[2] = (p[2]&k[2]) | (fastpix[2]&~k[2]);
+				p[3] = (p[3]&k[3]) | (fastpix[3]&~k[3]);
+				p += 4;
+			}
+			break;
+		}
+		/* fall through */
+	default:
+		while(n-- > 0){
+			memmove(p, fastpix, fastnb);
+			p += fastnb;
+		}
+		break;
+	}
+}
+
 static void
 fillline(Memimage *dst, int left, int right, int y, Memimage *src, Point p, int op)
 {
@@ -153,6 +269,9 @@ xscan(Memimage *dst, Seg **seg, Seg *segtab, int nseg, int wind, Memimage *src, 
 	Seg **ep, **next, **p, **q, *s;
 	long n, i, iy, cnt, ix, ix2, minx, maxx;
 	Point pt;
+	int fast;
+
+	fast = _memfillfast(dst, src, op);
 
 	for(i=0, s=segtab, p=seg; i<nseg; i++, s++) {
 		*p = s;
@@ -269,7 +388,10 @@ xscan(Memimage *dst, Seg **seg, Seg *segtab, int nseg, int wind, Memimage *src, 
 				ix = (x + x2) >> (fixshift+1);
 				ix2 = ix+1;
 			}
-			fillline(dst, ix, ix2, iy, src, sp, op);
+			if(fast)
+				_memfillspan(dst, ix, ix2, iy);
+			else
+				fillline(dst, ix, ix2, iy, src, sp, op);
 		}
 		y += (1<<fixshift);
 		iy++;
@@ -397,7 +519,10 @@ yscan(Memimage *dst, Seg **seg, Seg *segtab, int nseg, int wind, Memimage *src, 
 				if(yerr*p[0]->den + p[0]->zerr*yden > p[0]->den*yden)
 					y++;
 				iy = (y + y2) >> (fixshift+1);
-				fillpoint(dst, ix, iy, src, sp, op);
+				if(fastnb)	/* as xscan left it */
+					_memfillspan(dst, ix, ix+1, iy);
+				else
+					fillpoint(dst, ix, iy, src, sp, op);
 			}
 		}
 		x += (1<<fixshift);
