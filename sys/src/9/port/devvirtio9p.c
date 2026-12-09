@@ -67,7 +67,7 @@ enum {
 
 	Fmounttag	= 1,	/* 9P device feature bit 0: config carries a mount tag */
 
-	Msize		= IOHDRSZ + 16*1024,	/* matches MAXRPC in devmnt.c */
+	Msize		= IOHDRSZ + 32768,	/* MAXRPC in devmnt.c */
 	Maxslot		= 64,	/* cap on outstanding RPCs per device */
 
 	Fidhash		= 257,	/* buckets in the directory-fid set */
@@ -814,7 +814,10 @@ tshim(uchar *m, long n, uchar *o)
 
 	switch(m[BIT32SZ]){
 	case Tversion:
-		return fixversion(m, o, "9P2000.u");
+		elen = fixversion(m, o, "9P2000.u");
+		if(GBIT32(o+BIT32SZ+BIT8SZ+BIT16SZ) > Msize)	/* buffers hold Msize */
+			PBIT32(o+BIT32SZ+BIT8SZ+BIT16SZ, Msize);
+		return elen;
 	case Tauth:
 	case Tattach:
 		memmove(o, m, n);
