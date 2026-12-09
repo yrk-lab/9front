@@ -17,6 +17,7 @@ dev
 	cap
 	kprof
 	fs
+	virtio9p	pci virtio10pc
 	dtracy
 
 	ether		netif

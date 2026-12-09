@@ -17,6 +17,7 @@ dev
 	cap
 	kprof
 	fs
+	virtio9p	pci virtio10pc
 
 	ether		netif
 	bridge		log
