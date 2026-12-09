@@ -632,6 +632,20 @@ syssemacquire(void)
 }
 
 static void
+systsemacquire(void)
+{
+	u32int addr, ms;
+	long *addrt;
+
+	addr = arg(0);
+	ms = arg(1);
+	if(systrace)
+		fprint(2, "tsemacquire(%#ux, %ud)\n", addr, ms);
+	addrt = vaddrnol(addr, 4);
+	P->R[0] = noteerr(tsemacquire(addrt, ms), 0);
+}
+
+static void
 syssemrelease(void)
 {
 	u32int addr, count;
@@ -700,6 +714,7 @@ syscall(void)
 		[REMOVE] sysremove,
 		[ALARM] sysalarm,
 		[SEMACQUIRE] syssemacquire,
+		[TSEMACQUIRE] systsemacquire,
 		[SEMRELEASE] syssemrelease,
 		[FAUTH] sysfauth,
 	};
