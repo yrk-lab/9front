@@ -1,0 +1,63 @@
+.TH VIRTIO9P 3
+.SH NAME
+virtio9p \- virtio 9P transport
+.SH SYNOPSIS
+.nf
+.B bind -a #9 /dev
+.sp
+.BI /dev/ n
+.fi
+.SH DESCRIPTION
+The
+.I virtio9p
+device gives access to virtio 9P devices, such as QEMU's
+.BR virtio-9p-pci ,
+with which a virtual machine's host shares a directory.
+Each device is a file named by its number,
+.BR 0 ,
+.BR 1 ,
+and so on, in the order the PCI bus lists them;
+the kernel prints each one's mount tag as it finds it.
+.PP
+A device file is a 9P channel, ready to
+.IR mount (1),
+and can be opened by one process at a time.
+The host's server speaks 9P2000.u; the device translates to and
+from plain 9P2000, maps the common Unix error numbers to Plan 9
+error strings, and drops the
+.B .
+and
+.B ..
+entries from directory reads.
+.PP
+The boot method
+.B virtio9p
+(or
+.BI virtio9p! n\f1)
+mounts device
+.I n
+(default 0) as the root.
+.PP
+The device must be virtio 1.0; under QEMU, use
+.BR disable-legacy=on .
+.SH EXAMPLE
+On the host:
+.IP
+.EX
+qemu-system-x86_64 ... \e
+	-fsdev local,id=h0,path=$HOME/src,security_model=none \e
+	-device virtio-9p-pci,fsdev=h0,mount_tag=src,disable-legacy=on
+.EE
+.PP
+In the machine:
+.IP
+.EX
+mount -c '#9/0' /n/src
+.EE
+.SH SOURCE
+.B /sys/src/9/port/devvirtio9p.c
+.SH BUGS
+QEMU reports numeric user and group ids only; the names are
+empty.
+Ownership changes are ignored.
+Directory reads must be sequential.
