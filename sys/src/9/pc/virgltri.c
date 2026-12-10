@@ -49,6 +49,7 @@ struct Map
 	int	repl;
 	int	bx, by;	/* sp - src->r.min */
 	int	tw, th;
+	int	z16;	/* Z16: depth k/(2^16-1), k = z>>16 (arith/virtio §4) */
 };
 
 struct Pt2
@@ -530,7 +531,10 @@ emit(Map *m, float *g, double x, double y, double z, double c[4],
 	w = 1/q;
 	g[0] = ((x/16 - m->vx)*2/m->v - 1)*w;
 	g[1] = ((y/16 - m->vy)*2/m->v - 1)*w;
-	g[2] = z/4294967296.0*w;
+	if(m->z16)
+		g[2] = (double)(uvlong)(z/65536)/65535*w;
+	else
+		g[2] = z/4294967296.0*w;
 	g[3] = w;
 	for(i=0; i<4; i++)
 		g[4+i] = c[i];
@@ -758,6 +762,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	m.v = Vmax;
 	m.vx = (m.clip.min.x + m.clip.max.x)/2 - m.v/2;
 	m.vy = (m.clip.min.y + m.clip.max.y)/2 - m.v/2;
+	m.z16 = zf == VFz16;
 	m.bx = p->sp.x - src->r.min.x;
 	m.by = p->sp.y - src->r.min.y;
 	m.tw = Dx(src->r);
