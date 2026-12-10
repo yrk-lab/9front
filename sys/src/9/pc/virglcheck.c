@@ -1,0 +1,257 @@
+/*
+ * At the first 'T': check virgl's coverage against memdraw and time
+ * both, and use virgl only if it has no gaps and is faster.
+ * *virgl=0 or *virgl=1 in plan9.ini locks the choice.
+ */
+#include "u.h"
+#include "../port/lib.h"
+#include "mem.h"
+#include "dat.h"
+#include "fns.h"
+#include "../port/error.h"
+
+#define	Image	IMAGE
+#include <draw.h>
+#include <memdraw.h>
+
+enum {
+	Tile = 32,
+	Ntile = 8,	/* a side */
+	Side = Tile*Ntile,
+	Nt = 3*Ntile*Ntile,
+	Ntime = 2000,	/* triangles in the timed scene */
+	Tside = 512,
+};
+
+int	virgltri(Memtriparam*, Rectangle, Point);
+extern int (*gputri)(Memtriparam*, Rectangle, Point);
+
+static ulong seed = 2463534242UL;
+
+static ulong
+rnd(void)
+{
+	seed ^= seed << 13;
+	seed ^= seed >> 17;
+	seed ^= seed << 5;
+	return seed;
+}
+
+static vlong
+area(Vertex *a, Vertex *b, Vertex *c)
+{
+	return ((vlong)b->xy.x - a->xy.x)*((vlong)c->xy.y - a->xy.y)
+		- ((vlong)b->xy.y - a->xy.y)*((vlong)c->xy.x - a->xy.x);
+}
+
+/* a vertex on a pixel centre or between two, in tile t */
+static void
+halfpix(Vertex *v, int t)
+{
+	memset(v, 0, sizeof *v);
+	v->xy.x = 16*((t%Ntile)*Tile + 2) + 8*(rnd()%57);
+	v->xy.y = 16*((t/Ntile)*Tile + 2) + 8*(rnd()%57);
+	v->q = ~0;
+	v->c = ~0;
+}
+
+/* draw on the GPU (gpu) or with memdraw; 0 if the GPU refused */
+static int
+draw(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v, int n, ulong mode)
+{
+	Memtriparam p;
+	Point zoff;
+
+	p.dst = dst;
+	p.zbuf = zb;
+	p.src = src;
+	p.sp = ZP;
+	p.v = v;
+	p.n = n;
+	p.mode = mode;
+	p.op = SoverD;
+	if(memtriarea(dst, v, n, &p.r) == 0)
+		return 1;
+	zoff = ZP;
+	if(zb != nil)
+		zoff = subpt(zb->r.min, dst->r.min);
+	if(gpu)
+		return virgltri(&p, p.r, zoff);
+	memtridraw(&p, p.r, zoff);	/* gputri is nil here */
+	return 1;
+}
+
+static int
+covered(Memimage *m, int x, int y)
+{
+	return *(u32int*)byteaddr(m, Pt(x, y)) != 0;
+}
+
+/*
+ * Pairs of triangles sharing an edge, vertices on half pixels:
+ * the GPU must cover each pixel as often as memdraw, except that a
+ * centre on an edge may go to the other triangle of the pair
+ * (§5.5). Returns gaps or double hits, and counts the ties.
+ */
+static int
+coverage(Memimage *src, int *ntie)
+{
+	static Vertex t1[Nt], t2[Nt];
+	Memimage *m[4];
+	Vertex *v;
+	int i, k, x, y, gn, rn, bad;
+
+	for(i=0; i<Ntile*Ntile; i++){
+		v = &t1[3*i];
+		do
+			for(k=0; k<3; k++)
+				halfpix(&v[k], i);
+		while(area(&v[0], &v[1], &v[2]) == 0);
+		t2[3*i] = v[1];
+		t2[3*i+1] = v[0];
+		do
+			halfpix(&t2[3*i+2], i);
+		while(area(&v[0], &v[1], &t2[3*i+2]) == 0
+			|| (area(&v[0], &v[1], &t2[3*i+2]) > 0) == (area(&v[0], &v[1], &v[2]) > 0));
+	}
+	bad = -1;
+	for(i=0; i<4; i++)
+		m[i] = allocmemimage(Rect(0, 0, Side, Side), XRGB32);
+	if(m[0] == nil || m[1] == nil || m[2] == nil || m[3] == nil)
+		goto out;
+	for(i=0; i<4; i++)
+		memfillcolor(m[i], DBlack);
+	if(!draw(1, m[0], nil, src, t1, Nt, 0) || !draw(1, m[1], nil, src, t2, Nt, 0))
+		goto out;
+	draw(0, m[2], nil, src, t1, Nt, 0);
+	draw(0, m[3], nil, src, t2, Nt, 0);
+	bad = 0;
+	*ntie = 0;
+	for(y=0; y<Side; y++)
+	for(x=0; x<Side; x++){
+		gn = covered(m[0], x, y) + covered(m[1], x, y);
+		rn = covered(m[2], x, y) + covered(m[3], x, y);
+		if(gn > 1 || gn != rn && gn == 0)
+			bad++;
+		else if(gn != rn || covered(m[0], x, y) != covered(m[2], x, y))
+			(*ntie)++;
+	}
+out:
+	for(i=0; i<4; i++)
+		if(m[i] != nil)
+			freememimage(m[i]);
+	return bad;
+}
+
+/* microseconds for a textured, depth-tested scene, the best of 3 */
+static long
+timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
+{
+	uvlong t0, t, best;
+	int i;
+
+	best = ~0ULL;
+	for(i=0; i<3; i++){
+		memfillcolor(dst, DBlack);
+		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
+		t0 = fastticks(nil);
+		if(!draw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
+			return -1;
+		t = fastticks(nil) - t0;
+		if(t < best)
+			best = t;
+	}
+	return fastticks2us(best);
+}
+
+static int
+check(void)
+{
+	static Vertex tv[3*Ntime];
+	Memimage *src, *tsrc, *dst, *zb;
+	Vertex *v;
+	char *s;
+	int i, k, x, y, bad, ntie, lock;
+	long g, c;
+
+	lock = -1;
+	if((s = getconf("*virgl")) != nil)
+		lock = atoi(s) != 0;
+	if(lock == 0){
+		print("virgl: off (*virgl=0)\n");
+		return 0;
+	}
+	src = allocmemimage(Rect(0, 0, 1, 1), RGBA32);
+	tsrc = allocmemimage(Rect(0, 0, 64, 64), ARGB32);
+	dst = allocmemimage(Rect(0, 0, Tside, Tside), XRGB32);
+	zb = allocmemimage(Rect(0, 0, Tside, Tside), Z16);
+	bad = -1;
+	g = c = -1;
+	ntie = 0;
+	if(src == nil || tsrc == nil || dst == nil || zb == nil)
+		goto out;
+	src->flags |= Frepl;
+	src->clipr = Rect(-0x3FFFFFFF, -0x3FFFFFFF, 0x3FFFFFFF, 0x3FFFFFFF);
+	memfillcolor(src, DWhite);
+	for(i=0; i<64*64; i++)
+		*(u32int*)byteaddr(tsrc, Pt(i%64, i/64)) = rnd() | 0xFF000000;
+	bad = coverage(src, &ntie);
+	if(bad != 0)
+		goto out;
+	/* teapot-sized triangles, up to 32 pixels across */
+	for(i=0; i<Ntime; i++){
+		v = &tv[3*i];
+		x = rnd()%(Tside-32);
+		y = rnd()%(Tside-32);
+		for(k=0; k<3; k++){
+			memset(&v[k], 0, sizeof v[k]);
+			v[k].xy.x = 16*x + rnd()%(16*32);
+			v[k].xy.y = 16*y + rnd()%(16*32);
+			v[k].z = rnd();
+			v[k].q = ~0 - (rnd()&0xFFFFFF);
+			v[k].uv = Pt((rnd()%64)<<16, (rnd()%64)<<16);
+			v[k].c = ~0;
+		}
+	}
+	g = timed(1, dst, zb, tsrc, tv);
+	c = timed(0, dst, zb, tsrc, tv);
+out:
+	if(src != nil)
+		freememimage(src);
+	if(tsrc != nil)
+		freememimage(tsrc);
+	if(dst != nil)
+		freememimage(dst);
+	if(zb != nil)
+		freememimage(zb);
+	if(bad != 0){
+		print("virgl: off: %s\n", bad < 0 ? "not available" : "coverage has gaps");
+		return 0;
+	}
+	k = lock == 1 || g >= 0 && g < c;
+	print("virgl: coverage %s, a test scene %ldµs, memdraw %ldµs: %s%s\n",
+		ntie ? "exactly one" : "exact", g, c, k ? "on" : "off",
+		lock == 1 ? " (*virgl=1)" : "");
+	return k;
+}
+
+static int
+virglgo(Memtriparam *p, Rectangle r, Point zoff)
+{
+	static int on = -1;
+
+	if(on < 0){
+		gputri = nil;	/* memdraw draws the comparison */
+		on = check();
+		gputri = virglgo;
+	}
+	if(!on)
+		return 0;
+	return virgltri(p, r, zoff);
+}
+
+void
+virglchecklink(void)
+{
+	gputri = virglgo;
+}

@@ -95,7 +95,7 @@ link
 
 	pmmc		pci
 
-	virgltri
+	virglcheck	virgltri
 
 misc
 	pci		pcipc

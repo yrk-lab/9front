@@ -929,11 +929,3 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	unbusy();
 	return 1;
 }
-
-extern int (*gputri)(Memtriparam*, Rectangle, Point);
-
-void
-virgltrilink(void)
-{
-	gputri = virgltri;
-}
