@@ -792,7 +792,7 @@ ustat2p9(uchar *in, uchar *e, uchar *out, char *user)
 	int base, ulen;
 	uchar *st;
 
-	if((base = statbase(in+BIT16SZ, e)) < 0)
+	if(statbase(in+BIT16SZ, e) < 0)
 		return -1;
 	ulen = BIT16SZ + GBIT16(in);
 	if(in + ulen > e)
