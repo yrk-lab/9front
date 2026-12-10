@@ -497,6 +497,13 @@ virtioflush(VGAscr *scr, Rectangle r)
 	c[Ghdr/4+7] = 0;
 	simple(c, sizeof c);
 show:
+	/*
+	 * With virgl the scanout's resource keeps row 0 at the top, and
+	 * QEMU's GL display (egl-headless, seen on 10.2) updates the rows
+	 * mirrored: flush both.
+	 */
+	if(gpu.feat[0] & Fvirgl)
+		combinerect(&r, Rect(r.min.x, gpu.h-r.max.y, r.max.x, gpu.h-r.min.y));
 	hdr(c, Cresflush);
 	rect(c+Ghdr/4, r);
 	c[Ghdr/4+4] = Res2d;
