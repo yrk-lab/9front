@@ -20,6 +20,7 @@ cloadmemimage(Memimage *i, Rectangle r, uchar *data, int ndata)
 	par.r = r;
 	hwdraw(&par);
 
+	memsync(i, r, i->depth < 8 ? Mwrite : Mover);
 	bpl = bytesperline(r, i->depth);
 	u = data;
 	eu = data+ndata;

@@ -47,6 +47,8 @@ discend(Point p, int radius, Memimage *dst, Memimage *src, Point dsrc, int op)
 			int x, y, x0;
 			uchar *b;
 
+			memsync(dst, r, Mwrite);
+			memsync(src, src->r, Mread);
 			for(y=0; y<Dy(r); y++){
 				b = byteaddr(disc, Pt(0, y));
 				x0 = -1;

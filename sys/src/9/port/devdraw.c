@@ -1672,6 +1672,7 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 
 	if(gputri != nil && gputri(par, clipr, zoff))
 		return;
+	memtrisync(par, clipr, zoff);
 	if(!started){
 		started = 1;
 		nthelp = conf.nmach-1;

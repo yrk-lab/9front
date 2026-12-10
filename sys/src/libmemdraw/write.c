@@ -38,6 +38,7 @@ writememimage(int fd, Memimage *i)
 	char cbuf[20];
 
 	r = i->r;
+	memsync(i, r, Mread);
 	bpl = bytesperline(r, i->depth);
 	ncblock = _compblocksize(r, i->depth);
 	if(ncblock > CHUNK){

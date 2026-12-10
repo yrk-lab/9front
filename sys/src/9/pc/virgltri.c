@@ -1,8 +1,7 @@
 /*
- * Triangles ('T') through virgl: each call uploads the area of dst,
- * of the depth buffer and src, draws, and reads dst and depth back.
- * Only src the GPU's sampler can read (§5.3) goes this way; the rest
- * stays with memdraw.
+ * Triangles ('T') through virgl, and copies between the images it
+ * keeps on the host (protocol §8.2): memsync brings back what memdraw
+ * touches. Only src the GPU's sampler can read (§5.3) goes this way.
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -16,8 +15,11 @@
 #include <memdraw.h>
 #include "virgl.h"
 
+extern int (*gpudraw)(Memdrawparam*);
+
 enum {
-	Ntex = 16,
+	Nimg = 64,	/* images kept on the host */
+	Maxbytes = 256*1024*1024,
 	Vfloats = 12,	/* pos 4, c 4, uv 2, base 2 */
 	Maxv = 4096,	/* vertices a draw */
 	Maxcmd = 64*1024,	/* dwords */
@@ -26,19 +28,28 @@ enum {
 	Maxgv = 4*Maxpoly,
 };
 
-typedef struct Tex Tex;
+typedef struct Vimg Vimg;
 typedef struct Map Map;
 typedef struct Pt2 Pt2;
 
-struct Tex
+/* an image kept on the host: texel (0, 0) is r.min */
+struct Vimg
 {
+	Memdata	*md;
 	int	res;
-	int	fmt, bind, w, h, bpp;
+	int	fmt, bpp;
+	Rectangle	r;
+	int	zero, width;	/* of the Memimage it was made for */
+	int	screen;	/* the scanout's resource; gen is its generation */
+	int	gen;
 	int	surf;
 	int	view;
 	int	viewna;	/* view's alpha is one */
+	Rectangle	cpu;	/* the CPU's copy is newer here */
+	Rectangle	gpu;	/* the host's copy is newer here */
+	Rectangle	valid;	/* ... except here, read back */
 	ulong	used;
-	int	busy;
+	int	inuse;	/* in the call being drawn */
 };
 
 struct Map
@@ -65,8 +76,10 @@ static struct {
 	int	dsa[2][8][2];
 	int	samp[2][2];
 	int	vbuf;
-	Tex	tex[Ntex];
+	Vimg	img[Nimg];
+	vlong	bytes;
 	ulong	tick;
+	int	busy;	/* drawing: the flush hook keeps out */
 	u32int	*cmd;
 	int	ncmd;
 	int	over;
@@ -421,136 +434,274 @@ depthfmt(ulong chan, int *bpp)
 	return 0;
 }
 
-static void
-freetex(Tex *t)
+static int
+empty(Rectangle r)
 {
-	if(t->surf)
-		destroy(VOsurface, t->surf);
-	if(t->view)
-		destroy(VOsview, t->view);
-	submit();
-	vgfreeres(t->res);
-	memset(t, 0, sizeof *t);
+	return Dx(r) <= 0 || Dy(r) <= 0;
 }
 
-/* a texture of fmt at least w×h, not busy in this call */
-static Tex*
-gettex(int fmt, int bind, int w, int h, int bpp)
+static Rectangle
+join(Rectangle a, Rectangle b)
 {
-	Tex *t, *old;
-	int i;
+	if(empty(a))
+		return b;
+	if(empty(b))
+		return a;
+	combinerect(&a, b);
+	return a;
+}
 
-	old = nil;
-	for(i=0; i<Ntex; i++){
-		t = &vg.tex[i];
-		if(t->res && !t->busy && t->fmt == fmt && t->bind == bind && t->w == w && t->h == h)
-			goto found;
-		if(t->res == 0 || t->busy)
-			continue;
-		if(old == nil || t->used < old->used)
-			old = t;
+static Rectangle
+meet(Rectangle a, Rectangle b)
+{
+	if(empty(a) || empty(b) || !rectclip(&a, b))
+		return ZR;
+	return a;
+}
+
+/* r of v's CPU copy to the host or back */
+static int
+xfer(Vimg *v, Rectangle r, int up)
+{
+	uchar *p, *q;
+	int y, n, ps, qs;
+
+	if(empty(r = meet(r, v->r)))
+		return 0;
+	if(!up && vgget(v->res, r.min.x-v->r.min.x, r.min.y-v->r.min.y, Dx(r), Dy(r)) < 0)
+		return -1;
+	if(!v->screen){
+		/* the image's bytes and the resource's backing, both rows */
+		p = v->md->bdata + v->zero + r.min.y*v->width*sizeof(u32int) + r.min.x*v->bpp;
+		ps = v->width*sizeof(u32int);
+		qs = Dx(v->r)*v->bpp;
+		q = vgmem(v->res) + (r.min.y-v->r.min.y)*qs + (r.min.x-v->r.min.x)*v->bpp;
+		n = Dx(r)*v->bpp;
+		for(y=0; y<Dy(r); y++, p+=ps, q+=qs)
+			if(up)
+				memmove(q, p, n);
+			else
+				memmove(p, q, n);
 	}
-	for(i=0; i<Ntex; i++)
-		if(vg.tex[i].res == 0)
+	if(up)
+		return vgput(v->res, r.min.x-v->r.min.x, r.min.y-v->r.min.y, Dx(r), Dy(r));
+	return 0;
+}
+
+/* r of the host's copy back, keeping what the CPU changed */
+static int
+fetch(Vimg *v, Rectangle r)
+{
+	if(!empty(meet(r, v->cpu))){
+		if(xfer(v, v->cpu, 1) < 0)
+			return -1;
+		v->cpu = ZR;
+	}
+	return xfer(v, r, 0);
+}
+
+static void
+dropimg(Vimg *v)
+{
+	if(v->surf)
+		destroy(VOsurface, v->surf);
+	if(v->view)
+		destroy(VOsview, v->view);
+	submit();
+	if(!v->screen){
+		vgfreeres(v->res);
+		vg.bytes -= (vlong)Dx(v->r)*Dy(v->r)*v->bpp;
+	}
+	v->md->hw = nil;
+	memset(v, 0, sizeof *v);
+}
+
+/* the CPU's copy made whole, and v dropped */
+static void
+evict(Vimg *v)
+{
+	if(!empty(v->gpu))
+		fetch(v, v->gpu);
+	dropimg(v);
+}
+
+/* memsynchook: memdraw is about to touch r of m */
+static void
+vsync(Memimage *m, Rectangle r, int mode)
+{
+	Vimg *v;
+	Rectangle d;
+	int gen;
+
+	v = m->data->hw;
+	if(v->screen && vgscreen(m->data->bdata, &gen) != v->res || v->screen && gen != v->gen){
+		dropimg(v);	/* the screen was made again */
+		return;
+	}
+	if(m->zero != v->zero || m->width != v->width)
+		r = v->r;	/* another view of the bytes */
+	if(empty(r = meet(r, v->r)))
+		return;
+	d = meet(r, v->gpu);
+	if(!empty(d) && !rectinrect(d, v->valid)){
+		if(mode == Mover && rectinrect(v->gpu, r)){
+			v->gpu = v->valid = ZR;
+		}else if(rectinrect(v->gpu, r) || rectinrect(v->gpu, join(d, v->valid))){
+			fetch(v, v->gpu);
+			v->gpu = v->valid = ZR;
+		}else{
+			/* read back only what is touched, but keep CPU changes in one valid area */
+			if(!empty(v->cpu)){
+				xfer(v, v->cpu, 1);
+				v->cpu = ZR;
+			}
+			if(mode != Mover)
+				xfer(v, d, 0);
+			v->valid = d;
+		}
+	}
+	if(mode == Mread)
+		return;
+	/* the CPU's changes must stay where its copy is current */
+	d = meet(join(v->cpu, r), v->gpu);
+	if(!empty(d) && !rectinrect(d, v->valid)){
+		fetch(v, v->gpu);
+		v->gpu = v->valid = ZR;
+	}
+	v->cpu = join(v->cpu, r);
+}
+
+/* memfreehook */
+static void
+freed(Memdata *md)
+{
+	dropimg(md->hw);
+}
+
+/* before the host reads or writes v: what the CPU changed goes there */
+static int
+gpuuse(Vimg *v)
+{
+	if(!empty(v->cpu)){
+		if(xfer(v, v->cpu, 1) < 0)
+			return -1;
+		v->cpu = ZR;
+	}
+	return 0;
+}
+
+/* the host drew r of v */
+static void
+gpudrew(Vimg *v, Rectangle r)
+{
+	r = meet(r, v->r);
+	v->gpu = join(v->gpu, r);
+	if(!empty(meet(v->valid, r)))
+		v->valid = ZR;
+}
+
+/* m's image on the host, made if need be */
+static Vimg*
+getimg(Memimage *m, int fmt, int bind, int bpp)
+{
+	Vimg *v, *old;
+	vlong n;
+	int i, res, gen;
+
+	v = m->data->hw;
+	if(v != nil){
+		if(v->fmt == fmt && v->zero == m->zero && v->width == m->width
+		&& (!v->screen || vgscreen(m->data->bdata, &gen) == v->res && gen == v->gen))
+			goto found;
+		evict(v);
+	}
+	res = vgscreen(m->data->bdata, &gen);
+	if(res > 0 && fmt != colorfmt(m->chan, &i))
+		return nil;
+	n = (vlong)Dx(m->r)*Dy(m->r)*bpp;
+	for(;;){
+		old = nil;
+		v = nil;
+		for(i=0; i<Nimg; i++){
+			if(vg.img[i].md == nil){
+				if(v == nil)
+					v = &vg.img[i];
+			}else if(!vg.img[i].inuse && (old == nil || vg.img[i].used < old->used))
+				old = &vg.img[i];
+		}
+		if(v != nil && (res > 0 || vg.bytes + n <= Maxbytes))
 			break;
-	if(i == Ntex){
 		if(old == nil)
 			return nil;
-		freetex(old);
-		t = old;
+		evict(old);
+	}
+	if(res <= 0){
+		res = vgnewres(VT2d, fmt, bind, Dx(m->r), Dy(m->r), bpp);
+		if(res <= 0)
+			return nil;
+		vg.bytes += n;
 	}else
-		t = &vg.tex[i];
-	t->res = vgnewres(VT2d, fmt, bind, w, h, bpp);
-	if(t->res <= 0){
-		t->res = 0;
-		return nil;
-	}
-	t->fmt = fmt;
-	t->bind = bind;
-	t->w = w;
-	t->h = h;
-	t->bpp = bpp;
+		v->screen = 1;
+	v->md = m->data;
+	v->res = res;
+	v->gen = gen;
+	v->fmt = fmt;
+	v->bpp = bpp;
+	v->r = m->r;
+	v->zero = m->zero;
+	v->width = m->width;
+	v->cpu = m->r;	/* the CPU's copy is all there is */
+	m->data->hw = v;
 found:
-	t->busy = 1;
-	t->used = ++vg.tick;
-	return t;
+	v->inuse = 1;
+	v->used = ++vg.tick;
+	return v;
+}
+
+static void
+unuse(void)
+{
+	int i;
+
+	for(i=0; i<Nimg; i++)
+		vg.img[i].inuse = 0;
+	vg.busy = 0;
 }
 
 static int
-surface(Tex *t)
+surface(Vimg *v)
 {
-	if(t->surf == 0){
-		t->surf = ++vg.handle;
+	if(v->surf == 0){
+		v->surf = ++vg.handle;
 		cmd0(VCcreate, VOsurface, 5);
-		cmd(t->surf);
-		cmd(t->res);
-		cmd(t->fmt);
+		cmd(v->surf);
+		cmd(v->res);
+		cmd(v->fmt);
 		cmd(0);
 		cmd(0);
 	}
-	return t->surf;
+	return v->surf;
 }
 
 static int
-view(Tex *t, int noalpha)
+view(Vimg *v, int noalpha)
 {
-	if(t->view && t->viewna != noalpha){
-		destroy(VOsview, t->view);
-		t->view = 0;
+	if(v->view && v->viewna != noalpha){
+		destroy(VOsview, v->view);
+		v->view = 0;
 	}
-	if(t->view == 0){
-		t->view = ++vg.handle;
-		t->viewna = noalpha;
+	if(v->view == 0){
+		v->view = ++vg.handle;
+		v->viewna = noalpha;
 		cmd0(VCcreate, VOsview, 6);
-		cmd(t->view);
-		cmd(t->res);
-		cmd(t->fmt);
+		cmd(v->view);
+		cmd(v->res);
+		cmd(v->fmt);
 		cmd(0);
 		cmd(0);
 		cmd(0 | 1<<3 | 2<<6 | (noalpha ? 5 : 3)<<9);
 	}
-	return t->view;
-}
-
-static int
-rup(int n)
-{
-	return (n+63) & ~63;
-}
-
-/* r of m (r.min at the texture's origin) to t's CPU copy and the GPU */
-static int
-upload(Tex *t, Memimage *m, Rectangle r)
-{
-	uchar *s, *d;
-	int y, n, ss, ds;
-
-	s = byteaddr(m, r.min);
-	d = vgmem(t->res);
-	n = Dx(r)*t->bpp;
-	ss = m->width*sizeof(u32int);
-	ds = t->w*t->bpp;
-	for(y=0; y<Dy(r); y++, s+=ss, d+=ds)
-		memmove(d, s, n);
-	return vgput(t->res, 0, 0, Dx(r), Dy(r));
-}
-
-static int
-download(Tex *t, Memimage *m, Rectangle r)
-{
-	uchar *s, *d;
-	int y, n, ss, ds;
-
-	if(vgget(t->res, 0, 0, Dx(r), Dy(r)) < 0)
-		return -1;
-	s = vgmem(t->res);
-	d = byteaddr(m, r.min);
-	n = Dx(r)*t->bpp;
-	ds = m->width*sizeof(u32int);
-	ss = t->w*t->bpp;
-	for(y=0; y<Dy(r); y++, s+=ss, d+=ds)
-		memmove(d, s, n);
-	return 0;
+	return v->view;
 }
 
 static void
@@ -739,13 +890,140 @@ reach(Memtriparam *p)
 		p->sp.x + (u1>>16) + 3, p->sp.y + (v1>>16) + 3);
 }
 
+/* a copy on the host, of sr of sres to dp of dres */
 static void
-unbusy(void)
+copyregion(int dres, Point dp, int sres, Rectangle sr)
 {
+	cmd0(VCcopyregion, 0, 13);
+	cmd(dres);
+	cmd(0);
+	cmd(dp.x);
+	cmd(dp.y);
+	cmd(0);
+	cmd(sres);
+	cmd(0);
+	cmd(sr.min.x);
+	cmd(sr.min.y);
+	cmd(0);
+	cmd(Dx(sr));
+	cmd(Dy(sr));
+	cmd(1);
+}
+
+/*
+ * gpudraw: a copy from an image the host drew to another it keeps
+ * or the screen, done there. Others stay with memdraw.
+ */
+static int
+virgldraw(Memdrawparam *par)
+{
+	Memimage *dst, *src;
+	Vimg *dv, *sv;
+	int df, sf, a;
+
+	dst = par->dst;
+	src = par->src;
+	if(vg.init <= 0 || src->data->hw == nil || src->data == dst->data)
+		return 0;
+	sv = src->data->hw;
+	if(sv->screen || empty(meet(par->sr, sv->gpu)) || src->zero != sv->zero || src->width != sv->width)
+		return 0;
+	if(src->flags&Frepl || (dst->flags|src->flags)&Fbuf)
+		return 0;
+	if(par->mask != memopaque && !(par->state&Fullmask))
+		return 0;
+	if((df = colorfmt(dst->chan, &a)) == 0 || (sf = colorfmt(src->chan, &a)) == 0 || df != sf)
+		return 0;
+	if(par->op != S && !(par->op == SoverD && !a))
+		return 0;
+	vg.busy = 1;
+	dv = getimg(dst, df, VBrender|VBsampler, 4);
+	sv = getimg(src, sf, VBrender|VBsampler, 4);
+	if(dv == nil || sv == nil || gpuuse(dv) < 0 || gpuuse(sv) < 0){
+		unuse();
+		return 0;
+	}
+	copyregion(dv->res, subpt(par->r.min, dv->r.min), sv->res, rectsubpt(par->sr, sv->r.min));
+	if(submit() < 0){
+		unuse();
+		return 0;
+	}
+	gpudrew(dv, par->r);
+	unuse();
+	return 1;
+}
+
+/*
+ * vgflushhook: the screen's r is about to be shown. If the host drew
+ * there, it has the pixels: only what the CPU changed is sent, and 1
+ * says the transfer of r is done.
+ */
+static int
+flushhook(Rectangle r)
+{
+	Vimg *v;
 	int i;
 
-	for(i=0; i<Ntex; i++)
-		vg.tex[i].busy = 0;
+	if(vg.busy)
+		return 0;
+	for(i=0; i<Nimg; i++){
+		v = &vg.img[i];
+		if(v->md != nil && v->screen)
+			break;
+	}
+	if(i == Nimg || empty(meet(r, v->gpu)))
+		return 0;
+	if(!empty(v->cpu)){
+		xfer(v, v->cpu, 1);
+		v->cpu = ZR;
+	}
+	return 1;
+}
+
+/*
+ * A colour target lined up with the depth buffer, for a layer, whose
+ * depth buffer is anchored to the window and not to the screen.
+ */
+static struct {
+	int	res, fmt, w, h, surf;
+} scratch;
+
+static int
+getscratch(int fmt, int w, int h)
+{
+	if(scratch.res && (scratch.fmt != fmt || scratch.w != w || scratch.h != h)){
+		destroy(VOsurface, scratch.surf);
+		submit();
+		vgfreeres(scratch.res);
+		scratch.res = 0;
+	}
+	if(scratch.res == 0){
+		scratch.res = vgnewres(VT2d, fmt, VBrender|VBsampler, w, h, 4);
+		if(scratch.res <= 0){
+			scratch.res = 0;
+			return -1;
+		}
+		scratch.fmt = fmt;
+		scratch.w = w;
+		scratch.h = h;
+		scratch.surf = ++vg.handle;
+		cmd0(VCcreate, VOsurface, 5);
+		cmd(scratch.surf);
+		cmd(scratch.res);
+		cmd(fmt);
+		cmd(0);
+		cmd(0);
+	}
+	return scratch.surf;
+}
+
+static void
+hooks(void)
+{
+	memsynchook = vsync;
+	memfreehook = freed;
+	gpudraw = virgldraw;
+	vgflushhook = flushhook;
 }
 
 /*
@@ -756,18 +1034,19 @@ int
 virgltri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	Memimage *dst, *zb, *src;
-	Tex *ct, *zt, *st;
+	Vimg *ct, *zt, *st;
 	Map m;
+	Point org;
 	float *g;
-	int i, n, k, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, nb;
+	int i, n, k, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, nb, surf;
 
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
 	if((src->flags|dst->flags)&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
 		return 0;
-	if(vg.init == 0)
-		vg.init = vginit();
+	if(vg.init == 0 && (vg.init = vginit()) > 0)
+		hooks();
 	if(vg.init < 0)
 		return 0;
 	if((cf = colorfmt(dst->chan, &alpha)) == 0 || (sf = colorfmt(src->chan, &salpha)) == 0)
@@ -779,7 +1058,8 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	if(!rectclip(&r, p->r))
 		return 1;
-	if(Dx(r) + 4 > Vmax || Dy(r) + 4 > Vmax || Dx(src->r) > Vmax || Dy(src->r) > Vmax)
+	if(Dx(dst->r) > Vmax || Dy(dst->r) > Vmax || Dx(src->r) > Vmax || Dy(src->r) > Vmax
+	|| zb != nil && (Dx(zb->r) > Vmax || Dy(zb->r) > Vmax))
 		return 0;
 	/* the sampler's path alone (§5.3) */
 	m.repl = (src->flags&Frepl) != 0;
@@ -789,9 +1069,35 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	}else if(!salpha || !rectinrect(src->r, src->clipr))
 		return 0;
 
-	m.ox = 16*(vlong)r.min.x;
-	m.oy = 16*(vlong)r.min.y;
-	m.clip = Rect(-1, -1, Dx(r)+1, Dy(r)+1);
+	vg.busy = 1;
+	ct = getimg(dst, cf, VBrender|VBsampler, 4);
+	zt = nil;
+	if(zb != nil)
+		zt = getimg(zb, zf, VBdepth, zbpp);
+	st = getimg(src, sf, VBrender|VBsampler, 4);
+	if(ct == nil || st == nil || (zb != nil && zt == nil)
+	|| gpuuse(ct) < 0 || (zt != nil && gpuuse(zt) < 0) || gpuuse(st) < 0){
+		unuse();
+		return 0;
+	}
+	/* where texel (0, 0) of the colour target is, in dst */
+	org = ct->r.min;
+	surf = surface(ct);
+	if(zt != nil){
+		surface(zt);
+		if(!eqpt(addpt(org, zoff), zt->r.min)){
+			org = subpt(zt->r.min, zoff);
+			if((surf = getscratch(cf, Dx(zt->r), Dy(zt->r))) < 0){
+				unuse();
+				return 0;
+			}
+			copyregion(scratch.res, subpt(r.min, org), ct->res, rectsubpt(r, ct->r.min));
+		}
+	}
+
+	m.ox = 16*(vlong)org.x;
+	m.oy = 16*(vlong)org.y;
+	m.clip = rectsubpt(insetrect(r, -1), org);
 	m.v = Vmax;
 	m.vx = (m.clip.min.x + m.clip.max.x)/2 - m.v/2;
 	m.vy = (m.clip.min.y + m.clip.max.y)/2 - m.v/2;
@@ -802,8 +1108,10 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	m.th = Dy(src->r);
 	if(vg.ngv < (p->n/3)*Maxgv){
 		g = malloc((p->n/3)*Maxgv*Vfloats*sizeof(float));
-		if(g == nil)
+		if(g == nil){
+			unuse();
 			return 0;
+		}
 		free(vg.gv);
 		vg.gv = g;
 		vg.ngv = (p->n/3)*Maxgv;
@@ -811,23 +1119,10 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	n = 0;
 	for(i=0; i+3<=p->n; i+=3)
 		n += tri(&m, &p->v[i], p->mode, vg.gv + n*Vfloats);
-	if(n == 0)
+	if(n == 0){
+		submit();
+		unuse();
 		return 1;
-
-	ct = gettex(cf, VBrender|VBsampler, rup(Dx(r)), rup(Dy(r)), 4);
-	zt = nil;
-	if(zb != nil)
-		zt = gettex(zf, VBdepth, rup(Dx(r)), rup(Dy(r)), zbpp);
-	st = gettex(sf, VBsampler, Dx(src->r), Dy(src->r), 4);
-	if(ct == nil || st == nil || (zb != nil && zt == nil)){
-		unbusy();
-		return 0;
-	}
-	if(upload(ct, dst, r) < 0
-	|| (zt != nil && upload(zt, zb, rectaddpt(r, zoff)) < 0)
-	|| upload(st, src, src->r) < 0){
-		unbusy();
-		return 0;
 	}
 
 	smooth = (p->mode&Tsmooth) != 0;
@@ -839,9 +1134,6 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		vg.dsa[zt != nil][zfunc][zw] = mkdsa(zt != nil, zfunc, zw);
 	if(vg.samp[m.repl][smooth] == 0)
 		vg.samp[m.repl][smooth] = mksampler(m.repl, smooth);
-	surface(ct);
-	if(zt != nil)
-		surface(zt);
 	view(st, !salpha);
 
 	k = p->op == SoverD ? vg.fskill : vg.fs;
@@ -854,7 +1146,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	cmd0(VCframebuffer, 0, 3);
 	cmd(1);
 	cmd(zt != nil ? zt->surf : 0);
-	cmd(ct->surf);
+	cmd(surf);
 	cmd0(VCviewport, 0, 7);
 	cmd(0);
 	cmd(fu(m.v/2));
@@ -865,8 +1157,8 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	cmd(fu(0.0));
 	cmd0(VCscissor, 0, 3);
 	cmd(0);
-	cmd(0);
-	cmd(Dx(r) | Dy(r)<<16);
+	cmd((r.min.x-org.x) | (r.min.y-org.y)<<16);
+	cmd((r.max.x-org.x) | (r.max.y-org.y)<<16);
 	bind(VOblend, vg.blend[p->op&15][alpha]);
 	bind(VOdsa, vg.dsa[zt != nil][zfunc][zw]);
 	cmd0(VCsamplerviews, 0, 3);
@@ -918,14 +1210,15 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		cmd(k-1);	/* max index */
 		cmd(0);
 	}
+	if(surf != ct->surf)
+		copyregion(ct->res, subpt(r.min, ct->r.min), scratch.res, rectsubpt(r, org));
 	if(submit() < 0){
-		unbusy();
+		unuse();
 		return 0;
 	}
-	if(download(ct, dst, r) < 0 || (zw && download(zt, zb, rectaddpt(r, zoff)) < 0)){
-		unbusy();
-		return 0;	/* memdraw draws it again, over what came back */
-	}
-	unbusy();
+	gpudrew(ct, r);
+	if(zw)
+		gpudrew(zt, rectaddpt(r, zoff));
+	unuse();
 	return 1;
 }

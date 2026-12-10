@@ -1,6 +1,7 @@
 /*
  * At the first 'T': check virgl's coverage against memdraw and time
- * both, and use virgl only if it has no gaps and is faster.
+ * both (a frame: clears on the CPU, then triangles), and use virgl
+ * only if it has no gaps and is faster.
  * *virgl=0 or *virgl=1 in plan9.ini locks the choice.
  */
 #include "u.h"
@@ -125,6 +126,8 @@ coverage(Memimage *src, int *ntie)
 		goto out;
 	tridraw(0, m[2], nil, src, t1, Nt, 0);
 	tridraw(0, m[3], nil, src, t2, Nt, 0);
+	for(i=0; i<2; i++)
+		memsync(m[i], m[i]->r, Mread);
 	bad = 0;
 	*ntie = 0;
 	for(y=0; y<Side; y++)
@@ -153,6 +156,7 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 	best = ~0ULL;
 	for(i=0; i<3; i++){
 		memfillcolor(dst, DBlack);
+		memsync(zb, zb->r, Mover);
 		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
 		t0 = fastticks(nil);
 		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))

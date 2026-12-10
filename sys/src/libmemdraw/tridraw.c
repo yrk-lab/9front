@@ -10,5 +10,6 @@
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
+	memtrisync(par, clipr, zoff);
 	_memtridraw(par, clipr, zoff);
 }

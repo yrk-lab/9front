@@ -75,6 +75,8 @@ struct Vgpu
 	int	res;		/* Res2d attached to the scanout */
 	int	w, h;
 	ulong	fmt;
+	int	gen;		/* counts the screen's resources */
+	int	attached;	/* to the 3D context */
 };
 
 static Vgpu gpu;
@@ -458,6 +460,8 @@ virtiodrawinit(VGAscr *scr)
 	gpu.w = w;
 	gpu.h = h;
 	gpu.fmt = fmt;
+	gpu.gen++;
+	gpu.attached = 0;
 }
 
 static void
@@ -472,6 +476,8 @@ virtioflush(VGAscr *scr, Rectangle r)
 	if(rectclip(&r, Rect(0, 0, gpu.w, gpu.h)) == 0)
 		return;
 	off = r.min.y*gpu.w*4 + r.min.x*4;
+	if(vgflushhook != nil && gpu.attached && vgflushhook(r))
+		goto show;
 	if(scr->gscreendata->bdata+scr->gscreen->zero != gpu.fb){
 		/* softscreen: copy to the resource's memory */
 		s = scr->gscreendata->bdata + scr->gscreen->zero + off;
@@ -490,6 +496,7 @@ virtioflush(VGAscr *scr, Rectangle r)
 	c[Ghdr/4+6] = Res2d;
 	c[Ghdr/4+7] = 0;
 	simple(c, sizeof c);
+show:
 	hdr(c, Cresflush);
 	rect(c+Ghdr/4, r);
 	c[Ghdr/4+4] = Res2d;
@@ -528,7 +535,9 @@ struct Vres
 	int	w, h, bpp;
 };
 
-static Vres vres[Nres];
+static Vres vres[Nres];	/* vres[Res2d] is the screen's */
+
+int	(*vgflushhook)(Rectangle);
 static int vctx;	/* 1 made, -1 failed */
 
 static void
@@ -622,6 +631,30 @@ vgfreeres(int i)
 	unref(i);
 	free(vres[i].mem);
 	vres[i].mem = nil;
+}
+
+/* 3D's view of the screen's resource, attached to the context */
+int
+vgscreen(uchar *bdata, int *gen)
+{
+	u32int c[Ghdr/4+2];
+
+	if(gpu.res == 0 || bdata != gpu.fb || mkctx() < 0)
+		return 0;
+	if(!gpu.attached){
+		hdrctx(c, Cctxattach);
+		c[Ghdr/4] = Res2d;
+		c[Ghdr/4+1] = 0;
+		if(simple(c, Ghdr+8) < 0)
+			return 0;
+		vres[Res2d].mem = gpu.fb;
+		vres[Res2d].w = gpu.w;
+		vres[Res2d].h = gpu.h;
+		vres[Res2d].bpp = 4;
+		gpu.attached = 1;
+	}
+	*gen = gpu.gen;
+	return Res2d;
 }
 
 uchar*

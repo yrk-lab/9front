@@ -20,6 +20,7 @@ OFILES=\
 	poly.$O\
 	read.$O\
 	string.$O\
+	sync.$O\
 	subfont.$O\
 	tri.$O\
 	tridraw.$O\

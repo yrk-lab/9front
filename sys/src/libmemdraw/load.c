@@ -18,6 +18,7 @@ loadmemimage(Memimage *i, Rectangle r, uchar *data, int ndata)
 		werrstr("loadmemimage: insufficient data");
 		return -1;
 	}
+	memsync(i, r, i->depth < 8 ? Mwrite : Mover);
 	ndata = l*Dy(r);
 
 	/* avoid sw cursor */
