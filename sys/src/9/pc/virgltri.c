@@ -914,8 +914,9 @@ copyregion(int dres, Point dp, int sres, Rectangle sr)
  * The screen's resource keeps row 0 at the top for the display
  * (Y_0_TOP), the others at the bottom as GL draws; virglrenderer's
  * copy_region copies rows as they lie, its blit turns them. So a copy
- * that has the screen on one side is a blit (a scissor keeps it from
- * becoming a copy_region), and nothing is drawn or sampled in it.
+ * that has the screen on one side is a blit (a scissor, the whole
+ * target, as it is not turned, keeps it from becoming a copy_region),
+ * and nothing is drawn or sampled in it.
  */
 static void
 hostcopy(int dres, int dscreen, Point dp, int sres, int sscreen, Rectangle sr, int fmt)
@@ -926,8 +927,8 @@ hostcopy(int dres, int dscreen, Point dp, int sres, int sscreen, Rectangle sr, i
 	}
 	cmd0(VCblit, 0, 21);
 	cmd(0xF | 1<<10);	/* RGBA, nearest, scissor */
-	cmd(dp.x | dp.y<<16);
-	cmd((dp.x+Dx(sr)) | (dp.y+Dy(sr))<<16);
+	cmd(0);	/* the whole target: GL's rows, not ours */
+	cmd(0xFFFF | 0xFFFF<<16);
 	cmd(dres);
 	cmd(0);
 	cmd(fmt);
