@@ -57,7 +57,7 @@ halfpix(Vertex *v, int t)
 
 /* draw on the GPU (gpu) or with memdraw; 0 if the GPU refused */
 static int
-draw(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v, int n, ulong mode)
+tridraw(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v, int n, ulong mode)
 {
 	Memtriparam p;
 	Point zoff;
@@ -121,10 +121,10 @@ coverage(Memimage *src, int *ntie)
 		goto out;
 	for(i=0; i<4; i++)
 		memfillcolor(m[i], DBlack);
-	if(!draw(1, m[0], nil, src, t1, Nt, 0) || !draw(1, m[1], nil, src, t2, Nt, 0))
+	if(!tridraw(1, m[0], nil, src, t1, Nt, 0) || !tridraw(1, m[1], nil, src, t2, Nt, 0))
 		goto out;
-	draw(0, m[2], nil, src, t1, Nt, 0);
-	draw(0, m[3], nil, src, t2, Nt, 0);
+	tridraw(0, m[2], nil, src, t1, Nt, 0);
+	tridraw(0, m[3], nil, src, t2, Nt, 0);
 	bad = 0;
 	*ntie = 0;
 	for(y=0; y<Side; y++)
@@ -155,7 +155,7 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 		memfillcolor(dst, DBlack);
 		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
 		t0 = fastticks(nil);
-		if(!draw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
+		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
 			return -1;
 		t = fastticks(nil) - t0;
 		if(t < best)
