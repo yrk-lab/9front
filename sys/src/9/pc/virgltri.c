@@ -60,7 +60,7 @@ struct Pt2
 static struct {
 	int	init;	/* 1 ready, -1 failed */
 	int	handle;
-	int	vs, fs, ve, rs;
+	int	vs, fs, fskill, curfs, ve, rs;
 	int	blend[16][2];
 	int	dsa[2][8][2];
 	int	samp[2][2];
@@ -93,10 +93,10 @@ static char vstext[] =
 /*
  * The sampler path of M4's GL back end: s from the sampler, c
  * without perspective, CALC11 in float (exact below 2^24); under
- * SoverD a result of 0 is discarded (CONST[0].z is -0.5, else 0.5).
+ * SoverD a result of 0 is discarded (CONST[0].z is -0.5).
  * CONST[0].xy: 1/the texture's size.
  */
-static char fstext[] =
+static char fskilltext[] =
 	"FRAG\n"
 	"DCL IN[0], GENERIC[0], LINEAR\n"
 	"DCL IN[1], GENERIC[1], PERSPECTIVE\n"
@@ -128,6 +128,37 @@ static char fstext[] =
 	" 17: KILL_IF TEMP[2].xxxx\n"
 	" 18: MUL OUT[0], TEMP[3], IMM[1].xxxx\n"
 	" 19: END\n";
+
+/* the same with no discard, for every other Drawop: the host keeps its early depth test */
+static char fstext[] =
+	"FRAG\n"
+	"DCL IN[0], GENERIC[0], LINEAR\n"
+	"DCL IN[1], GENERIC[1], PERSPECTIVE\n"
+	"DCL IN[2], GENERIC[2], CONSTANT\n"
+	"DCL OUT[0], COLOR\n"
+	"DCL SAMP[0]\n"
+	"DCL SVIEW[0], 2D, FLOAT\n"
+	"DCL CONST[0]\n"
+	"DCL TEMP[0..3]\n"
+	"IMM[0] FLT32 { 255.0, 0.5, 128.0, 0.00390625 }\n"
+	"IMM[1] FLT32 { 0.0039215688593685627, 1.0, 0.0, 0.0 }\n"
+	"  0: ADD TEMP[0].xy, IN[2].xyyy, IN[1].xyyy\n"
+	"  1: MUL TEMP[0].xy, TEMP[0].xyyy, CONST[0].xyyy\n"
+	"  2: TEX TEMP[1], TEMP[0], SAMP[0], 2D\n"
+	"  3: MAD TEMP[1], TEMP[1], IMM[0].xxxx, IMM[0].yyyy\n"
+	"  4: FLR TEMP[1], TEMP[1]\n"
+	"  5: ADD TEMP[2], IN[0], IMM[0].yyyy\n"
+	"  6: FLR TEMP[2], TEMP[2]\n"
+	"  7: MIN TEMP[2], TEMP[2], IMM[0].xxxx\n"
+	"  8: MAX TEMP[2], TEMP[2], IMM[1].zzzz\n"
+	"  9: MAD TEMP[3], TEMP[1], TEMP[2], IMM[0].zzzz\n"
+	" 10: MUL TEMP[2], TEMP[3], IMM[0].wwww\n"
+	" 11: FLR TEMP[2], TEMP[2]\n"
+	" 12: ADD TEMP[3], TEMP[3], TEMP[2]\n"
+	" 13: MUL TEMP[3], TEMP[3], IMM[0].wwww\n"
+	" 14: FLR TEMP[3], TEMP[3]\n"
+	" 15: MUL OUT[0], TEMP[3], IMM[1].xxxx\n"
+	" 16: END\n";
 
 static u32int
 fu(float f)
@@ -348,6 +379,8 @@ vginit(void)
 		return -1;
 	vg.vs = mkshader(VSvertex, vstext);
 	vg.fs = mkshader(VSfragment, fstext);
+	vg.fskill = mkshader(VSfragment, fskilltext);
+	vg.curfs = vg.fs;
 	vg.ve = mkvelems();
 	vg.rs = mkrasterizer();
 	cmd0(VCbindshader, 0, 2);
@@ -811,6 +844,13 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		surface(zt);
 	view(st, !salpha);
 
+	k = p->op == SoverD ? vg.fskill : vg.fs;
+	if(k != vg.curfs){
+		cmd0(VCbindshader, 0, 2);
+		cmd(k);
+		cmd(VSfragment);
+		vg.curfs = k;
+	}
 	cmd0(VCframebuffer, 0, 3);
 	cmd(1);
 	cmd(zt != nil ? zt->surf : 0);
@@ -842,7 +882,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	cmd(0);
 	cmd(fu(1.0/m.tw));
 	cmd(fu(1.0/m.th));
-	cmd(fu(p->op == SoverD ? -0.5 : 0.5));
+	cmd(fu(-0.5));
 	cmd(0);
 
 	for(i=0; i<n; i+=k){
