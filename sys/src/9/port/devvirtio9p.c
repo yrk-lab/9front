@@ -151,6 +151,7 @@ struct Slot {
 	ulong	rp;		/* read-serve offset within in */
 	/* the request's T-type and fids, for matching up the reply */
 	int	op;
+	int	tag;
 	u32int	fid;		/* fid of open/create/read/clunk/remove */
 	Slot	*next;		/* free list / done FIFO link */
 };
@@ -473,12 +474,21 @@ vqharvest(Ctlr *c)
 		if(s == nil)
 			continue;
 		/*
-		 * qemu completes a request cancelled by Tflush with no reply
-		 * (used len 0), and 9P says no reply comes once Rflush does.
-		 * Queueing it would hand devmnt a zero-length read, which it
-		 * takes as a broken mount: the reading process's own request
-		 * fails and its real reply later shows up as unexpected.
-		 * Serve exactly the message the size[4] prefix describes.
+		 * qemu answers a Twstat that changes nothing (a sync, as
+		 * mkfs sends) with a right Rwstat type and tag but size[4]
+		 * and used len 0.  submit cleared the header, so a header
+		 * that matches the request is that reply: make it 7 bytes.
+		 */
+		if(len == 0 && s->in[BIT32SZ] == s->op+1
+		&& GBIT16(s->in+BIT32SZ+BIT8SZ) == s->tag){
+			len = BIT32SZ+BIT8SZ+BIT16SZ;
+			PBIT32(s->in, len);
+		}
+		/*
+		 * A request cancelled by Tflush completes with used len 0
+		 * and no header: no reply comes, as 9P says.  Handing devmnt
+		 * a zero-length read breaks the mount's reply stream.  Serve
+		 * exactly the message the size[4] prefix describes.
 		 */
 		if(len < BIT32SZ+BIT8SZ+BIT16SZ || len > Msize
 		|| GBIT32(s->in) < BIT32SZ+BIT8SZ+BIT16SZ || GBIT32(s->in) > len){
@@ -610,6 +620,7 @@ submit(Ctlr *c, Slot *s, long outlen)
 	d->addr = PADDR(s->in);
 	d->len = Msize;
 	d->flags = Write;
+	memset(s->in, 0, BIT32SZ+BIT8SZ+BIT16SZ);	/* see vqharvest */
 	q->free = free;
 	q->nfree -= 2;
 	q->rock[head] = s;
@@ -1253,6 +1264,7 @@ v9write(Chan *c, void *a, long n, vlong)
 
 	/* record the fid so rfixup can match the reply (reads need an open) */
 	s->op = m[BIT32SZ];
+	s->tag = GBIT16(m+BIT32SZ+BIT8SZ);
 	switch(s->op){
 	case Topen:
 	case Tcreate:
