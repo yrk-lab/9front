@@ -57,7 +57,8 @@ mount -c '#9/0' /n/src
 .SH SOURCE
 .B /sys/src/9/port/devvirtio9p.c
 .SH BUGS
-QEMU reports numeric user and group ids only; the names are
-empty.
+QEMU reports numeric user and group ids only: every file's
+owner and group are the user that attached (names of up to 7
+bytes; longer ones leave them empty).
 Ownership changes are ignored.
 Directory reads must be sequential.

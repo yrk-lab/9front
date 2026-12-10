@@ -171,6 +171,7 @@ struct Ctlr {
 
 	Vqueue	*vq;		/* the single request queue */
 	char	tag[64];	/* mount tag, for identification */
+	char	user[KNAMELEN];	/* the attaching user: owner of every file */
 
 	Slot	*slot;		/* slot array */
 	int	nslot;
@@ -745,14 +746,56 @@ statbase(uchar *p, uchar *e)
 	return q - p;
 }
 
+/*
+ * qemu leaves uid and gid empty (.u has them as numbers): fill them with
+ * the attaching user, as dossrv does.  The entry shrinks by at least 14
+ * bytes (extension[s] n_uid n_gid n_muid), so the names fit in place if
+ * they fit in that; otherwise they stay empty.  Fields are written last
+ * to first, each no earlier than its source.
+ */
+static void
+fillowner(uchar *st, int len, char *user)
+{
+	uchar *f[4], *src[4], *q;
+	int n[4], i, ul, tot;
+
+	ul = strlen(user);
+	q = st + BIT16SZ + (BIT16SZ+BIT32SZ+QIDSZ+3*BIT32SZ+BIT64SZ);	/* -> name[s] */
+	tot = q - st;
+	for(i = 0; i < 4; i++){		/* name uid gid muid */
+		n[i] = GBIT16(q);
+		src[i] = q + BIT16SZ;
+		q = src[i] + n[i];
+		if(i == 1 || i == 2){
+			if(n[i] == 0 && ul > 0){
+				src[i] = (uchar*)user;
+				n[i] = ul;
+			}
+		}
+		tot += BIT16SZ + n[i];
+	}
+	if(tot > len)
+		return;
+	f[0] = st + BIT16SZ + (BIT16SZ+BIT32SZ+QIDSZ+3*BIT32SZ+BIT64SZ);
+	for(i = 1; i < 4; i++)
+		f[i] = f[i-1] + BIT16SZ + n[i-1];
+	for(i = 3; i > 0; i--){
+		memmove(f[i]+BIT16SZ, src[i], n[i]);
+		PBIT16(f[i], n[i]);
+	}
+}
+
 /* .u stat entry at in -> 9P2000 entry at out; returns the new entry length */
 static int
-ustat2p9(uchar *in, uchar *e, uchar *out)
+ustat2p9(uchar *in, uchar *e, uchar *out, char *user)
 {
-	int base;
+	int base, ulen;
 	uchar *st;
 
 	if((base = statbase(in+BIT16SZ, e)) < 0)
+		return -1;
+	ulen = BIT16SZ + GBIT16(in);
+	if(in + ulen > e)
 		return -1;
 	/*
 	 * Plan 9 directories report length 0; qemu reports the host dir size.
@@ -766,8 +809,11 @@ ustat2p9(uchar *in, uchar *e, uchar *out)
 		uchar *lp = st + BIT16SZ+BIT32SZ+QIDSZ+3*BIT32SZ;
 		lp[0]=lp[1]=lp[2]=lp[3]=lp[4]=lp[5]=lp[6]=lp[7]=0;	/* length = 0 */
 	}
+	/* the whole .u entry first: out <= in, and the result is no longer */
+	memmove(out, in, ulen);
+	fillowner(out, ulen, user);
+	base = statbase(out+BIT16SZ, out+ulen);
 	PBIT16(out, base);
-	memmove(out+BIT16SZ, in+BIT16SZ, base);
 	return BIT16SZ + base;
 }
 
@@ -845,14 +891,14 @@ tshim(uchar *m, long n, uchar *o)
 
 /* Rstat: convert the single .u stat back to 9P2000, in place */
 static void
-rstatfix(Slot *s)
+rstatfix(Slot *s, char *user)
 {
 	uchar *m;
 	int so, elen;
 
 	m = s->in;
 	so = BIT32SZ+BIT8SZ+BIT16SZ;		/* offset of nstat[2] */
-	elen = ustat2p9(m+so+BIT16SZ, m+s->inlen, m+so+BIT16SZ);
+	elen = ustat2p9(m+so+BIT16SZ, m+s->inlen, m+so+BIT16SZ, user);
 	if(elen < 0)
 		return;
 	PBIT16(m+so, elen);
@@ -886,7 +932,7 @@ isdotname(uchar *rp, uchar *de)
 }
 
 static void
-rreaddir(Slot *s)
+rreaddir(Slot *s, char *user)
 {
 	uchar *m, *rp, *wp, *de;
 	int co, count, ulen, elen;
@@ -904,7 +950,7 @@ rreaddir(Slot *s)
 			rp += ulen;
 			continue;
 		}
-		if((elen = ustat2p9(rp, de, wp)) < 0)
+		if((elen = ustat2p9(rp, de, wp, user)) < 0)
 			break;
 		wp += elen;
 		rp += ulen;
@@ -994,12 +1040,12 @@ rfixup(Ctlr *cl, Slot *s)
 		setdirfid(cl, s->fid, 0);
 		return;
 	case Rstat:
-		rstatfix(s);
+		rstatfix(s, cl->user);
 		return;
 	case Rread:
 		if(isdirfid(cl, s->fid)){
 			long sc = GBIT32(m+BIT32SZ+BIT8SZ+BIT16SZ);	/* qemu bytes */
-			rreaddir(s);
+			rreaddir(s, cl->user);
 			dirsoffadv(cl, s->fid, sc);
 		}
 		return;
@@ -1158,8 +1204,9 @@ v9write(Chan *c, void *a, long n, vlong)
 {
 	Ctlr *cl;
 	Slot *s;
-	uchar *m;
+	uchar *m, *u;
 	long outlen;
+	int ul;
 
 	if(c->qid.type & QTDIR)
 		error(Eperm);
@@ -1179,6 +1226,16 @@ v9write(Chan *c, void *a, long n, vlong)
 	case Tclunk:
 	case Tremove:
 		s->fid = GBIT32(m + BIT32SZ+BIT8SZ+BIT16SZ);
+		break;
+	case Tattach:	/* fid[4] afid[4] uname[s]: the owner of every file */
+		u = m + BIT32SZ+BIT8SZ+BIT16SZ + 2*BIT32SZ;
+		ul = 0;
+		if(u+BIT16SZ <= m+n)
+			ul = GBIT16(u);
+		if(ul >= sizeof cl->user || u+BIT16SZ+ul > m+n)
+			ul = 0;
+		memmove(cl->user, u+BIT16SZ, ul);
+		cl->user[ul] = 0;
 		break;
 	}
 
