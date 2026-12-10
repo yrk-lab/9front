@@ -151,6 +151,7 @@ struct Slot {
 	ulong	rp;		/* read-serve offset within in */
 	/* the request's T-type and fids, for matching up the reply */
 	int	op;
+	int	tag;
 	u32int	fid;		/* fid of open/create/read/clunk/remove */
 	Slot	*next;		/* free list / done FIFO link */
 };
@@ -437,24 +438,31 @@ v9start(Ctlr *c)
 	c->started = 1;
 }
 
+static void
+kick(Vqueue *q)
+{
+	*((u16int*)q->notify) = q->idx;
+}
+
 /* harvest completed chains: recycle descriptors, queue replies, wake readers */
 static void
 vqharvest(Ctlr *c)
 {
 	Vqueue *q;
 	Slot *s;
-	int id, free, m, ix;
+	int id, free, m, ix, wake;
+	ulong len;
 
 	q = c->vq;
 	m = q->size - 1;
+	wake = 0;
 	ilock(q);
 	while((q->lastused ^ q->used->idx) & 0xFFFF){
 		ix = q->lastused & m;
 		id = q->usedent[ix].id;
 		s = q->rock[id];
 		q->rock[id] = nil;
-		if(s != nil)
-			s->inlen = q->usedent[ix].len;
+		len = q->usedent[ix].len;
 		q->lastused++;
 		do {
 			free = id;
@@ -463,17 +471,44 @@ vqharvest(Ctlr *c)
 			q->free = free;
 			q->nfree++;
 		} while(q->desc[free].flags & Next);
-		if(s != nil){
-			s->next = nil;
-			if(c->donetl != nil)
-				c->donetl->next = s;
-			else
-				c->donehd = s;
-			c->donetl = s;
+		if(s == nil)
+			continue;
+		/*
+		 * qemu answers a Twstat that changes nothing (a sync, as
+		 * mkfs sends) with a right Rwstat type and tag but size[4]
+		 * and used len 0.  submit cleared the header, so a header
+		 * that matches the request is that reply: make it 7 bytes.
+		 */
+		if(len == 0 && s->in[BIT32SZ] == s->op+1
+		&& GBIT16(s->in+BIT32SZ+BIT8SZ) == s->tag){
+			len = BIT32SZ+BIT8SZ+BIT16SZ;
+			PBIT32(s->in, len);
 		}
+		/*
+		 * A request cancelled by Tflush completes with used len 0
+		 * and no header: no reply comes, as 9P says.  Handing devmnt
+		 * a zero-length read breaks the mount's reply stream.  Serve
+		 * exactly the message the size[4] prefix describes.
+		 */
+		if(len < BIT32SZ+BIT8SZ+BIT16SZ || len > Msize
+		|| GBIT32(s->in) < BIT32SZ+BIT8SZ+BIT16SZ || GBIT32(s->in) > len){
+			s->next = c->sfree;
+			c->sfree = s;
+			wake = 1;
+			continue;
+		}
+		s->inlen = GBIT32(s->in);
+		s->next = nil;
+		if(c->donetl != nil)
+			c->donetl->next = s;
+		else
+			c->donehd = s;
+		c->donetl = s;
 	}
 	iunlock(q);
 	wakeup(&c->rwait);
+	if(wake)
+		wakeup(&c->wwait);
 }
 
 static void
@@ -550,8 +585,11 @@ getreply(Ctlr *c)
 			;
 		tsleep(&c->rwait, havereply, c, 1000);
 		poperror();
-		if(c->donehd == nil)
+		if(c->donehd == nil){
 			vqharvest(c);		/* in case the irq was missed */
+			if(c->donehd == nil && q->nfree < q->size)
+				kick(q);	/* or the notify */
+		}
 		ilock(q);
 	}
 	s = c->donehd;
@@ -582,6 +620,7 @@ submit(Ctlr *c, Slot *s, long outlen)
 	d->addr = PADDR(s->in);
 	d->len = Msize;
 	d->flags = Write;
+	memset(s->in, 0, BIT32SZ+BIT8SZ+BIT16SZ);	/* see vqharvest */
 	q->free = free;
 	q->nfree -= 2;
 	q->rock[head] = s;
@@ -589,8 +628,14 @@ submit(Ctlr *c, Slot *s, long outlen)
 	coherence();
 	q->avail->idx++;
 	iunlock(q);
+	/*
+	 * the device may be clearing NO_NOTIFY while it looks at
+	 * avail->idx: without a full barrier the flags load can pass the
+	 * idx store, both sides miss the request and it waits forever.
+	 */
+	coherence();
 	if((q->used->flags & 1) == 0)
-		*((u16int*)q->notify) = q->idx;
+		kick(q);
 }
 
 /* drop any queued/in-progress replies back to the free list */
@@ -1219,6 +1264,7 @@ v9write(Chan *c, void *a, long n, vlong)
 
 	/* record the fid so rfixup can match the reply (reads need an open) */
 	s->op = m[BIT32SZ];
+	s->tag = GBIT16(m+BIT32SZ+BIT8SZ);
 	switch(s->op){
 	case Topen:
 	case Tcreate:
