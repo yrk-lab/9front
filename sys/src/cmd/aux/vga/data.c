@@ -84,6 +84,7 @@ Ctlr* ctlrs[] = {
 	&vision864,				/* ctlr */
 	&vision964,				/* ctlr */
 	&vision968,				/* ctlr */
+	&virtio,				/* ctlr */
 	&vmware,				/* ctlr */
 	&vmwarehwgc,				/* hwgc */
 	&w30c516,				/* ctlr */

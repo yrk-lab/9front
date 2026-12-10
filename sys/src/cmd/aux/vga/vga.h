@@ -499,6 +499,9 @@ extern Ctlr vision964;
 /* vision968.c */
 extern Ctlr vision968;
 
+/* virtio.c */
+extern Ctlr virtio;
+
 /* vmware.c */
 extern Ctlr vmware;
 extern Ctlr vmwarehwgc;
