@@ -437,24 +437,31 @@ v9start(Ctlr *c)
 	c->started = 1;
 }
 
+static void
+kick(Vqueue *q)
+{
+	*((u16int*)q->notify) = q->idx;
+}
+
 /* harvest completed chains: recycle descriptors, queue replies, wake readers */
 static void
 vqharvest(Ctlr *c)
 {
 	Vqueue *q;
 	Slot *s;
-	int id, free, m, ix;
+	int id, free, m, ix, wake;
+	ulong len;
 
 	q = c->vq;
 	m = q->size - 1;
+	wake = 0;
 	ilock(q);
 	while((q->lastused ^ q->used->idx) & 0xFFFF){
 		ix = q->lastused & m;
 		id = q->usedent[ix].id;
 		s = q->rock[id];
 		q->rock[id] = nil;
-		if(s != nil)
-			s->inlen = q->usedent[ix].len;
+		len = q->usedent[ix].len;
 		q->lastused++;
 		do {
 			free = id;
@@ -463,17 +470,35 @@ vqharvest(Ctlr *c)
 			q->free = free;
 			q->nfree++;
 		} while(q->desc[free].flags & Next);
-		if(s != nil){
-			s->next = nil;
-			if(c->donetl != nil)
-				c->donetl->next = s;
-			else
-				c->donehd = s;
-			c->donetl = s;
+		if(s == nil)
+			continue;
+		/*
+		 * qemu completes a request cancelled by Tflush with no reply
+		 * (used len 0), and 9P says no reply comes once Rflush does.
+		 * Queueing it would hand devmnt a zero-length read, which it
+		 * takes as a broken mount: the reading process's own request
+		 * fails and its real reply later shows up as unexpected.
+		 * Serve exactly the message the size[4] prefix describes.
+		 */
+		if(len < BIT32SZ+BIT8SZ+BIT16SZ || len > Msize
+		|| GBIT32(s->in) < BIT32SZ+BIT8SZ+BIT16SZ || GBIT32(s->in) > len){
+			s->next = c->sfree;
+			c->sfree = s;
+			wake = 1;
+			continue;
 		}
+		s->inlen = GBIT32(s->in);
+		s->next = nil;
+		if(c->donetl != nil)
+			c->donetl->next = s;
+		else
+			c->donehd = s;
+		c->donetl = s;
 	}
 	iunlock(q);
 	wakeup(&c->rwait);
+	if(wake)
+		wakeup(&c->wwait);
 }
 
 static void
@@ -550,8 +575,11 @@ getreply(Ctlr *c)
 			;
 		tsleep(&c->rwait, havereply, c, 1000);
 		poperror();
-		if(c->donehd == nil)
+		if(c->donehd == nil){
 			vqharvest(c);		/* in case the irq was missed */
+			if(c->donehd == nil && q->nfree < q->size)
+				kick(q);	/* or the notify */
+		}
 		ilock(q);
 	}
 	s = c->donehd;
@@ -589,8 +617,14 @@ submit(Ctlr *c, Slot *s, long outlen)
 	coherence();
 	q->avail->idx++;
 	iunlock(q);
+	/*
+	 * the device may be clearing NO_NOTIFY while it looks at
+	 * avail->idx: without a full barrier the flags load can pass the
+	 * idx store, both sides miss the request and it waits forever.
+	 */
+	coherence();
 	if((q->used->flags & 1) == 0)
-		*((u16int*)q->notify) = q->idx;
+		kick(q);
 }
 
 /* drop any queued/in-progress replies back to the free list */
