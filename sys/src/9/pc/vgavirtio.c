@@ -19,6 +19,7 @@
 #include <cursor.h>
 #include "screen.h"
 #include "virtiogpu.h"
+#include "virgl.h"
 
 enum {
 	/* descriptor flags */
@@ -66,6 +67,7 @@ struct Vgpu
 	ulong	feat[2];
 	Vq	ctl;
 	int	ok;
+	int	busy;		/* a command is on the queue */
 	int	ncapset;
 
 	uchar	*fb;		/* screen memory, backing of Res2d */
@@ -204,8 +206,10 @@ gpuinit(Vgpu *g, Pcidev *p)
 }
 
 /*
- * Send one command and wait for its response, by polling
- * (flush can come from print, with interrupts off).
+ * Send one command and wait for its response, one command
+ * at a time. A process waits yielding the processor (a 3D
+ * command can take long); flush, which can come from print
+ * with interrupts off, spins, and gives up after a while.
  * req and resp must be in kernel memory (PADDR).
  */
 int
@@ -213,13 +217,31 @@ virtiogpucmd(void *req, int nreq, void *resp, int nresp)
 {
 	Vgpu *g;
 	Vq *q;
-	int i;
+	int i, canwait;
+	ulong t;
 
 	g = &gpu;
-	if(!g->ok)
-		return -1;
 	q = &g->ctl;
-	ilock(g);
+	canwait = up != nil && islo() && up->nlocks == 0;
+	t = MACHP(0)->ticks;
+	for(i = 0;; i++){
+		if(!g->ok)
+			return -1;
+		ilock(g);
+		if(!g->busy)
+			break;
+		iunlock(g);
+		if(canwait){
+			if(TK2MS(MACHP(0)->ticks - t) > 10000)
+				return -1;
+			sched();
+		}else{
+			if(i > 1000000)
+				return -1;	/* no print: we may be in screenputs */
+			microdelay(1);
+		}
+	}
+	g->busy = 1;
 	q->desc[0].addr = PADDR(req);
 	q->desc[0].len = nreq;
 	q->desc[0].flags = Dnext;
@@ -233,16 +255,22 @@ virtiogpucmd(void *req, int nreq, void *resp, int nresp)
 	q->avail->idx++;
 	coherence();
 	vout16(&q->notify, 0, q->idx);
+	iunlock(g);
+	t = MACHP(0)->ticks;
 	for(i = 0; q->used->idx == q->lastused; i++){
-		if(i > 5000000){
-			g->ok = 0;	/* no print: we may be in screenputs */
-			iunlock(g);
+		if(canwait ? TK2MS(MACHP(0)->ticks - t) > 10000 : i > 5000000){
+			g->ok = 0;	/* the device is gone */
 			return -1;
 		}
-		microdelay(1);
+		if(canwait)
+			sched();
+		else
+			microdelay(1);
 	}
 	q->lastused++;
 	coherence();
+	ilock(g);
+	g->busy = 0;
 	iunlock(g);
 	return ((u32int*)resp)[0];
 }
@@ -482,3 +510,182 @@ VGAdev vgavirtiodev = {
 	nil,
 	virtioflush,
 };
+
+/*
+ * virgl's transport (virgl.h) for virgltri.c: one 3D context,
+ * resources backed by kernel memory with stride w*bpp.
+ */
+enum {
+	Ctx = 1,
+	Res3d = 2,	/* the first 3D resource */
+	Nres = 256,
+};
+
+typedef struct Vres Vres;
+struct Vres
+{
+	uchar	*mem;
+	int	w, h, bpp;
+};
+
+static Vres vres[Nres];
+static int vctx;	/* 1 made, -1 failed */
+
+static void
+hdrctx(u32int *c, u32int type)
+{
+	hdr(c, type);
+	c[4] = Ctx;
+}
+
+static int
+mkctx(void)
+{
+	u32int c[Ghdr/4+18];
+	static char name[] = "draw3d";
+
+	if(vctx == 0){
+		vctx = -1;
+		if(gpu.ok && (gpu.feat[0] & Fvirgl) != 0){
+			hdrctx(c, Cctxcreate);
+			memset(c+Ghdr/4, 0, 18*4);
+			c[Ghdr/4] = sizeof name - 1;
+			memmove(c+Ghdr/4+2, name, sizeof name - 1);
+			if(simple(c, sizeof c) == 0)
+				vctx = 1;
+		}
+	}
+	return vctx;
+}
+
+int
+vgnewres(int target, int fmt, int bind, int w, int h, int bpp)
+{
+	u32int c[Ghdr/4+12];
+	Vres *r;
+	ulong n;
+	int i;
+
+	if(mkctx() < 0)
+		return -1;
+	for(i = Res3d; i < Nres; i++)
+		if(vres[i].mem == nil)
+			break;
+	if(i == Nres)
+		return -1;
+	r = &vres[i];
+	n = (ulong)w*h*bpp;
+	r->mem = mallocalign(PGROUND(n), BY2PG, 0, 0);
+	if(r->mem == nil)
+		return -1;
+	memset(r->mem, 0, n);
+	r->w = w;
+	r->h = h;
+	r->bpp = bpp;
+	hdrctx(c, Cres3d);
+	c[Ghdr/4] = i;
+	c[Ghdr/4+1] = target;
+	c[Ghdr/4+2] = fmt;
+	c[Ghdr/4+3] = bind;
+	c[Ghdr/4+4] = w;
+	c[Ghdr/4+5] = h;
+	c[Ghdr/4+6] = 1;	/* depth */
+	c[Ghdr/4+7] = 1;	/* array size */
+	c[Ghdr/4+8] = 0;	/* last level */
+	c[Ghdr/4+9] = 0;	/* samples */
+	c[Ghdr/4+10] = 0;
+	c[Ghdr/4+11] = 0;
+	if(simple(c, sizeof c) < 0){
+		free(r->mem);
+		r->mem = nil;
+		return -1;
+	}
+	if(virtiogpubacking(i, r->mem, n) < 0){
+		vgfreeres(i);
+		return -1;
+	}
+	hdrctx(c, Cctxattach);
+	c[Ghdr/4] = i;
+	c[Ghdr/4+1] = 0;
+	if(simple(c, Ghdr+8) < 0){
+		vgfreeres(i);
+		return -1;
+	}
+	return i;
+}
+
+void
+vgfreeres(int i)
+{
+	if(i < Res3d || i >= Nres || vres[i].mem == nil)
+		return;
+	unref(i);
+	free(vres[i].mem);
+	vres[i].mem = nil;
+}
+
+uchar*
+vgmem(int i)
+{
+	return vres[i].mem;
+}
+
+static int
+transfer(int type, int i, int x, int y, int w, int h)
+{
+	u32int c[Ghdr/4+12];
+	Vres *r;
+	uvlong off;
+
+	if(w <= 0 || h <= 0)
+		return 0;
+	r = &vres[i];
+	off = ((uvlong)y*r->w + x)*r->bpp;
+	hdrctx(c, type);
+	c[Ghdr/4] = x;
+	c[Ghdr/4+1] = y;
+	c[Ghdr/4+2] = 0;
+	c[Ghdr/4+3] = w;
+	c[Ghdr/4+4] = h;
+	c[Ghdr/4+5] = 1;
+	c[Ghdr/4+6] = off;
+	c[Ghdr/4+7] = off>>32;
+	c[Ghdr/4+8] = i;
+	c[Ghdr/4+9] = 0;	/* level */
+	c[Ghdr/4+10] = r->w*r->bpp;	/* stride */
+	c[Ghdr/4+11] = 0;
+	return simple(c, sizeof c);
+}
+
+int
+vgput(int i, int x, int y, int w, int h)
+{
+	return transfer(Ctransferto3d, i, x, y, w, h);
+}
+
+/* the device answers after the GPU's work and the copy are done */
+int
+vgget(int i, int x, int y, int w, int h)
+{
+	return transfer(Ctransferfrom3d, i, x, y, w, h);
+}
+
+int
+vgsubmit(u32int *cmd, int n)
+{
+	u32int *c;
+	int r;
+
+	if(mkctx() < 0)
+		return -1;
+	c = malloc(Ghdr+8 + n*4);
+	if(c == nil)
+		return -1;
+	hdrctx(c, Csubmit3d);
+	c[Ghdr/4] = n*4;
+	c[Ghdr/4+1] = 0;
+	memmove(c+Ghdr/4+2, cmd, n*4);
+	r = simple(c, Ghdr+8 + n*4);
+	free(c);
+	return r;
+}

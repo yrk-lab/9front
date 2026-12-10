@@ -118,7 +118,8 @@ ether8003.$O ether8390.$O:	ether8390.h
 etheryuk.$O:			yukdump.h
 $VGA mouse.$O:			screen.h /sys/include/memdraw.h
 vgavesa.$O:			/386/include/ureg.h
-vgavirtio.$O:			virtiogpu.h ../port/virtio10.h
+vgavirtio.$O:			virtiogpu.h virgl.h ../port/virtio10.h
+virgltri.$O:			virgl.h
 devfloppy.$O: 			floppy.h
 mp.$O:				apbootstrap.i
 apic.$O archmp.$O mp.$O:	mp.h

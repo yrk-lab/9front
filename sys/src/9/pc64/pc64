@@ -95,6 +95,8 @@ link
 
 	pmmc		pci
 
+	virgltri
+
 misc
 	pci		pcipc
 	archgeneric	devkbd i8259 i8253

@@ -1660,6 +1660,9 @@ thelper(void *a)
 	}
 }
 
+/* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
+int (*gputri)(Memtriparam*, Rectangle, Point);
+
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
@@ -1667,6 +1670,8 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	Tjob *j;
 	int i, n;
 
+	if(gputri != nil && gputri(par, clipr, zoff))
+		return;
 	if(!started){
 		started = 1;
 		nthelp = conf.nmach-1;
