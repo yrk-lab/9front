@@ -911,6 +911,44 @@ copyregion(int dres, Point dp, int sres, Rectangle sr)
 }
 
 /*
+ * The screen's resource keeps row 0 at the top for the display
+ * (Y_0_TOP), the others at the bottom as GL draws; virglrenderer's
+ * copy_region copies rows as they lie, its blit turns them. So a copy
+ * that has the screen on one side is a blit (a scissor keeps it from
+ * becoming a copy_region), and nothing is drawn or sampled in it.
+ */
+static void
+hostcopy(int dres, int dscreen, Point dp, int sres, int sscreen, Rectangle sr, int fmt)
+{
+	if(!dscreen && !sscreen){
+		copyregion(dres, dp, sres, sr);
+		return;
+	}
+	cmd0(VCblit, 0, 21);
+	cmd(0xF | 1<<10);	/* RGBA, nearest, scissor */
+	cmd(dp.x | dp.y<<16);
+	cmd((dp.x+Dx(sr)) | (dp.y+Dy(sr))<<16);
+	cmd(dres);
+	cmd(0);
+	cmd(fmt);
+	cmd(dp.x);
+	cmd(dp.y);
+	cmd(0);
+	cmd(Dx(sr));
+	cmd(Dy(sr));
+	cmd(1);
+	cmd(sres);
+	cmd(0);
+	cmd(fmt);
+	cmd(sr.min.x);
+	cmd(sr.min.y);
+	cmd(0);
+	cmd(Dx(sr));
+	cmd(Dy(sr));
+	cmd(1);
+}
+
+/*
  * gpudraw: a copy from an image the host drew to another it keeps
  * or the screen, done there. Others stay with memdraw.
  */
@@ -943,7 +981,7 @@ virgldraw(Memdrawparam *par)
 		unuse();
 		return 0;
 	}
-	copyregion(dv->res, subpt(par->r.min, dv->r.min), sv->res, rectsubpt(par->sr, sv->r.min));
+	hostcopy(dv->res, dv->screen, subpt(par->r.min, dv->r.min), sv->res, 0, rectsubpt(par->sr, sv->r.min), df);
 	if(submit() < 0){
 		unuse();
 		return 0;
@@ -991,7 +1029,7 @@ static struct {
 static int
 getscratch(int fmt, int w, int h)
 {
-	if(scratch.res && (scratch.fmt != fmt || scratch.w != w || scratch.h != h)){
+	if(scratch.res && (scratch.fmt != fmt || scratch.w < w || scratch.h < h)){
 		destroy(VOsurface, scratch.surf);
 		submit();
 		vgfreeres(scratch.res);
@@ -1074,25 +1112,36 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	zt = nil;
 	if(zb != nil)
 		zt = getimg(zb, zf, VBdepth, zbpp);
-	st = getimg(src, sf, VBrender|VBsampler, 4);
+	st = nil;
+	if(vgscreen(src->data->bdata, &i) == 0)	/* not sampled: see hostcopy */
+		st = getimg(src, sf, VBrender|VBsampler, 4);
 	if(ct == nil || st == nil || (zb != nil && zt == nil)
 	|| gpuuse(ct) < 0 || (zt != nil && gpuuse(zt) < 0) || gpuuse(st) < 0){
 		unuse();
 		return 0;
 	}
-	/* where texel (0, 0) of the colour target is, in dst */
+	/*
+	 * Where texel (0, 0) of the colour target is, in dst. The screen
+	 * (see hostcopy), and a dst whose depth buffer is not lined up with
+	 * it (a layer's), are drawn in a scratch target that is.
+	 */
 	org = ct->r.min;
 	surf = surface(ct);
-	if(zt != nil){
+	if(zt != nil)
 		surface(zt);
-		if(!eqpt(addpt(org, zoff), zt->r.min)){
+	if(ct->screen || zt != nil && !eqpt(addpt(org, zoff), zt->r.min)){
+		if(zt != nil){
 			org = subpt(zt->r.min, zoff);
-			if((surf = getscratch(cf, Dx(zt->r), Dy(zt->r))) < 0){
-				unuse();
-				return 0;
-			}
-			copyregion(scratch.res, subpt(r.min, org), ct->res, rectsubpt(r, ct->r.min));
+			surf = getscratch(cf, Dx(zt->r), Dy(zt->r));
+		}else{
+			org = r.min;
+			surf = getscratch(cf, Dx(r), Dy(r));
 		}
+		if(surf < 0){
+			unuse();
+			return 0;
+		}
+		hostcopy(scratch.res, 0, subpt(r.min, org), ct->res, ct->screen, rectsubpt(r, ct->r.min), cf);
 	}
 
 	m.ox = 16*(vlong)org.x;
@@ -1211,7 +1260,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		cmd(0);
 	}
 	if(surf != ct->surf)
-		copyregion(ct->res, subpt(r.min, ct->r.min), scratch.res, rectsubpt(r, org));
+		hostcopy(ct->res, ct->screen, subpt(r.min, ct->r.min), scratch.res, 0, rectsubpt(r, org), cf);
 	if(submit() < 0){
 		unuse();
 		return 0;
