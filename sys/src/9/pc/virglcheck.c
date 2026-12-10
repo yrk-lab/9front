@@ -146,7 +146,11 @@ out:
 	return bad;
 }
 
-/* microseconds for a textured, depth-tested scene, the best of 3 */
+/*
+ * Microseconds for a frame, the best of 3: clear colour and depth
+ * on the CPU, draw a textured, depth-tested scene, and wait for it
+ * (reading one pixel back waits for the host to finish drawing).
+ */
 static long
 timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 {
@@ -155,12 +159,13 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 
 	best = ~0ULL;
 	for(i=0; i<3; i++){
+		t0 = fastticks(nil);
 		memfillcolor(dst, DBlack);
 		memsync(zb, zb->r, Mover);
 		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
-		t0 = fastticks(nil);
 		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
 			return -1;
+		memsync(dst, Rect(0, 0, 1, 1), Mread);
 		t = fastticks(nil) - t0;
 		if(t < best)
 			best = t;
@@ -233,7 +238,7 @@ out:
 		return 0;
 	}
 	k = lock == 1 || g >= 0 && g < c;
-	print("virgl: coverage %s, a test scene %ldµs, memdraw %ldµs: %s%s\n",
+	print("virgl: coverage %s, a test frame %ldµs, memdraw %ldµs: %s%s\n",
 		ntie ? "exactly one" : "exact", g, c, k ? "on" : "off",
 		lock == 1 ? " (*virgl=1)" : "");
 	return k;
