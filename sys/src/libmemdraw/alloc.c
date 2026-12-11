@@ -95,6 +95,7 @@ allocmemimage(Rectangle r, ulong chan)
 		return nil;
 
 	md->ref = 1;
+	md->hw = nil;
 	md->base = poolalloc(imagmem, sizeof(Memdata*)+(1+nw)*sizeof(ulong));
 	if(md->base == nil){
 		free(md);
@@ -127,6 +128,8 @@ freememimage(Memimage *i)
 {
 	if(i == nil)
 		return;
+	if(i->data->ref == 1 && i->data->hw != nil && memfreehook != nil)
+		memfreehook(i->data);
 	if(--i->data->ref == 0 && i->data->allocd){
 		if(i->data->base)
 			poolfree(imagmem, i->data->base);

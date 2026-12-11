@@ -1334,6 +1334,16 @@ pow2(int n)
 	return n > 0 && (n & (n-1)) == 0;
 }
 
+/* bring the CPU's copies up to date before _memtridraw (memsync) */
+void
+memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	memsync(par->dst, clipr, Mwrite);
+	if(par->zbuf != nil)
+		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
+	memsync(par->src, par->src->r, Mread);
+}
+
 /*
  * Draw par's triangles into par->dst, clipped to clipr; the depth
  * of dst pixel p is at p+zoff in par->zbuf. memltriangles calls
