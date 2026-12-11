@@ -108,7 +108,7 @@ enum {
 	B8G8R8X8	= 0x0E9,
 	R8G8B8X8	= 0x0EB,
 	L8	= 0x146,
-	D24X8	= 3,
+	D24S8	= 2,	/* D24_UNORM_S8_UINT, its stencil unused: D24_UNORM_X8 drops computed depth's conversion */
 	D16	= 5,
 };
 
@@ -364,7 +364,11 @@ igfxinit(void)
  * registers, a channel's plane (dx, dy, -, C0) in four floats, R at
  * byte 0, G 16, B 0 of the next, A 16; u v, attribute 1, in one, u's
  * plane at byte 0, v's at 16. Constant interpolation (flat c) leaves
- * the provoking vertex's value as C0.
+ * the provoking vertex's value as C0. A shader that kills pixels gets
+ * the source depth, two registers, between the barycentrics and the
+ * setup: killing makes Gen6 test and write depth after the shader,
+ * from the depth the shader returns, and without that the depth it
+ * writes is wrong.
  *
  * The message registers: m2-m5 u, v for the sampler; m2-m9 R, G, B, A
  * for the render target write, two registers a channel.
@@ -467,11 +471,13 @@ send(u32int *k, int sfid, int dreg, int dfile, int msg, u32int desc)
  * whose bytes the sampler reads in another order.
  */
 static void
-mkkernel(u32int *k, int tex, int gouraud, int *sw)
+mkkernel(u32int *k, int tex, int gouraud, int *sw, int zout)
 {
-	int s, cb, ch, p, sub;
+	int s, cb, ch, p, sub, mlen;
 
-	s = tex && gouraud ? 10 : 6;	/* setup data */
+	s = tex && gouraud ? 10 : 6;	/* setup data, or source depth */
+	if(zout)
+		s += 2;			/* setup data past source depth */
 	cb = tex ? 6 : 2;		/* c's barycentrics */
 	if(tex){
 		k = pln(k, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
@@ -499,13 +505,19 @@ mkkernel(u32int *k, int tex, int gouraud, int *sw)
 		else if(!gouraud)
 			k = inst(k, Ofmov, 4, 0, mrf(2+2*ch), grf(p, sub+12, Rscalar), none);
 	}
+	mlen = 8;
+	if(zout){
+		/* source depth, as computed depth, after the colour: m10 m11 */
+		k = inst(k, Ofmov, 4, 0, mrf(10), grf(s-2, 0, Rvec8), none);
+		mlen += 2;
+	}
 	/*
 	 * Render target write (message type 12, bits 16:13) to entry 0,
-	 * the last (bit 12), SIMD16 single source (10:8 0), mlen 8, no
-	 * reply, end of thread. Its dst is the null register's encoding
+	 * the last (bit 12), SIMD16 single source (10:8 0), mlen 8 (10
+	 * with depth), no reply, end of thread. Its dst is the null register's encoding
 	 * as tested (ARF 0x20).
 	 */
-	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | 8<<25 | 0<<20 | 12<<13 | 1<<12);
+	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<13 | 1<<12);
 	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
 		k[0] = Ofnop;
 		k[1] = k[2] = k[3] = 0;
@@ -514,32 +526,49 @@ mkkernel(u32int *k, int tex, int gouraud, int *sw)
 }
 
 /*
- * Zero, unless a fragment of the call may have alpha 0, which the
- * discard rule (§4) drops under SoverD with Zwrite. The rule would
- * be an alpha test, but Gen6 then tests and writes depth late, and
- * with the vertex pipe bypassed as here the late depth is wrong
- * (constant over spans): such calls are memdraw's.
+ * What the discard rule (§4) does to the call's fragments: Kclear if
+ * none has alpha 0, Kkill if some may be transparent black, which it
+ * drops, Kadd if some may be additive (alpha 0, colour not), which
+ * it draws but keeps out of the depth buffer.
  */
+enum {
+	Kclear,
+	Kkill,
+	Kadd,
+};
+
 static int
-alphazero(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+alphazero(u32int t)
 {
-	int i, x, y;
+	return (t & 0xFF) == 0 ? (t == 0 ? Kkill : Kadd) : Kclear;
+}
+
+static int
+discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+{
+	int i, x, y, k, r;
 	u32int t;
 
+	r = Kclear;
 	for(i = 0; i < n; i++)
-		if((v[i].c & 0xFF) == 0)
-			return 1;
-	if(plain)
-		return (srgba & 0xFF) == 0;
+		if((k = alphazero(v[i].c)) > r)
+			r = k;
+	if(plain){
+		if((k = alphazero(srgba)) > r)
+			r = k;
+		return r;
+	}
 	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
-		return 0;
+		return r;
 	for(y = src->r.min.y; y < src->r.max.y; y++)
 	for(x = src->r.min.x; x < src->r.max.x; x++){
 		t = *(u32int*)byteaddr(src, Pt(x, y));
-		if(src->chan == RGBA32 ? (t & 0xFF) == 0 : (t>>24) == 0)
-			return 1;
+		if(src->chan != RGBA32)
+			t = t<<8 | t>>24;	/* ARGB32 alike */
+		if((k = alphazero(t)) > r)
+			r = k;
 	}
-	return 0;
+	return r;
 }
 
 /*
@@ -1049,6 +1078,7 @@ struct Call
 	int	op;
 	ulong	mode;
 	int	smooth;
+	int	alphatest;
 	Zcopy	*z;
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 };
@@ -1096,13 +1126,16 @@ setstate(Call *c)
 			| 0x13;			/* + (1 - source alpha)·destination */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
+	if(c->alphatest)
+		s[1] |= 1<<16 | 5<<13;		/* alpha test: pass if alpha > reference */
+	/* COLOR_CALC_STATE: alpha reference 0, as UNORM8: all zero */
 	if(c->z != nil){
 		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
-	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw);
+	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->alphatest);
 }
 
 /* the batch drawing the n vertices at Vbuf; returns its length */
@@ -1186,7 +1219,7 @@ mkbatch(Call *c, int n)
 	if(c->z != nil){
 		b[i++] = 1<<29			/* SURFTYPE_2D */
 			| 1<<27 | 1<<26		/* tiled, Y major: Gen6 draws depth no other way */
-			| (c->z->bpp == 2 ? D16 : D24X8)<<18
+			| (c->z->bpp == 2 ? D16 : D24S8)<<18
 			| (c->z->pitch-1);
 		b[i++] = c->zga;
 		b[i++] = (c->rth-1)<<19 | (c->rtw-1)<<6;
@@ -1228,8 +1261,12 @@ mkbatch(Call *c, int n)
 		| 2<<18;		/* binding table entries */
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
-		| (c->m.tex && c->gouraud ? 10 : 6)<<16;	/* setup data from */
+		| ((c->m.tex && c->gouraud ? 10 : 6)
+		  + 2*c->alphatest)<<16;	/* setup data from, past source depth */
 	b[i++] = (40-1)<<25		/* threads */
+		| c->alphatest<<22	/* the shader kills pixels (alpha test) */
+		| c->alphatest<<21	/* and computes depth */
+		| c->alphatest<<20	/* from the source depth */
 		| 1<<19			/* dispatch enable */
 		| 1<<1;			/* SIMD16 */
 	b[i++] = attrs<<20		/* SF output attributes */
@@ -1359,9 +1396,19 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.m.clip = insetrect(c.dr, -Margin);
 	c.z = z;
 
-	if(p->op == SoverD && z != nil && (p->mode & Zwrite)
-	&& alphazero(src, p->v, p->n, plain, c.m.srgba))
-		return 0;	/* the discard rule: memdraw's */
+	/*
+	 * The discard rule (§4) under SoverD, as an alpha test. It makes
+	 * the shader pass depth on (mkkernel), which costs about four
+	 * times the fill rate, so only where something is discarded.
+	 */
+	if(p->op == SoverD && z != nil && (p->mode & Zwrite))
+		switch(discards(src, p->v, p->n, plain, c.m.srgba)){
+		case Kadd:
+			return 0;	/* left to memdraw, for now */
+		case Kkill:
+			c.alphatest = 1;
+			break;
+		}
 
 	/* the pages: the target's rows, the texture's, the depth copy */
 	ga = gaddr(&ig.dst, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
