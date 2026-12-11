@@ -202,6 +202,19 @@ and load a specific mode:
 aux/vga -m vesa -l '1920x1080x16,#4'
 .EE
 .PP
+Set a virtio-gpu display (QEMU's
+.B -device
+.BR virtio-gpu-pci ,
+or
+.B virtio-gpu-gl-pci
+for 3D; the kernel's
+.B vgavirtio
+driver):
+.IP
+.EX
+aux/vga -m xga -l 1024x768x32
+.EE
+.PP
 Print the current VGA controller registers.
 It is usually best to redirect the output of a
 .B -p

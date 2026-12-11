@@ -88,7 +88,8 @@ is one of
 .BR nvidia ,
 .BR radeon ,
 .BR s3 ,
-.BR t2r4
+.BR t2r4 ,
+.B virtio
 and
 .BR vmware .
 .IP
