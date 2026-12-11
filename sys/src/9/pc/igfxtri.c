@@ -58,10 +58,15 @@ enum {
 	Gbase	= 1<<30,
 	Ring	= Gbase,		/* 4K, the ring */
 	Hws	= Gbase + 0x1000,	/* the status page */
-	Batch	= Gbase + 0x2000,	/* to State */
-	State	= Gbase + 0x10000,	/* to Vbuf: state and the kernel */
-	Vbuf	= Gbase + 0x20000,	/* to Fixedend: vertices */
-	Fixedend	= Gbase + (1<<20),
+	/*
+	 * Batches go in slots, Nslot in turn, so that the CPU fills one
+	 * while the GPU draws the others. A slot is Slotsz: its batch at
+	 * 0x2000 (the first slot's Ring and Hws below it), state and the
+	 * kernel at 0x10000, vertices from 0x20000 (Batch, State, Vbuf).
+	 */
+	Nslot	= 4,
+	Slotsz	= 1<<20,
+	Fixedend	= Gbase + Nslot*Slotsz,
 	Wdst	= Gbase + (16<<20),	/* the colour target */
 	Wsrc	= Gbase + (80<<20),	/* the texture */
 	Wz	= Gbase + (144<<20),	/* the tiled depth buffer */
@@ -86,7 +91,7 @@ enum {
 
 	Vfloats	= 12,		/* x y z w, r g b a, u v 0 1 */
 	Vsize	= Vfloats*4,
-	Maxv	= (Fixedend-Vbuf)/Vsize/3*3,
+	Maxv	= (Slotsz-0x20000)/Vsize/3*3,
 	Maxside	= 8192,		/* a surface's width or height */
 	/*
 	 * Gen6 rasterizes wrongly past about 10000 pixels from the
@@ -148,13 +153,20 @@ static struct {
 	uvlong	apbase;	/* the aperture's physical address */
 	int	swizzle;
 	uchar	*fixed;	/* kernel memory at Gbase */
-	u32int	seq;
+	u32int	seq;	/* the last batch's */
+	int	slot;	/* the slot the next batch goes in */
+	u32int	slotseq[Nslot];	/* the batch last in each */
 	Win	dst, src, z;
 	float	*gv;	/* vertices of one call, before batching */
 	int	ngv;
 } ig;
 
 #define	gpage(ga)	((void*)(ig.fixed + ((ga) - Gbase)))
+#define	Batch	(Gbase + ig.slot*Slotsz + 0x2000)
+#define	State	(Gbase + ig.slot*Slotsz + 0x10000)
+#define	Vbuf	(Gbase + ig.slot*Slotsz + 0x20000)
+
+static int	gpuidle(void);
 
 static u32int
 fu(float f)
@@ -176,6 +188,7 @@ gttmap(ulong ga, uintptr p, uintptr e)
 	u32int *g;
 	uvlong pa;
 
+	gpuidle();		/* nothing in flight uses the old entries */
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
@@ -214,17 +227,63 @@ gaddr(Win *w, uchar *a, ulong n)
 	return w->ga + ((uintptr)a - p0);
 }
 
-/* run the batch of n dwords and wait for it: 0, or -1 if the GPU hung */
+/*
+ * Wait for the batch numbered s: 0, or -1 if the GPU hung, which
+ * turns the driver off. The batches in flight may touch any image,
+ * and memsyncall has memdraw call igfxsync, which waits, before it
+ * touches one.
+ */
 static int
+waitseq(u32int s)
+{
+	u32int *h;
+	int i;
+
+	if(ig.init < 0)
+		return -1;
+	h = gpage(Hws);
+	for(i = 0; i < 50000000; i++){
+		if((int)(h[Seqno] - s) >= 0)
+			return 0;
+		if((i & 1023) == 1023 && islo())
+			sched();
+	}
+	print("igfx: the 3D engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
+		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
+	ig.init = -1;
+	memsyncall = 0;
+	return -1;
+}
+
+/* wait for every batch */
+static int
+gpuidle(void)
+{
+	if(!memsyncall)
+		return 0;
+	if(waitseq(ig.seq) < 0)
+		return -1;
+	memsyncall = 0;
+	return 0;
+}
+
+/* wait for the slot's last batch, before filling it */
+static int
+slotfree(void)
+{
+	return waitseq(ig.slotseq[ig.slot]);
+}
+
+/* start the batch of n dwords in the slot, and move to the next */
+static void
 run(int n)
 {
-	u32int *r, *h;
-	int t, i;
+	u32int *r;
+	int t;
 
 	if(n*4 > State-Batch)
 		panic("igfx: batch too long");
 	r = gpage(Ring);
-	h = gpage(Hws);
 	t = ig.mmio[Rtail]/4;
 	if(t + 8 > Ringsz/4){
 		while(t < Ringsz/4)
@@ -245,16 +304,9 @@ run(int n)
 		r[t++] = 0;
 	coherence();
 	ig.mmio[Rtail] = (t*4) % Ringsz;
-	for(i = 0; i < 50000000; i++){
-		if(h[Seqno] == ig.seq)
-			return 0;
-		if((i & 1023) == 1023 && islo())
-			sched();
-	}
-	print("igfx: the 3D engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
-		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
-	ig.init = -1;
-	return -1;
+	ig.slotseq[ig.slot] = ig.seq;
+	ig.slot = (ig.slot + 1) % Nslot;
+	memsyncall = 1;
 }
 
 static int
@@ -688,6 +740,7 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 {
 	Zcopy *z;
 
+	gpuidle();		/* the batches in flight may touch i */
 	z = i->data->hw;
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
@@ -716,6 +769,7 @@ igfxfreed(Memdata *md)
 {
 	Zcopy *z;
 
+	gpuidle();		/* the batches in flight may touch md */
 	z = md->hw;
 	md->hw = nil;
 	if(z != nil){
@@ -741,6 +795,9 @@ igfxdraw(Memdrawparam *par)
 	u32int v;
 	ulong i;
 
+	/* anything drawn after the batches in flight, by the CPU or the blitter, waits */
+	if(gpuidle() < 0)
+		return 0;
 	dst = par->dst;
 	if(!hwaccel || ig.init <= 0 || (z = dst->data->hw) == nil)
 		return 0;
@@ -1351,7 +1408,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}else if(!rectinrect(src->r, src->clipr))
 		return 0;
 	if(plain){
-		memsync(src, src->r, Mread);
+		/* a 1×1 colour the GPU does not draw on: no need to wait (memsync) */
+		if(src->data->hw != nil)
+			memsync(src, src->r, Mread);
 		c.m.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
 		if(c.m.srgba == 0 && p->op == SoverD)
 			return 1;	/* every fragment 0, discarded */
@@ -1430,6 +1489,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		if(c.zga == ~0)
 			return 0;
 		if(z->state == Zcpu){
+			if(gpuidle() < 0)
+				return 0;
 			zupload(zb, z);
 			z->state = Zsame;
 		}
@@ -1455,14 +1516,15 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	for(i = 0; i+3 <= p->n; i += 3)
 		n += tri(&c.m, &p->v[i], p->mode, ig.gv + n*Vfloats);
 
-	setstate(&c);
 	for(i = 0; i < n; i += k){
 		k = n - i;
 		if(k > Maxv)
 			k = Maxv;
-		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
-		if(run(mkbatch(&c, k)) < 0)
+		if(slotfree() < 0)
 			return i == 0 ? 0 : 1;
+		setstate(&c);
+		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
+		run(mkbatch(&c, k));
 	}
 	if(z != nil && (p->mode & Zwrite) && n > 0)
 		z->state = Zgpu;

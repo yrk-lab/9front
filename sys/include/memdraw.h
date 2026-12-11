@@ -182,7 +182,9 @@ extern int	hwtriangles(Memtriparam*);
  * before it reads (Mread), reads and writes (Mwrite) or overwrites
  * (Mover) r of an image whose Memdata has hw set; memsynchook then
  * brings the CPU's copy up to date. memfreehook drops the back end's
- * copy when the Memdata is freed.
+ * copy when the Memdata is freed. While memsyncall is set (the GPU
+ * may still be drawing on any image) both hooks are called for every
+ * image.
  */
 enum
 {
@@ -193,6 +195,7 @@ enum
 extern void	memsync(Memimage*, Rectangle, int);
 extern void	(*memsynchook)(Memimage*, Rectangle, int);
 extern void	(*memfreehook)(Memdata*);
+extern int	memsyncall;
 /*
  * A back end may draw a convex fillpoly or a line's disc end itself
  * (into an image whose Memdata has hw set): 1 if it did.
