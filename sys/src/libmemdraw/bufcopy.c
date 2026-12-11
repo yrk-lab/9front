@@ -44,6 +44,7 @@ fill(uchar *dp, uchar *sp, int b, int n)
 int
 membufcopy(Memimage *dst, Rectangle r, Memimage *src, Point sp)
 {
+	Memdrawparam par;
 	Point d;
 	int y, x, b, sx, sy;
 	uchar *dp;
@@ -59,6 +60,19 @@ membufcopy(Memimage *dst, Rectangle r, Memimage *src, Point sp)
 	if(!rectclip(&r, src->clipr))
 		return 0;
 	r = rectsubpt(r, d);
+	if((src->flags&(Frepl|Fsimple)) == (Frepl|Fsimple)){
+		/* a clear: the hardware may keep the buffer (gpudraw) */
+		memset(&par, 0, sizeof par);
+		par.dst = dst;
+		par.r = r;
+		par.src = src;
+		par.sr = src->r;
+		par.op = S;
+		par.state = Replsrc|Simplesrc|Fullmask;
+		par.sval = _pixelbits(src, src->r.min);
+		if(hwdraw(&par))
+			return 0;
+	}
 	memsync(dst, r, Mover);
 	memsync(src, src->r, Mread);
 	b = dst->depth/8;
