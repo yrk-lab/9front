@@ -233,8 +233,10 @@ out:
 		freememimage(dst);
 	if(zb != nil)
 		freememimage(zb);
-	if(bad != 0){
-		print("virgl: off: %s\n", bad < 0 ? "not available" : "coverage has gaps");
+	if(bad < 0)
+		return 0;	/* no virgl here: nothing to say */
+	if(bad > 0){
+		print("virgl: off: coverage has gaps\n");
 		return 0;
 	}
 	k = lock == 1 || g >= 0 && g < c;
