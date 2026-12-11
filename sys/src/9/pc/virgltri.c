@@ -550,13 +550,19 @@ vsync(Memimage *m, Rectangle r, int mode)
 			fetch(v, v->gpu);
 			v->gpu = v->valid = ZR;
 		}else{
-			/* read back only what is touched, but keep CPU changes in one valid area */
+			/*
+			 * read back from the first row touched to the end, so
+			 * that reads going down (unloadimage's chunks) take one
+			 * transfer; keep CPU changes in one valid area
+			 */
 			if(!empty(v->cpu)){
 				xfer(v, v->cpu, 1);
 				v->cpu = ZR;
 			}
-			if(mode != Mover)
+			if(mode != Mover){
+				d = Rect(v->gpu.min.x, d.min.y, v->gpu.max.x, v->gpu.max.y);
 				xfer(v, d, 0);
+			}
 			v->valid = d;
 		}
 	}

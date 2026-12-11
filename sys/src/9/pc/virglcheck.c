@@ -149,7 +149,7 @@ out:
 /*
  * Microseconds for a frame, the best of 3: clear colour and depth
  * on the CPU, draw a textured, depth-tested scene, and wait for it
- * (reading one pixel back waits for the host to finish drawing).
+ * (reading the last pixel back waits for the host to finish drawing).
  */
 static long
 timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
@@ -165,7 +165,7 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
 		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
 			return -1;
-		memsync(dst, Rect(0, 0, 1, 1), Mread);
+		memsync(dst, Rect(Tside-1, Tside-1, Tside, Tside), Mread);
 		t = fastticks(nil) - t0;
 		if(t < best)
 			best = t;
