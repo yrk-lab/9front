@@ -36,6 +36,7 @@ rc
 		rcmain
 		reboot.rc 555 sys sys ../boot/reboot.rc
 		net.rc 555 sys sys ../boot/net.rc
+		virtio9p.rc 555 sys sys ../boot/virtio9p.rc
 	bin
 		ethermultilink
 		srvtls
