@@ -222,7 +222,7 @@ run(int n)
 	int t, i;
 
 	if(n*4 > State-Batch)
-		panic("igfxtri: batch too long");
+		panic("igfx: batch too long");
 	r = gpage(Ring);
 	h = gpage(Hws);
 	t = ig.mmio[Rtail]/4;
@@ -251,7 +251,7 @@ run(int n)
 		if((i & 1023) == 1023 && islo())
 			sched();
 	}
-	print("igfxtri: the render engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
+	print("igfx: the 3D engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
 		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	ig.init = -1;
 	return -1;
@@ -284,7 +284,7 @@ igfxinit(void)
 	ig.ngtt = p->mem[0].size/2/4;
 	ig.apbase = p->mem[2].bar & ~0xFULL;
 	if((uvlong)Wend/BY2PG > ig.ngtt){
-		print("igfxtri: a GTT of %lud pages is too small\n", ig.ngtt);
+		print("igfx: a GTT of %lud pages is too small\n", ig.ngtt);
 		return -1;
 	}
 	if((ig.mmio[Fwack] & 1) == 0){
@@ -292,7 +292,7 @@ igfxinit(void)
 		for(i = 0; i < 1000 && (ig.mmio[Fwack] & 1) == 0; i++)
 			microdelay(10);
 		if((ig.mmio[Fwack] & 1) == 0){
-			print("igfxtri: no forcewake\n");
+			print("igfx: no forcewake\n");
 			return -1;
 		}
 	}
@@ -302,7 +302,7 @@ igfxinit(void)
 	 */
 	if(ig.mmio[Rctl] & 1){
 		if((ig.mmio[Rhead] & 0x1FFFFC) != (ig.mmio[Rtail] & 0x1FFFF8)){
-			print("igfxtri: the render ring is busy\n");
+			print("igfx: the render ring is busy\n");
 			return -1;
 		}
 		ig.mmio[Rctl] = 0;
@@ -327,10 +327,10 @@ igfxinit(void)
 	for(i = 0; i < 1000 && (ig.mmio[Rctl] & 1) == 0; i++)
 		microdelay(10);
 	if((ig.mmio[Rctl] & 1) == 0){
-		print("igfxtri: the render ring did not start\n");
+		print("igfx: the render ring did not start\n");
 		return -1;
 	}
-	print("igfxtri: render engine on%s\n", ig.swizzle ? ", swizzled tiles" : "");
+	print("igfx: 3D engine on%s\n", ig.swizzle ? ", swizzled tiles" : "");
 	return 1;
 }
 
