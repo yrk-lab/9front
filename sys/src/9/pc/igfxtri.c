@@ -1188,6 +1188,7 @@ struct Call
 	ulong	mode;
 	int	smooth;
 	int	zdiscard;	/* the discard rule in the shader, as depth */
+	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 };
@@ -1227,7 +1228,7 @@ setstate(Call *c)
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
 	s = gpage(State + Sblend);	/* BLEND_STATE, target 0 */
-	if(c->op == SoverD){
+	if(c->op == SoverD && !c->opaque){
 		s[0] = 1<<31			/* colour blend enable */
 			| 0x01<<20		/* alpha: one */
 			| 0x13<<15		/* + (1 - source alpha)·destination */
@@ -1569,6 +1570,11 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			break;
 		}
 	c.m.flat = !c.gouraud;
+	/* a plain opaque source and opaque c: no blending, no read of dst */
+	c.opaque = plain && (c.m.srgba & 0xFF) == 0xFF;
+	for(i = 0; c.opaque && i < p->n; i++)
+		if((p->v[i].c & 0xFF) != 0xFF)
+			c.opaque = 0;
 	/*
 	 * Depth with the biased mapping (arith/t420 §3.2): for D16,
 	 * (z·2⁻¹⁶ − ½)/(2¹⁶ − 1), so that the hardware's rounding of
