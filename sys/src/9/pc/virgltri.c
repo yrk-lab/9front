@@ -992,6 +992,33 @@ hostcopy(int dres, int dscreen, Point dp, int sres, int sscreen, Rectangle sr, i
 	cmd(1);
 }
 
+static Vimg*	pbatch(Memimage*, Memimage*, int, int);
+static void	prect(Rectangle);
+
+/*
+ * A fill of one value that hides what is under it, into an image
+ * kept on the host, where the host has newer pixels or the fill is
+ * big: two triangles in the batch of lines and polys. Small fills
+ * elsewhere are cheaper on the CPU (glyphs).
+ */
+static int
+vfill(Memdrawparam *par)
+{
+	Vimg *v;
+
+	v = par->dst->data->hw;
+	if(v == nil || !(par->state&Simplesrc))
+		return 0;
+	if(par->mask != memopaque && !(par->state&Fullmask))
+		return 0;
+	if(Dx(par->r)*Dy(par->r) < 64*64 && empty(meet(par->r, v->gpu)) && !(pb.n > 0 && pb.v == v))
+		return 0;
+	if(pbatch(par->dst, par->src, par->op, 6) == nil)
+		return 0;
+	prect(par->r);
+	return 1;
+}
+
 /*
  * gpudraw: a copy from an image the host drew to another it keeps
  * or the screen, done there. Others stay with memdraw.
@@ -1005,7 +1032,11 @@ virgldraw(Memdrawparam *par)
 
 	dst = par->dst;
 	src = par->src;
-	if(vg.init <= 0 || src->data->hw == nil || src->data == dst->data)
+	if(vg.init <= 0)
+		return 0;
+	if(vfill(par))
+		return 1;
+	if(src->data->hw == nil || src->data == dst->data)
 		return 0;
 	pflush();
 	sv = src->data->hw;
