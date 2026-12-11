@@ -119,6 +119,7 @@ $VGA mouse.$O:			screen.h /sys/include/memdraw.h
 vgavesa.$O:			/386/include/ureg.h
 vgavirtio.$O:			virtiogpu.h virgl.h ../port/virtio10.h
 virgltri.$O:			virgl.h
+igfxtri.$O:			screen.h /sys/include/memdraw.h
 
 mp.$O:				mp.h apbootstrap.i
 apic.$O squidboy.$O:		mp.h

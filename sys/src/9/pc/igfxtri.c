@@ -1,0 +1,1368 @@
+/*
+ * Triangles ('T') on the render engine of Sandy Bridge graphics
+ * (Intel Gen6, HD 2000 and 3000), as draw3d's protocol §7.1 maps
+ * them: the vertex shader off, so a fetched vertex is the vertex URB
+ * entry; clipping, the perspective divide and the viewport transform
+ * off; 4 subpixel bits, which make the coverage memdraw's.
+ *
+ * The GPU draws into memdraw's own pixels. The last-level cache is
+ * shared, so the pages of an image are mapped into the graphics
+ * translation table (GTT) for the call, with no copy and no
+ * read-back. The CPU waits for each batch, so between calls imagmem
+ * may move blocks freely. The depth buffer is the exception: Gen6
+ * draws depth only Y-tiled, so the GPU keeps a tiled copy, and
+ * memsync brings memdraw's copy up to date when memdraw touches it.
+ *
+ * Register and state layouts: the Sandy Bridge PRM, Mesa's
+ * genxml/gen60.xml and elk_inst.h, igt's rendercopy_gen6.c.
+ */
+#include "u.h"
+#include "../port/lib.h"
+#include "mem.h"
+#include "dat.h"
+#include "fns.h"
+#include "io.h"
+#include "../port/pci.h"
+#include "../port/error.h"
+
+#define	Image	IMAGE
+#include <draw.h>
+#include <memdraw.h>
+#include <cursor.h>
+#include "screen.h"
+
+extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int (*gpudraw)(Memdrawparam*);
+
+enum {
+	/* render command streamer */
+	Rtail	= 0x2030/4,
+	Rhead	= 0x2034/4,
+	Rstart	= 0x2038/4,
+	Rctl	= 0x203c/4,
+	Acthd	= 0x2074/4,
+	Ipehr	= 0x2068/4,
+	Eir	= 0x20b0/4,
+	Hwspga	= 0x4080/4,	/* the status page's graphics address */
+	Arbmode	= 0x4030/4,	/* bit 4: tiled addresses swizzled */
+	Fwake	= 0xA18C/4,	/* forcewake, and its ack */
+	Fwack	= 0x130090/4,
+
+	/*
+	 * Graphics addresses this driver owns: from 1GB, above the
+	 * aperture and stolen memory. The fixed part is kernel memory;
+	 * the windows map an image's pages for one call.
+	 */
+	Gbase	= 1<<30,
+	Ring	= Gbase,		/* 4K, the ring */
+	Hws	= Gbase + 0x1000,	/* the status page */
+	Batch	= Gbase + 0x2000,	/* to State */
+	State	= Gbase + 0x10000,	/* to Vbuf: state and the kernel */
+	Vbuf	= Gbase + 0x20000,	/* to Fixedend: vertices */
+	Fixedend	= Gbase + (1<<20),
+	Wdst	= Gbase + (16<<20),	/* the colour target */
+	Wsrc	= Gbase + (80<<20),	/* the texture */
+	Wz	= Gbase + (144<<20),	/* the tiled depth buffer */
+	Wend	= Gbase + (208<<20),
+	Wsize	= 64<<20,
+
+	Ringsz	= 4096,
+	Seqno	= 0x30,		/* the status page's dword the ring stores to */
+
+	/* state, offsets from State; dynamic state base is State */
+	Ssurf	= 0,		/* RENDER_SURFACE_STATE: the target */
+	Stex	= 0x20,		/* RENDER_SURFACE_STATE: the texture */
+	Sbind	= 0x40,		/* binding table */
+	Sccvp	= 0x80,		/* CC_VIEWPORT */
+	Sblend	= 0xC0,		/* BLEND_STATE, 64-aligned */
+	Sdepth	= 0x100,	/* DEPTH_STENCIL_STATE */
+	Scc	= 0x140,	/* COLOR_CALC_STATE */
+	Ssamp	= 0x180,	/* SAMPLER_STATE */
+	Sborder	= 0x200,	/* border colour: zero, transparent black */
+	Skern	= 0x400,	/* the pixel shader, 64-aligned */
+	Ssize	= 0x10000,
+
+	Vfloats	= 12,		/* x y z w, r g b a, u v 0 1 */
+	Vsize	= Vfloats*4,
+	Maxv	= (Fixedend-Vbuf)/Vsize/3*3,
+	Maxside	= 8192,		/* a surface's width or height */
+	Guard	= 16000,	/* the guard band, pixels from the origin (§7.3) */
+	Maxclip	= 9,		/* a triangle clipped by four lines */
+};
+
+/* surface formats (isl_format) */
+enum {
+	B8G8R8A8	= 0x0C0,
+	R8G8B8A8	= 0x0C7,
+	B8G8R8X8	= 0x0E9,
+	R8G8B8X8	= 0x0EB,
+	L8	= 0x146,
+	D24X8	= 3,
+	D16	= 5,
+};
+
+/* the GPU's copy of a depth buffer, Memdata.hw */
+typedef struct Zcopy Zcopy;
+struct Zcopy
+{
+	uchar	*t;	/* Y-tiled */
+	ulong	size;
+	int	pitch;	/* bytes, a multiple of 128 */
+	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 */
+	Rectangle	r;	/* the Memimage's */
+	int	zero, width;
+	int	state;
+};
+
+enum {
+	Zcpu,	/* memdraw's copy is newer */
+	Zgpu,	/* the GPU's copy is newer */
+	Zsame,
+};
+
+/* pages of an image mapped for a call, in a window */
+typedef struct Win Win;
+struct Win
+{
+	ulong	ga;
+	uintptr	p0, p1;	/* the kernel pages mapped */
+};
+
+static struct {
+	int	init;	/* 1 ready, -1 off */
+	VGAscr	*scr;
+	u32int	*mmio;
+	u32int	*gtt;
+	ulong	ngtt;	/* entries */
+	uvlong	apbase;	/* the aperture's physical address */
+	int	swizzle;
+	uchar	*fixed;	/* kernel memory at Gbase */
+	u32int	seq;
+	Win	dst, src, z;
+	float	*gv;	/* vertices of one call, before batching */
+	int	ngv;
+} ig;
+
+#define	gpage(ga)	((void*)(ig.fixed + ((ga) - Gbase)))
+
+static u32int
+fu(float f)
+{
+	u32int u;
+
+	memmove(&u, &f, 4);
+	return u;
+}
+
+/*
+ * GTT entries for the kernel pages of [p, e), from graphics address
+ * ga: the physical page, its bits 39:32 in bits 11:4, bits 2:1 2 for
+ * last-level cached (coherent with the CPU's caches), bit 0 valid.
+ */
+static void
+gttmap(ulong ga, uintptr p, uintptr e)
+{
+	u32int *g;
+	uvlong pa;
+
+	g = ig.gtt + ga/BY2PG;
+	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
+		pa = PADDR(p);
+		*g++ = (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
+	}
+	USED(*(g-1));	/* posted: read one back */
+}
+
+/*
+ * The graphics address of the bytes [a, a+n) of an image's pixels,
+ * mapping them in window w unless they are in the aperture; ~0 if the
+ * window can't hold them.
+ */
+static ulong
+gaddr(Win *w, uchar *a, ulong n)
+{
+	uintptr p0, p1, v;
+
+	v = (uintptr)ig.scr->vaddr;
+	if(v != 0 && (uintptr)a >= v && (uintptr)a + n <= v + ig.scr->apsize)
+		return ig.scr->paddr - ig.apbase + ((uintptr)a - v);
+	if((uintptr)a < KZERO)
+		return ~0;
+	p0 = (uintptr)a & ~(uintptr)(BY2PG-1);
+	p1 = ((uintptr)a + n + BY2PG-1) & ~(uintptr)(BY2PG-1);
+	if(p1 - p0 > Wsize)
+		return ~0;
+	if(p0 != w->p0 || p1 != w->p1){
+		gttmap(w->ga, p0, p1);
+		w->p0 = p0;
+		w->p1 = p1;
+	}
+	return w->ga + ((uintptr)a - p0);
+}
+
+/* run the batch of n dwords and wait for it: 0, or -1 if the GPU hung */
+static int
+run(int n)
+{
+	u32int *r, *h;
+	int t, i;
+
+	if(n*4 > State-Batch)
+		panic("igfxtri: batch too long");
+	r = gpage(Ring);
+	h = gpage(Hws);
+	t = ig.mmio[Rtail]/4;
+	if(t + 8 > Ringsz/4){
+		while(t < Ringsz/4)
+			r[t++] = 0;
+		t = 0;
+	}
+	ig.seq++;
+	r[t++] = 0x31<<23 | 2<<6;	/* MI_BATCH_BUFFER_START, in the GTT */
+	r[t++] = Batch;
+	/*
+	 * The head passes MI_BATCH_BUFFER_START before the batch is
+	 * done; a store after it comes after the batch's stalls.
+	 */
+	r[t++] = 0x21<<23 | 1;		/* MI_STORE_DWORD_INDEX */
+	r[t++] = Seqno*4;
+	r[t++] = ig.seq;
+	if(t & 1)
+		r[t++] = 0;
+	coherence();
+	ig.mmio[Rtail] = (t*4) % Ringsz;
+	for(i = 0; i < 50000000; i++){
+		if(h[Seqno] == ig.seq)
+			return 0;
+		if((i & 1023) == 1023 && islo())
+			sched();
+	}
+	print("igfxtri: the render engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
+		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
+	ig.init = -1;
+	return -1;
+}
+
+static int
+igfxinit(void)
+{
+	VGAscr *scr;
+	Pcidev *p;
+	char *s;
+	int i;
+
+	if((s = getconf("*igfx3d")) != nil && atoi(s) == 0)
+		return -1;
+	scr = &vgascreen[0];
+	if(scr->dev == nil || strcmp(scr->dev->name, "igfx") != 0 || scr->mmio == nil)
+		return -1;
+	p = scr->pci;
+	switch(p->did){
+	default:
+		return -1;
+	case 0x0102: case 0x0106: case 0x010a:	/* Sandy Bridge GT1 */
+	case 0x0112: case 0x0116: case 0x0122: case 0x0126:	/* GT2 */
+		break;
+	}
+	ig.scr = scr;
+	ig.mmio = (u32int*)scr->mmio;
+	ig.gtt = (u32int*)((uchar*)scr->mmio + p->mem[0].size/2);
+	ig.ngtt = p->mem[0].size/2/4;
+	ig.apbase = p->mem[2].bar & ~0xFULL;
+	if((uvlong)Wend/BY2PG > ig.ngtt){
+		print("igfxtri: a GTT of %lud pages is too small\n", ig.ngtt);
+		return -1;
+	}
+	if((ig.mmio[Fwack] & 1) == 0){
+		ig.mmio[Fwake] = 1;
+		for(i = 0; i < 1000 && (ig.mmio[Fwack] & 1) == 0; i++)
+			microdelay(10);
+		if((ig.mmio[Fwack] & 1) == 0){
+			print("igfxtri: no forcewake\n");
+			return -1;
+		}
+	}
+	if(ig.mmio[Rctl] & 1){
+		print("igfxtri: the render ring is in use\n");
+		return -1;
+	}
+	ig.swizzle = (ig.mmio[Arbmode] & 1<<4) != 0;
+	ig.fixed = mallocalign(Fixedend-Gbase, BY2PG, 0, 0);
+	if(ig.fixed == nil)
+		return -1;
+	memset(ig.fixed, 0, Fixedend-Gbase);
+	gttmap(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + (Fixedend-Gbase));
+	ig.dst.ga = Wdst;
+	ig.src.ga = Wsrc;
+	ig.z.ga = Wz;
+	ig.mmio[Hwspga] = Hws;
+	USED(ig.mmio[Hwspga]);
+	ig.mmio[Rctl] = 0;
+	ig.mmio[Rhead] = 0;
+	ig.mmio[Rtail] = 0;
+	ig.mmio[Rstart] = Ring;
+	ig.mmio[Rctl] = 1;	/* enabled, one page */
+	for(i = 0; i < 1000 && (ig.mmio[Rctl] & 1) == 0; i++)
+		microdelay(10);
+	if((ig.mmio[Rctl] & 1) == 0){
+		print("igfxtri: the render ring did not start\n");
+		return -1;
+	}
+	print("igfxtri: render engine on%s\n", ig.swizzle ? ", swizzled tiles" : "");
+	return 1;
+}
+
+/*
+ * The pixel shader, assembled. A Gen6 instruction is four dwords,
+ * here in align1 mode (Sandy Bridge PRM vol. 4 part 2; Mesa's
+ * elk_inst.h, Gfx6 column):
+ *
+ *	dw0	bits 6:0 opcode; 8 access mode 0, align1; 13:12 quarter
+ *		control, which eight channels of the execution mask an
+ *		instruction of eight in a SIMD16 thread uses (1: the
+ *		second); 23:21 execution size, 3 for 8 channels, 4 for
+ *		16; 27:24, for send, the shared function (SFID).
+ *	dw1	1:0 dst register file (0 ARF, 1 GRF, 2 MRF), 4:2 dst
+ *		type (1 D, 2 UW, 7 F); 6:5 src0 file, 9:7 src0 type;
+ *		11:10 src1 file (3 immediate), 14:12 src1 type; 20:16
+ *		dst subregister, in bytes; 28:21 dst register; 30:29 dst
+ *		horizontal stride, 1.
+ *	dw2	src0: 4:0 subregister in bytes; 12:5 register; 17:16
+ *		horizontal stride, 20:18 width, 24:21 vertical stride,
+ *		each as log2+1 (0 for 0). <0;1,0> is all 0, one value
+ *		for every channel; <8;8,1> is 0x8D, eight consecutive
+ *		floats a register, as a SIMD16 operand over two.
+ *	dw3	src1, as dw2; or a send's message descriptor.
+ *
+ * The thread's payload (3DSTATE_WM below), SIMD16: g0-g1 the header;
+ * then four registers for each set of barycentrics enabled,
+ * perspective first (the u, v plane's), then non-perspective (c's,
+ * linear on the screen, §5.2): pixels 0-7 in the first two, 8-15 in
+ * the next. Then the attributes' setup: c, attribute 0, in two
+ * registers, a channel's plane (dx, dy, -, C0) in four floats, R at
+ * byte 0, G 16, B 0 of the next, A 16; u v, attribute 1, in one, u's
+ * plane at byte 0, v's at 16. Constant interpolation (flat c) leaves
+ * the provoking vertex's value as C0.
+ *
+ * The message registers: m2-m5 u, v for the sampler; m2-m9 R, G, B, A
+ * for the render target write, two registers a channel.
+ */
+enum {
+	Ofmov	= 0x01,
+	Ofmul	= 0x41,
+	Ofsend	= 0x31,
+	Ofpln	= 0x5a,
+	Ofnop	= 0x7e,
+
+	Farf	= 0,
+	Fgrf	= 1,
+	Fmrf	= 2,
+	Fimm	= 3,
+	Fnone	= 4,	/* an unused src1: encoded as ARF, type 0 */
+
+	Td	= 1,
+	Tuw	= 2,
+	Tf	= 7,
+
+	Rscalar	= 0,		/* <0;1,0> */
+	Rvec8	= 0x8D,		/* <8;8,1> */
+
+	Sfsampler	= 2,
+	Sfrender	= 5,
+};
+
+typedef struct Op Op;
+struct Op
+{
+	int	file, type, nr, sub, region;
+};
+
+static Op
+operand(int file, int nr, int sub, int region)
+{
+	Op o;
+
+	o.file = file;
+	o.type = Tf;
+	if(file == Fnone){
+		file = Farf;
+		o.type = 0;
+	}
+	o.file = file;
+	o.nr = nr;
+	o.sub = sub;
+	o.region = region;
+	return o;
+}
+
+#define	grf(nr, sub, region)	operand(Fgrf, nr, sub, region)
+#define	mrf(nr)	operand(Fmrf, nr, 0, 0)
+#define	none	operand(Fnone, 0, 0, 0)
+
+static u32int*
+inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
+{
+	k[0] = op | qtr<<12 | esize<<21;
+	k[1] = d.file | d.type<<2 | s0.file<<5 | s0.type<<7
+		| s1.file<<10 | s1.type<<12 | d.sub<<16 | d.nr<<21 | 1<<29;
+	k[2] = s0.sub | s0.nr<<5 | s0.region<<16;
+	k[3] = s1.sub | s1.nr<<5 | s1.region<<16;
+	return k+4;
+}
+
+/* a plane (attribute channel) at the pixels' barycentrics b, into d and d+1 */
+static u32int*
+pln(u32int *k, Op d, int reg, int sub, int b)
+{
+	Op d1;
+
+	d1 = d;
+	d1.nr++;
+	k = inst(k, Ofpln, 3, 0, d, grf(reg, sub, Rscalar), grf(b, 0, Rvec8));
+	return inst(k, Ofpln, 3, 1, d1, grf(reg, sub, Rscalar), grf(b+2, 0, Rvec8));
+}
+
+/*
+ * send(16) d m(msg), the descriptor desc: dw0 bits 27:24 the shared
+ * function; src1 an immediate D, the descriptor, whose bits are:
+ * 31 end of thread; 28:25 message length in registers; 24:20
+ * reply length; 19 header present; and the function's own below 19.
+ */
+static u32int*
+send(u32int *k, int sfid, int dreg, int dfile, int msg, u32int desc)
+{
+	k[0] = Ofsend | 4<<21 | sfid<<24;
+	k[1] = dfile | Tuw<<2 | Fmrf<<5 | Td<<7 | Fimm<<10 | Td<<12 | dreg<<21 | 1<<29;
+	k[2] = msg<<5;
+	k[3] = desc;
+	return k+4;
+}
+
+/*
+ * The kernel for a call: tex samples the texture and multiplies by
+ * c; gouraud interpolates c, else c is flat; sw[ch] is the sampler's
+ * reply channel holding colour channel ch (R, G, B, A), for formats
+ * whose bytes the sampler reads in another order.
+ */
+static void
+mkkernel(u32int *k, int tex, int gouraud, int *sw)
+{
+	int s, cb, ch, p, sub;
+
+	s = tex && gouraud ? 10 : 6;	/* setup data */
+	cb = tex ? 6 : 2;		/* c's barycentrics */
+	if(tex){
+		k = pln(k, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
+		k = pln(k, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
+		/*
+		 * sample (message type 0, bits 15:12) with sampler 0
+		 * (11:8) from binding table entry 1 (7:0), SIMD16 (17:16
+		 * 2), no header, mlen 4, rlen 8: R G B A in g20-g27.
+		 */
+		k = send(k, Sfsampler, 20, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | 0<<8 | 1);
+	}
+	for(ch = 0; ch < 4; ch++){
+		p = s + ch/2;
+		sub = (ch%2)*16;
+		if(gouraud){
+			if(tex)
+				k = pln(k, grf(30+2*ch, 0, 0), p, sub, cb);
+			else
+				k = pln(k, mrf(2+2*ch), p, sub, cb);
+		}
+		if(tex && gouraud)
+			k = inst(k, Ofmul, 4, 0, mrf(2+2*ch), grf(20+2*sw[ch], 0, Rvec8), grf(30+2*ch, 0, Rvec8));
+		else if(tex)
+			k = inst(k, Ofmul, 4, 0, mrf(2+2*ch), grf(20+2*sw[ch], 0, Rvec8), grf(p, sub+12, Rscalar));
+		else if(!gouraud)
+			k = inst(k, Ofmov, 4, 0, mrf(2+2*ch), grf(p, sub+12, Rscalar), none);
+	}
+	/*
+	 * Render target write (message type 12, bits 16:13) to entry 0,
+	 * the last (bit 12), SIMD16 single source (10:8 0), mlen 8, no
+	 * reply, end of thread. Its dst is the null register's encoding
+	 * as tested (ARF 0x20).
+	 */
+	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | 8<<25 | 0<<20 | 12<<13 | 1<<12);
+	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
+		k[0] = Ofnop;
+		k[1] = k[2] = k[3] = 0;
+		k += 4;
+	}
+}
+
+/* zero, unless the call's fragments may be additive (§4: the discard rule) */
+static int
+additive(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+{
+	int i, x, y;
+	u32int t;
+
+	for(i = 0; i < n; i++)
+		if((v[i].c & 0xFF) == 0 && (v[i].c & ~0xFF) != 0)
+			return 1;
+	if(plain)
+		return (srgba & 0xFF) == 0 && (srgba & ~0xFF) != 0;
+	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
+		return 0;
+	for(y = src->r.min.y; y < src->r.max.y; y++)
+	for(x = src->r.min.x; x < src->r.max.x; x++){
+		t = *(u32int*)byteaddr(src, Pt(x, y));
+		if(src->chan == RGBA32 ? (t & 0xFF) == 0 && t != 0 : (t>>24) == 0 && t != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tiled depth: a 4K tile is 128 bytes by 32 rows, stored as columns
+ * 16 bytes wide; tiles go row by row across the pitch. With swizzling
+ * on, address bit 6 is xored with bit 9.
+ */
+static ulong
+ztile(Zcopy *z, int x, int y)
+{
+	ulong o, xb;
+
+	xb = x*z->bpp;
+	o = (y/32)*z->pitch*32 + (xb/128)*4096 + (xb%128/16)*512 + (y%32)*16 + xb%16;
+	if(ig.swizzle)
+		o ^= o>>3 & 64;
+	return o;
+}
+
+/* memdraw's depth (Z24X8: the top 24 bits) to the GPU's, and back */
+static void
+zupload(Memimage *i, Zcopy *z)
+{
+	int x, y;
+	uchar *p;
+	u32int v;
+
+	for(y = 0; y < Dy(z->r); y++){
+		p = byteaddr(i, Pt(z->r.min.x, z->r.min.y+y));
+		for(x = 0; x < Dx(z->r); x++){
+			if(z->bpp == 2){
+				*(u16int*)(z->t + ztile(z, x, y)) = p[0] | p[1]<<8;
+				p += 2;
+			}else{
+				v = p[0] | p[1]<<8 | p[2]<<16 | p[3]<<24;
+				*(u32int*)(z->t + ztile(z, x, y)) = v>>8;
+				p += 4;
+			}
+		}
+	}
+}
+
+static void
+zdownload(Memimage *i, Zcopy *z)
+{
+	int x, y;
+	uchar *p;
+	u32int v;
+
+	for(y = 0; y < Dy(z->r); y++){
+		p = byteaddr(i, Pt(z->r.min.x, z->r.min.y+y));
+		for(x = 0; x < Dx(z->r); x++){
+			if(z->bpp == 2){
+				v = *(u16int*)(z->t + ztile(z, x, y));
+				p[0] = v;
+				p[1] = v>>8;
+				p += 2;
+			}else{
+				v = *(u32int*)(z->t + ztile(z, x, y)) << 8;
+				p[0] = v;
+				p[1] = v>>8;
+				p[2] = v>>16;
+				p[3] = v>>24;
+				p += 4;
+			}
+		}
+	}
+}
+
+/* the GPU's copy of zbuf, made the first time; nil if it can't be */
+static Zcopy*
+getz(Memimage *zb)
+{
+	Zcopy *z;
+	int bpp, rows;
+
+	z = zb->data->hw;
+	if(z != nil){
+		if(!eqrect(z->r, zb->r) || z->zero != zb->zero || z->width != zb->width)
+			return nil;	/* another image of the same data */
+		return z;
+	}
+	switch(zb->chan){
+	case Z16:
+		bpp = 2;
+		break;
+	case Z24X8:
+		bpp = 4;
+		break;
+	default:
+		return nil;
+	}
+	if(Dx(zb->r) > Maxside || Dy(zb->r) > Maxside)
+		return nil;
+	z = malloc(sizeof *z);
+	if(z == nil)
+		return nil;
+	z->bpp = bpp;
+	z->r = zb->r;
+	z->zero = zb->zero;
+	z->width = zb->width;
+	z->pitch = (Dx(zb->r)*bpp + 127) & ~127;
+	rows = (Dy(zb->r) + 31) & ~31;
+	z->size = z->pitch*rows;
+	if(z->size > Wsize || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
+		free(z);
+		return nil;
+	}
+	z->state = Zcpu;
+	zb->data->hw = z;
+	return z;
+}
+
+/* memsynchook: memdraw is about to touch r of i */
+static void
+igfxsync(Memimage *i, Rectangle r, int mode)
+{
+	Zcopy *z;
+
+	z = i->data->hw;
+	if(z == nil || !eqrect(z->r, i->r))
+		return;
+	switch(mode){
+	case Mread:
+		if(z->state == Zgpu){
+			zdownload(i, z);
+			z->state = Zsame;
+		}
+		break;
+	case Mwrite:
+		if(z->state == Zgpu)
+			zdownload(i, z);
+		z->state = Zcpu;
+		break;
+	case Mover:
+		if(z->state == Zgpu && !rectinrect(z->r, r))
+			zdownload(i, z);	/* the rest of it */
+		z->state = Zcpu;
+		break;
+	}
+}
+
+static void
+igfxfreed(Memdata *md)
+{
+	Zcopy *z;
+
+	z = md->hw;
+	md->hw = nil;
+	if(z != nil){
+		if(ig.z.p0 == (uintptr)z->t){
+			ig.z.p0 = 0;	/* the window's pages are going away */
+			ig.z.p1 = 0;
+		}
+		free(z->t);
+		free(z);
+	}
+}
+
+/*
+ * gpudraw: a depth buffer the GPU keeps, cleared whole from a 1×1
+ * replicated buffer of its format (the raw copy of §2.2), is cleared
+ * in the GPU's copy alone.
+ */
+static int
+igfxdraw(Memdrawparam *par)
+{
+	Memimage *dst;
+	Zcopy *z;
+	u32int v;
+	ulong i;
+
+	dst = par->dst;
+	if(ig.init <= 0 || (z = dst->data->hw) == nil)
+		return 0;
+	if(!eqrect(par->r, dst->r) || !eqrect(z->r, dst->r) || par->op != S
+	|| (par->state & (Simplesrc|Fullmask)) != (Simplesrc|Fullmask)
+	|| par->src->chan != dst->chan)
+		return 0;
+	v = par->sval;
+	if(z->bpp == 2){
+		v &= 0xFFFF;
+		v |= v<<16;
+	}else
+		v >>= 8;
+	for(i = 0; i < z->size; i += 4)
+		*(u32int*)(z->t + i) = v;
+	z->state = Zgpu;
+	return 1;
+}
+
+typedef struct Map Map;
+struct Map
+{
+	Point	o;		/* the target's origin, in dst */
+	int	tex;
+	int	repl;
+	int	bx, by;		/* sp - src->r.min */
+	int	tw, th;
+	int	zbits;		/* 16, 24, or 0 */
+	ulong	srgba;		/* a plain colour, when !tex */
+	Rectangle	clip;	/* r and a pixel round it, from o */
+};
+
+typedef struct Pt2 Pt2;
+struct Pt2
+{
+	double	x, y;
+};
+
+static int
+calc11(int a, int b)
+{
+	int t;
+
+	t = a*b + 128;
+	return (t + (t>>8)) >> 8;
+}
+
+/* a vertex for the GPU; x, y in 28.4 from the origin, q in (0, 1] */
+static void
+emit(Map *m, float *g, double x, double y, double z, double c[4], double q, double u, double v)
+{
+	double k;
+	int i;
+
+	g[0] = x/16;
+	g[1] = y/16;
+	/*
+	 * Depth with the biased mapping (arith/t420 §3.2): for D16,
+	 * (z·2⁻¹⁶ − ½)/(2¹⁶ − 1), so that the hardware's rounding of
+	 * f·(2¹⁶ − 1) is z>>16, memdraw's truncation; D24 alike.
+	 */
+	if(m->zbits == 16)
+		g[2] = (z/65536 - 0.5)/65535;
+	else if(m->zbits == 24)
+		g[2] = (z/256 - 0.5)/16777215;
+	else
+		g[2] = 0;
+	g[3] = q;
+	for(i = 0; i < 4; i++){
+		k = c[i];
+		if(!m->tex)
+			k = calc11(k, m->srgba >> (24-8*i) & 0xFF);
+		g[4+i] = k/255;
+	}
+	g[8] = u/m->tw;
+	g[9] = v/m->th;
+	g[10] = 0;
+	g[11] = 1;
+}
+
+static double
+round16(double x)
+{
+	x *= 16;
+	x = x < 0 ? -(vlong)(-x+0.5) : (vlong)(x+0.5);
+	return x/16;
+}
+
+/* a polygon's part on one side of a line x or y = lim */
+static int
+cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
+{
+	Pt2 a, b, p;
+	double ac, bc, t;
+	int i, k, ain, bin;
+
+	k = 0;
+	for(i = 0; i < n; i++){
+		a = in[i];
+		b = in[(i+1)%n];
+		ac = axis ? a.y : a.x;
+		bc = axis ? b.y : b.x;
+		ain = keepless ? ac <= lim : ac >= lim;
+		bin = keepless ? bc <= lim : bc >= lim;
+		if(ain)
+			out[k++] = a;
+		if(ain != bin){
+			t = (lim - ac)/(bc - ac);
+			if(axis){
+				p.y = lim;
+				p.x = a.x + (b.x - a.x)*t;
+			}else{
+				p.x = lim;
+				p.y = a.y + (b.y - a.y)*t;
+			}
+			p.x = round16(p.x);	/* to the 28.4 grid */
+			p.y = round16(p.y);
+			out[k++] = p;
+		}
+	}
+	return k;
+}
+
+/* one triangle into g; returns its vertices, 0, 3, or a fan's */
+static int
+tri(Map *m, Vertex *v, ulong mode, float *g)
+{
+	vlong x[3], y[3], o;
+	double c[3][4], q[3], u[3], vv[3], lam[3], A, lc[4], lq, lu, lv, lz;
+	Pt2 a[Maxclip+2], b[Maxclip+2];
+	u32int qmax;
+	int i, j, k, n, p, r, front, cull, inside, bu, bv;
+	vlong eu, ev;
+
+	o = ((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
+		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
+	if(o == 0)
+		return 0;
+	front = (mode&Tcw) ? o > 0 : o < 0;
+	cull = mode&Cullmask;
+	if((cull == Noback && !front) || (cull == Nofront && front))
+		return 0;
+
+	qmax = v[0].q;
+	if(v[1].q > qmax)
+		qmax = v[1].q;
+	if(v[2].q > qmax)
+		qmax = v[2].q;
+	/* the texel base, wrapped: float keeps the fractions near it */
+	bu = v[0].uv.x >> 16;
+	bv = v[0].uv.y >> 16;
+	eu = bu + m->bx;
+	ev = bv + m->by;
+	if(m->repl){
+		eu = (eu % m->tw + m->tw) % m->tw;
+		ev = (ev % m->th + m->th) % m->th;
+	}
+	inside = 1;
+	for(i = 0; i < 3; i++){
+		x[i] = v[i].xy.x - 16*(vlong)m->o.x;
+		y[i] = v[i].xy.y - 16*(vlong)m->o.y;
+		if(x[i] < -16*Guard || x[i] > 16*Guard || y[i] < -16*Guard || y[i] > 16*Guard)
+			inside = 0;
+		for(j = 0; j < 4; j++)
+			c[i][j] = v[i].c >> (24-8*j) & 0xFF;
+		q[i] = m->tex && qmax != 0 ? (double)v[i].q / qmax : 1;
+		u[i] = eu + ((vlong)v[i].uv.x - ((vlong)bu<<16)) / 65536.0;
+		vv[i] = ev + ((vlong)v[i].uv.y - ((vlong)bv<<16)) / 65536.0;
+	}
+	if(inside){
+		for(i = 0; i < 3; i++)
+			emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], u[i], vv[i]);
+		return 3;
+	}
+
+	/* clip to the area and a pixel round it (§7.3) */
+	for(i = 0; i < 3; i++){
+		a[i].x = x[i];
+		a[i].y = y[i];
+	}
+	n = cliphalf(a, 3, b, 0, 16*m->clip.min.x, 0);
+	n = cliphalf(b, n, a, 0, 16*m->clip.max.x, 1);
+	n = cliphalf(a, n, b, 1, 16*m->clip.min.y, 0);
+	n = cliphalf(b, n, a, 1, 16*m->clip.max.y, 1);
+	if(n < 3)
+		return 0;
+	A = o;
+	for(j = 0; j < n; j++){
+		/* the new vertex's attributes from its barycentrics; u·q, v·q, q, z, c linear */
+		for(i = 0; i < 3; i++){
+			p = (i+1)%3;
+			r = (i+2)%3;
+			lam[i] = ((double)(x[r] - x[p])*(a[j].y - y[p])
+				- (double)(y[r] - y[p])*(a[j].x - x[p])) / A;
+		}
+		lz = lq = lu = lv = 0;
+		lc[0] = lc[1] = lc[2] = lc[3] = 0;
+		for(i = 0; i < 3; i++){
+			lz += lam[i]*v[i].z;
+			lq += lam[i]*q[i];
+			lu += lam[i]*q[i]*u[i];
+			lv += lam[i]*q[i]*vv[i];
+			for(k = 0; k < 4; k++)
+				lc[k] += lam[i]*c[i][k];
+		}
+		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, lc, lq, lu/lq, lv/lq);
+	}
+	/* a fan; the polygon's vertices are after the 3(n-2) it needs */
+	k = 0;
+	for(j = 1; j+1 < n; j++){
+		memmove(g+(k++)*Vfloats, g+(3*n)*Vfloats, Vsize);
+		memmove(g+(k++)*Vfloats, g+(3*n+j)*Vfloats, Vsize);
+		memmove(g+(k++)*Vfloats, g+(3*n+j+1)*Vfloats, Vsize);
+	}
+	return k;
+}
+
+/* the texels the call can sample, in src's coordinates, before wrapping */
+static Rectangle
+reach(Memtriparam *p)
+{
+	vlong u0, u1, v0, v1;
+	int i;
+
+	u0 = v0 = 1LL<<40;
+	u1 = v1 = -(1LL<<40);
+	for(i = 0; i < p->n; i++){
+		if(p->v[i].uv.x < u0) u0 = p->v[i].uv.x;
+		if(p->v[i].uv.x > u1) u1 = p->v[i].uv.x;
+		if(p->v[i].uv.y < v0) v0 = p->v[i].uv.y;
+		if(p->v[i].uv.y > v1) v1 = p->v[i].uv.y;
+	}
+	return Rect(p->sp.x + (u0>>16) - 2, p->sp.y + (v0>>16) - 2,
+		p->sp.x + (u1>>16) + 3, p->sp.y + (v1>>16) + 3);
+}
+
+/* a sampler format for chan, and where its reply puts R G B A */
+static int
+texfmt(ulong chan, int *sw)
+{
+	int i;
+
+	for(i = 0; i < 4; i++)
+		sw[i] = i;
+	switch(chan){
+	case ARGB32:	/* bytes B G R A */
+		return B8G8R8A8;
+	case XRGB32:
+		return B8G8R8X8;
+	case ABGR32:	/* bytes R G B A */
+		return R8G8B8A8;
+	case XBGR32:
+		return R8G8B8X8;
+	case RGBA32:	/* bytes A B G R, read as R G B A */
+		sw[0] = 3;
+		sw[1] = 2;
+		sw[2] = 1;
+		sw[3] = 0;
+		return R8G8B8A8;
+	case GREY8:
+		return L8;
+	}
+	return -1;
+}
+
+typedef struct Call Call;
+struct Call
+{
+	Map	m;
+	ulong	rtga, texga, zga;
+	int	rtpitch, rtw, rth;
+	int	texfmt, texpitch;
+	int	sw[4];
+	int	gouraud;
+	int	op;
+	ulong	mode;
+	int	smooth;
+	int	alphatest;
+	Zcopy	*z;
+	Rectangle	dr;	/* the drawing rectangle, from the origin */
+};
+
+/* the state of a call, and its kernel */
+static void
+setstate(Call *c)
+{
+	u32int *s;
+	int zf;
+
+	memset(gpage(State), 0, Skern);
+	s = gpage(State + Ssurf);
+	s[0] = 1<<29 | B8G8R8A8<<18;	/* SURFTYPE_2D */
+	s[1] = c->rtga;
+	s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
+	s[3] = (c->rtpitch-1)<<3;	/* linear */
+	s = gpage(State + Sbind);
+	s[0] = Ssurf;			/* entry 0: the target */
+	s[1] = Stex;			/* entry 1: the texture */
+	if(c->m.tex){
+		s = gpage(State + Stex);
+		s[0] = 1<<29 | c->texfmt<<18;
+		s[1] = c->texga;
+		s[2] = (c->m.th-1)<<19 | (c->m.tw-1)<<6;	/* one level */
+		s[3] = (c->texpitch-1)<<3;
+		s = gpage(State + Ssamp);	/* SAMPLER_STATE */
+		s[0] = c->smooth<<17		/* mag filter: 1 linear, 0 nearest */
+			| c->smooth<<14;	/* min filter */
+		if(!c->m.repl)			/* TCX, TCY: clamp to the border, 0 (§5.3) */
+			s[1] = 4<<6 | 4<<3;	/* else 0, wrap */
+		s[2] = Sborder;			/* border colour pointer */
+		if(c->smooth)
+			s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
+	}
+	s = gpage(State + Sccvp);
+	s[0] = fu(-1e35);		/* min depth */
+	s[1] = fu(1e35);		/* max depth */
+	s = gpage(State + Sblend);	/* BLEND_STATE, target 0 */
+	if(c->op == SoverD){
+		s[0] = 1<<31			/* colour blend enable */
+			| 0x01<<20		/* alpha: one */
+			| 0x13<<15		/* + (1 - source alpha)·destination */
+			| 0x01<<5		/* colour: one, premultiplied */
+			| 0x13;			/* + (1 - source alpha)·destination */
+		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
+	}
+	if(c->alphatest)
+		s[1] |= 1<<16 | 5<<13;		/* alpha test: pass if alpha > reference */
+	/* COLOR_CALC_STATE: alpha reference 0, as UNORM8: all zero */
+	if(c->z != nil){
+		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
+		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
+		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
+		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
+	}
+	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw);
+}
+
+/* the batch drawing the n vertices at Vbuf; returns its length */
+static int
+mkbatch(Call *c, int n)
+{
+	u32int *b;
+	int i, attrs;
+
+	b = gpage(Batch);
+	i = 0;
+	/*
+	 * Sandy Bridge, 3DSTATE_VS: a pipeline flush, CS stall and a
+	 * post-sync operation, before VS Function Enable changes; and
+	 * before a render cache flush, a post-sync operation.
+	 */
+	b[i++] = 0x7a000003;		/* PIPE_CONTROL */
+	b[i++] = 1<<20 | 1<<1;		/* CS stall, stall at the pixel scoreboard */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x7a000003;
+	b[i++] = 1<<14;			/* post-sync: write immediate */
+	b[i++] = (Hws+0x200) | 1<<2;	/* global GTT */
+	b[i++] = 0; b[i++] = 0;
+	/*
+	 * The CPU wrote the images: drop what the GPU holds of them
+	 * (its render and depth caches keep lines across batches), and
+	 * the windows' GTT entries changed.
+	 */
+	b[i++] = 0x7a000003;
+	b[i++] = 1<<20 | 1<<18 | 1<<12 | 1<<11 | 1<<10 | 1<<4 | 1<<3 | 1<<2 | 1<<0;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x69040000;		/* PIPELINE_SELECT 3D */
+	b[i++] = 0x680b0001;		/* 3DSTATE_VF_STATISTICS */
+	b[i++] = 0x790d0001;		/* 3DSTATE_MULTISAMPLE: one sample, centre */
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78180000;		/* 3DSTATE_SAMPLE_MASK */
+	b[i++] = 1;
+	b[i++] = 0x61010008;		/* STATE_BASE_ADDRESS, all at State */
+	b[i++] = State | 1;		/* general */
+	b[i++] = State | 1;		/* surface */
+	b[i++] = State | 1;		/* dynamic */
+	b[i++] = State | 1;		/* indirect */
+	b[i++] = State | 1;		/* instruction */
+	b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001;
+	b[i++] = 0x61020000;		/* STATE_SIP */
+	b[i++] = 0;
+	b[i++] = 0x78050001;		/* 3DSTATE_URB: VS 24 entries of 128 bytes, no GS */
+	b[i++] = 0<<16 | 24;
+	b[i++] = 0;
+	b[i++] = 0x780d1002;		/* 3DSTATE_VIEWPORT_STATE_POINTERS: CC */
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = Sccvp;
+	b[i++] = 0x78150003;		/* 3DSTATE_CONSTANT_VS: none */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78100004;		/* 3DSTATE_VS: off */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78160003;		/* 3DSTATE_CONSTANT_GS */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78110005;		/* 3DSTATE_GS: off */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78120002;		/* 3DSTATE_CLIP */
+	b[i++] = 1<<10;			/* statistics */
+	b[i++] = 0<<31			/* clipping off, as blorp: tri() clips */
+		| 4<<13			/* CLIPMODE_ACCEPT_ALL */
+		| 1<<9			/* perspective divide off: w is q */
+		| 1<<8;			/* non-perspective barycentrics, for c */
+	b[i++] = 0;
+	b[i++] = 0x78170003;		/* 3DSTATE_CONSTANT_PS */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	/* a depth stall and flush around a depth buffer change */
+	b[i++] = 0x7a000003;
+	b[i++] = 1<<13;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x7a000003;
+	b[i++] = 1<<0;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x7a000003;
+	b[i++] = 1<<13;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x79050005;		/* 3DSTATE_DEPTH_BUFFER */
+	if(c->z != nil){
+		b[i++] = 1<<29			/* SURFTYPE_2D */
+			| 1<<27 | 1<<26		/* tiled, Y major: Gen6 draws depth no other way */
+			| (c->z->bpp == 2 ? D16 : D24X8)<<18
+			| (c->z->pitch-1);
+		b[i++] = c->zga;
+		b[i++] = (c->rth-1)<<19 | (c->rtw-1)<<6;
+		b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	}else{
+		b[i++] = 7<<29 | 1<<18;		/* SURFTYPE_NULL */
+		b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	}
+	b[i++] = 0x79100000;		/* 3DSTATE_CLEAR_PARAMS */
+	b[i++] = 0;
+	b[i++] = 0x79000002;		/* 3DSTATE_DRAWING_RECTANGLE, inclusive */
+	b[i++] = c->dr.min.y<<16 | c->dr.min.x;
+	b[i++] = (c->dr.max.y-1)<<16 | (c->dr.max.x-1);
+	b[i++] = 0;
+	b[i++] = 0x780e0002;		/* 3DSTATE_CC_STATE_POINTERS */
+	b[i++] = Sblend | 1;
+	b[i++] = Sdepth | 1;
+	b[i++] = Scc | 1;
+	b[i++] = 0x78021002;		/* 3DSTATE_SAMPLER_STATE_POINTERS: PS */
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = c->m.tex ? Ssamp : 0;
+	attrs = c->m.tex ? 2 : 1;
+	b[i++] = 0x78130012;		/* 3DSTATE_SF */
+	b[i++] = attrs<<22		/* output attributes: c, and u v */
+		| 1<<11			/* URB read length 1: two attributes */
+		| 1<<4;			/* read offset 1: past the header and position */
+	b[i++] = 1<<10;			/* statistics; no viewport transform */
+	b[i++] = 1<<29;			/* cull none: culled before (Noback, Nofront) */
+	b[i++] = 1<<12;			/* 4 subpixel bits; provoking vertex 0 */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* depth offset */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* attribute swizzles */
+	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0;			/* point sprite */
+	b[i++] = c->gouraud ? 0 : 1;	/* constant interpolation of c when flat */
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78140007;		/* 3DSTATE_WM */
+	b[i++] = Skern;
+	b[i++] = (c->m.tex ? 1<<27 : 0)	/* samplers 1-4 */
+		| 2<<18;		/* binding table entries */
+	b[i++] = 0;			/* no scratch */
+	b[i++] = 1<<31			/* statistics */
+		| (c->m.tex && c->gouraud ? 10 : 6)<<16;	/* setup data from */
+	b[i++] = (40-1)<<25		/* threads */
+		| c->alphatest<<22	/* the shader kills pixels (alpha test) */
+		| 1<<19			/* dispatch enable */
+		| 1<<1;			/* SIMD16 */
+	b[i++] = attrs<<20		/* SF output attributes */
+		| (c->m.tex || !c->gouraud ? 1<<10 : 0)	/* perspective pixel barycentrics */
+		| (c->gouraud ? 1<<13 : 0);		/* non-perspective, for c */
+	b[i++] = 0;
+	b[i++] = 0;
+	b[i++] = 0x78090007;		/* 3DSTATE_VERTEX_ELEMENTS: 4 */
+	b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
+	b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
+	b[i++] = 1<<25 | 0x000<<16 | 0;	/* x y z w: R32G32B32A32_FLOAT, from the buffer */
+	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	b[i++] = 1<<25 | 0x000<<16 | 16;	/* attribute 0: c */
+	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	b[i++] = 1<<25 | 0x000<<16 | 32;	/* attribute 1: u v 0 1 */
+	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	b[i++] = 0x78011002;		/* 3DSTATE_BINDING_TABLE_POINTERS: PS */
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = Sbind;
+	b[i++] = 0x78080003;		/* 3DSTATE_VERTEX_BUFFERS */
+	b[i++] = 0<<26 | Vsize;
+	b[i++] = Vbuf;
+	b[i++] = Vbuf + n*Vsize - 1;
+	b[i++] = 0;
+	b[i++] = 0x7b000000 | 4<<10 | 4;	/* 3DPRIMITIVE: TRILIST, sequential */
+	b[i++] = n;
+	b[i++] = 0;
+	b[i++] = 1;
+	b[i++] = 0;
+	b[i++] = 0;
+	b[i++] = 0x7a000003;		/* PIPE_CONTROL: stall */
+	b[i++] = 1<<20 | 1<<1;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x7a000003;		/* post-sync, before the flush */
+	b[i++] = 1<<14;
+	b[i++] = (Hws+0x200) | 1<<2;
+	b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x7a000003;		/* flush the target and depth to memory */
+	b[i++] = 1<<20 | 1<<12 | 1<<1 | 1<<0;
+	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x05000000;		/* MI_BATCH_BUFFER_END */
+	b[i++] = 0;
+	return i;
+}
+
+/*
+ * p's triangles into p->dst, clipped to r; the depth of dst pixel q
+ * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
+ */
+static int
+igfxtri(Memtriparam *p, Rectangle r, Point zoff)
+{
+	Memimage *dst, *zb, *src;
+	Call c;
+	Zcopy *z;
+	float *g;
+	ulong ga;
+	int i, n, k, plain;
+
+	dst = p->dst;
+	zb = p->zbuf;
+	src = p->src;
+	if(p->op != S && p->op != SoverD)
+		return 0;
+	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
+		return 0;
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+		return 0;
+	if(!rectclip(&r, p->r))
+		return 1;
+	memset(&c, 0, sizeof c);
+	c.op = p->op;
+	c.mode = p->mode;
+	c.smooth = (p->mode & Tsmooth) != 0;
+
+	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
+	c.m.repl = (src->flags & Frepl) != 0;
+	plain = (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
+	if(c.m.repl){
+		if(!rectinrect(reach(p), src->clipr))
+			return 0;
+	}else if(!rectinrect(src->r, src->clipr))
+		return 0;
+	if(plain){
+		memsync(src, src->r, Mread);
+		c.m.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
+		if(c.m.srgba == 0 && p->op == SoverD)
+			return 1;	/* every fragment 0, discarded */
+		c.m.tw = c.m.th = 1;
+	}else{
+		if((c.texfmt = texfmt(src->chan, c.sw)) < 0)
+			return 0;
+		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
+			return 0;
+		c.m.tex = 1;
+		c.m.tw = Dx(src->r);
+		c.m.th = Dy(src->r);
+		c.m.bx = p->sp.x - src->r.min.x;
+		c.m.by = p->sp.y - src->r.min.y;
+		c.texpitch = src->width*sizeof(ulong);
+	}
+
+	/* the target's origin: where the depth buffer lines up with dst */
+	z = nil;
+	c.m.o = dst->r.min;
+	c.rtw = Dx(dst->r);
+	c.rth = Dy(dst->r);
+	if(zb != nil){
+		if((z = getz(zb)) == nil)
+			return 0;
+		c.m.o = subpt(zb->r.min, zoff);
+		if(c.m.o.x < dst->r.min.x || c.m.o.y < dst->r.min.y)
+			return 0;
+		c.rtw = Dx(zb->r);
+		c.rth = Dy(zb->r);
+		if(c.rtw > dst->r.max.x - c.m.o.x)
+			c.rtw = dst->r.max.x - c.m.o.x;
+		if(c.rth > dst->r.max.y - c.m.o.y)
+			c.rth = dst->r.max.y - c.m.o.y;
+		c.m.zbits = z->bpp == 2 ? 16 : 24;
+	}
+	if(c.rtw > Maxside || c.rth > Maxside || c.rtw <= 0 || c.rth <= 0)
+		return 0;
+	c.dr = rectsubpt(r, c.m.o);
+	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
+		return 1;
+	c.m.clip = insetrect(c.dr, -1);
+	c.z = z;
+
+	/* the discard rule (§4) under SoverD, as an alpha test */
+	if(p->op == SoverD && z != nil && (p->mode & Zwrite)){
+		if(additive(src, p->v, p->n, plain, c.m.srgba))
+			return 0;	/* left to memdraw, for now */
+		c.alphatest = 1;
+	}
+
+	/* the pages: the target's rows, the texture's, the depth copy */
+	ga = gaddr(&ig.dst, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
+	if(ga == ~0)
+		return 0;
+	c.rtga = ga;
+	c.rtpitch = dst->width*sizeof(ulong);
+	if(c.m.tex){
+		ga = gaddr(&ig.src, byteaddr(src, src->r.min),
+			(ulong)(c.m.th-1)*c.texpitch + (c.m.tw*src->depth+7)/8);
+		if(ga == ~0)
+			return 0;
+		if(ga & 3)
+			return 0;	/* a surface starts on 4 bytes */
+		c.texga = ga;
+	}
+	if(z != nil){
+		c.zga = gaddr(&ig.z, z->t, z->size);
+		if(c.zga == ~0)
+			return 0;
+		if(z->state == Zcpu){
+			zupload(zb, z);
+			z->state = Zsame;
+		}
+	}
+
+	/* the vertices, clipped where they leave the guard band */
+	if(ig.ngv < (p->n/3)*3*(Maxclip-2)){
+		g = malloc((p->n/3)*3*(Maxclip-2)*Vsize + 3*Maxclip*Vsize);
+		if(g == nil)
+			return 0;
+		free(ig.gv);
+		ig.gv = g;
+		ig.ngv = (p->n/3)*3*(Maxclip-2);
+	}
+	c.gouraud = 0;
+	for(i = 0; i+3 <= p->n; i += 3)
+		if(p->v[i].c != p->v[i+1].c || p->v[i].c != p->v[i+2].c){
+			c.gouraud = 1;
+			break;
+		}
+	n = 0;
+	for(i = 0; i+3 <= p->n; i += 3)
+		n += tri(&c.m, &p->v[i], p->mode, ig.gv + n*Vfloats);
+
+	setstate(&c);
+	for(i = 0; i < n; i += k){
+		k = n - i;
+		if(k > Maxv)
+			k = Maxv;
+		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
+		if(run(mkbatch(&c, k)) < 0)
+			return i == 0 ? 0 : 1;
+	}
+	if(z != nil && (p->mode & Zwrite) && n > 0)
+		z->state = Zgpu;
+	return 1;
+}
+
+static int (*othertri)(Memtriparam*, Rectangle, Point);
+
+static int
+igfxgo(Memtriparam *p, Rectangle r, Point zoff)
+{
+	if(ig.init == 0){
+		ig.init = igfxinit();
+		if(ig.init > 0){
+			memsynchook = igfxsync;
+			memfreehook = igfxfreed;
+			gpudraw = igfxdraw;
+		}
+	}
+	if(ig.init < 0)
+		return othertri != nil ? othertri(p, r, zoff) : 0;
+	return igfxtri(p, r, zoff);
+}
+
+/* after virglcheck in the configuration: another GPU's 'T', if not this one */
+void
+igfxtrilink(void)
+{
+	othertri = gputri;
+	gputri = igfxgo;
+}
