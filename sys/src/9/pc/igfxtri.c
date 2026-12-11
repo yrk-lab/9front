@@ -458,6 +458,10 @@ igfxinit(void)
 enum {
 	Ofmov	= 0x01,
 	Ofmul	= 0x41,
+	Ofadd	= 0x40,
+	Ofsel	= 0x02,
+	Sat	= 1<<31,	/* dw0: saturate the result to [0, 1] */
+	Cge	= 4<<24,	/* dw0: conditional modifier ge; sel.ge is max */
 	Ofsend	= 0x31,
 	Ofpln	= 0x5a,
 	Ofnop	= 0x7e,
@@ -506,6 +510,7 @@ operand(int file, int nr, int sub, int region)
 #define	grf(nr, sub, region)	operand(Fgrf, nr, sub, region)
 #define	mrf(nr)	operand(Fmrf, nr, 0, 0)
 #define	none	operand(Fnone, 0, 0, 0)
+#define	imm	operand(Fimm, 0, 0, 0)	/* a float; dw3 set after */
 
 static u32int*
 inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
@@ -556,6 +561,7 @@ static void
 mkkernel(u32int *k, int tex, int gouraud, int *sw, int zout)
 {
 	int s, cb, ch, p, sub, mlen;
+	Op d;
 
 	s = tex && gouraud ? 10 : 6;	/* setup data, or source depth */
 	if(zout)
@@ -574,23 +580,42 @@ mkkernel(u32int *k, int tex, int gouraud, int *sw, int zout)
 	for(ch = 0; ch < 4; ch++){
 		p = s + ch/2;
 		sub = (ch%2)*16;
+		/* with zout, alpha goes to g40-g41 first, as an operand below */
+		d = zout && ch == 3 ? grf(40, 0, 0) : mrf(2+2*ch);
 		if(gouraud){
 			if(tex)
 				k = pln(k, grf(30+2*ch, 0, 0), p, sub, cb);
 			else
-				k = pln(k, mrf(2+2*ch), p, sub, cb);
+				k = pln(k, d, p, sub, cb);
 		}
 		if(tex && gouraud)
-			k = inst(k, Ofmul, 4, 0, mrf(2+2*ch), grf(20+2*sw[ch], 0, Rvec8), grf(30+2*ch, 0, Rvec8));
+			k = inst(k, Ofmul, 4, 0, d, grf(20+2*sw[ch], 0, Rvec8), grf(30+2*ch, 0, Rvec8));
 		else if(tex)
-			k = inst(k, Ofmul, 4, 0, mrf(2+2*ch), grf(20+2*sw[ch], 0, Rvec8), grf(p, sub+12, Rscalar));
+			k = inst(k, Ofmul, 4, 0, d, grf(20+2*sw[ch], 0, Rvec8), grf(p, sub+12, Rscalar));
 		else if(!gouraud)
-			k = inst(k, Ofmov, 4, 0, mrf(2+2*ch), grf(p, sub+12, Rscalar), none);
+			k = inst(k, Ofmov, 4, 0, d, grf(p, sub+12, Rscalar), none);
 	}
 	mlen = 8;
 	if(zout){
-		/* source depth, as computed depth, after the colour: m10 m11 */
-		k = inst(k, Ofmov, 4, 0, mrf(10), grf(s-2, 0, Rvec8), none);
+		/*
+		 * The discard rule: a fragment of alpha 0 (below half of
+		 * 1/255) gets depth 1.0, the farthest, which fails Zless
+		 * and Zless|Zequal against what is there, so that neither
+		 * its colour nor its depth is written; the others keep
+		 * their source depth.
+		 *	mov(16) m8 g40		alpha, to the message
+		 *	mul(16) g42 g40 -1e6
+		 *	add.sat(16) g42 g42 1960	1 below 0.00196, 0 above
+		 *	sel.ge(16) m10 g(s-2) g42	max: depth m10 m11
+		 */
+		k = inst(k, Ofmov, 4, 0, mrf(8), grf(40, 0, Rvec8), none);
+		k = inst(k, Ofmul, 4, 0, grf(42, 0, 0), grf(40, 0, Rvec8), imm);
+		k[-1] = fu(-1e6);
+		k = inst(k, Ofadd, 4, 0, grf(42, 0, 0), grf(42, 0, Rvec8), imm);
+		k[-4] |= Sat;
+		k[-1] = fu(1960);
+		k = inst(k, Ofsel, 4, 0, mrf(10), grf(s-2, 0, Rvec8), grf(42, 0, Rvec8));
+		k[-4] |= Cge;
 		mlen += 2;
 	}
 	/*
@@ -1165,7 +1190,7 @@ struct Call
 	int	op;
 	ulong	mode;
 	int	smooth;
-	int	alphatest;
+	int	zdiscard;	/* the discard rule in the shader, as depth */
 	Zcopy	*z;
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 };
@@ -1213,16 +1238,13 @@ setstate(Call *c)
 			| 0x13;			/* + (1 - source alpha)·destination */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
-	if(c->alphatest)
-		s[1] |= 1<<16 | 5<<13;		/* alpha test: pass if alpha > reference */
-	/* COLOR_CALC_STATE: alpha reference 0, as UNORM8: all zero */
 	if(c->z != nil){
 		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
-	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->alphatest);
+	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->zdiscard);
 }
 
 /* the batch drawing the n vertices at Vbuf; returns its length */
@@ -1349,11 +1371,10 @@ mkbatch(Call *c, int n)
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
 		| ((c->m.tex && c->gouraud ? 10 : 6)
-		  + 2*c->alphatest)<<16;	/* setup data from, past source depth */
+		  + 2*c->zdiscard)<<16;	/* setup data from, past source depth */
 	b[i++] = (40-1)<<25		/* threads */
-		| c->alphatest<<22	/* the shader kills pixels (alpha test) */
-		| c->alphatest<<21	/* and computes depth */
-		| c->alphatest<<20	/* from the source depth */
+		| c->zdiscard<<21	/* the shader computes depth */
+		| c->zdiscard<<20	/* from the source depth */
 		| 1<<19			/* dispatch enable */
 		| 1<<1;			/* SIMD16 */
 	b[i++] = attrs<<20		/* SF output attributes */
@@ -1486,16 +1507,19 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.z = z;
 
 	/*
-	 * The discard rule (§4) under SoverD, as an alpha test. It makes
-	 * the shader pass depth on (mkkernel), which costs about four
-	 * times the fill rate, so only where something is discarded.
+	 * The discard rule (§4) under SoverD: the shader sends a far
+	 * depth for what it drops (mkkernel), which only Zless and
+	 * Zless|Zequal reject, and which costs about four times the fill
+	 * rate, so only where something is discarded.
 	 */
 	if(p->op == SoverD && z != nil && (p->mode & Zwrite))
 		switch(discards(src, p->v, p->n, plain, c.m.srgba)){
 		case Kadd:
 			return 0;	/* left to memdraw, for now */
 		case Kkill:
-			c.alphatest = 1;
+			if((p->mode & Zalways) != Zless && (p->mode & Zalways) != (Zless|Zequal))
+				return 0;
+			c.zdiscard = 1;
 			break;
 		}
 
