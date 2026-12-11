@@ -237,19 +237,26 @@ static int
 waitseq(u32int s)
 {
 	u32int *h;
+	uvlong t0;
 	int i;
 
 	if(ig.init < 0)
 		return -1;
 	h = gpage(Hws);
-	for(i = 0; i < 50000000; i++){
+	t0 = fastticks(nil);
+	for(i = 0;; i++){
 		if((int)(h[Seqno] - s) >= 0)
 			return 0;
-		if((i & 1023) == 1023 && islo())
-			sched();
+		if((i & 1023) == 1023){
+			if(fastticks2us(fastticks(nil) - t0) > 2000000)	/* 2 s */
+				break;
+			if(islo())
+				sched();
+		}
 	}
 	print("igfx: the 3D engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
 		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
+	print("igfx: waited for %ud, seqno %ud, last %ud, hws %#ux\n", s, h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	ig.init = -1;
 	memsyncall = 0;
 	return -1;
