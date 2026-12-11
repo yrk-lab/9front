@@ -872,6 +872,8 @@ isopaque(Memimage *m)
 static uchar*
 drawvertices(uchar *p, uchar *e, Vertex *v, int nv)
 {
+	/* the bytes after the first, by its top four bits (0xF_ only 0xF0) */
+	static uchar more[16] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,3,4};
 	u32int f[7], x;
 	int b, i, j, k;
 
@@ -881,22 +883,32 @@ drawvertices(uchar *p, uchar *e, Vertex *v, int nv)
 			if(p >= e)
 				error(Eshortdraw);
 			b = *p++;
-			for(k=0; k<4 && b&(0x80>>k); k++)
-				;
-			if(k == 4 && b != 0xF0)
-				error("bad vertex");
+			k = more[b>>4];
 			if(e-p < k)
 				error(Eshortdraw);
-			x = b & (0x7F>>k);
-			for(b=0; b<k; b++)
-				x = x<<8 | *p++;
-			if(k < 4){
-				b = 7*(k+1);
-				if(x & 1<<(b-1))
-					x |= ~0U<<b;
-				x += f[j];
+			switch(k){
+			case 0:
+				x = (int)((u32int)b<<25)>>25;
+				break;
+			case 1:
+				x = (int)((u32int)(b<<8 | p[0])<<18)>>18;
+				break;
+			case 2:
+				x = (int)((u32int)(b<<16 | p[0]<<8 | p[1])<<11)>>11;
+				break;
+			case 3:
+				x = (int)(((u32int)b<<24 | p[0]<<16 | p[1]<<8 | p[2])<<4)>>4;
+				break;
+			default:
+				if(b != 0xF0)
+					error("bad vertex");
+				x = (u32int)p[0]<<24 | p[1]<<16 | p[2]<<8 | p[3];
+				f[j] = x;
+				p += 4;
+				continue;
 			}
-			f[j] = x;
+			p += k;
+			f[j] += x;
 		}
 		v[i].xy.x = f[0];
 		v[i].xy.y = f[1];
