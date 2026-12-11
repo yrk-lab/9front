@@ -33,6 +33,7 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
+extern int hwaccel;
 
 enum {
 	/* render command streamer */
@@ -712,7 +713,7 @@ igfxdraw(Memdrawparam *par)
 	ulong i;
 
 	dst = par->dst;
-	if(ig.init <= 0 || (z = dst->data->hw) == nil)
+	if(!hwaccel || ig.init <= 0 || (z = dst->data->hw) == nil)
 		return 0;
 	if(!eqrect(par->r, dst->r) || !eqrect(z->r, dst->r) || par->op != S
 	|| (par->state & (Simplesrc|Fullmask)) != (Simplesrc|Fullmask)
@@ -1426,6 +1427,8 @@ static int (*othertri)(Memtriparam*, Rectangle, Point);
 static int
 igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 {
+	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
+		return 0;
 	if(ig.init == 0){
 		ig.init = igfxinit();
 		if(ig.init > 0){
