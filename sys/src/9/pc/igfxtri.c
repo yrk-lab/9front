@@ -49,6 +49,9 @@ enum {
 	Fwake	= 0xA18C/4,	/* forcewake, and its ack */
 	Fwack	= 0x130090/4,
 	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
+	Instpm	= 0x20c0/4,	/* the render ring's INSTPM: masked bits */
+	Tlbinval	= 1<<9,
+	Syncflush	= 1<<5,
 
 	/*
 	 * Graphics addresses this driver owns: from 1GB, above the
@@ -182,6 +185,24 @@ fu(float f)
  * ga: the physical page, its bits 39:32 in bits 11:4, bits 2:1 2 for
  * last-level cached (coherent with the CPU's caches), bit 0 valid.
  */
+/*
+ * Have the idle render engine drop its translations, the status
+ * page's among them (i915's intel_ring_setup_status_page, Gen6):
+ * after a reboot into this kernel the engine still holds the old
+ * kernel's, and its batches and stores go to the old pages.
+ */
+static void
+tlbinval(void)
+{
+	int i;
+
+	ig.mmio[Instpm] = (Tlbinval|Syncflush)<<16 | Tlbinval | Syncflush;
+	for(i = 0; i < 1000 && (ig.mmio[Instpm] & Syncflush) != 0; i++)
+		microdelay(1);
+	if(ig.mmio[Instpm] & Syncflush)
+		print("igfx: the TLB invalidation did not finish\n");
+}
+
 static void
 gttmap(ulong ga, uintptr p, uintptr e)
 {
@@ -198,6 +219,7 @@ gttmap(ulong ga, uintptr p, uintptr e)
 	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
 	ig.mmio[Gttflush] = 1;
 	USED(ig.mmio[Gttflush]);
+	tlbinval();
 }
 
 /*
@@ -378,6 +400,7 @@ igfxinit(void)
 	ig.z.ga = Wz;
 	ig.mmio[Hwspga] = Hws;
 	USED(ig.mmio[Hwspga]);
+	tlbinval();
 	ig.mmio[Rctl] = 0;
 	ig.mmio[Rhead] = 0;
 	ig.mmio[Rtail] = 0;
