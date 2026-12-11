@@ -1404,10 +1404,11 @@ mkbatch(Call *c, int n)
 		| ((c->m.tex && c->gouraud ? 10 : 6)
 		  + 2*c->zdiscard)<<16;	/* setup data from, past source depth */
 	/*
-	 * Threads: at 40, overlapping triangles a few apart in a batch
-	 * lost colour writes now and then (the later one's depth kept,
-	 * the earlier one's colour on top); 16 rarely, 8 and 2 never
-	 * in the tests. Not understood; frames are as fast at 8.
+	 * Threads: from about 24, overlapping triangles a few apart in
+	 * a batch lose colour writes now and then (a later one's write
+	 * lost or landing before an earlier one's) on this linear
+	 * target; a Y-tiled target loses none at 40 or 80. Frames are
+	 * as fast at 8.
 	 */
 	b[i++] = (8-1)<<25		/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
