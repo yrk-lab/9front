@@ -1,7 +1,7 @@
 /*
- * At the first 'T': check virgl's coverage against memdraw and time
- * both (a frame: clears on the CPU, then triangles), and use virgl
- * only if it has no gaps and is faster.
+ * At the first 'T': check virgl's coverage and depth test against
+ * memdraw and time both (a frame: clears on the CPU, then triangles),
+ * and use virgl only if it draws the same and is faster.
  * *virgl=0 or *virgl=1 in plan9.ini locks the choice.
  */
 #include "u.h"
@@ -21,6 +21,7 @@ enum {
 	Side = Tile*Ntile,
 	Nt = 3*Ntile*Ntile,
 	Ntime = 2000,	/* triangles in the timed scene */
+	Ndepth = 32,	/* triangles in the depth test */
 	Tside = 512,
 };
 
@@ -147,6 +148,90 @@ out:
 }
 
 /*
+ * Overlapping triangles, each of one colour and one depth, every
+ * depth different and far apart: with each depth format the GPU
+ * must keep the same faces as memdraw. Returns the format that
+ * fails, or nil.
+ */
+static char*
+depth(Memimage *src)
+{
+	static ulong fmt[] = {Z16, Z24X8, ZAUTO};
+	static char *name[] = {
+		"depth in Z16 differs from memdraw",
+		"depth in Z24X8 differs from memdraw",
+		"depth in ZAUTO differs from memdraw",
+	};
+	static Vertex tv[3*Ndepth];
+	Memimage *m[2], *z[2];
+	Vertex *v;
+	char *bad;
+	int i, k, f, n, lev[Ndepth];
+	u32int c;
+
+	for(i=0; i<Ndepth; i++)
+		lev[i] = i;
+	for(i=Ndepth-1; i>0; i--){
+		k = rnd()%(i+1);
+		f = lev[i];
+		lev[i] = lev[k];
+		lev[k] = f;
+	}
+	for(i=0; i<Ndepth; i++){
+		v = &tv[3*i];
+		c = rnd() | 0xFF;	/* opaque */
+		for(k=0; k<3; k++){
+			memset(&v[k], 0, sizeof v[k]);
+			v[k].xy.x = 16*(rnd()%Side);
+			v[k].xy.y = 16*(rnd()%Side);
+			v[k].z = (u32int)(2*lev[i]+1) << 26;
+			v[k].q = ~0;
+			v[k].c = c;
+		}
+	}
+	bad = "no memory";
+	m[0] = m[1] = z[0] = z[1] = nil;
+	for(i=0; i<2; i++)
+		m[i] = allocmemimage(Rect(0, 0, Side, Side), XRGB32);
+	if(m[0] == nil || m[1] == nil)
+		goto out;
+	for(f=0; f<nelem(fmt); f++){
+		for(i=0; i<2; i++){
+			z[i] = allocmemimage(Rect(0, 0, Side, Side), fmt[f]);
+			if(z[i] == nil)
+				goto out;
+			memfillcolor(m[i], DBlack);
+			memsync(z[i], z[i]->r, Mover);
+			memset(byteaddr(z[i], z[i]->r.min), 0xFF, Dy(z[i]->r)*z[i]->width*sizeof(u32int));
+		}
+		bad = name[f];
+		if(!tridraw(1, m[0], z[0], src, tv, 3*Ndepth, Zbuf))
+			goto out;
+		tridraw(0, m[1], z[1], src, tv, 3*Ndepth, Zbuf);
+		memsync(m[0], m[0]->r, Mread);
+		n = 0;
+		for(i=0; i<Side*Side; i++)
+			if(*(u32int*)byteaddr(m[0], Pt(i%Side, i/Side)) != *(u32int*)byteaddr(m[1], Pt(i%Side, i/Side)))
+				n++;
+		if(n > Side*Side/1000)
+			goto out;
+		for(i=0; i<2; i++){
+			freememimage(z[i]);
+			z[i] = nil;
+		}
+	}
+	bad = nil;
+out:
+	for(i=0; i<2; i++){
+		if(m[i] != nil)
+			freememimage(m[i]);
+		if(z[i] != nil)
+			freememimage(z[i]);
+	}
+	return bad;
+}
+
+/*
  * Microseconds for a frame, the best of 3: clear colour and depth
  * on the CPU, draw a textured, depth-tested scene, and wait for it
  * (reading the last pixel back waits for the host to finish drawing).
@@ -179,7 +264,7 @@ check(void)
 	static Vertex tv[3*Ntime];
 	Memimage *src, *tsrc, *dst, *zb;
 	Vertex *v;
-	char *s;
+	char *s, *zbad;
 	int i, k, x, y, bad, ntie, lock;
 	long g, c;
 
@@ -207,6 +292,10 @@ check(void)
 	bad = coverage(src, &ntie);
 	if(bad != 0)
 		goto out;
+	if((zbad = depth(src)) != nil){
+		bad = -2;
+		goto out;
+	}
 	/* teapot-sized triangles, up to 32 pixels across */
 	for(i=0; i<Ntime; i++){
 		v = &tv[3*i];
@@ -234,7 +323,10 @@ out:
 	if(zb != nil)
 		freememimage(zb);
 	if(bad != 0){
-		print("virgl: off: %s\n", bad < 0 ? "not available" : "coverage has gaps");
+		if(bad == -2)
+			print("virgl: off: %s\n", zbad);
+		else
+			print("virgl: off: %s\n", bad < 0 ? "not available" : "coverage has gaps");
 		return 0;
 	}
 	k = lock == 1 || g >= 0 && g < c;
