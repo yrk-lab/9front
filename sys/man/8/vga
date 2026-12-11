@@ -212,7 +212,7 @@ for 3D; the kernel's
 driver):
 .IP
 .EX
-aux/vga -m xga -l 1024x768x32
+aux/vga -m wuxga -l 1920x1080x32
 .EE
 .PP
 Print the current VGA controller registers.

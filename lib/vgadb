@@ -573,6 +573,30 @@ include=1152x768					#Apple titanium 550 (virtualpc)
 	vrs=771 vre=777 vt=806
 	hsync=- vsync=-
 
+include=1600x1200@60Hz				# 60Hz, 75KHz (VESA DMT)
+	defaultclock=162
+	shb=1664 ehb=1856 ht=2160
+	vrs=1201 vre=1204 vt=1250
+	hsync=+ vsync=+
+
+include=1680x1050@60Hz				# 60Hz, 64.7KHz (VESA CVT-RB)
+	defaultclock=119
+	shb=1728 ehb=1760 ht=1840
+	vrs=1053 vre=1059 vt=1080
+	hsync=+ vsync=-
+
+include=1920x1080@60Hz				# 60Hz, 67.5KHz (CEA-861, VESA DMT)
+	defaultclock=148.5
+	shb=2008 ehb=2052 ht=2200
+	vrs=1084 vre=1089 vt=1125
+	hsync=+ vsync=+
+
+include=1920x1200@60Hz				# 60Hz, 74KHz (VESA CVT-RB)
+	defaultclock=154
+	shb=1968 ehb=2000 ht=2080
+	vrs=1203 vre=1209 vt=1235
+	hsync=+ vsync=-
+
 #
 # VGA.
 #
@@ -606,6 +630,20 @@ xga=1280x1024
 	include=1280x1024
 xga
 	alias=svga
+
+#
+# WUXGA (wide flat panels, up to 1920x1200).
+#
+wuxga=1600x1200
+	include=1600x1200@60Hz
+wuxga=1680x1050
+	include=1680x1050@60Hz
+wuxga=1920x1080
+	include=1920x1080@60Hz
+wuxga=1920x1200
+	include=1920x1200@60Hz
+wuxga
+	alias=xga
 
 #
 # LCD
