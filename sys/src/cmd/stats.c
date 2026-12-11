@@ -73,6 +73,7 @@ struct Machine
 	int		etherfd[10];
 	int		batteryfd;
 	int		tempfd;
+	int		gpufd;
 
 	uvlong		devswap[10];
 	uvlong		devsysstat[10];
@@ -81,6 +82,8 @@ struct Machine
 	uvlong		prevetherstats[9];
 	uvlong		batterystats[6];
 	uvlong		temp[10];
+	uvlong		gpu;		/* ns the GPU was busy */
+	uvlong		prevgpu;
 
 	/* big enough to hold /dev/sysstat even with many processors */
 	char		buf[8*1024];
@@ -110,6 +113,7 @@ enum Menu2
 	Metherout,
 	Metherovf,
 	Mfault,
+	Mgpu,
 	Midle,
 	Minintr,
 	Mintr,
@@ -135,6 +139,7 @@ char	*menu2str[Nmenu2+1] = {
 	"add  etherout",
 	"add  etherovf",
 	"add  fault   ",
+	"add  gpu     ",
 	"add  idle    ",
 	"add  inintr  ",
 	"add  intr    ",
@@ -159,6 +164,7 @@ void	contextval(Machine*, uvlong*, uvlong*, int),
 	etherinval(Machine*, uvlong*, uvlong*, int),
 	etheroutval(Machine*, uvlong*, uvlong*, int),
 	faultval(Machine*, uvlong*, uvlong*, int),
+	gpuval(Machine*, uvlong*, uvlong*, int),
 	intrval(Machine*, uvlong*, uvlong*, int),
 	inintrval(Machine*, uvlong*, uvlong*, int),
 	loadval(Machine*, uvlong*, uvlong*, int),
@@ -185,6 +191,7 @@ void	(*newvaluefn[Nmenu2])(Machine*, uvlong*, uvlong*, int init) = {
 	etheroutval,
 	etherovfval,
 	faultval,
+	gpuval,
 	idleval,
 	inintrval,
 	intrval,
@@ -204,7 +211,7 @@ Image	*cols[Ncolor][3];
 Graph	*graph;
 Machine	*mach;
 char	*mysysname;
-char	argchars[] = "8bcdeEfiIkmlnprstwz";
+char	argchars[] = "8bcdeEfgiIkmlnprstwz";
 int 	parity;	/* toggled to avoid patterns in textured background */
 int	nmach;
 int	ngraph;	/* totaly number is ngraph*nmach */
@@ -773,6 +780,8 @@ initmach(Machine *m)
 				m->temp[n] = a[0];
 		break;
 	}
+	if((m->gpufd = eopen("dev/gpu", OREAD)) >= 0 && loadbuf(m, &m->gpufd) && readnums(m, 1, a, 0))
+		m->gpu = a[0];
 }
 
 int
@@ -861,6 +870,13 @@ readmach(Machine *m, int init)
 				memset(a+3, 0, 3*sizeof(*a));
 			memmove(m->batterystats, a, sizeof(m->batterystats));
 		}
+	}
+	if((init | present[Mgpu]) && m->gpufd >= 0){
+		m->prevgpu = m->gpu;
+		if(loadbuf(m, &m->gpufd) && readnums(m, 1, a, 0))
+			m->gpu = a[0];
+		if(init)
+			m->prevgpu = m->gpu;
 	}
 	if(needtemp(init) && loadbuf(m, &m->tempfd))
 		for(n=0; n < nelem(m->temp) && readnums(m, 2, a, 0); n++)
@@ -1049,6 +1065,14 @@ batteryval(Machine *m, uvlong *v, uvlong *vmax, int)
 {
 	*vmax=m->batterystats[2] + m->batterystats[5];
 	*v = m->batterystats[1] + m->batterystats[4];
+}
+
+/* the GPU's busy time, of the sample's */
+void
+gpuval(Machine *m, uvlong *v, uvlong *vmax, int)
+{
+	*v = m->gpu - m->prevgpu;
+	*vmax = sleeptime*1000000ULL;
 }
 
 void
@@ -1369,6 +1393,9 @@ main(int argc, char *argv[])
 		break;
 	case 'f':
 		addgraph(Mfault);
+		break;
+	case 'g':
+		addgraph(Mgpu);
 		break;
 	case 'i':
 		addgraph(Mintr);

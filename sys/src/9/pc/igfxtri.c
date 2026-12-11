@@ -33,6 +33,7 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
+extern void (*gpubusy)(char*, int);
 extern int hwaccel;
 
 enum {
@@ -78,6 +79,8 @@ enum {
 
 	Ringsz	= 4096,
 	Seqno	= 0x30,		/* the status page's dword the ring stores to */
+	Tstamp	= 0x400,	/* the status page's timestamps, start and end, 16 bytes a slot */
+	Tsns	= 80,		/* ns a timestamp tick: Gen6 counts at 12.5 MHz */
 
 	/* state, offsets from State; dynamic state base is State */
 	Ssurf	= 0,		/* RENDER_SURFACE_STATE: the target */
@@ -158,6 +161,8 @@ static struct {
 	uchar	*fixed;	/* kernel memory at Gbase */
 	u32int	seq;	/* the last batch's */
 	int	slot;	/* the slot the next batch goes in */
+	int	pend[Nslot];	/* the slot's batch not yet in busy */
+	uvlong	busy;	/* timestamp ticks the batches took */
 	u32int	slotseq[Nslot];	/* the batch last in each */
 	Win	dst, src, z;
 	float	*gv;	/* vertices of one call, before batching */
@@ -300,7 +305,34 @@ gpuidle(void)
 static int
 slotfree(void)
 {
-	return waitseq(ig.slotseq[ig.slot]);
+	uvlong *t;
+
+	if(waitseq(ig.slotseq[ig.slot]) < 0)
+		return -1;
+	if(ig.pend[ig.slot]){
+		t = (uvlong*)((uchar*)gpage(Hws) + Tstamp + 16*ig.slot);
+		ig.busy += t[1] - t[0];
+		ig.pend[ig.slot] = 0;
+	}
+	return 0;
+}
+
+/* #i/gpu: the batches' time on the GPU, done ones still in their slots too */
+static void
+igfxbusy(char *buf, int n)
+{
+	u32int *h;
+	uvlong *t, b;
+	int s;
+
+	h = gpage(Hws);
+	b = ig.busy;
+	for(s = 0; s < Nslot; s++){
+		t = (uvlong*)((uchar*)h + Tstamp + 16*s);
+		if(ig.pend[s] && (int)(h[Seqno] - ig.slotseq[s]) >= 0)
+			b += t[1] - t[0];
+	}
+	snprint(buf, n, "igfx %llud\n", b*Tsns);
 }
 
 /* start the batch of n dwords in the slot, and move to the next */
@@ -334,6 +366,7 @@ run(int n)
 	coherence();
 	ig.mmio[Rtail] = (t*4) % Ringsz;
 	ig.slotseq[ig.slot] = ig.seq;
+	ig.pend[ig.slot] = 1;
 	ig.slot = (ig.slot + 1) % Nslot;
 	memsyncall = 1;
 }
@@ -1263,8 +1296,8 @@ mkbatch(Call *c, int n)
 	b[i++] = 1<<20 | 1<<1;		/* CS stall, stall at the pixel scoreboard */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x7a000003;
-	b[i++] = 1<<14;			/* post-sync: write immediate */
-	b[i++] = (Hws+0x200) | 1<<2;	/* global GTT */
+	b[i++] = 3<<14;			/* post-sync: write the timestamp, the batch's start */
+	b[i++] = (Hws + Tstamp + 16*ig.slot) | 1<<2;	/* global GTT */
 	b[i++] = 0; b[i++] = 0;
 	/*
 	 * The CPU wrote the images: drop what the GPU holds of them
@@ -1412,9 +1445,9 @@ mkbatch(Call *c, int n)
 	b[i++] = 0x7a000003;		/* PIPE_CONTROL: stall */
 	b[i++] = 1<<20 | 1<<1;
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;
-	b[i++] = 0x7a000003;		/* post-sync, before the flush */
-	b[i++] = 1<<14;
-	b[i++] = (Hws+0x200) | 1<<2;
+	b[i++] = 0x7a000003;		/* post-sync, before the flush: the end */
+	b[i++] = 3<<14;
+	b[i++] = (Hws + Tstamp + 16*ig.slot + 8) | 1<<2;
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x7a000003;		/* flush the target and depth to memory */
 	b[i++] = 1<<20 | 1<<12 | 1<<1 | 1<<0;
@@ -1622,6 +1655,7 @@ igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 			memsynchook = igfxsync;
 			memfreehook = igfxfreed;
 			gpudraw = igfxdraw;
+			gpubusy = igfxbusy;
 		}
 	}
 	if(ig.init < 0)
