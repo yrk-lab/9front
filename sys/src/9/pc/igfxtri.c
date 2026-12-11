@@ -47,6 +47,7 @@ enum {
 	Arbmode	= 0x4030/4,	/* bit 4: tiled addresses swizzled */
 	Fwake	= 0xA18C/4,	/* forcewake, and its ack */
 	Fwack	= 0x130090/4,
+	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
 
 	/*
 	 * Graphics addresses this driver owns: from 1GB, above the
@@ -86,7 +87,16 @@ enum {
 	Vsize	= Vfloats*4,
 	Maxv	= (Fixedend-Vbuf)/Vsize/3*3,
 	Maxside	= 8192,		/* a surface's width or height */
-	Guard	= 8000,	/* the guard band, pixels from the origin (§7.3): Gen6 goes wrong past about 10000 */
+	/*
+	 * Gen6 rasterizes wrongly past about 10000 pixels from the
+	 * origin: triangles reaching more than Margin past the drawing
+	 * rectangle are clipped to it (§7.3), and targets are kept to
+	 * Maxrt a side, so that what is sent stays within Maxrt+Margin+
+	 * Maxsnap.
+	 */
+	Margin	= 2000,
+	Maxsnap	= 500,	/* the most a clipped vertex moves along its edge */
+	Maxrt	= 6000,
 	Maxclip	= 9,		/* a triangle clipped by four lines */
 };
 
@@ -171,6 +181,9 @@ gttmap(ulong ga, uintptr p, uintptr e)
 		*g++ = (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
 	}
 	USED(*(g-1));	/* posted: read one back */
+	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
+	ig.mmio[Gttflush] = 1;
+	USED(ig.mmio[Gttflush]);
 }
 
 /*
@@ -720,14 +733,16 @@ struct Map
 	int	bx, by;		/* sp - src->r.min */
 	int	tw, th;
 	int	zbits;		/* 16, 24, or 0 */
+	int	flat;		/* c the same at the vertices: kept exact */
 	ulong	srgba;		/* a plain colour, when !tex */
-	Rectangle	clip;	/* r and a pixel round it, from o */
+	Rectangle	clip;	/* r and Margin round it, from o */
 };
 
 typedef struct Pt2 Pt2;
 struct Pt2
 {
 	double	x, y;
+	int	on;	/* edges of the triangle it is on: bit i, v[i] to v[i+1] */
 };
 
 static int
@@ -773,11 +788,62 @@ emit(Map *m, float *g, double x, double y, double z, double c[4], double q, doub
 }
 
 static double
-round16(double x)
+grid(double x)
 {
-	x *= 16;
-	x = x < 0 ? -(vlong)(-x+0.5) : (vlong)(x+0.5);
-	return x/16;
+	return x < 0 ? -(vlong)(-x+0.5) : (vlong)(x+0.5);
+}
+
+static vlong
+gcd(vlong a, vlong b)
+{
+	vlong t;
+
+	if(a < 0)
+		a = -a;
+	if(b < 0)
+		b = -b;
+	while(b != 0){
+		t = a % b;
+		a = b;
+		b = t;
+	}
+	return a;
+}
+
+/*
+ * A clipped vertex to the 28.4 grid. One on an edge of the triangle
+ * goes to the nearest grid point on that edge, so that the edge, and
+ * the pixel centres it passes through (ties), stay exactly as they
+ * were; the grid points on it are (dx, dy)/gcd(dx, dy) apart. Where
+ * they are too far apart, or off the edges, the nearest grid point.
+ */
+static void
+snap(Pt2 *p, vlong *x, vlong *y)
+{
+	vlong dx, dy, k, d;
+	double t;
+	int e, f;
+
+	e = p->on == 1 ? 0 : p->on == 2 ? 1 : p->on == 4 ? 2 : -1;
+	if(e >= 0){
+		f = (e+1)%3;
+		dx = x[f] - x[e];
+		dy = y[f] - y[e];
+		d = gcd(dx, dy);
+		if(d != 0){
+			dx /= d;
+			dy /= d;
+			if((double)dx*dx + (double)dy*dy <= 16.0*Maxsnap*16*Maxsnap){
+				t = ((p->x - x[e])*dx + (p->y - y[e])*dy) / ((double)dx*dx + (double)dy*dy);
+				k = t < 0 ? -(vlong)(-t+0.5) : (vlong)(t+0.5);
+				p->x = x[e] + k*dx;
+				p->y = y[e] + k*dy;
+				return;
+			}
+		}
+	}
+	p->x = grid(p->x);
+	p->y = grid(p->y);
 }
 
 /* a polygon's part on one side of a line x or y = lim */
@@ -807,8 +873,7 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 				p.x = lim;
 				p.y = a.y + (b.y - a.y)*t;
 			}
-			p.x = round16(p.x);	/* to the 28.4 grid */
-			p.y = round16(p.y);
+			p.on = a.on & b.on;
 			out[k++] = p;
 		}
 	}
@@ -853,7 +918,8 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 	for(i = 0; i < 3; i++){
 		x[i] = v[i].xy.x - 16*(vlong)m->o.x;
 		y[i] = v[i].xy.y - 16*(vlong)m->o.y;
-		if(x[i] < -16*Guard || x[i] > 16*Guard || y[i] < -16*Guard || y[i] > 16*Guard)
+		if(x[i] < 16*m->clip.min.x || x[i] > 16*m->clip.max.x
+		|| y[i] < 16*m->clip.min.y || y[i] > 16*m->clip.max.y)
 			inside = 0;
 		for(j = 0; j < 4; j++)
 			c[i][j] = v[i].c >> (24-8*j) & 0xFF;
@@ -867,10 +933,11 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 		return 3;
 	}
 
-	/* clip to the area and a pixel round it (§7.3) */
+	/* clip (§7.3); the vertices the clipping makes to the grid */
 	for(i = 0; i < 3; i++){
 		a[i].x = x[i];
 		a[i].y = y[i];
+		a[i].on = 1<<i | 1<<(i+2)%3;
 	}
 	n = cliphalf(a, 3, b, 0, 16*m->clip.min.x, 0);
 	n = cliphalf(b, n, a, 0, 16*m->clip.max.x, 1);
@@ -878,6 +945,9 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 	n = cliphalf(b, n, a, 1, 16*m->clip.max.y, 1);
 	if(n < 3)
 		return 0;
+	for(j = 0; j < n; j++)
+		if(a[j].on != 3 && a[j].on != 6 && a[j].on != 5)	/* not one of v */
+			snap(&a[j], x, y);
 	A = o;
 	for(j = 0; j < n; j++){
 		/* the new vertex's attributes from its barycentrics; u·q, v·q, q, z, c linear */
@@ -897,6 +967,9 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 			for(k = 0; k < 4; k++)
 				lc[k] += lam[i]*c[i][k];
 		}
+		if(m->flat)
+			for(k = 0; k < 4; k++)
+				lc[k] = c[0][k];
 		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, lc, lq, lu/lq, lv/lq);
 	}
 	/* a fan; the polygon's vertices are after the 3(n-2) it needs */
@@ -1276,12 +1349,12 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.rth = dst->r.max.y - c.m.o.y;
 		c.m.zbits = z->bpp == 2 ? 16 : 24;
 	}
-	if(c.rtw > Maxside || c.rth > Maxside || c.rtw <= 0 || c.rth <= 0)
+	if(c.rtw > Maxrt || c.rth > Maxrt || c.rtw <= 0 || c.rth <= 0)
 		return 0;
 	c.dr = rectsubpt(r, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
 		return 1;
-	c.m.clip = insetrect(c.dr, -1);
+	c.m.clip = insetrect(c.dr, -Margin);
 	c.z = z;
 
 	/* the discard rule (§4) under SoverD, as an alpha test */
@@ -1331,6 +1404,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.gouraud = 1;
 			break;
 		}
+	c.m.flat = !c.gouraud;
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
 		n += tri(&c.m, &p->v[i], p->mode, ig.gv + n*Vfloats);
