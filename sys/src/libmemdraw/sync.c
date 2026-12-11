@@ -9,6 +9,8 @@
  */
 void	(*memsynchook)(Memimage*, Rectangle, int);
 void	(*memfreehook)(Memdata*);
+int	(*memfillpolyhook)(Memimage*, Point*, int, int, Memimage*, int, int);
+int	(*memdischook)(Memimage*, Rectangle, Memimage*, Memimage*, int);
 
 void
 memsync(Memimage *i, Rectangle r, int mode)

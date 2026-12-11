@@ -193,6 +193,12 @@ enum
 extern void	memsync(Memimage*, Rectangle, int);
 extern void	(*memsynchook)(Memimage*, Rectangle, int);
 extern void	(*memfreehook)(Memdata*);
+/*
+ * A back end may draw a convex fillpoly or a line's disc end itself
+ * (into an image whose Memdata has hw set): 1 if it did.
+ */
+extern int	(*memfillpolyhook)(Memimage*, Point*, int, int, Memimage*, int, int);
+extern int	(*memdischook)(Memimage*, Rectangle, Memimage*, Memimage*, int);
 extern void	memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, int);
 extern void	_memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, Rectangle, int);
 extern Point	memimagestring(Memimage*, Point, Memimage*, Point, Memsubfont*, char*);

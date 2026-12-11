@@ -21,11 +21,12 @@ enum {
 	Nimg = 64,	/* images kept on the host */
 	Maxbytes = 256*1024*1024,
 	Vfloats = 12,	/* pos 4, c 4, uv 2, base 2 */
-	Maxv = 4096,	/* vertices a draw */
+	Maxv = 4095,	/* vertices a draw, whole triangles */
 	Maxcmd = 64*1024,	/* dwords */
 	Vmax = 8192,	/* viewport, a power of two */
 	Maxpoly = 9,
 	Maxgv = 4*Maxpoly,
+	Pmax = 3*4096,	/* vertices a batch of lines and polys */
 };
 
 typedef struct Vimg Vimg;
@@ -71,7 +72,7 @@ struct Pt2
 static struct {
 	int	init;	/* 1 ready, -1 failed */
 	int	handle;
-	int	vs, fs, fskill, curfs, ve, rs;
+	int	vs, fs, fskill, fsflat, curfs, ve, rs;
 	int	blend[16][2];
 	int	dsa[2][8][2];
 	int	samp[2][2];
@@ -86,6 +87,25 @@ static struct {
 	float	*gv;
 	int	ngv;
 } vg;
+
+/*
+ * Lines and convex polys of one value that hides what is under it
+ * (S, or SoverD opaque), into one image of one clipping, wait here
+ * and are drawn in one draw (pflush) before anything else is done
+ * with that image or the host (protocol §8.2 point 4).
+ */
+static struct {
+	Vimg	*v;
+	int	alpha;
+	u32int	rgba;
+	Rectangle	clip;
+	Rectangle	bb;	/* what they cover */
+	float	*xy;	/* x, y in dst's pixels */
+	int	n;
+	int	busy;
+} pb;
+
+static void	pflush(void);
 
 static char vstext[] =
 	"VERT\n"
@@ -141,6 +161,14 @@ static char fskilltext[] =
 	" 17: KILL_IF TEMP[2].xxxx\n"
 	" 18: MUL OUT[0], TEMP[3], IMM[1].xxxx\n"
 	" 19: END\n";
+
+/* one colour, CONST[0], for lines and polys */
+static char fsflattext[] =
+	"FRAG\n"
+	"DCL OUT[0], COLOR\n"
+	"DCL CONST[0]\n"
+	"  0: MOV OUT[0], CONST[0]\n"
+	"  1: END\n";
 
 /* the same with no discard, for every other Drawop: the host keeps its early depth test */
 static char fstext[] =
@@ -393,6 +421,7 @@ vginit(void)
 	vg.vs = mkshader(VSvertex, vstext);
 	vg.fs = mkshader(VSfragment, fstext);
 	vg.fskill = mkshader(VSfragment, fskilltext);
+	vg.fsflat = mkshader(VSfragment, fsflattext);
 	vg.curfs = vg.fs;
 	vg.ve = mkvelems();
 	vg.rs = mkrasterizer();
@@ -503,6 +532,8 @@ fetch(Vimg *v, Rectangle r)
 static void
 dropimg(Vimg *v)
 {
+	if(pb.n > 0 && pb.v == v)
+		pflush();
 	if(v->surf)
 		destroy(VOsurface, v->surf);
 	if(v->view)
@@ -520,6 +551,8 @@ dropimg(Vimg *v)
 static void
 evict(Vimg *v)
 {
+	if(pb.n > 0 && pb.v == v)
+		pflush();
 	if(!empty(v->gpu))
 		fetch(v, v->gpu);
 	dropimg(v);
@@ -534,6 +567,8 @@ vsync(Memimage *m, Rectangle r, int mode)
 	int gen;
 
 	v = m->data->hw;
+	if(pb.n > 0 && pb.v == v)
+		pflush();
 	if(v->screen && vgscreen(m->data->bdata, &gen) != v->res || v->screen && gen != v->gen){
 		dropimg(v);	/* the screen was made again */
 		return;
@@ -581,6 +616,8 @@ vsync(Memimage *m, Rectangle r, int mode)
 static void
 freed(Memdata *md)
 {
+	if(pb.v == md->hw)
+		pb.n = 0;	/* not drawn: no one will see it */
 	dropimg(md->hw);
 }
 
@@ -970,6 +1007,7 @@ virgldraw(Memdrawparam *par)
 	src = par->src;
 	if(vg.init <= 0 || src->data->hw == nil || src->data == dst->data)
 		return 0;
+	pflush();
 	sv = src->data->hw;
 	if(sv->screen || empty(meet(par->sr, sv->gpu)) || src->zero != sv->zero || src->width != sv->width)
 		return 0;
@@ -1011,6 +1049,7 @@ flushhook(Rectangle r)
 
 	if(vg.busy)
 		return 0;
+	pflush();
 	for(i=0; i<Nimg; i++){
 		v = &vg.img[i];
 		if(v->md != nil && v->screen)
@@ -1062,11 +1101,290 @@ getscratch(int fmt, int w, int h)
 	return scratch.surf;
 }
 
+/* n more vertices into the batch for dst, of src's value: nil leaves it to memdraw */
+static Vimg*
+pbatch(Memimage *dst, Memimage *src, int op, int n)
+{
+	Vimg *v;
+	u32int rgba;
+	int alpha;
+
+	if(vg.init <= 0 || pb.busy || vg.busy || n > Pmax)
+		return nil;
+	v = dst->data->hw;
+	if(v == nil || v->screen || v->zero != dst->zero || v->width != dst->width)
+		return nil;	/* the screen is not drawn in: see hostcopy */
+	if(colorfmt(dst->chan, &alpha) != v->fmt)
+		return nil;
+	if(!(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1 || src->data == dst->data)
+		return nil;
+	if(!rectinrect(dst->clipr, v->r))
+		return nil;
+	memsync(src, src->r, Mread);
+	rgba = _imgtorgba(src, _pixelbits(src, src->r.min));
+	if(op != S && !(op == SoverD && (rgba&0xFF) == 0xFF))
+		return nil;
+	if(pb.n > 0 && (pb.v != v || pb.rgba != rgba || !eqrect(pb.clip, dst->clipr) || pb.n+n > Pmax))
+		pflush();
+	if(pb.xy == nil && (pb.xy = malloc(2*Pmax*sizeof(float))) == nil)
+		return nil;
+	if(pb.n == 0){
+		pb.v = v;
+		pb.alpha = alpha;
+		pb.rgba = rgba;
+		pb.clip = dst->clipr;
+		pb.bb = ZR;
+	}
+	return v;
+}
+
+/* a vertex at x, y in dst's pixels (centres at +0.5) */
+static void
+pvert(double x, double y)
+{
+	pb.xy[2*pb.n] = x;
+	pb.xy[2*pb.n+1] = y;
+	pb.n++;
+}
+
+static void
+pcover(Rectangle r)
+{
+	pb.bb = join(pb.bb, meet(r, pb.clip));
+}
+
+static void
+prect(Rectangle r)
+{
+	pvert(r.min.x, r.min.y);
+	pvert(r.max.x, r.min.y);
+	pvert(r.min.x, r.max.y);
+	pvert(r.max.x, r.min.y);
+	pvert(r.max.x, r.max.y);
+	pvert(r.min.x, r.max.y);
+	pcover(r);
+}
+
+/* the batch, drawn */
+static void
+pflush(void)
+{
+	Vimg *v;
+	Rectangle r;
+	float *g;
+	u32int c;
+	int i, k, n, nb, vx, vy, busy;
+
+	if(pb.n == 0 || pb.busy)
+		return;
+	pb.busy = 1;
+	busy = vg.busy;
+	vg.busy = 1;
+	v = pb.v;
+	r = pb.bb;
+	n = pb.n;
+	if(empty(r) || gpuuse(v) < 0)
+		goto out;
+	if(vg.ngv < n){
+		g = malloc(n*Vfloats*sizeof(float));
+		if(g == nil)
+			goto out;	/* lost: should not happen */
+		free(vg.gv);
+		vg.gv = g;
+		vg.ngv = n;
+	}
+	vx = (r.min.x + r.max.x)/2 - v->r.min.x - Vmax/2;
+	vy = (r.min.y + r.max.y)/2 - v->r.min.y - Vmax/2;
+	g = vg.gv;
+	memset(g, 0, n*Vfloats*sizeof(float));
+	for(i=0; i<n; i++){
+		g[i*Vfloats+0] = (pb.xy[2*i] - v->r.min.x - vx)*2/Vmax - 1;
+		g[i*Vfloats+1] = (pb.xy[2*i+1] - v->r.min.y - vy)*2/Vmax - 1;
+		g[i*Vfloats+3] = 1;
+	}
+	if(vg.blend[S][pb.alpha] == 0)
+		vg.blend[S][pb.alpha] = mkblend(S, pb.alpha);
+	if(vg.dsa[0][0][0] == 0)
+		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
+	if(vg.curfs != vg.fsflat){
+		cmd0(VCbindshader, 0, 2);
+		cmd(vg.fsflat);
+		cmd(VSfragment);
+		vg.curfs = vg.fsflat;
+	}
+	cmd0(VCframebuffer, 0, 3);
+	cmd(1);
+	cmd(0);
+	cmd(surface(v));
+	cmd0(VCviewport, 0, 7);
+	cmd(0);
+	cmd(fu(Vmax/2));
+	cmd(fu(Vmax/2));
+	cmd(fu(1.0));
+	cmd(fu(vx + Vmax/2));
+	cmd(fu(vy + Vmax/2));
+	cmd(fu(0.0));
+	cmd0(VCscissor, 0, 3);
+	cmd(0);
+	cmd((pb.clip.min.x-v->r.min.x) | (pb.clip.min.y-v->r.min.y)<<16);
+	cmd((pb.clip.max.x-v->r.min.x) | (pb.clip.max.y-v->r.min.y)<<16);
+	bind(VOblend, vg.blend[S][pb.alpha]);
+	bind(VOdsa, vg.dsa[0][0][0]);
+	c = pb.rgba;
+	cmd0(VCconstbuf, 0, 2+4);
+	cmd(VSfragment);
+	cmd(0);
+	cmd(fu((c>>24)/255.0));
+	cmd(fu(((c>>16)&0xFF)/255.0));
+	cmd(fu(((c>>8)&0xFF)/255.0));
+	cmd(fu((c&0xFF)/255.0));
+	for(i=0; i<n; i+=k){
+		k = n-i;
+		if(k > Maxv)
+			k = Maxv;
+		nb = k*Vfloats*sizeof(float);
+		room(12 + nb/4 + 4 + 13);
+		cmd0(VCinlinewrite, 0, 11 + nb/4);
+		cmd(vg.vbuf);
+		cmd(0); cmd(0); cmd(0); cmd(0);
+		cmd(0); cmd(0); cmd(0);
+		cmd(nb); cmd(1); cmd(1);
+		g = vg.gv + i*Vfloats;
+		for(k=0; k<nb/4; k++)
+			cmd(fu(g[k]));
+		k = nb/(Vfloats*sizeof(float));
+		cmd0(VCvertexbuffers, 0, 3);
+		cmd(Vfloats*sizeof(float));
+		cmd(0);
+		cmd(vg.vbuf);
+		cmd0(VCdraw, 0, 12);
+		cmd(0);
+		cmd(k);
+		cmd(4);
+		cmd(0);
+		cmd(1);
+		cmd(0); cmd(0); cmd(0); cmd(0);
+		cmd(0);
+		cmd(k-1);
+		cmd(0);
+	}
+	if(submit() == 0)
+		gpudrew(v, r);
+out:
+	pb.n = 0;
+	pb.v = nil;
+	vg.busy = busy;
+	pb.busy = 0;
+}
+
+/* memfillpolyhook: a convex poly, as a fan */
+static int
+vpoly(Memimage *dst, Point *vert, int nvert, int wind, Memimage *src, int fixshift, int op)
+{
+	vlong cr;
+	int i, d, d0, nch, sign, s1;
+	double f;
+	Point a, b, c;
+	Rectangle bb;
+
+	USED(wind);
+	if(nvert < 3)
+		return 0;
+	/* convex: every turn the same way (ignoring straight ones) */
+	sign = 0;
+	for(i=0; i<nvert; i++){
+		a = vert[i];
+		b = vert[(i+1)%nvert];
+		c = vert[(i+2)%nvert];
+		cr = (vlong)(b.x-a.x)*(c.y-b.y) - (vlong)(b.y-a.y)*(c.x-b.x);
+		if(cr == 0)
+			continue;
+		s1 = cr > 0 ? 1 : -1;
+		if(sign == 0)
+			sign = s1;
+		else if(s1 != sign)
+			return 0;
+	}
+	if(sign == 0)
+		return 0;	/* no area: memdraw's detail may still draw pixels */
+	/* and simple: going round it, x changes direction twice */
+	d0 = 0;
+	nch = 0;
+	for(i=0; i<=nvert; i++){
+		d = vert[(i+1)%nvert].x - vert[i%nvert].x;
+		d = d > 0 ? 1 : d < 0 ? -1 : 0;
+		if(d == 0)
+			continue;
+		if(d0 != 0 && d != d0)
+			nch++;
+		d0 = d;
+	}
+	if(nch > 2)
+		return 0;
+	if(pbatch(dst, src, op, 3*(nvert-2)) == nil)
+		return 0;
+	f = 1.0/(1<<fixshift);
+	bb = Rect(vert[0].x, vert[0].y, vert[0].x, vert[0].y);
+	for(i=1; i+1<nvert; i++){
+		pvert(vert[0].x*f, vert[0].y*f);
+		pvert(vert[i].x*f, vert[i].y*f);
+		pvert(vert[i+1].x*f, vert[i+1].y*f);
+	}
+	for(i=0; i<nvert; i++){
+		if(vert[i].x < bb.min.x) bb.min.x = vert[i].x;
+		if(vert[i].y < bb.min.y) bb.min.y = vert[i].y;
+		if(vert[i].x > bb.max.x) bb.max.x = vert[i].x;
+		if(vert[i].y > bb.max.y) bb.max.y = vert[i].y;
+	}
+	bb.min.x >>= fixshift;
+	bb.min.y >>= fixshift;
+	bb.max.x = (bb.max.x >> fixshift) + 1;
+	bb.max.y = (bb.max.y >> fixshift) + 1;
+	pcover(bb);
+	return 1;
+}
+
+/* memdischook: a line's disc end, the brush's runs of set pixels (exact) */
+static int
+vdisc(Memimage *dst, Rectangle r, Memimage *brush, Memimage *src, int op)
+{
+	uchar *b;
+	int x, y, x0, n;
+
+	if(op != SoverD || brush->depth != 1)
+		return 0;	/* under S the brush's clear pixels are zeroed */
+	n = 0;
+	for(y=0; y<Dy(r); y++){
+		b = byteaddr(brush, Pt(0, y));
+		for(x=0; x<Dx(r); x++)
+			if((b[x>>3]>>(7-(x&7)) & 1) && (x == 0 || !(b[(x-1)>>3]>>(7-((x-1)&7)) & 1)))
+				n++;
+	}
+	if(pbatch(dst, src, op, 6*n) == nil)
+		return 0;
+	for(y=0; y<Dy(r); y++){
+		b = byteaddr(brush, Pt(0, y));
+		x0 = -1;
+		for(x=0; x<=Dx(r); x++){
+			if(x < Dx(r) && (b[x>>3]>>(7-(x&7)) & 1)){
+				if(x0 < 0)
+					x0 = x;
+			}else if(x0 >= 0){
+				prect(Rect(r.min.x+x0, r.min.y+y, r.min.x+x, r.min.y+y+1));
+				x0 = -1;
+			}
+		}
+	}
+	return 1;
+}
+
 static void
 hooks(void)
 {
 	memsynchook = vsync;
 	memfreehook = freed;
+	memfillpolyhook = vpoly;
+	memdischook = vdisc;
 	gpudraw = virgldraw;
 	vgflushhook = flushhook;
 }
@@ -1094,6 +1412,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		hooks();
 	if(vg.init < 0)
 		return 0;
+	pflush();
 	if((cf = colorfmt(dst->chan, &alpha)) == 0 || (sf = colorfmt(src->chan, &salpha)) == 0)
 		return 0;
 	if(src->data == dst->data)
