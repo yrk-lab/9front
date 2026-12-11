@@ -86,7 +86,7 @@ enum {
 	Vsize	= Vfloats*4,
 	Maxv	= (Fixedend-Vbuf)/Vsize/3*3,
 	Maxside	= 8192,		/* a surface's width or height */
-	Guard	= 16000,	/* the guard band, pixels from the origin (§7.3) */
+	Guard	= 8000,	/* the guard band, pixels from the origin (§7.3): Gen6 goes wrong past about 10000 */
 	Maxclip	= 9,		/* a triangle clipped by four lines */
 };
 
@@ -282,9 +282,17 @@ igfxinit(void)
 			return -1;
 		}
 	}
+	/*
+	 * A kernel before a reboot (fshalt -r) may have left the ring
+	 * on; idle, it is ours to take.
+	 */
 	if(ig.mmio[Rctl] & 1){
-		print("igfxtri: the render ring is in use\n");
-		return -1;
+		if((ig.mmio[Rhead] & 0x1FFFFC) != (ig.mmio[Rtail] & 0x1FFFF8)){
+			print("igfxtri: the render ring is busy\n");
+			return -1;
+		}
+		ig.mmio[Rctl] = 0;
+		USED(ig.mmio[Rctl]);
 	}
 	ig.swizzle = (ig.mmio[Arbmode] & 1<<4) != 0;
 	ig.fixed = mallocalign(Fixedend-Gbase, BY2PG, 0, 0);
