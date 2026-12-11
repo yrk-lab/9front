@@ -512,24 +512,30 @@ mkkernel(u32int *k, int tex, int gouraud, int *sw)
 	}
 }
 
-/* zero, unless the call's fragments may be additive (§4: the discard rule) */
+/*
+ * Zero, unless a fragment of the call may have alpha 0, which the
+ * discard rule (§4) drops under SoverD with Zwrite. The rule would
+ * be an alpha test, but Gen6 then tests and writes depth late, and
+ * with the vertex pipe bypassed as here the late depth is wrong
+ * (constant over spans): such calls are memdraw's.
+ */
 static int
-additive(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+alphazero(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 {
 	int i, x, y;
 	u32int t;
 
 	for(i = 0; i < n; i++)
-		if((v[i].c & 0xFF) == 0 && (v[i].c & ~0xFF) != 0)
+		if((v[i].c & 0xFF) == 0)
 			return 1;
 	if(plain)
-		return (srgba & 0xFF) == 0 && (srgba & ~0xFF) != 0;
+		return (srgba & 0xFF) == 0;
 	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
 		return 0;
 	for(y = src->r.min.y; y < src->r.max.y; y++)
 	for(x = src->r.min.x; x < src->r.max.x; x++){
 		t = *(u32int*)byteaddr(src, Pt(x, y));
-		if(src->chan == RGBA32 ? (t & 0xFF) == 0 && t != 0 : (t>>24) == 0 && t != 0)
+		if(src->chan == RGBA32 ? (t & 0xFF) == 0 : (t>>24) == 0)
 			return 1;
 	}
 	return 0;
@@ -1042,7 +1048,6 @@ struct Call
 	int	op;
 	ulong	mode;
 	int	smooth;
-	int	alphatest;
 	Zcopy	*z;
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 };
@@ -1090,9 +1095,6 @@ setstate(Call *c)
 			| 0x13;			/* + (1 - source alpha)·destination */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
-	if(c->alphatest)
-		s[1] |= 1<<16 | 5<<13;		/* alpha test: pass if alpha > reference */
-	/* COLOR_CALC_STATE: alpha reference 0, as UNORM8: all zero */
 	if(c->z != nil){
 		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
@@ -1227,7 +1229,6 @@ mkbatch(Call *c, int n)
 	b[i++] = 1<<31			/* statistics */
 		| (c->m.tex && c->gouraud ? 10 : 6)<<16;	/* setup data from */
 	b[i++] = (40-1)<<25		/* threads */
-		| c->alphatest<<22	/* the shader kills pixels (alpha test) */
 		| 1<<19			/* dispatch enable */
 		| 1<<1;			/* SIMD16 */
 	b[i++] = attrs<<20		/* SF output attributes */
@@ -1357,12 +1358,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.m.clip = insetrect(c.dr, -Margin);
 	c.z = z;
 
-	/* the discard rule (§4) under SoverD, as an alpha test */
-	if(p->op == SoverD && z != nil && (p->mode & Zwrite)){
-		if(additive(src, p->v, p->n, plain, c.m.srgba))
-			return 0;	/* left to memdraw, for now */
-		c.alphatest = 1;
-	}
+	if(p->op == SoverD && z != nil && (p->mode & Zwrite)
+	&& alphazero(src, p->v, p->n, plain, c.m.srgba))
+		return 0;	/* the discard rule: memdraw's */
 
 	/* the pages: the target's rows, the texture's, the depth copy */
 	ga = gaddr(&ig.dst, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
