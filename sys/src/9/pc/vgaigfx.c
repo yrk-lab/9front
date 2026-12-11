@@ -91,10 +91,110 @@ igfxblank(VGAscr *scr, int blank)
 		scr->mmio[off/4] |= 0x5;
 }
 
+enum {
+	/* blitter command streamer ring buffer (BCS_RINGBUF) */
+	Rtail	= 0x22030/4,
+	Rhead,
+	Rstart,
+	Rctl,
+
+	Ringsz	= 4096,		/* one page, as aux/vga sets it up */
+};
+
+static int
+igfxblt(VGAscr *scr, u32int *cmd, int n)
+{
+	u32int *mmio, *ring;
+	int i, t;
+
+	mmio = (u32int*)scr->mmio;
+	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
+	t = (mmio[Rtail] & 0x1FFFF8) / 4;
+	if(t + n + 10 >= Ringsz/4){
+		while(t < Ringsz/4)
+			ring[t++] = 0;		/* MI_NOOP */
+		t = 0;
+	}
+	for(i = 0; i < n; i++)
+		ring[t++] = cmd[i];
+
+	/* the flush, with fence writes bypassed around it */
+	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
+	ring[t++] = 0x2209C;		/* BCS_MI_MODE */
+	ring[t++] = 0x00020002;		/* bypass fence write */
+	ring[t++] = 0x26<<23 | 1;	/* MI_FLUSH_DW, no post-sync write */
+	ring[t++] = 0;
+	ring[t++] = 0;
+	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
+	ring[t++] = 0x2209C;
+	ring[t++] = 0x00020000;		/* normal fence writes */
+	ring[t++] = 1<<22;		/* MI_NOOP with NOP_ID, needed after the last flush */
+
+	coherence();
+	mmio[Rtail] = t*4;
+	for(i = 0; i < 1000000; i++)
+		if((mmio[Rhead] & 0x1FFFFC) == t*4)
+			return 1;
+
+	iprint("igfx: blitter timeout: head %#ux tail %#ux ctl %#ux\n",
+		mmio[Rhead], mmio[Rtail], mmio[Rctl]);
+	scr->fill = nil;
+	scr->scroll = nil;
+	return 0;
+}
+
+static int
+igfxfill(VGAscr *scr, Rectangle r, ulong color)
+{
+	u32int cmd[6];
+
+	if(Dx(r)*Dy(r) < 4096)
+		return 0;
+	cmd[0] = 2<<29 | 0x50<<22 | 3<<20 | 4;	/* XY_COLOR_BLT, all 4 channels */
+	cmd[1] = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
+	cmd[2] = r.min.y<<16 | r.min.x;
+	cmd[3] = r.max.y<<16 | r.max.x;
+	cmd[4] = 0;				/* screen at graphics address 0 */
+	cmd[5] = color;
+	return igfxblt(scr, cmd, nelem(cmd));
+}
+
+static int
+igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
+{
+	u32int cmd[8];
+
+	if(Dx(r)*Dy(r) < 4096)
+		return 0;
+	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
+	cmd[1] = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
+	cmd[2] = r.min.y<<16 | r.min.x;
+	cmd[3] = r.max.y<<16 | r.max.x;
+	cmd[4] = 0;
+	cmd[5] = sr.min.y<<16 | sr.min.x;
+	cmd[6] = scr->pitch;
+	cmd[7] = 0;
+	return igfxblt(scr, cmd, nelem(cmd));
+}
+
 static void
 igfxdrawinit(VGAscr *scr)
 {
+	u32int *mmio, start;
+
 	scr->blank = igfxblank;
+
+	// aux/vga enables the blitter's ring when it knows how to
+	mmio = (u32int*)scr->mmio;
+	if(mmio == nil || scr->gscreen->depth != 32)
+		return;
+	start = mmio[Rstart] & ~0xFFF;
+	if((mmio[Rctl] & 0x1FF001) != 1
+	|| start < scr->pitch*scr->height
+	|| start + Ringsz > scr->apsize)
+		return;
+	scr->fill = igfxfill;
+	scr->scroll = igfxscroll;
 }
 
 VGAdev vgaigfxdev = {
