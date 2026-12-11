@@ -27,6 +27,7 @@ enum {
 	Maxpoly = 9,
 	Maxgv = 4*Maxpoly,
 	Pmax = 3*4096,	/* vertices a batch of lines and polys */
+	Nring = 16,	/* draws of Maxv vertices the vertex buffer holds */
 };
 
 typedef struct Vimg Vimg;
@@ -77,6 +78,7 @@ static struct {
 	int	dsa[2][8][2];
 	int	samp[2][2];
 	int	vbuf;
+	int	ring;	/* the next draw's place in vbuf */
 	Vimg	img[Nimg];
 	vlong	bytes;
 	ulong	tick;
@@ -251,6 +253,56 @@ room(int n)
 		submit();
 }
 
+/*
+ * n vertices (whole triangles) drawn. Each draw's vertices go in a
+ * place of their own in the vertex buffer, never written while a
+ * draw sent before may still read it: going round, it waits for the
+ * host to finish what was sent (a fence).
+ */
+static void
+vdraw(float *g, int n)
+{
+	int i, j, k, nb, off;
+
+	for(i=0; i<n; i+=k){
+		k = n-i;
+		if(k > Maxv)
+			k = Maxv;
+		if(vg.ring == Nring){
+			submit();
+			vgfence();
+			vg.ring = 0;
+		}
+		off = vg.ring++*Maxv*Vfloats*sizeof(float);
+		nb = k*Vfloats*sizeof(float);
+		room(12 + nb/4 + 4 + 13);
+		cmd0(VCinlinewrite, 0, 11 + nb/4);
+		cmd(vg.vbuf);
+		cmd(0);	/* level */
+		cmd(0);	/* usage */
+		cmd(0);	/* stride */
+		cmd(0);	/* layer stride */
+		cmd(off); cmd(0); cmd(0);	/* x, y, z */
+		cmd(nb); cmd(1); cmd(1);	/* w, h, d */
+		for(j=0; j<nb/4; j++)
+			cmd(fu(g[i*Vfloats+j]));
+		cmd0(VCvertexbuffers, 0, 3);
+		cmd(Vfloats*sizeof(float));
+		cmd(off);
+		cmd(vg.vbuf);
+		cmd0(VCdraw, 0, 12);
+		cmd(0);	/* start */
+		cmd(k);	/* count */
+		cmd(4);	/* triangles */
+		cmd(0);	/* indexed */
+		cmd(1);	/* instances */
+		cmd(0); cmd(0); cmd(0); cmd(0);
+		cmd(0);	/* min index */
+		cmd(k-1);	/* max index */
+		cmd(0);
+	}
+}
+
 static int
 mkshader(int type, char *s)
 {
@@ -415,7 +467,7 @@ vginit(void)
 	vg.gv = malloc(vg.ngv*Vfloats*sizeof(float));
 	if(vg.cmd == nil || vg.gv == nil)
 		return -1;
-	vg.vbuf = vgnewres(VTbuffer, VFr8, VBvertex, Maxv*Vfloats*sizeof(float), 1, 1);
+	vg.vbuf = vgnewres(VTbuffer, VFr8, VBvertex, Nring*Maxv*Vfloats*sizeof(float), 1, 1);
 	if(vg.vbuf <= 0)
 		return -1;
 	vg.vs = mkshader(VSvertex, vstext);
@@ -1204,7 +1256,7 @@ pflush(void)
 	Rectangle r;
 	float *g;
 	u32int c;
-	int i, k, n, nb, vx, vy, busy;
+	int i, n, vx, vy, busy;
 
 	if(pb.n == 0 || pb.busy)
 		return;
@@ -1269,36 +1321,7 @@ pflush(void)
 	cmd(fu(((c>>16)&0xFF)/255.0));
 	cmd(fu(((c>>8)&0xFF)/255.0));
 	cmd(fu((c&0xFF)/255.0));
-	for(i=0; i<n; i+=k){
-		k = n-i;
-		if(k > Maxv)
-			k = Maxv;
-		nb = k*Vfloats*sizeof(float);
-		room(12 + nb/4 + 4 + 13);
-		cmd0(VCinlinewrite, 0, 11 + nb/4);
-		cmd(vg.vbuf);
-		cmd(0); cmd(0); cmd(0); cmd(0);
-		cmd(0); cmd(0); cmd(0);
-		cmd(nb); cmd(1); cmd(1);
-		g = vg.gv + i*Vfloats;
-		for(k=0; k<nb/4; k++)
-			cmd(fu(g[k]));
-		k = nb/(Vfloats*sizeof(float));
-		cmd0(VCvertexbuffers, 0, 3);
-		cmd(Vfloats*sizeof(float));
-		cmd(0);
-		cmd(vg.vbuf);
-		cmd0(VCdraw, 0, 12);
-		cmd(0);
-		cmd(k);
-		cmd(4);
-		cmd(0);
-		cmd(1);
-		cmd(0); cmd(0); cmd(0); cmd(0);
-		cmd(0);
-		cmd(k-1);
-		cmd(0);
-	}
+	vdraw(vg.gv, n);
 	if(submit() == 0)
 		gpudrew(v, r);
 out:
@@ -1432,7 +1455,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	Map m;
 	Point org;
 	float *g;
-	int i, n, k, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, nb, surf;
+	int i, n, k, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, surf;
 
 	dst = p->dst;
 	zb = p->zbuf;
@@ -1583,39 +1606,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	cmd(fu(-0.5));
 	cmd(0);
 
-	for(i=0; i<n; i+=k){
-		k = n-i;
-		if(k > Maxv)
-			k = Maxv;
-		nb = k*Vfloats*sizeof(float);
-		room(12 + nb/4 + 4 + 13);
-		cmd0(VCinlinewrite, 0, 11 + nb/4);
-		cmd(vg.vbuf);
-		cmd(0);	/* level */
-		cmd(0);	/* usage */
-		cmd(0);	/* stride */
-		cmd(0);	/* layer stride */
-		cmd(0); cmd(0); cmd(0);	/* x, y, z */
-		cmd(nb); cmd(1); cmd(1);	/* w, h, d */
-		g = vg.gv + i*Vfloats;
-		for(k=0; k<nb/4; k++)
-			cmd(fu(g[k]));
-		k = nb/(Vfloats*sizeof(float));
-		cmd0(VCvertexbuffers, 0, 3);
-		cmd(Vfloats*sizeof(float));
-		cmd(0);
-		cmd(vg.vbuf);
-		cmd0(VCdraw, 0, 12);
-		cmd(0);	/* start */
-		cmd(k);	/* count */
-		cmd(4);	/* triangles */
-		cmd(0);	/* indexed */
-		cmd(1);	/* instances */
-		cmd(0); cmd(0); cmd(0); cmd(0);
-		cmd(0);	/* min index */
-		cmd(k-1);	/* max index */
-		cmd(0);
-	}
+	vdraw(vg.gv, n);
 	if(surf != ct->surf)
 		hostcopy(ct->res, ct->screen, subpt(r.min, ct->r.min), scratch.res, 0, rectsubpt(r, org), cf);
 	if(submit() < 0){

@@ -710,6 +710,25 @@ vgget(int i, int x, int y, int w, int h)
 	return transfer(Ctransferfrom3d, i, x, y, w, h);
 }
 
+/* wait until the host has done every command sent so far */
+int
+vgfence(void)
+{
+	static uvlong id;
+	u32int c[Ghdr/4+2];
+
+	if(mkctx() < 0)
+		return -1;
+	hdrctx(c, Csubmit3d);
+	c[1] = 1;	/* VIRTIO_GPU_FLAG_FENCE: answered when the host is done */
+	id++;
+	c[2] = id;
+	c[3] = id>>32;
+	c[Ghdr/4] = 0;
+	c[Ghdr/4+1] = 0;
+	return simple(c, sizeof c);
+}
+
 int
 vgsubmit(u32int *cmd, int n)
 {

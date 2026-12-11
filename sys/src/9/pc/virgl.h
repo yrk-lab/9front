@@ -71,5 +71,6 @@ uchar*	vgmem(int);
 int	vgput(int, int, int, int, int);	/* res, x, y, w, h: CPU copy to the GPU */
 int	vgget(int, int, int, int, int);	/* GPU to CPU copy, done on return */
 int	vgsubmit(u32int*, int);	/* dwords */
+int	vgfence(void);	/* the host done with all sent */
 int	vgscreen(uchar*, int*);	/* the scanout's resource if bdata is its memory, and its generation */
 extern int	(*vgflushhook)(Rectangle);	/* 1: the scanout's r is on the host already */
