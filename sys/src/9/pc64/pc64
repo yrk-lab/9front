@@ -96,6 +96,8 @@ link
 
 	pmmc		pci
 
+	virglcheck	virgltri
+
 misc
 	pci		pcipc
 	archgeneric	devkbd i8259 i8253
@@ -145,6 +147,7 @@ misc
 #	vgatvp3020	=cur
 #	vgatvp3026	=cur
 	vgavesa
+	vgavirtio
 #	vgavmware	+cur
 
 	dtracysys

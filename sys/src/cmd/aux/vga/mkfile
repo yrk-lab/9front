@@ -61,6 +61,7 @@ OFILES=\
 	vision864.$O\
 	vision964.$O\
 	vision968.$O\
+	virtio.$O\
 	vmware.$O\
 	w30c516.$O\
 	igfx.$O\

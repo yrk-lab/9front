@@ -370,6 +370,10 @@ ctlr
 	hwgc=3dfxhwgc
 
 ctlr
+	vid=0x1AF4 did=0x1050		# virtio-gpu (virtio-vga, virtio-gpu-pci)
+	ctlr=virtio linear=1
+
+ctlr
 	vid=0x15AD did=0x0710		# VMware 1
 	vid=0x15AD did=0x0405		# VMware 2
 	link=vga
