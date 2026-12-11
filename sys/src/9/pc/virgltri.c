@@ -16,6 +16,7 @@
 #include "virgl.h"
 
 extern int (*gpudraw)(Memdrawparam*);
+extern int hwaccel;
 
 enum {
 	Nimg = 64,	/* images kept on the host */
@@ -1084,7 +1085,7 @@ virgldraw(Memdrawparam *par)
 
 	dst = par->dst;
 	src = par->src;
-	if(vg.init <= 0)
+	if(vg.init <= 0 || !hwaccel)
 		return 0;
 	if(vfill(par))
 		return 1;
@@ -1342,6 +1343,8 @@ vpoly(Memimage *dst, Point *vert, int nvert, int wind, Memimage *src, int fixshi
 	Rectangle bb;
 
 	USED(wind);
+	if(!hwaccel)
+		return 0;
 	if(nvert < 3)
 		return 0;
 	/* convex: every turn the same way (ignoring straight ones) */
@@ -1405,7 +1408,7 @@ vdisc(Memimage *dst, Rectangle r, Memimage *brush, Memimage *src, int op)
 	uchar *b;
 	int x, y, x0, n;
 
-	if(op != SoverD || brush->depth != 1)
+	if(!hwaccel || op != SoverD || brush->depth != 1)
 		return 0;	/* under S the brush's clear pixels are zeroed */
 	n = 0;
 	for(y=0; y<Dy(r); y++){

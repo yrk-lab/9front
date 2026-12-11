@@ -16,6 +16,8 @@
 #include <cursor.h>
 #include "screen.h"
 
+extern int (*gputri)(Memtriparam*, Rectangle, Point);
+
 enum {
 	Qdir,
 	Qvgactl,
@@ -341,7 +343,8 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		if(scr->dev && scr->dev->drawinit)
 			scr->dev->drawinit(scr);
 		hwblank = scr->blank != nil;
-		hwaccel = scr->fill != nil || scr->scroll != nil;
+		/* on if the card fills or scrolls, or a GPU draws 'T' (gputri) */
+		hwaccel = scr->fill != nil || scr->scroll != nil || gputri != nil;
 	Resized:
 		vgascreenwin(scr);
 		resetscreenimage();

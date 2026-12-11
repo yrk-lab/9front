@@ -26,6 +26,7 @@ enum {
 
 int	virgltri(Memtriparam*, Rectangle, Point);
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int hwaccel;	/* devvga: echo hwaccel off >/dev/vgactl */
 
 static ulong seed = 2463534242UL;
 
@@ -251,6 +252,8 @@ virglgo(Memtriparam *p, Rectangle r, Point zoff)
 {
 	static int on = -1;
 
+	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
+		return 0;
 	if(on < 0){
 		gputri = nil;	/* memdraw draws the comparison */
 		on = check();
