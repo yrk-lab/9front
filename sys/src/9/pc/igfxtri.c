@@ -653,8 +653,8 @@ alphazero(u32int t)
 static int
 discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 {
-	int i, x, y, k, r;
-	u32int t;
+	int i, x, y, k, r, sh, w;
+	u32int t, *p;
 
 	r = Kclear;
 	for(i = 0; i < n; i++)
@@ -667,13 +667,18 @@ discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 	}
 	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
 		return r;
-	for(y = src->r.min.y; y < src->r.max.y; y++)
-	for(x = src->r.min.x; x < src->r.max.x; x++){
-		t = *(u32int*)byteaddr(src, Pt(x, y));
-		if(src->chan != RGBA32)
-			t = t<<8 | t>>24;	/* ARGB32 alike */
-		if((k = alphazero(t)) > r)
-			r = k;
+	/* every call scans the texture: keep it a plain loop over words */
+	sh = src->chan == RGBA32 ? 0 : 24;
+	w = Dx(src->r);
+	for(y = src->r.min.y; y < src->r.max.y && r != Kadd; y++){
+		p = (u32int*)byteaddr(src, Pt(src->r.min.x, y));
+		for(x = 0; x < w; x++){
+			t = p[x];
+			if((t>>sh & 0xFF) == 0 && t != 0)
+				return Kadd;
+			if(t == 0)
+				r = Kkill;
+		}
 	}
 	return r;
 }
@@ -882,6 +887,8 @@ struct Map
 	int	tw, th;
 	int	zbits;		/* 16, 24, or 0 */
 	int	flat;		/* c the same at the vertices: kept exact */
+	double	zs, zb;		/* depth as z·zs + zb (emit) */
+	double	itw, ith;	/* 1/tw, 1/th */
 	ulong	srgba;		/* a plain colour, when !tex */
 	Rectangle	clip;	/* r and Margin round it, from o */
 };
@@ -909,28 +916,18 @@ emit(Map *m, float *g, double x, double y, double z, double c[4], double q, doub
 	double k;
 	int i;
 
-	g[0] = x/16;
-	g[1] = y/16;
-	/*
-	 * Depth with the biased mapping (arith/t420 §3.2): for D16,
-	 * (z·2⁻¹⁶ − ½)/(2¹⁶ − 1), so that the hardware's rounding of
-	 * f·(2¹⁶ − 1) is z>>16, memdraw's truncation; D24 alike.
-	 */
-	if(m->zbits == 16)
-		g[2] = (z/65536 - 0.5)/65535;
-	else if(m->zbits == 24)
-		g[2] = (z/256 - 0.5)/16777215;
-	else
-		g[2] = 0;
+	g[0] = x*(1.0/16);
+	g[1] = y*(1.0/16);
+	g[2] = z*m->zs + m->zb;		/* the depth mapping, set in igfxtri */
 	g[3] = q;
 	for(i = 0; i < 4; i++){
 		k = c[i];
 		if(!m->tex)
 			k = calc11(k, m->srgba >> (24-8*i) & 0xFF);
-		g[4+i] = k/255;
+		g[4+i] = k*(1.0/255);
 	}
-	g[8] = u/m->tw;
-	g[9] = v/m->th;
+	g[8] = u*m->itw;
+	g[9] = v*m->ith;
 	g[10] = 0;
 	g[11] = 1;
 }
@@ -1566,6 +1563,21 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			break;
 		}
 	c.m.flat = !c.gouraud;
+	/*
+	 * Depth with the biased mapping (arith/t420 §3.2): for D16,
+	 * (z·2⁻¹⁶ − ½)/(2¹⁶ − 1), so that the hardware's rounding of
+	 * f·(2¹⁶ − 1) is z>>16, memdraw's truncation; D24 alike.
+	 */
+	c.m.zs = c.m.zb = 0;
+	if(c.m.zbits == 16){
+		c.m.zs = 1.0/65536/65535;
+		c.m.zb = -0.5/65535;
+	}else if(c.m.zbits == 24){
+		c.m.zs = 1.0/256/16777215;
+		c.m.zb = -0.5/16777215;
+	}
+	c.m.itw = 1.0/c.m.tw;
+	c.m.ith = 1.0/c.m.th;
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
 		n += tri(&c.m, &p->v[i], p->mode, ig.gv + n*Vfloats);
