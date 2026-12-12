@@ -216,6 +216,8 @@ flushmemscreen(Rectangle r)
 	int x, y, len, incs, off, page;
 
 	scr = &vgascreen[0];
+	if(blitkick != nil)
+		blitkick();
 	if(scr->gscreen == nil || scr->useflush == 0)
 		return;
 	if(rectclip(&r, scr->gscreen->clipr) == 0)

@@ -20,6 +20,7 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 
 uvlong (*gpubusy)(void);
 uvlong (*blitbusy)(void);
+void (*blitkick)(void);
 
 enum {
 	Qdir,

@@ -134,6 +134,7 @@ extern void	mouseredraw(void);
 extern int	hwaccel;	/* use hw acceleration */
 extern uvlong	(*gpubusy)(void);	/* ns the 3D back end drew, for vgactl */
 extern uvlong	(*blitbusy)(void);	/* ns the blitter drew */
+extern void	(*blitkick)(void);	/* flushmemscreen: send what is batched for the blitter */
 extern int	hwblank;	/* use hw blanking */
 extern char	*tiltstr[4];
 extern Rectangle actualscreensize(VGAscr*);

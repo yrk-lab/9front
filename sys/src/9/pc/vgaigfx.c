@@ -161,17 +161,21 @@ clkinit(VGAscr *scr)
 }
 
 /*
- * Blits are queued, not waited for: memsyncall has memdraw call
- * memsynchook before it touches an image, which waits for them if it
- * is the screen (bltsync, or igfxtri's igfxsync). After a flush before
- * and after it, each blit stores the GPU's TIMESTAMP to its slot in a
- * page of ours, for vgactl's gpubusy, then a word that tells the CPU
- * it is done.
+ * Blits are batched and queued, not waited for. A batch is the blits
+ * written to the ring after the tail, which goes on when it is sent:
+ * by flushmemscreen (blitkick), by a wait, or when it is full. One
+ * flush before and after it, and the GPU's TIMESTAMP stored to its
+ * slot in a page of ours for vgactl's gpubusy, then a word that tells
+ * the CPU it is done. memsyncall has memdraw call memsynchook before
+ * it touches an image, which sends and waits for the batches if it is
+ * the screen (bltsync, or igfxtri's igfxsync).
  */
 enum {
-	Nbq	= 32,		/* blits in flight */
-	Minblt	= 128*128,	/* pixels: smaller ones the CPU does as fast (Sandy Bridge) */
+	Nbq	= 32,		/* batches in flight */
+	Maxbatch	= 64,	/* blits in a batch */
+	Minblt	= 64*64,	/* pixels: smaller ones the CPU does as fast (Sandy Bridge) */
 	Tsns	= 80,		/* ns a timestamp tick */
+	Close	= 12+4+2,	/* words that end a batch: bltflush, bltstore, NOOPs */
 };
 
 static struct {
@@ -180,11 +184,14 @@ static struct {
 	ulong	tsga;		/* its graphics address */
 	int	pend[Nbq];
 	int	npend;
-	int	slot;		/* the next blit's */
+	int	slot;		/* the next batch's */
+	int	t;		/* the ring's next word: the tail, past an open batch */
+	int	open;		/* blits written after the tail */
+	int	nblt;		/* in the open batch */
 	uvlong	busy;		/* ticks */
 } bq;
 
-/* account the blits done; how many are not */
+/* account the batches done; how many are not, the open one too */
 int
 igfxbltpending(void)
 {
@@ -192,7 +199,7 @@ igfxbltpending(void)
 	int k;
 
 	if(bq.npend == 0)
-		return 0;
+		return bq.open;
 	for(k = 0; k < Nbq; k++){
 		s = bq.ts + 4*k;
 		if(bq.pend[k] && s[2] != ~0){
@@ -202,7 +209,7 @@ igfxbltpending(void)
 			bq.npend--;
 		}
 	}
-	return bq.npend;
+	return bq.npend + bq.open;
 }
 
 /* wait for blit slot k, or every blit if k < 0 */
@@ -228,9 +235,12 @@ bltwait1(int k)
 	bq.npend = 0;
 }
 
+static void	bltsend(void);
+
 void
 igfxbltwait(void)
 {
+	bltsend();
 	bltwait1(-1);
 }
 
@@ -282,6 +292,40 @@ bltstore(u32int *ring, int t, ulong ga, u32int v)
 	return t;
 }
 
+/* the open batch, ended and on the ring */
+static void
+bltsend(void)
+{
+	u32int *mmio, *ring;
+	int t, k;
+
+	if(!bq.open)
+		return;
+	mmio = (u32int*)bq.scr->mmio;
+	ring = (u32int*)((uchar*)bq.scr->vaddr + (mmio[Rstart] & ~0xFFF));
+	k = bq.slot;
+	t = bltflush(ring, bq.t, bq.tsga + 16*k + 4);
+	t = bltstore(ring, t, bq.tsga + 16*k + 8, k);
+	ring[t++] = 1<<22;		/* MI_NOOP with NOP_ID, needed after the last flush */
+	if(t & 1)
+		ring[t++] = 0;		/* the tail on 8 bytes */
+	coherence();
+	mmio[Rtail] = t*4;
+	bq.t = t;
+	bq.open = 0;
+	bq.pend[k] = 1;
+	bq.npend++;
+	bq.slot = (k + 1) % Nbq;
+	igfxclkup();
+}
+
+/* flushmemscreen: what is drawn goes to the blitter */
+static void
+igfxbltkick(void)
+{
+	bltsend();
+}
+
 static int
 igfxblt(VGAscr *scr, u32int *cmd, int n)
 {
@@ -290,35 +334,33 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 
 	mmio = (u32int*)scr->mmio;
 	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
-	k = bq.slot;
-	if(bq.pend[k])
-		bltwait1(k);
-	t = (mmio[Rtail] & 0x1FFFF8) / 4;
-	if(t + n + 34 >= Ringsz/4){
-		igfxbltwait();		/* the head is past what we overwrite */
-		while(t < Ringsz/4)
-			ring[t++] = 0;		/* MI_NOOP */
-		t = 0;
+	if(bq.open && bq.t + n + Close > Ringsz/4)
+		bltsend();
+	if(!bq.open){
+		k = bq.slot;
+		if(bq.pend[k])
+			bltwait1(k);
+		t = bq.t;
+		if(t + 12 + n + Close > Ringsz/4){
+			bltwait1(-1);		/* the head is past what we overwrite */
+			while(t < Ringsz/4)
+				ring[t++] = 0;		/* MI_NOOP */
+			t = 0;
+		}
+		if(scr->fill == nil)
+			return 0;		/* timed out */
+		s = bq.ts + 4*k;
+		s[0] = s[1] = s[2] = s[3] = ~0;
+		bq.t = bltflush(ring, t, bq.tsga + 16*k);
+		bq.open = 1;
+		bq.nblt = 0;
 	}
-	if(scr->fill == nil)
-		return 0;		/* timed out */
-	s = bq.ts + 4*k;
-	s[0] = s[1] = s[2] = s[3] = ~0;
-	t = bltflush(ring, t, bq.tsga + 16*k);
+	t = bq.t;
 	for(i = 0; i < n; i++)
 		ring[t++] = cmd[i];
-	t = bltflush(ring, t, bq.tsga + 16*k + 4);
-	t = bltstore(ring, t, bq.tsga + 16*k + 8, k);
-	ring[t++] = 1<<22;		/* MI_NOOP with NOP_ID, needed after the last flush */
-	if(t & 1)
-		ring[t++] = 0;		/* the tail on 8 bytes */
-
-	coherence();
-	mmio[Rtail] = t*4;
-	bq.pend[k] = 1;
-	bq.npend++;
-	bq.slot = (k + 1) % Nbq;
-	igfxclkup();
+	bq.t = t;
+	if(++bq.nblt >= Maxbatch)
+		bltsend();
 	if(memsynchook == nil)
 		memsynchook = bltsync;
 	memsyncall = 1;
@@ -370,9 +412,12 @@ bltinit(VGAscr *scr, u32int start)
 {
 	if(start + 2*Ringsz > scr->apsize)
 		return -1;
+	if(bq.scr != nil)
+		igfxbltwait();
 	bq.ts = (u32int*)((uchar*)scr->vaddr + start + Ringsz);
 	bq.tsga = start + Ringsz;
 	bq.scr = scr;
+	bq.t = (((u32int*)scr->mmio)[Rtail] & 0x1FFFF8) / 4;
 	return 0;
 }
 
@@ -400,6 +445,7 @@ igfxdrawinit(VGAscr *scr)
 	scr->fill = igfxfill;
 	scr->scroll = igfxscroll;
 	blitbusy = igfxbltbusy;
+	blitkick = igfxbltkick;
 }
 
 VGAdev vgaigfxdev = {
