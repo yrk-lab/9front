@@ -54,11 +54,12 @@ number of packets sent and received per second, displayed as separate graphs.
 number of page faults per second.
 .TP
 .B "g gpu
-time the GPU spent drawing, its 3D engine's and blitter's
+time the GPU spent drawing, from
 .B gpubusy
 in
-.BR /dev/vgactl
-added up; the graph's top is the whole interval.
+.BR /dev/vgactl :
+the busier of its render (3D) engine and blitter;
+the graph's top is the interval, one engine always busy.
 .TP
 .B "i intr
 number of interrupts per second.

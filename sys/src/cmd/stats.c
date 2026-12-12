@@ -82,8 +82,8 @@ struct Machine
 	uvlong		prevetherstats[9];
 	uvlong		batterystats[6];
 	uvlong		temp[10];
-	uvlong		gpu;		/* ns the GPU was busy */
-	uvlong		prevgpu;
+	uvlong		gpu[2];		/* ns the GPU's render engine and blitter were busy */
+	uvlong		prevgpu[2];
 
 	/* big enough to hold /dev/sysstat even with many processors */
 	char		buf[8*1024];
@@ -671,19 +671,18 @@ ilog10(uvlong j)
 	return i;
 }
 
-/* vgactl's gpubusy line: ns each GPU engine drew (render, blitter); the sum */
-uvlong
+/* vgactl's gpubusy line: ns each GPU engine drew (render, blitter) */
+void
 readgpu(Machine *m)
 {
-	uvlong a[2];
-
 	if(loadbuf(m, &m->gpufd))
 		while(m->bufp < m->ebufp){
-			if(strncmp(m->bufp, "gpubusy ", 8) == 0)
-				return readnums(m, 2, a, 0) ? a[0]+a[1] : 0;
-			readnums(m, 0, a, 0);
+			if(strncmp(m->bufp, "gpubusy ", 8) == 0){
+				readnums(m, 2, m->gpu, 0);
+				return;
+			}
+			readnums(m, 0, m->gpu, 0);
 		}
-	return 0;
 }
 
 void
@@ -796,7 +795,7 @@ initmach(Machine *m)
 		break;
 	}
 	if((m->gpufd = eopen("dev/vgactl", OREAD)) >= 0)
-		m->gpu = readgpu(m);
+		readgpu(m);
 }
 
 int
@@ -887,10 +886,10 @@ readmach(Machine *m, int init)
 		}
 	}
 	if((init | present[Mgpu]) && m->gpufd >= 0){
-		m->prevgpu = m->gpu;
-		m->gpu = readgpu(m);
+		memmove(m->prevgpu, m->gpu, sizeof m->gpu);
+		readgpu(m);
 		if(init)
-			m->prevgpu = m->gpu;
+			memmove(m->prevgpu, m->gpu, sizeof m->gpu);
 	}
 	if(needtemp(init) && loadbuf(m, &m->tempfd))
 		for(n=0; n < nelem(m->temp) && readnums(m, 2, a, 0); n++)
@@ -1085,7 +1084,13 @@ batteryval(Machine *m, uvlong *v, uvlong *vmax, int)
 void
 gpuval(Machine *m, uvlong *v, uvlong *vmax, int)
 {
-	*v = m->gpu - m->prevgpu;
+	uvlong b;
+
+	/* the busier engine: they draw at once, so a sum could pass 100% */
+	*v = m->gpu[0] - m->prevgpu[0];
+	b = m->gpu[1] - m->prevgpu[1];
+	if(b > *v)
+		*v = b;
 	*vmax = sleeptime*1000000ULL;
 }
 
