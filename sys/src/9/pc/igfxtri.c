@@ -50,6 +50,8 @@ enum {
 	Fwack	= 0x130090/4,
 	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
 	Instpm	= 0x20c0/4,	/* the render ring's INSTPM: masked bits */
+	Gdrst	= 0x941C/4,	/* GEN6_GDRST: bit 1 resets the render engine */
+	Maxreset	= 3,	/* resets after batches that did not finish, then off */
 	Tlbinval	= 1<<9,
 	Syncflush	= 1<<5,
 
@@ -150,7 +152,8 @@ struct Win
 };
 
 static struct {
-	int	init;	/* 1 ready, -1 off */
+	int	init;	/* 1 ready, -1 off, 0 to start */
+	int	resets;	/* after a batch did not finish */
 	VGAscr	*scr;
 	u32int	*mmio;
 	u32int	*gtt;
@@ -254,10 +257,27 @@ gaddr(Win *w, uchar *a, ulong n)
 }
 
 /*
- * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s, which
- * turns the driver off. The batches in flight may touch any image,
- * and memsyncall has memdraw call igfxsync, which waits, before it
- * touches one.
+ * Reset the render engine alone (the blitter and the display go on),
+ * as i915 does on a hang: 0, or -1 if it did not come out of reset.
+ */
+static int
+engreset(void)
+{
+	int i;
+
+	ig.mmio[Gdrst] = 1<<1;
+	for(i = 0; i < 500 && (ig.mmio[Gdrst] & 1<<1) != 0; i++)
+		microdelay(1000);
+	return (ig.mmio[Gdrst] & 1<<1) != 0 ? -1 : 0;
+}
+
+/*
+ * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s.
+ * Then the engine is reset, the batches in flight count as done (what
+ * they drew may be partly lost), and igfxgo starts it again on the next
+ * call; after Maxreset resets, or a failed one, the driver stays off.
+ * The batches in flight may touch any image, and memsyncall has
+ * memdraw call igfxsync, which waits, before it touches one.
  */
 static int
 waitseq(u32int s)
@@ -280,11 +300,19 @@ waitseq(u32int s)
 				sched();
 		}
 	}
-	print("igfx: the 3D engine did not finish batch %ud in 2 s: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; 3D off\n",
+	print("igfx: the 3D engine did not finish batch %ud in 2 s: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux\n",
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
-	ig.init = -1;
 	memsyncall = 0;
+	if(++ig.resets > Maxreset || engreset() < 0){
+		print("igfx: 3D off, after %d resets\n", ig.resets-1);
+		ig.init = -1;
+		return -1;
+	}
+	h[Seqno] = ig.seq;
+	memset(ig.pend, 0, sizeof ig.pend);
+	ig.init = 0;
+	print("igfx: the 3D engine reset, %d of %d\n", ig.resets, Maxreset);
 	return -1;
 }
 
@@ -417,7 +445,8 @@ igfxinit(void)
 	}
 	/*
 	 * A kernel before a reboot (fshalt -r) may have left the ring
-	 * on; idle, it is ours to take.
+	 * on; idle, it is ours to take. A busy one is left alone: a
+	 * reset of a ring hung across a kexec hung the machine.
 	 */
 	if(ig.mmio[Rctl] & 1){
 		if((ig.mmio[Rhead] & 0x1FFFFC) != (ig.mmio[Rtail] & 0x1FFFF8)){
@@ -428,10 +457,12 @@ igfxinit(void)
 		USED(ig.mmio[Rctl]);
 	}
 	ig.swizzle = (ig.mmio[Arbmode] & 1<<4) != 0;
-	ig.fixed = mallocalign(Fixedend-Gbase, BY2PG, 0, 0);
-	if(ig.fixed == nil)
-		return -1;
-	memset(ig.fixed, 0, Fixedend-Gbase);
+	if(ig.fixed == nil){
+		ig.fixed = mallocalign(Fixedend-Gbase, BY2PG, 0, 0);
+		if(ig.fixed == nil)
+			return -1;
+		memset(ig.fixed, 0, Fixedend-Gbase);
+	}
 	gttmap(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + (Fixedend-Gbase));
 	ig.dst.ga = Wdst;
 	ig.src.ga = Wsrc;
@@ -1653,7 +1684,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		k = n - i;
 		if(k > Maxv)
 			k = Maxv;
-		if(slotfree() < 0)
+		if(slotfree() < 0 || ig.init <= 0)	/* off, or reset by a wait above */
 			return i == 0 ? 0 : 1;
 		setstate(&c);
 		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
@@ -1727,7 +1758,7 @@ igfxzclear(Zcopy *z, u32int v)
 		y = (k & 2 ? c.rth : 0) << 4;
 		emit(&c.m, ig.gv + i*Vfloats, x, y, zz, col, 1, 0, 0);
 	}
-	if(slotfree() < 0)
+	if(slotfree() < 0 || ig.init <= 0)
 		return 0;
 	setstate(&c);
 	memmove(gpage(Vbuf), ig.gv, 6*Vsize);
