@@ -70,7 +70,7 @@ enum {
 	 * 0x2000 (the first slot's Ring and Hws below it), state and the
 	 * kernel at 0x10000, vertices from 0x20000 (Batch, State, Vbuf).
 	 */
-	Nslot	= 4,
+	Nslot	= 16,
 	Slotsz	= 1<<20,
 	Fixedend	= Gbase + Nslot*Slotsz,
 	Gmaps	= Gbase + (16<<20),
@@ -166,6 +166,7 @@ struct Hw
 {
 	Gmap	*rt, *tex;	/* its pages, as a target and as a texture */
 	Zcopy	*z;	/* a depth buffer's copy */
+	u32int	seq;	/* the last batch that drew on or with the image */
 };
 
 static struct {
@@ -254,6 +255,8 @@ gttmap(ulong ga, uintptr p, uintptr e)
 }
 
 static int	waitseq(u32int);
+int	igfxbltpending(void);
+void	igfxbltwait(void);
 
 /* an image lets go of its mapping */
 static void
@@ -378,6 +381,20 @@ gethw(Memdata *md)
 	return md->hw;
 }
 
+/*
+ * Wait for the batches that drew on or with an image (h its Hw): one
+ * with no Hw never was. memsyncall goes off once none is in flight.
+ */
+static int
+hwwait(Hw *h)
+{
+	if(h != nil && waitseq(h->seq) < 0)
+		return -1;
+	if(ig.init > 0 && (int)(((u32int*)gpage(Hws))[Seqno] - ig.seq) >= 0)
+		memsyncall = igfxbltpending() != 0;
+	return 0;
+}
+
 /* the image's depth copy, if any */
 static Zcopy*
 zof(Memdata *md)
@@ -448,8 +465,6 @@ waitseq(u32int s)
 	return -1;
 }
 
-int	igfxbltpending(void);
-void	igfxbltwait(void);
 void	igfxclkup(void);
 
 /* wait for every batch; blits (vgaigfx) keep memsyncall set */
@@ -1006,11 +1021,9 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 {
 	Zcopy *z;
 
-	gpuidle();		/* the batches in flight may touch i */
-	if(ishwimage(i)){
-		igfxbltwait();	/* and the blits, the screen */
-		memsyncall = 0;
-	}
+	if(ishwimage(i))
+		igfxbltwait();	/* the blits, on the screen */
+	hwwait(i->data->hw);
 	z = zof(i->data);
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
@@ -1040,8 +1053,8 @@ igfxfreed(Memdata *md)
 	Hw *h;
 	Zcopy *z;
 
-	gpuidle();		/* the batches in flight may touch md */
 	h = md->hw;
+	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1079,10 +1092,12 @@ igfxdraw(Memdrawparam *par)
 		v = par->sval;
 		v = z->bpp == 2 ? v & 0xFFFF : v >> 8;
 		/* on the ring, after the batches using it */
-		if(igfxzclear(z, v))
+		if(igfxzclear(z, v)){
+			((Hw*)dst->data->hw)->seq = ig.seq;
 			return 1;
+		}
 		/* else on the CPU, after them */
-		if(gpuidle() < 0)
+		if(hwwait(dst->data->hw) < 0)
 			return 0;
 		if(z->bpp == 2)
 			v |= v<<16;
@@ -1091,8 +1106,12 @@ igfxdraw(Memdrawparam *par)
 		z->state = Zgpu;
 		return 1;
 	}
-	/* anything drawn after the batches in flight, by the CPU or the blitter, waits */
-	gpuidle();
+	/* what the CPU or the blitter draws waits for the batches using its images */
+	hwwait(dst->data->hw);
+	if(par->src != nil)
+		hwwait(par->src->data->hw);
+	if(par->mask != nil)
+		hwwait(par->mask->data->hw);
 	return 0;
 }
 
@@ -1679,6 +1698,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
+	hs = nil;
 	c.op = p->op;
 	c.mode = p->mode;
 	c.smooth = (p->mode & Tsmooth) != 0;
@@ -1783,7 +1803,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			return 0;
 		c.gm[2] = z->m;
 		if(z->state == Zcpu){
-			if(gpuidle() < 0)
+			if(hwwait(zb->data->hw) < 0)
 				return 0;
 			zupload(zb, z);
 			z->state = Zsame;
@@ -1842,6 +1862,13 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	for(k = 0; k < nelem(c.gm); k++)
 		gstamp(c.gm[k]);
+	if(i > 0){
+		hd->seq = ig.seq;
+		if(c.m.tex)
+			hs->seq = ig.seq;
+		if(z != nil)
+			((Hw*)zb->data->hw)->seq = ig.seq;
+	}
 	if(i < n)
 		return i == 0 ? 0 : 1;
 	if(z != nil && (p->mode & Zwrite) && n > 0)
