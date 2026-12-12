@@ -58,7 +58,8 @@ enum {
 	/*
 	 * Graphics addresses this driver owns: from 1GB, above the
 	 * aperture and stolen memory. The fixed part is kernel memory;
-	 * the windows map an image's pages for one call.
+	 * from Gmaps to the GTT's end, images' pages are mapped for as
+	 * long as the images live (Gmap).
 	 */
 	Gbase	= 1<<30,
 	Ring	= Gbase,		/* 4K, the ring */
@@ -72,11 +73,8 @@ enum {
 	Nslot	= 4,
 	Slotsz	= 1<<20,
 	Fixedend	= Gbase + Nslot*Slotsz,
-	Wdst	= Gbase + (16<<20),	/* the colour target */
-	Wsrc	= Gbase + (80<<20),	/* the texture */
-	Wz	= Gbase + (144<<20),	/* the tiled depth buffer */
-	Wend	= Gbase + (208<<20),
-	Wsize	= 64<<20,
+	Gmaps	= Gbase + (16<<20),
+	Gmapmin	= 256<<20,	/* the least space for them */
 
 	Ringsz	= 4096,
 	Seqno	= 0x30,		/* the status page's dword the ring stores to */
@@ -124,7 +122,25 @@ enum {
 	D16	= 5,
 };
 
-/* the GPU's copy of a depth buffer, Memdata.hw */
+/*
+ * An image's pages mapped in the GTT. The mapping stays while the
+ * image lives, so that drawing with it again needs no new GTT entries
+ * and no wait for the GPU. Its space is taken back, oldest first,
+ * when it is wanted, after the last batch that used it; until then
+ * a mapping the image let go of (freed, or mapped again elsewhere)
+ * stays on the list, with no owner.
+ */
+typedef struct Gmap Gmap;
+struct Gmap
+{
+	ulong	ga, n;	/* the graphics address, bytes */
+	uintptr	p0, p1;	/* the kernel pages mapped */
+	u32int	seq;	/* the last batch using them; ig.seq+1, the next one, during a call */
+	Gmap	**owner;
+	Gmap	*next;	/* made later */
+};
+
+/* the GPU's copy of a depth buffer */
 typedef struct Zcopy Zcopy;
 struct Zcopy
 {
@@ -132,6 +148,7 @@ struct Zcopy
 	ulong	size;
 	int	pitch;	/* bytes, a multiple of 128 */
 	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 or ZAUTO */
+	Gmap	*m;	/* t's pages in the GTT */
 	Rectangle	r;	/* the Memimage's */
 	int	zero, width;
 	int	state;
@@ -143,12 +160,12 @@ enum {
 	Zsame,
 };
 
-/* pages of an image mapped for a call, in a window */
-typedef struct Win Win;
-struct Win
+/* Memdata.hw: what the GPU keeps of an image */
+typedef struct Hw Hw;
+struct Hw
 {
-	ulong	ga;
-	uintptr	p0, p1;	/* the kernel pages mapped */
+	Gmap	*rt, *tex;	/* its pages, as a target and as a texture */
+	Zcopy	*z;	/* a depth buffer's copy */
 };
 
 static struct {
@@ -166,7 +183,8 @@ static struct {
 	int	pend[Nslot];	/* the slot's batch not yet in busy */
 	uvlong	busy;	/* timestamp ticks the batches took */
 	u32int	slotseq[Nslot];	/* the batch last in each */
-	Win	dst, src, z;
+	Gmap	*ghead, *gtail;	/* the oldest mapping, the newest */
+	ulong	glo, ghi, gnext;	/* their space, and where the next goes */
 	float	*gv;	/* vertices of one call, before batching */
 	int	ngv;
 } ig;
@@ -211,12 +229,11 @@ tlbinval(void)
 }
 
 static void
-gttmap(ulong ga, uintptr p, uintptr e)
+gttwrite(ulong ga, uintptr p, uintptr e)
 {
 	u32int *g;
 	uvlong pa;
 
-	gpuidle();		/* nothing in flight uses the old entries */
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
@@ -226,18 +243,106 @@ gttmap(ulong ga, uintptr p, uintptr e)
 	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
 	ig.mmio[Gttflush] = 1;
 	USED(ig.mmio[Gttflush]);
+}
+
+static void
+gttmap(ulong ga, uintptr p, uintptr e)
+{
+	gpuidle();		/* nothing in flight uses the old entries */
+	gttwrite(ga, p, e);
 	tlbinval();
+}
+
+static int	waitseq(u32int);
+
+/* an image lets go of its mapping */
+static void
+gdrop(Gmap **o)
+{
+	if(*o != nil){
+		(*o)->owner = nil;
+		*o = nil;
+	}
+}
+
+/* take back the oldest mapping's space, after its last batch: 0, or -1 */
+static int
+gevict(void)
+{
+	Gmap *m;
+
+	m = ig.ghead;
+	if((int)(m->seq - ig.seq) > 0)
+		return -1;	/* the call being made uses it */
+	if(waitseq(m->seq) < 0)
+		return -1;
+	if(m->owner != nil)
+		*m->owner = nil;
+	ig.ghead = m->next;
+	if(ig.ghead == nil)
+		ig.gtail = nil;
+	free(m);
+	return 0;
+}
+
+/*
+ * Map the pages [p0, p1) for *o. The space is taken in turn, and
+ * what lies there was mapped longest ago, so the list stays in the
+ * order of the addresses from gnext on, round to the start. The
+ * space is not in use, so the batches in flight need not finish; the
+ * next batch drops the GPU's old translations and texture cache
+ * (mkbatch's TLB invalidation).
+ */
+static Gmap*
+gmapnew(Gmap **o, uintptr p0, uintptr p1)
+{
+	Gmap *m;
+	ulong n;
+
+	n = p1 - p0;
+	if(n > ig.ghi - ig.glo)
+		return nil;
+	if(n > ig.ghi - ig.gnext){
+		while(ig.ghead != nil && ig.ghead->ga >= ig.gnext)
+			if(gevict() < 0)
+				return nil;
+		ig.gnext = ig.glo;
+	}
+	while(ig.ghead != nil && ig.ghead->ga >= ig.gnext && ig.ghead->ga < ig.gnext + n)
+		if(gevict() < 0)
+			return nil;
+	m = malloc(sizeof *m);
+	if(m == nil)
+		return nil;
+	m->ga = ig.gnext;
+	m->n = n;
+	m->p0 = p0;
+	m->p1 = p1;
+	m->seq = ig.seq;
+	m->owner = o;
+	m->next = nil;
+	gttwrite(m->ga, p0, p1);
+	ig.gnext += n;
+	if(ig.gtail != nil)
+		ig.gtail->next = m;
+	else
+		ig.ghead = m;
+	ig.gtail = m;
+	*o = m;
+	return m;
 }
 
 /*
  * The graphics address of the bytes [a, a+n) of an image's pixels,
- * mapping them in window w unless they are in the aperture; ~0 if the
- * window can't hold them.
+ * in the aperture, or in its mapping *o, made if it does not hold
+ * them; ~0 if they can't be mapped. The mapping is the next batch's
+ * until gstamp.
  */
 static ulong
-gaddr(Win *w, uchar *a, ulong n)
+gaddr(Gmap **o, uchar *a, ulong n)
 {
 	uintptr p0, p1, v;
+	Gmap *m;
 
 	v = (uintptr)ig.scr->vaddr;
 	if(v != 0 && (uintptr)a >= v && (uintptr)a + n <= v + ig.scr->apsize)
@@ -246,14 +351,41 @@ gaddr(Win *w, uchar *a, ulong n)
 		return ~0;
 	p0 = (uintptr)a & ~(uintptr)(BY2PG-1);
 	p1 = ((uintptr)a + n + BY2PG-1) & ~(uintptr)(BY2PG-1);
-	if(p1 - p0 > Wsize)
-		return ~0;
-	if(p0 != w->p0 || p1 != w->p1){
-		gttmap(w->ga, p0, p1);
-		w->p0 = p0;
-		w->p1 = p1;
+	m = *o;
+	if(m == nil || p0 < m->p0 || p1 > m->p1){
+		gdrop(o);
+		if((m = gmapnew(o, p0, p1)) == nil)
+			return ~0;
 	}
-	return w->ga + ((uintptr)a - p0);
+	m->seq = ig.seq + 1;
+	return m->ga + ((uintptr)a - m->p0);
+}
+
+/* the mapping was used by the batches up to the last one sent */
+static void
+gstamp(Gmap *m)
+{
+	if(m != nil && (int)(m->seq - ig.seq) > 0)
+		m->seq = ig.seq;
+}
+
+/* the image's Hw, made if it has none; nil if it can't be */
+static Hw*
+gethw(Memdata *md)
+{
+	if(md->hw == nil)
+		md->hw = mallocz(sizeof(Hw), 1);
+	return md->hw;
+}
+
+/* the image's depth copy, if any */
+static Zcopy*
+zof(Memdata *md)
+{
+	Hw *h;
+
+	h = md->hw;
+	return h != nil ? h->z : nil;
 }
 
 /*
@@ -430,7 +562,7 @@ igfxinit(void)
 	ig.gtt = (u32int*)((uchar*)scr->mmio + p->mem[0].size/2);
 	ig.ngtt = p->mem[0].size/2/4;
 	ig.apbase = p->mem[2].bar & ~0xFULL;
-	if((uvlong)Wend/BY2PG > ig.ngtt){
+	if((uvlong)ig.ngtt*BY2PG < (uvlong)Gmaps + Gmapmin){
 		print("igfx: a GTT of %lud pages is too small\n", ig.ngtt);
 		return -1;
 	}
@@ -464,9 +596,10 @@ igfxinit(void)
 		memset(ig.fixed, 0, Fixedend-Gbase);
 	}
 	gttmap(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + (Fixedend-Gbase));
-	ig.dst.ga = Wdst;
-	ig.src.ga = Wsrc;
-	ig.z.ga = Wz;
+	if(ig.glo == 0){	/* kept, and the mappings, if 3D starts again */
+		ig.glo = ig.gnext = Gmaps;
+		ig.ghi = (uvlong)ig.ngtt*BY2PG > 0xFFFFF000ULL ? 0xFFFFF000 : ig.ngtt*BY2PG;
+	}
 	ig.mmio[Hwspga] = Hws;
 	USED(ig.mmio[Hwspga]);
 	tlbinval();
@@ -824,9 +957,12 @@ static Zcopy*
 getz(Memimage *zb)
 {
 	Zcopy *z;
+	Hw *h;
 	int bpp, rows;
 
-	z = zb->data->hw;
+	if((h = gethw(zb->data)) == nil)
+		return nil;
+	z = h->z;
 	if(z != nil){
 		if(!eqrect(z->r, zb->r) || z->zero != zb->zero || z->width != zb->width)
 			return nil;	/* another image of the same data */
@@ -845,7 +981,7 @@ getz(Memimage *zb)
 	}
 	if(Dx(zb->r) > Maxside || Dy(zb->r) > Maxside)
 		return nil;
-	z = malloc(sizeof *z);
+	z = mallocz(sizeof *z, 1);
 	if(z == nil)
 		return nil;
 	z->bpp = bpp;
@@ -855,12 +991,12 @@ getz(Memimage *zb)
 	z->pitch = (Dx(zb->r)*bpp + 127) & ~127;
 	rows = (Dy(zb->r) + 31) & ~31;
 	z->size = z->pitch*rows;
-	if(z->size > Wsize || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
+	if(z->size > ig.ghi - ig.glo || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
 		free(z);
 		return nil;
 	}
 	z->state = Zcpu;
-	zb->data->hw = z;
+	h->z = z;
 	return z;
 }
 
@@ -875,7 +1011,7 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 		igfxbltwait();	/* and the blits, the screen */
 		memsyncall = 0;
 	}
-	z = i->data->hw;
+	z = zof(i->data);
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
 	switch(mode){
@@ -901,19 +1037,23 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 static void
 igfxfreed(Memdata *md)
 {
+	Hw *h;
 	Zcopy *z;
 
 	gpuidle();		/* the batches in flight may touch md */
-	z = md->hw;
+	h = md->hw;
 	md->hw = nil;
+	if(h == nil)
+		return;
+	gdrop(&h->rt);
+	gdrop(&h->tex);
+	z = h->z;
 	if(z != nil){
-		if(ig.z.p0 == (uintptr)z->t){
-			ig.z.p0 = 0;	/* the window's pages are going away */
-			ig.z.p1 = 0;
-		}
+		gdrop(&z->m);
 		free(z->t);
 		free(z);
 	}
+	free(h);
 }
 
 /*
@@ -932,7 +1072,7 @@ igfxdraw(Memdrawparam *par)
 	ulong i;
 
 	dst = par->dst;
-	z = dst->data->hw;
+	z = zof(dst->data);
 	if(hwaccel && ig.init > 0 && z != nil && eqrect(par->r, dst->r) && eqrect(z->r, dst->r)
 	&& par->op == S && (par->state & (Simplesrc|Fullmask)) == (Simplesrc|Fullmask)
 	&& par->src->chan == dst->chan){
@@ -1269,6 +1409,7 @@ struct Call
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
+	Gmap	*gm[3];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 };
@@ -1521,6 +1662,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	Memimage *dst, *zb, *src;
 	Call c;
 	Zcopy *z;
+	Hw *hd, *hs;
 	float *g;
 	ulong ga;
 	int i, n, k, plain;
@@ -1551,7 +1693,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	if(plain){
 		/* a 1×1 colour the GPU does not draw on: no need to wait (memsync) */
-		if(src->data->hw != nil)
+		if(zof(src->data) != nil)
 			memsync(src, src->r, Mread);
 		c.m.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
 		if(c.m.srgba == 0 && p->op == SoverD)
@@ -1615,24 +1757,31 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 
 	/* the pages: the target's rows, the texture's, the depth copy */
-	ga = gaddr(&ig.dst, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
+	if((hd = gethw(dst->data)) == nil)
+		return 0;
+	ga = gaddr(&hd->rt, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
 	if(ga == ~0)
 		return 0;
+	c.gm[0] = hd->rt;
 	c.rtga = ga;
 	c.rtpitch = dst->width*sizeof(ulong);
 	if(c.m.tex){
-		ga = gaddr(&ig.src, byteaddr(src, src->r.min),
+		if((hs = gethw(src->data)) == nil)
+			return 0;
+		ga = gaddr(&hs->tex, byteaddr(src, src->r.min),
 			(ulong)(c.m.th-1)*c.texpitch + (c.m.tw*src->depth+7)/8);
 		if(ga == ~0)
 			return 0;
+		c.gm[1] = hs->tex;
 		if(ga & 3)
 			return 0;	/* a surface starts on 4 bytes */
 		c.texga = ga;
 	}
 	if(z != nil){
-		c.zga = gaddr(&ig.z, z->t, z->size);
+		c.zga = gaddr(&z->m, z->t, z->size);
 		if(c.zga == ~0)
 			return 0;
+		c.gm[2] = z->m;
 		if(z->state == Zcpu){
 			if(gpuidle() < 0)
 				return 0;
@@ -1686,11 +1835,15 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		if(k > Maxv)
 			k = Maxv;
 		if(slotfree() < 0 || ig.init <= 0)	/* off, or reset by a wait above */
-			return i == 0 ? 0 : 1;
+			break;
 		setstate(&c);
 		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
 		run(mkbatch(&c, k));
 	}
+	for(k = 0; k < nelem(c.gm); k++)
+		gstamp(c.gm[k]);
+	if(i < n)
+		return i == 0 ? 0 : 1;
 	if(z != nil && (p->mode & Zwrite) && n > 0)
 		z->state = Zgpu;
 	return 1;
@@ -1728,7 +1881,7 @@ igfxzclear(Zcopy *z, u32int v)
 	if(c.rtw > Maxrt || c.rth > Maxrt || c.rtw <= 0 || c.rth <= 0)
 		return 0;
 	c.dr = Rect(0, 0, c.rtw, c.rth);
-	c.zga = gaddr(&ig.z, z->t, z->size);
+	c.zga = gaddr(&z->m, z->t, z->size);
 	if(c.zga == ~0)
 		return 0;
 	if(z->bpp == 2){
@@ -1764,6 +1917,7 @@ igfxzclear(Zcopy *z, u32int v)
 	setstate(&c);
 	memmove(gpage(Vbuf), ig.gv, 6*Vsize);
 	run(mkbatch(&c, 6));
+	gstamp(z->m);
 	z->state = Zgpu;
 	return 1;
 }
