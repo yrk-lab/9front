@@ -290,6 +290,7 @@ waitseq(u32int s)
 
 int	igfxbltpending(void);
 void	igfxbltwait(void);
+void	igfxclkup(void);
 
 /* wait for every batch; blits (vgaigfx) keep memsyncall set */
 static int
@@ -371,6 +372,7 @@ run(int n)
 	ig.slotseq[ig.slot] = ig.seq;
 	ig.pend[ig.slot] = 1;
 	ig.slot = (ig.slot + 1) % Nslot;
+	igfxclkup();
 	memsyncall = 1;
 }
 

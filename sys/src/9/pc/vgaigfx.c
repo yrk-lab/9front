@@ -102,6 +102,65 @@ enum {
 };
 
 /*
+ * The GPU's clock. Nothing else asks the PCU for more than the lowest
+ * (RPn: 650 MHz on Sandy Bridge's HD 3000, where the top, RP0, is
+ * 1300), and the 3D engine draws about a sixth slower then. Ask for RP0
+ * while the GPU draws, and RPn again once nothing was sent for
+ * Clkidle ms. Sandy and Ivy Bridge (GEN6_RPNSWREQ).
+ */
+enum {
+	Rpnswreq	= 0xA008/4,	/* frequency request, 50 MHz units at bit 25 */
+	Rpcap	= 0x145998/4,	/* GEN6_RP_STATE_CAP: RP0 7:0, RPn 23:16 */
+	Clkidle	= 100,
+};
+
+static struct {
+	u32int	*mmio;
+	int	lo, hi;		/* RPn, RP0 */
+	int	up;		/* RP0 asked for */
+	int	used;		/* something sent since the last tick */
+} clk;
+
+/* the GPU is sent work */
+void
+igfxclkup(void)
+{
+	if(clk.mmio == nil)
+		return;
+	clk.used = 1;
+	if(!clk.up){
+		clk.up = 1;
+		clk.mmio[Rpnswreq] = clk.hi<<25;
+	}
+}
+
+static void
+clktick(void)
+{
+	if(clk.up && !clk.used){
+		clk.up = 0;
+		clk.mmio[Rpnswreq] = clk.lo<<25;
+	}
+	clk.used = 0;
+}
+
+static void
+clkinit(VGAscr *scr)
+{
+	u32int cap;
+
+	if(clk.mmio != nil || (scr->pci->did>>8) != 0x01)
+		return;
+	cap = ((u32int*)scr->mmio)[Rpcap];
+	clk.hi = cap & 0xFF;
+	clk.lo = cap>>16 & 0xFF;
+	if(clk.lo == 0 || clk.hi < clk.lo)
+		return;
+	clk.mmio = (u32int*)scr->mmio;
+	addclock0link(clktick, Clkidle);
+}
+
+/*
  * Blits are queued, not waited for: memsyncall has memdraw call
  * memsynchook before it touches an image, which waits for them if it
  * is the screen (bltsync, or igfxtri's igfxsync). After a flush before
@@ -259,6 +318,7 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	bq.pend[k] = 1;
 	bq.npend++;
 	bq.slot = (k + 1) % Nbq;
+	igfxclkup();
 	if(memsynchook == nil)
 		memsynchook = bltsync;
 	memsyncall = 1;
@@ -325,7 +385,10 @@ igfxdrawinit(VGAscr *scr)
 
 	// aux/vga enables the blitter's ring when it knows how to
 	mmio = (u32int*)scr->mmio;
-	if(mmio == nil || scr->gscreen->depth != 32)
+	if(mmio == nil)
+		return;
+	clkinit(scr);
+	if(scr->gscreen->depth != 32)
 		return;
 	start = mmio[Rstart] & ~0xFFF;
 	if((mmio[Rctl] & 0x1FF001) != 1
