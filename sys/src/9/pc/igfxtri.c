@@ -879,6 +879,8 @@ igfxfreed(Memdata *md)
  * replicated buffer of its format (the raw copy of §2.2), is cleared
  * in the GPU's copy alone.
  */
+static int	igfxzclear(Zcopy*, u32int);
+
 static int
 igfxdraw(Memdrawparam *par)
 {
@@ -887,26 +889,29 @@ igfxdraw(Memdrawparam *par)
 	u32int v;
 	ulong i;
 
-	/* anything drawn after the batches in flight, by the CPU or the blitter, waits */
-	if(gpuidle() < 0)
-		return 0;
 	dst = par->dst;
-	if(!hwaccel || ig.init <= 0 || (z = dst->data->hw) == nil)
-		return 0;
-	if(!eqrect(par->r, dst->r) || !eqrect(z->r, dst->r) || par->op != S
-	|| (par->state & (Simplesrc|Fullmask)) != (Simplesrc|Fullmask)
-	|| par->src->chan != dst->chan)
-		return 0;
-	v = par->sval;
-	if(z->bpp == 2){
-		v &= 0xFFFF;
-		v |= v<<16;
-	}else
-		v >>= 8;
-	for(i = 0; i < z->size; i += 4)
-		*(u32int*)(z->t + i) = v;
-	z->state = Zgpu;
-	return 1;
+	z = dst->data->hw;
+	if(hwaccel && ig.init > 0 && z != nil && eqrect(par->r, dst->r) && eqrect(z->r, dst->r)
+	&& par->op == S && (par->state & (Simplesrc|Fullmask)) == (Simplesrc|Fullmask)
+	&& par->src->chan == dst->chan){
+		v = par->sval;
+		v = z->bpp == 2 ? v & 0xFFFF : v >> 8;
+		/* on the ring, after the batches using it */
+		if(igfxzclear(z, v))
+			return 1;
+		/* else on the CPU, after them */
+		if(gpuidle() < 0)
+			return 0;
+		if(z->bpp == 2)
+			v |= v<<16;
+		for(i = 0; i < z->size; i += 4)
+			*(u32int*)(z->t + i) = v;
+		z->state = Zgpu;
+		return 1;
+	}
+	/* anything drawn after the batches in flight, by the CPU or the blitter, waits */
+	gpuidle();
+	return 0;
 }
 
 typedef struct Map Map;
@@ -1223,6 +1228,7 @@ struct Call
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
+	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 };
 
 /* the state of a call, and its kernel */
@@ -1234,10 +1240,14 @@ setstate(Call *c)
 
 	memset(gpage(State), 0, Skern);
 	s = gpage(State + Ssurf);
-	s[0] = 1<<29 | B8G8R8A8<<18;	/* SURFTYPE_2D */
-	s[1] = c->rtga;
-	s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
-	s[3] = (c->rtpitch-1)<<3;	/* linear */
+	if(c->zonly)
+		s[0] = 7<<29 | B8G8R8A8<<18;	/* SURFTYPE_NULL */
+	else{
+		s[0] = 1<<29 | B8G8R8A8<<18;	/* SURFTYPE_2D */
+		s[1] = c->rtga;
+		s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
+		s[3] = (c->rtpitch-1)<<3;	/* linear */
+	}
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
 	s[1] = Stex;			/* entry 1: the texture */
@@ -1268,6 +1278,8 @@ setstate(Call *c)
 			| 0x13;			/* + (1 - source alpha)·destination */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
+	if(c->zonly)
+		s[1] |= 0xF<<24;		/* write disable: alpha, red, green, blue */
 	if(c->z != nil){
 		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
@@ -1412,7 +1424,7 @@ mkbatch(Call *c, int n)
 	b[i++] = (8-1)<<25		/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
-		| 1<<19			/* dispatch enable */
+		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
 		| 1<<1;			/* SIMD16 */
 	b[i++] = attrs<<20		/* SF output attributes */
 		| (c->m.tex || !c->gouraud ? 1<<10 : 0)	/* perspective pixel barycentrics */
@@ -1639,6 +1651,78 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if(z != nil && (p->mode & Zwrite) && n > 0)
 		z->state = Zgpu;
+	return 1;
+}
+
+/*
+ * igfxdraw: depth copy z filled with v, a Z16 or Z24 value, by a
+ * rectangle that passes the depth test always and writes depth alone.
+ * Its depth is exact: constant over the rectangle, at the middle of
+ * v's unit of the biased mapping. For Z24 only 0 and 2²⁴ − 1, as a
+ * float carries no more exactly. 0 leaves it to the CPU.
+ */
+static int
+igfxzclear(Zcopy *z, u32int v)
+{
+	Call c;
+	float *g;
+	double col[4], x, y, zz;
+	int i, k;
+
+	if(z->bpp == 4 && v != 0 && v != 0xFFFFFF)
+		return 0;
+	memset(&c, 0, sizeof c);
+	c.zonly = 1;
+	c.op = S;
+	c.mode = Zalways|Zwrite;
+	c.m.flat = 1;
+	c.m.srgba = ~0;
+	c.m.tw = c.m.th = 1;
+	c.m.itw = c.m.ith = 1;
+	c.opaque = 1;
+	c.z = z;
+	c.rtw = Dx(z->r);
+	c.rth = Dy(z->r);
+	if(c.rtw > Maxrt || c.rth > Maxrt || c.rtw <= 0 || c.rth <= 0)
+		return 0;
+	c.dr = Rect(0, 0, c.rtw, c.rth);
+	c.zga = gaddr(&ig.z, z->t, z->size);
+	if(c.zga == ~0)
+		return 0;
+	if(z->bpp == 2){
+		c.m.zbits = 16;
+		c.m.zs = 1.0/65536/65535;
+		c.m.zb = -0.5/65535;
+		zz = (double)v*65536 + 32768;
+	}else{
+		c.m.zbits = 24;
+		c.m.zs = 1.0/256/16777215;
+		c.m.zb = -0.5/16777215;
+		zz = (double)v*256 + 128;
+	}
+	for(i = 0; i < 4; i++)
+		col[i] = 255;
+	if(ig.ngv < 6){
+		g = malloc(6*Vsize);
+		if(g == nil)
+			return 0;
+		free(ig.gv);
+		ig.gv = g;
+		ig.ngv = 6;
+	}
+	for(i = 0; i < 6; i++){
+		/* the corners 0 1 2, 2 1 3 */
+		k = "\0\1\2\2\1\3"[i];
+		x = (k & 1 ? c.rtw : 0) << 4;
+		y = (k & 2 ? c.rth : 0) << 4;
+		emit(&c.m, ig.gv + i*Vfloats, x, y, zz, col, 1, 0, 0);
+	}
+	if(slotfree() < 0)
+		return 0;
+	setstate(&c);
+	memmove(gpage(Vbuf), ig.gv, 6*Vsize);
+	run(mkbatch(&c, 6));
+	z->state = Zgpu;
 	return 1;
 }
 
