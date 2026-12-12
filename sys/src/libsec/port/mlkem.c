@@ -1470,7 +1470,7 @@ mlk_kem_enc_x(int level, uchar *ct, uchar *ss, const uchar *pk, uchar *coins)
 	memcpy(ss, kr, MLKEM_SYMBYTES);
 
 cleanup:
-	memset(kr, 0, sizeof buf);
+	memset(kr, 0, sizeof kr);
 	memset(buf, 0, sizeof buf);
 	memset(state, 0, sizeof *state);
 	free(state);
