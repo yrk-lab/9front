@@ -68,7 +68,7 @@ igfxblank(VGAscr *scr, int blank)
 		return;
 
 	case 0x2a02:	/* GM965 */
-	case 0x27a2:	/* GM45 */
+	case 0x27a2:	/* GM945 */
 	case 0x2a42:	/* GM45 */
 	case 0x2592:	/* GM915 */
 		off = 0x61204;
@@ -238,7 +238,7 @@ igfxbltwait(void)
 static void
 bltsync(Memimage *i, Rectangle, int)
 {
-	if(ishwimage(i))
+	if(i == nil || ishwimage(i))
 		igfxbltwait();
 	if(igfxbltpending() == 0)
 		memsyncall = 0;
@@ -376,12 +376,17 @@ bltinit(VGAscr *scr, u32int start)
 	return 0;
 }
 
+/* i915tri.c: fills and scrolls on Gen3's one ring, if this is Gen3 */
+int	(*i915drawinit)(VGAscr*);
+
 static void
 igfxdrawinit(VGAscr *scr)
 {
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
+	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
+		return;
 
 	// aux/vga enables the blitter's ring when it knows how to
 	mmio = (u32int*)scr->mmio;
