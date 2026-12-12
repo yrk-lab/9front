@@ -51,6 +51,11 @@ enum {
 	Eir	= 0x20b0/4,
 	Esr	= 0x20b8/4,
 	Acthd	= 0x20c8/4,
+	Mimode	= 0x209c/4,	/* masked: bits 31:16 enable writes of 15:0 */
+	Stopring	= 1<<8,
+	Modeidle	= 1<<9,
+	Miarb	= 0x20e4/4,	/* MI_ARB_STATE, masked */
+	Arbc3lp	= 1<<11,	/* MI_ARB_C3_LP_WRITE_ENABLE */
 
 	/*
 	 * Graphics addresses this driver owns. The fixed part is the
@@ -255,6 +260,7 @@ static struct {
 	ulong	ngtt;	/* entries */
 	ulong	fb;	/* the fixed part's graphics address */
 	uchar	*fixed;	/* its kernel memory, at Gbase */
+	uchar	*hwsmem;	/* the status page's */
 	u32int	*hws;	/* the status page */
 	u32int	seq;	/* the last batch's or blit's */
 	u32int	scrseq;	/* the last that drew on the screen in the aperture */
@@ -679,24 +685,15 @@ i915init(void)
 			return -1;
 	}
 	ig.ngtt = p->mem[3].size/4;
+	/*
+	 * The engine's writes to memory (the status page, images) are
+	 * bus master cycles: without them it waits on its first store.
+	 */
+	pcisetbme(p);
 	if((uvlong)ig.ngtt*BY2PG < (uvlong)Gmaps + Gmapmin){
 		print("i915: a GTT of %lud pages is too small\n", ig.ngtt);
 		return -1;
 	}
-	/*
-	 * A kernel before a reboot (fshalt -r) may have left the ring
-	 * on; idle, it is ours to take. A busy one is left alone.
-	 */
-	if(ig.mmio[Rctl] & 1){
-		if((ig.mmio[Rhead] & 0x1FFFFC) != (ig.mmio[Rtail] & 0x1FFFF8)){
-			print("i915: the ring is busy\n");
-			return -1;
-		}
-		ig.mmio[Rctl] = 0;
-		USED(ig.mmio[Rctl]);
-	}
-	if(ig.hws == nil && (ig.hws = mallocalign(BY2PG, BY2PG, 0, 0)) == nil)
-		return -1;
 	if((ig.fb = stolenfixed(scr)) == 0){
 		if(ig.fixed == nil){
 			if((ig.fixed = mallocalign(Fixedsz, BY2PG, 0, 0)) == nil)
@@ -711,18 +708,60 @@ i915init(void)
 		gttwrite(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + Fixedsz, Pvalid);
 		ig.fb = Gbase;
 	}
+
 	if(ig.glo == 0){
 		ig.glo = ig.gnext = Gmaps;
 		ig.ghi = ig.ngtt*BY2PG;
 	}
+
+	/*
+	 * The status page, which the engine writes by its physical
+	 * address: kernel memory, its writes snooping the CPU's caches,
+	 * as Linux has it on 915 and 945.
+	 */
+	if(ig.hwsmem == nil && (ig.hwsmem = mallocalign(BY2PG, BY2PG, 0, 0)) == nil)
+		return -1;
+	ig.hws = (u32int*)ig.hwsmem;
 	memset(ig.hws, 0, BY2PG);
 	ig.hws[Seqno] = ig.seq;
 	coherence();
-	ig.mmio[Hwspga] = PADDR(ig.hws);
+	ig.mmio[Hwspga] = PADDR(ig.hwsmem);
 	USED(ig.mmio[Hwspga]);
+
+	/* the engine's writes while the CPU is in C3, as Linux sets it on Gen3 */
+	ig.mmio[Miarb] = Arbc3lp<<16 | Arbc3lp;
+
+	/*
+	 * A kernel before a reboot (fshalt -r) may have left the ring on.
+	 * Idle and at this address, it is kept as it is. A busy one is
+	 * left alone: there is no reset on 915 and 945.
+	 */
+	if(ig.mmio[Rctl] & 1){
+		if((ig.mmio[Rhead] & 0x1FFFFC) != (ig.mmio[Rtail] & 0x1FFFF8)){
+			print("i915: the ring is busy: head %#ux tail %#ux\n", ig.mmio[Rhead], ig.mmio[Rtail]);
+			return -1;
+		}
+		if((ig.mmio[Rstart] & ~0xFFF) == Ring && (ig.mmio[Mimode] & Modeidle) != 0){
+			print("i915: engine on, ring kept at %#lux, tail %#ux\n", ig.fb, ig.mmio[Rtail]);
+			return 1;
+		}
+	}
+
+	/* stop the ring (Linux's stop_ring): MI_MODE's STOP_RING, then wait for MODE_IDLE */
+	ig.mmio[Mimode] = (Stopring<<16) | Stopring;
+	for(i = 0; i < 1000 && (ig.mmio[Mimode] & Modeidle) == 0; i++)
+		microdelay(10);
+	if((ig.mmio[Mimode] & Modeidle) == 0){
+		print("i915: the engine does not stop: mimode %#ux head %#ux tail %#ux\n",
+			ig.mmio[Mimode], ig.mmio[Rhead], ig.mmio[Rtail]);
+		ig.mmio[Mimode] = Stopring<<16;
+		return -1;
+	}
 	ig.mmio[Rctl] = 0;
 	ig.mmio[Rhead] = 0;
 	ig.mmio[Rtail] = 0;
+	USED(ig.mmio[Rhead]);
+	ig.mmio[Mimode] = Stopring<<16;
 	ig.mmio[Rstart] = Ring;
 	ig.mmio[Rctl] = (Ringsz/BY2PG - 1)<<12 | 1;
 	for(i = 0; i < 1000 && (ig.mmio[Rctl] & 1) == 0; i++)
@@ -1620,7 +1659,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	Zcopy *z;
 	Hw *hd, *hs;
 	float *g;
-	ulong ga, a;
+	ulong ga;
+	uintptr a;
 	int i, n, k, plain;
 
 	dst = p->dst;
