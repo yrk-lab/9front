@@ -94,6 +94,7 @@ struct	Sym
 	char	sym;
 	char	aused;
 	char	sig;
+	char	dupok;
 };
 #define	S	((Sym*)0)
 
@@ -725,6 +726,7 @@ void	pragpack(void);
 void	pragfpround(void);
 void pragprofile(void);
 void	pragincomplete(void);
+void	pragdupok(void);
 
 /*
  * calls to machine depend part
