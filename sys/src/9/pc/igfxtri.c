@@ -33,7 +33,6 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
-extern void (*gpubusy)(char*, int);
 extern int hwaccel;
 
 enum {
@@ -317,9 +316,9 @@ slotfree(void)
 	return 0;
 }
 
-/* #i/gpu: the batches' time on the GPU, done ones still in their slots too */
-static void
-igfxbusy(char *buf, int n)
+/* vgactl's gpubusy: the batches' time on the GPU, done ones still in their slots too */
+static uvlong
+igfxbusy(void)
 {
 	u32int *h;
 	uvlong *t, b;
@@ -332,7 +331,7 @@ igfxbusy(char *buf, int n)
 		if(ig.pend[s] && (int)(h[Seqno] - ig.slotseq[s]) >= 0)
 			b += t[1] - t[0];
 	}
-	snprint(buf, n, "igfx %llud\n", b*Tsns);
+	return b*Tsns;
 }
 
 /* start the batch of n dwords in the slot, and move to the next */

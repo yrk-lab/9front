@@ -671,18 +671,19 @@ ilog10(uvlong j)
 	return i;
 }
 
-/* /dev/gpu: a line for each engine, its busy time; the sum */
+/* vgactl's gpubusy line: ns each GPU engine drew (render, blitter); the sum */
 uvlong
 readgpu(Machine *m)
 {
-	uvlong a[1], t;
+	uvlong a[2];
 
-	t = 0;
 	if(loadbuf(m, &m->gpufd))
-		while(m->bufp < m->ebufp)
-			if(readnums(m, 1, a, 0))
-				t += a[0];
-	return t;
+		while(m->bufp < m->ebufp){
+			if(strncmp(m->bufp, "gpubusy ", 8) == 0)
+				return readnums(m, 2, a, 0) ? a[0]+a[1] : 0;
+			readnums(m, 0, a, 0);
+		}
+	return 0;
 }
 
 void
@@ -794,7 +795,7 @@ initmach(Machine *m)
 				m->temp[n] = a[0];
 		break;
 	}
-	if((m->gpufd = eopen("dev/gpu", OREAD)) >= 0)
+	if((m->gpufd = eopen("dev/vgactl", OREAD)) >= 0)
 		m->gpu = readgpu(m);
 }
 

@@ -199,6 +199,13 @@ This must be sent after setting the
 Reading
 .B vgactl
 returns the current settings, one per line.
+With a driver that times its engines, a line
+.B gpubusy render
+.I n
+.B blit
+.I m
+gives the nanoseconds its render (3D) engine and its blitter have spent
+drawing since boot.
 .SH EXAMPLES
 The following disables hardware acceleration.
 .IP

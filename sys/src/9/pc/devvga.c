@@ -18,6 +18,9 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 
+uvlong (*gpubusy)(void);
+uvlong (*blitbusy)(void);
+
 enum {
 	Qdir,
 	Qvgactl,
@@ -164,6 +167,10 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		p = seprint(p, e, "hwgc %s\n",
 			scr->cur != nil ? scr->cur->name : "off");
 		p = seprint(p, e, "hwaccel %s\n", hwaccel ? "on" : "off");
+		if(gpubusy != nil || blitbusy != nil)
+			p = seprint(p, e, "gpubusy render %llud blit %llud\n",
+				gpubusy != nil ? gpubusy() : 0,
+				blitbusy != nil ? blitbusy() : 0);
 		p = seprint(p, e, "hwblank %s\n", hwblank ? "on" : "off");
 		p = seprint(p, e, "addr p 0x%.8llux v %#p size %#ux\n",
 			scr->paddr, scr->vaddr, scr->apsize);

@@ -101,15 +101,13 @@ enum {
 	Ringsz	= 4096,		/* one page, as aux/vga sets it up */
 };
 
-extern void (*blitbusy)(char*, int);
-
 static uvlong bltticks;	/* the blitter's busy time, in fastticks */
 
-/* #i/gpu's line for the blitter */
-static void
-igfxbltbusy(char *buf, int n)
+/* vgactl's gpubusy: the blitter's time */
+static uvlong
+igfxbltbusy(void)
 {
-	snprint(buf, n, "blit %llud\n", fastticks2ns(bltticks));
+	return fastticks2ns(bltticks);
 }
 
 static int

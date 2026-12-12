@@ -17,7 +17,6 @@ enum
 	Qtopdir		= 0,
 	Qnew,
 	Qwinname,
-	Qgpu,
 	Q3rd,
 	Q2nd,
 	Qcolormap,
@@ -36,9 +35,6 @@ enum
 #define	QID(q)		((((ulong)(q).path)&0x0000000F)>>0)
 #define	CLIENTPATH(q)	((((ulong)q)&0x7FFFFFF0)>>QSHIFT)
 #define	CLIENT(q)	CLIENTPATH((q).path)
-
-extern void (*gpubusy)(char*, int);
-extern void (*blitbusy)(char*, int);
 
 #define	NHASH		(1<<5)
 #define	HASHMASK	(NHASH-1)
@@ -256,12 +252,6 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case Qwinname:
 			mkqid(&q, Qwinname, 0, QTFILE);
 			devdir(c, q, "winname", 0, eve, 0444, dp);
-			return 1;
-		}
-		if(s == 2){
-	case Qgpu:
-			mkqid(&q, Qgpu, 0, QTFILE);
-			devdir(c, q, "gpu", 0, eve, 0444, dp);
 			return 1;
 		}
 		return -1;
@@ -1100,7 +1090,6 @@ drawopen(Chan *c, int omode)
 
 	switch(QID(c->qid)){
 	case Qwinname:
-	case Qgpu:
 		break;
 
 	case Qnew:
@@ -1204,21 +1193,12 @@ drawread(Chan *c, void *a, long n, vlong off)
 	DImage *di;
 	Memimage *i;
 	ulong offset = off;
-	char buf[64];
+	char buf[16];
 
 	if(c->qid.type & QTDIR)
 		return devdirread(c, a, n, 0, 0, drawgen);
 	if(QID(c->qid) == Qwinname)
 		return readstr(off, a, n, screenname);
-	if(QID(c->qid) == Qgpu){
-		/* a line for each engine: its name and its busy time, in ns */
-		buf[0] = 0;
-		if(gpubusy != nil)
-			gpubusy(buf, sizeof buf);
-		if(blitbusy != nil)
-			blitbusy(buf+strlen(buf), sizeof buf - strlen(buf));
-		return readstr(off, a, n, buf);
-	}
 
 	cl = drawclient(c);
 	dlock();
@@ -1694,12 +1674,6 @@ thelper(void *a)
 
 /* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
 int (*gputri)(Memtriparam*, Rectangle, Point);
-/*
- * for #i/gpu, a line each: the 3D back end's name and its busy
- * time (ns), and the 2D blitter's
- */
-void (*gpubusy)(char*, int);
-void (*blitbusy)(char*, int);
 
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
