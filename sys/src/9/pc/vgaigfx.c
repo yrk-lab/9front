@@ -101,11 +101,23 @@ enum {
 	Ringsz	= 4096,		/* one page, as aux/vga sets it up */
 };
 
+extern void (*blitbusy)(char*, int);
+
+static uvlong bltticks;	/* the blitter's busy time, in fastticks */
+
+/* #i/gpu's line for the blitter */
+static void
+igfxbltbusy(char *buf, int n)
+{
+	snprint(buf, n, "blit %llud\n", fastticks2ns(bltticks));
+}
+
 static int
 igfxblt(VGAscr *scr, u32int *cmd, int n)
 {
 	u32int *mmio, *ring;
 	int i, t;
+	uvlong t0;
 
 	mmio = (u32int*)scr->mmio;
 	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
@@ -131,10 +143,14 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	ring[t++] = 1<<22;		/* MI_NOOP with NOP_ID, needed after the last flush */
 
 	coherence();
+	t0 = fastticks(nil);
 	mmio[Rtail] = t*4;
 	for(i = 0; i < 1000000; i++)
-		if((mmio[Rhead] & 0x1FFFFC) == t*4)
+		if((mmio[Rhead] & 0x1FFFFC) == t*4){
+			/* the wait is the blit: the CPU waits for each */
+			bltticks += fastticks(nil) - t0;
 			return 1;
+		}
 
 	iprint("igfx: blitter timeout: head %#ux tail %#ux ctl %#ux\n",
 		mmio[Rhead], mmio[Rtail], mmio[Rctl]);
@@ -195,6 +211,7 @@ igfxdrawinit(VGAscr *scr)
 		return;
 	scr->fill = igfxfill;
 	scr->scroll = igfxscroll;
+	blitbusy = igfxbltbusy;
 }
 
 VGAdev vgaigfxdev = {

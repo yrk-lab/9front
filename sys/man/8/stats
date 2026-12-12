@@ -55,7 +55,8 @@ number of page faults per second.
 .TP
 .B "g gpu
 time the GPU spent drawing, from
-.BR /dev/gpu ;
+.BR /dev/gpu ,
+its engines' (3D and blitter) added up;
 the graph's top is the whole interval.
 .TP
 .B "i intr

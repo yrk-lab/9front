@@ -38,6 +38,7 @@ enum
 #define	CLIENT(q)	CLIENTPATH((q).path)
 
 extern void (*gpubusy)(char*, int);
+extern void (*blitbusy)(char*, int);
 
 #define	NHASH		(1<<5)
 #define	HASHMASK	(NHASH-1)
@@ -1210,10 +1211,12 @@ drawread(Chan *c, void *a, long n, vlong off)
 	if(QID(c->qid) == Qwinname)
 		return readstr(off, a, n, screenname);
 	if(QID(c->qid) == Qgpu){
-		/* the GPU back end's name and its busy time, in ns */
+		/* a line for each engine: its name and its busy time, in ns */
 		buf[0] = 0;
 		if(gpubusy != nil)
 			gpubusy(buf, sizeof buf);
+		if(blitbusy != nil)
+			blitbusy(buf+strlen(buf), sizeof buf - strlen(buf));
 		return readstr(off, a, n, buf);
 	}
 
@@ -1691,8 +1694,12 @@ thelper(void *a)
 
 /* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
 int (*gputri)(Memtriparam*, Rectangle, Point);
-/* for #i/gpu: the back end's name and its busy time (ns), as text */
+/*
+ * for #i/gpu, a line each: the 3D back end's name and its busy
+ * time (ns), and the 2D blitter's
+ */
 void (*gpubusy)(char*, int);
+void (*blitbusy)(char*, int);
 
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)

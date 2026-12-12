@@ -671,6 +671,20 @@ ilog10(uvlong j)
 	return i;
 }
 
+/* /dev/gpu: a line for each engine, its busy time; the sum */
+uvlong
+readgpu(Machine *m)
+{
+	uvlong a[1], t;
+
+	t = 0;
+	if(loadbuf(m, &m->gpufd))
+		while(m->bufp < m->ebufp)
+			if(readnums(m, 1, a, 0))
+				t += a[0];
+	return t;
+}
+
 void
 initmach(Machine *m)
 {
@@ -780,8 +794,8 @@ initmach(Machine *m)
 				m->temp[n] = a[0];
 		break;
 	}
-	if((m->gpufd = eopen("dev/gpu", OREAD)) >= 0 && loadbuf(m, &m->gpufd) && readnums(m, 1, a, 0))
-		m->gpu = a[0];
+	if((m->gpufd = eopen("dev/gpu", OREAD)) >= 0)
+		m->gpu = readgpu(m);
 }
 
 int
@@ -873,8 +887,7 @@ readmach(Machine *m, int init)
 	}
 	if((init | present[Mgpu]) && m->gpufd >= 0){
 		m->prevgpu = m->gpu;
-		if(loadbuf(m, &m->gpufd) && readnums(m, 1, a, 0))
-			m->gpu = a[0];
+		m->gpu = readgpu(m);
 		if(init)
 			m->prevgpu = m->gpu;
 	}
