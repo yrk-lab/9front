@@ -47,6 +47,16 @@ enum {
 	Hwspga	= 0x4080/4,	/* the status page's graphics address */
 	Arbmode	= 0x4030/4,	/* bit 4: tiled addresses swizzled */
 	Fwake	= 0xA18C/4,	/* forcewake, and its ack */
+	/* interrupts: the display's master enable, the GT's, the ring's mask */
+	Deimr	= 0x44004/4,
+	Deier	= 0x4400C/4,
+	Gtimr	= 0x44014/4,
+	Gtiir	= 0x44018/4,
+	Gtier	= 0x4401C/4,
+	Rimr	= 0x20A8/4,
+	Master	= 1<<31,
+	Userint	= 1<<0,	/* MI_USER_INTERRUPT on the render ring */
+	Spinus	= 200,	/* waitseq polls this long before it sleeps */
 	Fwack	= 0x130090/4,
 	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
 	Instpm	= 0x20c0/4,	/* the render ring's INSTPM: masked bits */
@@ -171,6 +181,9 @@ struct Hw
 
 static struct {
 	int	init;	/* 1 ready, -1 off, 0 to start */
+	int	irq;	/* the interrupt handler is in */
+	Rendez	r;	/* waitseq sleeps here */
+	QLock	rl;	/* one sleeper */
 	int	resets;	/* after a batch did not finish */
 	VGAscr	*scr;
 	u32int	*mmio;
@@ -405,6 +418,27 @@ zof(Memdata *md)
 	return h != nil ? h->z : nil;
 }
 
+static int
+seqdone(void *a)
+{
+	return (int)(((u32int*)gpage(Hws))[Seqno] - *(u32int*)a) >= 0;
+}
+
+static void
+igfxintr(Ureg*, void*)
+{
+	u32int de, gt;
+
+	de = ig.mmio[Deier];
+	ig.mmio[Deier] = de & ~Master;
+	gt = ig.mmio[Gtiir];
+	if(gt != 0){
+		ig.mmio[Gtiir] = gt;
+		wakeup(&ig.r);
+	}
+	ig.mmio[Deier] = de;
+}
+
 /*
  * Reset the render engine alone (the blitter and the display go on),
  * as i915 does on a hang: 0, or -1 if it did not come out of reset.
@@ -442,6 +476,18 @@ waitseq(u32int s)
 	for(i = 0;; i++){
 		if((int)(h[Seqno] - s) >= 0)
 			return 0;
+		if(ig.irq && up != nil && islo() && fastticks2us(fastticks(nil) - t0) > Spinus){
+			/* each batch ends with an interrupt; 10 ms in case one is lost */
+			if(fastticks2us(fastticks(nil) - t0) > 2000000)
+				break;
+			qlock(&ig.rl);
+			if(!waserror()){
+				tsleep(&ig.r, seqdone, &s, 10);
+				poperror();
+			}
+			qunlock(&ig.rl);
+			continue;
+		}
 		if((i & 1023) == 1023){
 			if(fastticks2us(fastticks(nil) - t0) > 2000000)	/* 2 s */
 				break;
@@ -540,6 +586,7 @@ run(int n)
 	r[t++] = 0x21<<23 | 1;		/* MI_STORE_DWORD_INDEX */
 	r[t++] = Seqno*4;
 	r[t++] = ig.seq;
+	r[t++] = 0x02<<23;		/* MI_USER_INTERRUPT: waitseq wakes */
 	if(t & 1)
 		r[t++] = 0;
 	coherence();
@@ -617,6 +664,25 @@ igfxinit(void)
 	}
 	ig.mmio[Hwspga] = Hws;
 	USED(ig.mmio[Hwspga]);
+	/*
+	 * The ring's user interrupt alone, through the GT's and the
+	 * display's master enable (i915's ironlake_irq_handler); the
+	 * display's own are masked. A reset clears the ring's mask.
+	 */
+	ig.mmio[Rimr] = ~Userint;
+	if(!ig.irq){
+		ig.mmio[Deier] = 0;
+		ig.mmio[Deimr] = ~0;
+		ig.mmio[Gtier] = 0;
+		ig.mmio[Gtimr] = ~Userint;
+		ig.mmio[Gtiir] = ~0;
+		ig.mmio[Gtiir] = ~0;
+		ig.mmio[Gtier] = Userint;
+		pcisetbme(scr->pci);	/* the MSI is a write of the GPU's */
+		intrenable(scr->pci->intl, igfxintr, nil, scr->pci->tbdf, "igfx");
+		ig.mmio[Deier] = Master;
+		ig.irq = 1;
+	}
 	tlbinval();
 	ig.mmio[Rctl] = 0;
 	ig.mmio[Rhead] = 0;
