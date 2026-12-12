@@ -37,10 +37,31 @@ enum {
 	Fedid = 1<<1,
 
 	Res2d = 1,		/* the screen's resource id */
+	Vringsz = 4,	/* flags, idx: sizeof(Vring) is 8, rounded by 6c */
 };
 
 typedef struct Vq Vq;
 typedef struct Vgpu Vgpu;
+typedef struct Slot Slot;
+
+enum {
+	Nslot = 32,	/* commands on the queue at once: two descriptors each */
+	Nasync = 8,	/* of them, submits nobody waits for: slots 0 to Nasync-1 */
+	Asyncmax = Ghdr+8 + 64*1024*4,	/* an async submit's size, at most */
+};
+
+/*
+ * A command on the queue: its descriptors are 2*i and 2*i+1.
+ * An async one's request and response are the slot's own.
+ */
+struct Slot
+{
+	int	busy;
+	int	done;
+	int	async;
+	uchar	*buf;		/* async: the request, Asyncmax bytes */
+	u32int	resp[Ghdr/4];	/* async: the response */
+};
 
 struct Vq
 {
@@ -67,8 +88,14 @@ struct Vgpu
 	ulong	feat[2];
 	Vq	ctl;
 	int	ok;
-	int	busy;		/* a command is on the queue */
 	int	ncapset;
+	int	intr;		/* the interrupt is on (*vgintr=0: polled) */
+	int	async;		/* submits sent without waiting (*vgasync=0: not) */
+	QLock	ql;		/* processes, one at a time: one sleeps on rz */
+	Rendez	rz;		/* a command done */
+	Slot	slot[Nslot];
+	int	nslot;
+	ulong	asyncerr;	/* async submits the host refused */
 
 	uchar	*fb;		/* screen memory, backing of Res2d */
 	ulong	fbsize;
@@ -87,8 +114,8 @@ mkvq(Vq *q, int size)
 	uchar *p;
 	ulong sz;
 
-	sz = PGROUND(sizeof(Vdesc)*size + sizeof(Vring) + sizeof(u16int)*size + sizeof(u16int))
-		+ PGROUND(sizeof(Vring) + sizeof(Vused)*size + sizeof(u16int));
+	sz = PGROUND(sizeof(Vdesc)*size + Vringsz + sizeof(u16int)*size + sizeof(u16int))
+		+ PGROUND(Vringsz + sizeof(Vused)*size + sizeof(u16int));
 	p = mallocalign(sz, BY2PG, 0, 0);
 	if(p == nil)
 		return -1;
@@ -97,11 +124,11 @@ mkvq(Vq *q, int size)
 	q->desc = (Vdesc*)p;
 	p += sizeof(Vdesc)*size;
 	q->avail = (Vring*)p;
-	p += sizeof(Vring);
+	p += Vringsz;
 	q->availent = (u16int*)p;
 	p = (uchar*)PGROUND((uintptr)p + sizeof(u16int)*size + sizeof(u16int));
 	q->used = (Vring*)p;
-	p += sizeof(Vring);
+	p += Vringsz;
 	q->usedent = (Vused*)p;
 	q->lastused = 0;
 	return 0;
@@ -135,6 +162,55 @@ findgpu(VGAscr *scr)
 	if(p != nil && p->vid == 0x1AF4 && p->did == 0x1050)
 		return p;
 	return pcimatch(nil, 0x1AF4, 0x1050);
+}
+
+/* *name=0 in plan9.ini */
+static int
+offconf(char *name)
+{
+	char *s;
+
+	s = getconf(name);
+	return s != nil && strcmp(s, "0") == 0;
+}
+
+/* the commands the device has done, marked so; g is ilocked */
+static void
+reap(Vgpu *g)
+{
+	Vq *q;
+	Slot *s;
+	uint id;
+
+	q = &g->ctl;
+	while(q->used->idx != q->lastused){
+		id = q->usedent[q->lastused & (q->size-1)].id / 2;
+		q->lastused++;
+		if(id >= g->nslot)
+			continue;
+		s = &g->slot[id];
+		if(s->async){
+			if(s->resp[0] != Rnodata)
+				g->asyncerr++;
+			s->async = 0;
+			s->busy = 0;
+		}
+		s->done = 1;
+	}
+}
+
+static void
+gpuintr(Ureg*, void *a)
+{
+	Vgpu *g;
+
+	g = a;
+	if((vin8(&g->isr, 0) & 1) == 0)
+		return;
+	ilock(g);
+	reap(g);
+	iunlock(g);
+	wakeup(&g->rz);
 }
 
 /*
@@ -201,80 +277,217 @@ gpuinit(Vgpu *g, Pcidev *p)
 	vout8(&g->cfg, Vconf_status, vin8(&g->cfg, Vconf_status)|Sdriverok);
 
 	g->ncapset = vin32(&g->dev, Gncapset);
+	g->nslot = n/2;
+	if(g->nslot > Nslot)
+		g->nslot = Nslot;
+	if(!g->intr && p->intl != 0 && p->intl != 0xFF && !offconf("*vgintr")){
+		intrenable(p->intl, gpuintr, g, p->tbdf, "virtiogpu");
+		g->intr = 1;
+	}
+	g->async = !offconf("*vgasync");
 	g->ok = 1;
 	print("virtiogpu: %d scanouts, virgl %s, %d capsets\n",
 		vin32(&g->dev, Gnscanout), (g->feat[0] & Fvirgl) ? "yes" : "no", g->ncapset);
 	return 0;
 }
 
+typedef struct Waitfor Waitfor;
+struct Waitfor
+{
+	Vgpu	*g;
+	Slot	*s;		/* this one done, or nil: a slot free */
+	int	lo, hi;		/* among these */
+};
+
+static int
+waitdone(void *a)
+{
+	Waitfor *w;
+	int i;
+
+	w = a;
+	if(!w->g->ok)
+		return 1;
+	if(w->s != nil)
+		return w->s->done;
+	for(i = w->lo; i < w->hi; i++)
+		if(!w->g->slot[i].busy)
+			return 1;
+	return 0;
+}
+
 /*
- * Send one command and wait for its response, one command
- * at a time. A process waits yielding the processor (a 3D
- * command can take long); flush, which can come from print
- * with interrupts off, spins, and gives up after a while.
- * req and resp must be in kernel memory (PADDR).
+ * Wait for w. A process sleeps until the interrupt (or polls
+ * yielding the processor, if there is none); flush, which can
+ * come from print with interrupts off, spins and gives up after
+ * a while. Returns -1 if it gave up.
  */
-int
-virtiogpucmd(void *req, int nreq, void *resp, int nresp)
+static int
+await(Waitfor *w, int canwait, ulong t0)
 {
 	Vgpu *g;
-	Vq *q;
-	int i, canwait;
-	ulong t;
+	int i, r;
 
-	g = &gpu;
-	q = &g->ctl;
-	canwait = up != nil && islo() && up->nlocks == 0;
-	t = MACHP(0)->ticks;
+	g = w->g;
 	for(i = 0;; i++){
-		if(!g->ok)
-			return -1;
 		ilock(g);
-		if(!g->busy)
-			break;
+		reap(g);
+		r = waitdone(w);
 		iunlock(g);
+		if(r)
+			return g->ok ? 0 : -1;
 		if(canwait){
-			if(TK2MS(MACHP(0)->ticks - t) > 10000)
+			if(TK2MS(MACHP(0)->ticks - t0) > 10000)
 				return -1;
-			sched();
+			if(g->intr){
+				/* a note must not end the wait: the slot is in use */
+				while(waserror())
+					;
+				tsleep(&g->rz, waitdone, w, 10);
+				poperror();
+			}else
+				sched();
 		}else{
-			if(i > 1000000)
+			if(i > 5000000)
 				return -1;	/* no print: we may be in screenputs */
 			microdelay(1);
 		}
 	}
-	g->busy = 1;
-	q->desc[0].addr = PADDR(req);
-	q->desc[0].len = nreq;
-	q->desc[0].flags = Dnext;
-	q->desc[0].next = 1;
-	q->desc[1].addr = PADDR(resp);
-	q->desc[1].len = nresp;
-	q->desc[1].flags = Dwrite;
-	q->desc[1].next = 0;
-	q->availent[q->avail->idx & (q->size-1)] = 0;
+}
+
+/*
+ * Put a command on the queue, in a free slot among lo to hi-1;
+ * returns the slot or nil. req and resp must be in kernel memory
+ * (PADDR).
+ */
+static Slot*
+post(Vgpu *g, int lo, int hi, int async, void *req, int nreq, void *resp, int nresp, int canwait)
+{
+	Waitfor w;
+	Vq *q;
+	Slot *s;
+	ulong t0;
+	int i, d;
+
+	q = &g->ctl;
+	w.g = g;
+	w.s = nil;
+	w.lo = lo;
+	w.hi = hi;
+	t0 = MACHP(0)->ticks;
+	for(;;){
+		if(!g->ok)
+			return nil;
+		ilock(g);
+		reap(g);
+		for(i = lo; i < hi; i++)
+			if(!g->slot[i].busy)
+				break;
+		if(i < hi)
+			break;
+		iunlock(g);
+		if(await(&w, canwait, t0) < 0)
+			return nil;
+	}
+	s = &g->slot[i];
+	s->busy = 1;
+	s->done = 0;
+	s->async = async;
+	if(async){
+		/* the slot is ours, not on the queue yet: copy with interrupts on */
+		iunlock(g);
+		memmove(s->buf, req, nreq);
+		req = s->buf;
+		resp = s->resp;
+		nresp = sizeof s->resp;
+		ilock(g);
+	}
+	d = 2*i;
+	q->desc[d].addr = PADDR(req);
+	q->desc[d].len = nreq;
+	q->desc[d].flags = Dnext;
+	q->desc[d].next = d+1;
+	q->desc[d+1].addr = PADDR(resp);
+	q->desc[d+1].len = nresp;
+	q->desc[d+1].flags = Dwrite;
+	q->desc[d+1].next = 0;
+	q->availent[q->avail->idx & (q->size-1)] = d;
 	coherence();
 	q->avail->idx++;
 	coherence();
 	vout16(&q->notify, 0, q->idx);
 	iunlock(g);
-	t = MACHP(0)->ticks;
-	for(i = 0; q->used->idx == q->lastused; i++){
-		if(canwait ? TK2MS(MACHP(0)->ticks - t) > 10000 : i > 5000000){
-			g->ok = 0;	/* the device is gone */
-			return -1;
+	return s;
+}
+
+/*
+ * Send one command and wait for its response. The device does
+ * the commands in order: when this one is done, so is every one
+ * sent before it, async submits too.
+ */
+int
+virtiogpucmd(void *req, int nreq, void *resp, int nresp)
+{
+	Vgpu *g;
+	Slot *s;
+	Waitfor w;
+	int canwait, r;
+
+	g = &gpu;
+	canwait = up != nil && islo() && up->nlocks == 0;
+	if(canwait)
+		qlock(&g->ql);
+	r = -1;
+	s = post(g, 0, g->nslot, 0, req, nreq, resp, nresp, canwait);
+	if(s != nil){
+		w.g = g;
+		w.s = s;
+		if(await(&w, canwait, MACHP(0)->ticks) < 0)
+			g->ok = 0;	/* the device is gone; s stays busy */
+		else{
+			ilock(g);
+			s->busy = 0;
+			iunlock(g);
+			r = ((u32int*)resp)[0];
 		}
-		if(canwait)
-			sched();
-		else
-			microdelay(1);
 	}
-	q->lastused++;
-	coherence();
-	ilock(g);
-	g->busy = 0;
-	iunlock(g);
-	return ((u32int*)resp)[0];
+	if(canwait)
+		qunlock(&g->ql);
+	return r;
+}
+
+/*
+ * Send a command no one waits for, from a process: it is copied.
+ * Returns -1 if it cannot be sent; the host's refusal is counted
+ * in asyncerr, as no one hears of it.
+ */
+static int
+virtiogpusend(void *req, int nreq)
+{
+	static ulong said;
+	Vgpu *g;
+	Slot *s;
+	int i;
+
+	g = &gpu;
+	if(nreq > Asyncmax || up == nil || !islo() || up->nlocks != 0)
+		return -2;	/* send it the other way */
+	qlock(&g->ql);
+	for(i = 0; i < Nasync && i < g->nslot; i++)
+		if(g->slot[i].buf == nil && (g->slot[i].buf = mallocalign(Asyncmax, BY2PG, 0, 0)) == nil)
+			break;
+	s = nil;
+	if(i > 0)
+		s = post(g, 0, i, 1, req, nreq, nil, 0, 1);
+	qunlock(&g->ql);
+	if(g->asyncerr != said){
+		if(said == 0)
+			print("virtiogpu: the host refused a 3D submit\n");
+		said = g->asyncerr;
+	}
+	if(i == 0)
+		return -2;
+	return s != nil ? 0 : -1;
 }
 
 static void
@@ -744,7 +957,11 @@ vgsubmit(u32int *cmd, int n)
 	c[Ghdr/4] = n*4;
 	c[Ghdr/4+1] = 0;
 	memmove(c+Ghdr/4+2, cmd, n*4);
-	r = simple(c, Ghdr+8 + n*4);
+	r = -2;
+	if(gpu.async)
+		r = virtiogpusend(c, Ghdr+8 + n*4);
+	if(r == -2)
+		r = simple(c, Ghdr+8 + n*4);
 	free(c);
 	return r;
 }
