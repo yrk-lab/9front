@@ -101,34 +101,102 @@ enum {
 	Ringsz	= 4096,		/* one page, as aux/vga sets it up */
 };
 
-static uvlong bltticks;	/* the blitter's busy time, in fastticks */
+/*
+ * Blits are queued, not waited for: memsyncall has memdraw call
+ * memsynchook before it touches an image, which waits for them if it
+ * is the screen (bltsync, or igfxtri's igfxsync). After a flush before
+ * and after it, each blit stores the GPU's TIMESTAMP to its slot in a
+ * page of ours, for vgactl's gpubusy, then a word that tells the CPU
+ * it is done.
+ */
+enum {
+	Nbq	= 32,		/* blits in flight */
+	Minblt	= 128*128,	/* pixels: smaller ones the CPU does as fast (Sandy Bridge) */
+	Tsns	= 80,		/* ns a timestamp tick */
+};
+
+static struct {
+	VGAscr	*scr;
+	u32int	*ts;		/* 4 words a slot: start, end timestamps (low words), done; ~0 till written */
+	ulong	tsga;		/* its graphics address */
+	int	pend[Nbq];
+	int	npend;
+	int	slot;		/* the next blit's */
+	uvlong	busy;		/* ticks */
+} bq;
+
+/* account the blits done; how many are not */
+int
+igfxbltpending(void)
+{
+	u32int *s;
+	int k;
+
+	if(bq.npend == 0)
+		return 0;
+	for(k = 0; k < Nbq; k++){
+		s = bq.ts + 4*k;
+		if(bq.pend[k] && s[2] != ~0){
+			if(s[0] != ~0 && s[1] != ~0)
+				bq.busy += s[1] - s[0];
+			bq.pend[k] = 0;
+			bq.npend--;
+		}
+	}
+	return bq.npend;
+}
+
+/* wait for blit slot k, or every blit if k < 0 */
+static void
+bltwait1(int k)
+{
+	int i;
+	u32int *mmio;
+
+	for(i = 0; i < 10000000; i++){
+		igfxbltpending();
+		if(k < 0 ? bq.npend == 0 : !bq.pend[k])
+			return;
+		if((i & 1023) == 1023 && islo())
+			sched();
+	}
+	mmio = (u32int*)bq.scr->mmio;
+	iprint("igfx: blitter timeout: head %#ux tail %#ux ctl %#ux\n",
+		mmio[Rhead], mmio[Rtail], mmio[Rctl]);
+	bq.scr->fill = nil;
+	bq.scr->scroll = nil;
+	memset(bq.pend, 0, sizeof bq.pend);
+	bq.npend = 0;
+}
+
+void
+igfxbltwait(void)
+{
+	bltwait1(-1);
+}
+
+/* memsynchook while igfxtri has not set its own */
+static void
+bltsync(Memimage *i, Rectangle, int)
+{
+	if(ishwimage(i))
+		igfxbltwait();
+	if(igfxbltpending() == 0)
+		memsyncall = 0;
+}
 
 /* vgactl's gpubusy: the blitter's time */
 static uvlong
 igfxbltbusy(void)
 {
-	return fastticks2ns(bltticks);
+	igfxbltpending();
+	return bq.busy*Tsns;
 }
 
+/* a flush, with fence writes bypassed around it; then the timestamp to ga */
 static int
-igfxblt(VGAscr *scr, u32int *cmd, int n)
+bltflush(u32int *ring, int t, ulong ga)
 {
-	u32int *mmio, *ring;
-	int i, t;
-	uvlong t0;
-
-	mmio = (u32int*)scr->mmio;
-	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
-	t = (mmio[Rtail] & 0x1FFFF8) / 4;
-	if(t + n + 10 >= Ringsz/4){
-		while(t < Ringsz/4)
-			ring[t++] = 0;		/* MI_NOOP */
-		t = 0;
-	}
-	for(i = 0; i < n; i++)
-		ring[t++] = cmd[i];
-
-	/* the flush, with fence writes bypassed around it */
 	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
 	ring[t++] = 0x2209C;		/* BCS_MI_MODE */
 	ring[t++] = 0x00020002;		/* bypass fence write */
@@ -138,23 +206,63 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
 	ring[t++] = 0x2209C;
 	ring[t++] = 0x00020000;		/* normal fence writes */
+	ring[t++] = 0x24<<23 | 1<<22 | 1;	/* MI_STORE_REGISTER_MEM, global GTT */
+	ring[t++] = 0x2358;		/* TIMESTAMP, its low word: BCS_TIMESTAMP reads 0 */
+	ring[t++] = ga;
+	return t;
+}
+
+/* v to ga */
+static int
+bltstore(u32int *ring, int t, ulong ga, u32int v)
+{
+	ring[t++] = 0x20<<23 | 1<<22 | 2;	/* MI_STORE_DATA_IMM, global GTT */
+	ring[t++] = 0;
+	ring[t++] = ga;
+	ring[t++] = v;
+	return t;
+}
+
+static int
+igfxblt(VGAscr *scr, u32int *cmd, int n)
+{
+	u32int *mmio, *ring, *s;
+	int i, t, k;
+
+	mmio = (u32int*)scr->mmio;
+	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
+	k = bq.slot;
+	if(bq.pend[k])
+		bltwait1(k);
+	t = (mmio[Rtail] & 0x1FFFF8) / 4;
+	if(t + n + 34 >= Ringsz/4){
+		igfxbltwait();		/* the head is past what we overwrite */
+		while(t < Ringsz/4)
+			ring[t++] = 0;		/* MI_NOOP */
+		t = 0;
+	}
+	if(scr->fill == nil)
+		return 0;		/* timed out */
+	s = bq.ts + 4*k;
+	s[0] = s[1] = s[2] = s[3] = ~0;
+	t = bltflush(ring, t, bq.tsga + 16*k);
+	for(i = 0; i < n; i++)
+		ring[t++] = cmd[i];
+	t = bltflush(ring, t, bq.tsga + 16*k + 4);
+	t = bltstore(ring, t, bq.tsga + 16*k + 8, k);
 	ring[t++] = 1<<22;		/* MI_NOOP with NOP_ID, needed after the last flush */
+	if(t & 1)
+		ring[t++] = 0;		/* the tail on 8 bytes */
 
 	coherence();
-	t0 = fastticks(nil);
 	mmio[Rtail] = t*4;
-	for(i = 0; i < 1000000; i++)
-		if((mmio[Rhead] & 0x1FFFFC) == t*4){
-			/* the wait is the blit: the CPU waits for each */
-			bltticks += fastticks(nil) - t0;
-			return 1;
-		}
-
-	iprint("igfx: blitter timeout: head %#ux tail %#ux ctl %#ux\n",
-		mmio[Rhead], mmio[Rtail], mmio[Rctl]);
-	scr->fill = nil;
-	scr->scroll = nil;
-	return 0;
+	bq.pend[k] = 1;
+	bq.npend++;
+	bq.slot = (k + 1) % Nbq;
+	if(memsynchook == nil)
+		memsynchook = bltsync;
+	memsyncall = 1;
+	return 1;
 }
 
 static int
@@ -162,7 +270,7 @@ igfxfill(VGAscr *scr, Rectangle r, ulong color)
 {
 	u32int cmd[6];
 
-	if(Dx(r)*Dy(r) < 4096)
+	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
 	cmd[0] = 2<<29 | 0x50<<22 | 3<<20 | 4;	/* XY_COLOR_BLT, all 4 channels */
 	cmd[1] = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
@@ -178,7 +286,7 @@ igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
 {
 	u32int cmd[8];
 
-	if(Dx(r)*Dy(r) < 4096)
+	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
 	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
 	cmd[1] = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
@@ -189,6 +297,23 @@ igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
 	cmd[6] = scr->pitch;
 	cmd[7] = 0;
 	return igfxblt(scr, cmd, nelem(cmd));
+}
+
+/*
+ * The timestamp page: the page of graphics memory after the ring,
+ * in the aperture like it. A page of kernel memory mapped in the GTT
+ * was missed on every other boot: after a kexec the blitter's TLB
+ * kept the old kernel's page there.
+ */
+static int
+bltinit(VGAscr *scr, u32int start)
+{
+	if(start + 2*Ringsz > scr->apsize)
+		return -1;
+	bq.ts = (u32int*)((uchar*)scr->vaddr + start + Ringsz);
+	bq.tsga = start + Ringsz;
+	bq.scr = scr;
+	return 0;
 }
 
 static void
@@ -206,6 +331,8 @@ igfxdrawinit(VGAscr *scr)
 	if((mmio[Rctl] & 0x1FF001) != 1
 	|| start < scr->pitch*scr->height
 	|| start + Ringsz > scr->apsize)
+		return;
+	if(bltinit(scr, start) < 0)
 		return;
 	scr->fill = igfxfill;
 	scr->scroll = igfxscroll;

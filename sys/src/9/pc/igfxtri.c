@@ -288,7 +288,10 @@ waitseq(u32int s)
 	return -1;
 }
 
-/* wait for every batch */
+int	igfxbltpending(void);
+void	igfxbltwait(void);
+
+/* wait for every batch; blits (vgaigfx) keep memsyncall set */
 static int
 gpuidle(void)
 {
@@ -296,7 +299,7 @@ gpuidle(void)
 		return 0;
 	if(waitseq(ig.seq) < 0)
 		return -1;
-	memsyncall = 0;
+	memsyncall = igfxbltpending() != 0;
 	return 0;
 }
 
@@ -343,6 +346,7 @@ run(int n)
 
 	if(n*4 > State-Batch)
 		panic("igfx: batch too long");
+	igfxbltwait();		/* the batch may touch the screen */
 	r = gpage(Ring);
 	t = ig.mmio[Rtail]/4;
 	if(t + 8 > Ringsz/4){
@@ -833,6 +837,10 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	Zcopy *z;
 
 	gpuidle();		/* the batches in flight may touch i */
+	if(ishwimage(i)){
+		igfxbltwait();	/* and the blits, the screen */
+		memsyncall = 0;
+	}
 	z = i->data->hw;
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
