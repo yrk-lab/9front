@@ -255,9 +255,10 @@ room(int n)
 
 /*
  * n vertices (whole triangles) drawn. Each draw's vertices go in a
- * place of their own in the vertex buffer, never written while a
- * draw sent before may still read it: going round, it waits for the
- * host to finish what was sent (a fence).
+ * place of their own in the vertex buffer, after the last draw's,
+ * never written while a draw sent before may still read it: going
+ * round, it waits for the host to finish what was sent (a fence).
+ * vg.ring counts the vertices used.
  */
 static void
 vdraw(float *g, int n)
@@ -268,12 +269,13 @@ vdraw(float *g, int n)
 		k = n-i;
 		if(k > Maxv)
 			k = Maxv;
-		if(vg.ring == Nring){
+		if(vg.ring + k > Nring*Maxv){
 			submit();
 			vgfence();
 			vg.ring = 0;
 		}
-		off = vg.ring++*Maxv*Vfloats*sizeof(float);
+		off = vg.ring*Vfloats*sizeof(float);
+		vg.ring += k;
 		nb = k*Vfloats*sizeof(float);
 		room(12 + nb/4 + 4 + 13);
 		cmd0(VCinlinewrite, 0, 11 + nb/4);
@@ -549,6 +551,7 @@ xfer(Vimg *v, Rectangle r, int up)
 
 	if(empty(r = meet(r, v->r)))
 		return 0;
+	submit();	/* what was drawn before goes first */
 	if(!up && vgget(v->res, r.min.x-v->r.min.x, r.min.y-v->r.min.y, Dx(r), Dy(r)) < 0)
 		return -1;
 	if(!v->screen){
@@ -1133,6 +1136,7 @@ flushhook(Rectangle r)
 	if(vg.busy)
 		return 0;
 	pflush();
+	submit();	/* triangles are sent here, a frame at a time */
 	for(i=0; i<Nimg; i++){
 		v = &vg.img[i];
 		if(v->md != nil && v->screen)
@@ -1505,6 +1509,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	 * (see hostcopy), and a dst whose depth buffer is not lined up with
 	 * it (a layer's), are drawn in a scratch target that is.
 	 */
+	room(1024);	/* the state below, after triangles sent before */
 	org = ct->r.min;
 	surf = surface(ct);
 	if(zt != nil)
@@ -1549,11 +1554,11 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	for(i=0; i+3<=p->n; i+=3)
 		n += tri(&m, &p->v[i], p->mode, vg.gv + n*Vfloats);
 	if(n == 0){
-		submit();
 		unuse();
 		return 1;
 	}
 
+	room(1024);
 	smooth = (p->mode&Tsmooth) != 0;
 	zfunc = p->mode&Zfuncmask;
 	zw = (p->mode&Zwrite) != 0 && zt != nil;
@@ -1607,9 +1612,16 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	cmd(0);
 
 	vdraw(vg.gv, n);
+	room(64);
 	if(surf != ct->surf)
 		hostcopy(ct->res, ct->screen, subpt(r.min, ct->r.min), scratch.res, 0, rectsubpt(r, org), cf);
-	if(submit() < 0){
+	/*
+	 * Not sent yet: the next readback, flush to the screen, copy
+	 * (virgldraw) or full buffer sends it, so that a frame's draws
+	 * go to the host in one submit, not one each.
+	 */
+	if(vg.over){
+		submit();
 		unuse();
 		return 0;
 	}
