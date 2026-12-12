@@ -131,7 +131,7 @@ struct Zcopy
 	uchar	*t;	/* Y-tiled */
 	ulong	size;
 	int	pitch;	/* bytes, a multiple of 128 */
-	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 */
+	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 or ZAUTO */
 	Rectangle	r;	/* the Memimage's */
 	int	zero, width;
 	int	state;
@@ -837,6 +837,7 @@ getz(Memimage *zb)
 		bpp = 2;
 		break;
 	case Z24X8:
+	case ZAUTO:	/* the best the GPU has: D24, as Z24X8 */
 		bpp = 4;
 		break;
 	default:
