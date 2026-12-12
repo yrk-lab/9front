@@ -254,7 +254,7 @@ gaddr(Win *w, uchar *a, ulong n)
 }
 
 /*
- * Wait for the batch numbered s: 0, or -1 if the GPU hung, which
+ * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s, which
  * turns the driver off. The batches in flight may touch any image,
  * and memsyncall has memdraw call igfxsync, which waits, before it
  * touches one.
@@ -280,9 +280,9 @@ waitseq(u32int s)
 				sched();
 		}
 	}
-	print("igfx: the 3D engine hung: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; off\n",
-		ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
-	print("igfx: waited for %ud, seqno %ud, last %ud, hws %#ux\n", s, h[Seqno], ig.seq, ig.mmio[Hwspga]);
+	print("igfx: the 3D engine did not finish batch %ud in 2 s: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux; 3D off\n",
+		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
+	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	ig.init = -1;
 	memsyncall = 0;
 	return -1;
