@@ -1088,27 +1088,71 @@ i915freed(Memdata *md)
 }
 
 /*
+ * A solid fill by the blitter of what ga maps: Dx(r)×Dy(r) pixels
+ * of bpp bytes from byte offset off, rows pitch bytes apart. It goes
+ * on the ring after the batches before it; its number, 0 on failure.
+ */
+static u32int
+gfill(ulong ga, ulong off, int pitch, Rectangle r, int bpp, u32int v)
+{
+	u32int cmd[6];
+
+	cmd[0] = 2<<29 | 0x50<<22 | 4;		/* XY_COLOR_BLT */
+	cmd[1] = 0xF0<<16 | pitch;		/* PATCOPY */
+	if(bpp == 4){
+		cmd[0] |= 3<<20;		/* all 4 channels */
+		cmd[1] |= 3<<24;
+	}else
+		cmd[1] |= 1<<24;		/* 16 bits */
+	cmd[2] = r.min.y<<16 | r.min.x;
+	cmd[3] = r.max.y<<16 | r.max.x;
+	cmd[4] = ga + off;
+	cmd[5] = v;
+	return ringput(cmd, nelem(cmd));
+}
+
+/*
  * gpudraw: a depth buffer the GPU keeps, cleared whole from a 1×1
  * replicated buffer of its format (the raw copy of §2.2), is cleared
- * in the GPU's copy alone, after the batches using it.
+ * in the GPU's copy alone, by the blitter after the batches using
+ * it; and a solid fill of an image the GPU draws on goes to the
+ * blitter too, so neither waits for the GPU nor writes through the
+ * CPU's cache.
  */
 static int
 i915draw(Memdrawparam *par)
 {
 	Memimage *dst;
 	Zcopy *z;
-	u32int v;
-	ulong i;
-	int y;
+	Hw *h;
+	u32int v, s;
+	ulong i, ga;
+	uchar *a;
+	int y, m;
 
 	dst = par->dst;
 	z = zof(dst->data);
+	h = dst->data->hw;
 	if(hwaccel && ig.init > 0 && z != nil && eqrect(par->r, dst->r) && eqrect(z->r, dst->r)
 	&& par->op == S && (par->state & (Simplesrc|Fullmask)) == (Simplesrc|Fullmask)
 	&& par->src->chan == dst->chan){
+		v = par->sval;
+		ga = gaddr(&z->m, z->t, z->size);
+		if(ga != ~0){
+			if(z->bpp == 2)
+				v &= 0xFFFF;
+			else
+				v >>= 8;
+			s = gfill(ga, 0, z->pitch, Rect(z->xo, 0, z->xo+Dx(z->r), Dy(z->r)), z->bpp, v);
+			if(s == 0)
+				return 0;
+			h->seq = s;
+			z->state = Zgpu;
+			return 1;
+		}
+		v = par->sval;
 		if(hwwait(dst->data->hw) < 0)
 			return 0;
-		v = par->sval;
 		if(z->bpp == 2){
 			v &= 0xFFFF;
 			v |= v<<16;
@@ -1123,6 +1167,27 @@ i915draw(Memdrawparam *par)
 		cflush(z->t, z->size);
 		z->state = Zgpu;
 		return 1;
+	}
+	m = Simplesrc|Simplemask|Fullmask;
+	if(hwaccel && ig.init > 0 && h != nil && z == nil && !ishwimage(dst)
+	&& dst->depth == 32 && dst->width*sizeof(ulong) < 0x8000
+	&& par->op == S && (par->state & m) == m
+	&& Dx(par->r)*Dy(par->r) >= Minblt){
+		a = byteaddr(dst, dst->r.min);
+		ga = gaddr(&h->rt, a, (ulong)(Dy(dst->r)-1)*dst->width*sizeof(ulong) + Dx(dst->r)*4);
+		if(ga != ~0){
+			if(h->cpu){
+				cflushimage(dst);
+				h->cpu = 0;
+			}
+			s = gfill(ga, byteaddr(dst, par->r.min) - a, dst->width*sizeof(ulong),
+				Rect(0, 0, Dx(par->r), Dy(par->r)), 4, par->sdval);
+			if(s == 0)
+				return 0;
+			h->seq = s;
+			h->gpu = 1;
+			return 1;
+		}
 	}
 	/* what the CPU or the blitter draws waits for the batches using its images */
 	hwwait(dst->data->hw);
