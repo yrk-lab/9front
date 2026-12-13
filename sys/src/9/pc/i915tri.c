@@ -6,13 +6,14 @@
  * of a few three-dword instructions, written here as data.
  *
  * One ring buffer (the render command streamer) runs both the 3D
- * engine and the blitter. The ring and the batches live in kernel
- * memory mapped at the top of the graphics translation table (GTT)
- * window the kernel maps (the aperture), and the CPU writes them
- * through the aperture, so that they need no cache flush. Images are
- * drawn in place: their pages are mapped in the GTT as snooped
- * memory, which the GPU reads and writes coherently with the CPU's
- * caches (Gen3 has no shared last-level cache).
+ * engine and the blitter. The ring and the batches live in stolen
+ * memory after the screen (or kernel memory where there is none
+ * spare), and the CPU writes them through the aperture, so that they
+ * need no cache flush. Images are drawn in place: their pages are
+ * mapped in the GTT unsnooped where the CPU has CLFLUSH, the CPU's
+ * cache written back or dropped where the CPU and the GPU hand an
+ * image over (cflush), as snooped access runs the 3D engine at a
+ * third of its speed.
  *
  * There is no public manual for Gen3. The register and state layouts
  * are Mesa's (src/gallium/drivers/i915/i915_reg.h) and the X driver's
