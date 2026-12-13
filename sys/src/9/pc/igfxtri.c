@@ -51,7 +51,8 @@ enum {
 	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
 	Instpm	= 0x20c0/4,	/* the render ring's INSTPM: masked bits */
 	Gdrst	= 0x941C/4,	/* GEN6_GDRST: bit 1 resets the render engine */
-	Maxreset	= 3,	/* resets after batches that did not finish, then off */
+	Maxreset	= 3,	/* resets close together, then off */
+	Resetgap	= 60,	/* seconds after which a reset is forgotten */
 	Tlbinval	= 1<<9,
 	Syncflush	= 1<<5,
 
@@ -171,7 +172,8 @@ struct Hw
 
 static struct {
 	int	init;	/* 1 ready, -1 off, 0 to start */
-	int	resets;	/* after a batch did not finish */
+	int	resets;	/* after a batch did not finish, each within Resetgap of the last */
+	uvlong	lastreset;	/* when the last was, in fastticks */
 	VGAscr	*scr;
 	u32int	*mmio;
 	u32int	*gtt;
@@ -424,7 +426,10 @@ engreset(void)
  * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s.
  * Then the engine is reset, the batches in flight count as done (what
  * they drew may be partly lost), and igfxgo starts it again on the next
- * call; after Maxreset resets, or a failed one, the driver stays off.
+ * call. After Maxreset resets each within Resetgap seconds of the
+ * one before, or a failed one, the driver stays off: a client that
+ * hangs the engine again and again would stall the screen 2 s each
+ * time. Hangs farther apart start the count again.
  * The batches in flight may touch any image, and memsyncall has
  * memdraw call igfxsync, which waits, before it touches one.
  */
@@ -453,6 +458,10 @@ waitseq(u32int s)
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	memsyncall = 0;
+	t0 = fastticks(nil);
+	if(ig.resets > 0 && fastticks2us(t0 - ig.lastreset) > Resetgap*1000000ULL)
+		ig.resets = 0;
+	ig.lastreset = t0;
 	if(++ig.resets > Maxreset || engreset() < 0){
 		print("igfx: 3D off, after %d resets\n", ig.resets-1);
 		ig.init = -1;
