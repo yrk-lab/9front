@@ -250,10 +250,13 @@ struct Hw
 	Gmap	*rt, *tex;
 	Zcopy	*z;
 	u32int	seq;	/* the last batch or blit that drew on or with the image */
+	uchar	cpu;	/* the CPU's cache may hold newer pixels */
+	uchar	gpu;	/* the GPU drew since the CPU last looked */
 };
 
 static struct {
 	int	init;	/* 1 ready, -1 off, 0 to start */
+	int	flush;	/* images mapped unsnooped, the CPU's cache flushed */
 	VGAscr	*scr;
 	u32int	*mmio;
 	u32int	*gtt;
@@ -307,6 +310,38 @@ gttwrite(ulong ga, uintptr p, uintptr e, u32int type)
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG)
 		*g++ = (u32int)PADDR(p) | type;
 	USED(*(g-1));
+}
+
+/*
+ * Images in memory are mapped unsnooped where the CPU has CLFLUSH:
+ * the 945's snooped reads and writes of system memory run the 3D
+ * engine at a third of its speed (teapot3d at 640x480: 21.6 ms of
+ * GPU time a frame snooped, 8.5 unsnooped). The CPU's cache is then
+ * written back before the GPU reads what the CPU may have written,
+ * and dropped before the CPU looks at what the GPU drew.
+ */
+enum {
+	Linesz	= 64,
+};
+
+static void
+cflush(void *a, ulong n)
+{
+	uintptr p, e;
+
+	if(!ig.flush || n == 0)
+		return;
+	e = (uintptr)a + n;
+	for(p = (uintptr)a & ~(uintptr)(Linesz-1); p < e; p += Linesz)
+		clflush((void*)p);
+	mfence();
+}
+
+/* all of an image's rows */
+static void
+cflushimage(Memimage *i)
+{
+	cflush(byteaddr(i, i->r.min), (ulong)Dy(i->r)*i->width*sizeof(ulong));
 }
 
 static void
@@ -366,7 +401,8 @@ gmapnew(Gmap **o, uintptr p0, uintptr p1)
 	m->seq = ig.seq;
 	m->owner = o;
 	m->next = nil;
-	gttwrite(m->ga, p0, p1, Psnoop|Pvalid);
+	gttwrite(m->ga, p0, p1, ig.flush ? Pvalid : Psnoop|Pvalid);
+	cflush((void*)p0, n);
 	ig.gnext += n;
 	if(ig.gtail != nil)
 		ig.gtail->next = m;
@@ -415,8 +451,12 @@ gstamp(Gmap *m)
 static Hw*
 gethw(Memdata *md)
 {
-	if(md->hw == nil)
-		md->hw = mallocz(sizeof(Hw), 1);
+	Hw *h;
+
+	if(md->hw == nil && (h = mallocz(sizeof(Hw), 1)) != nil){
+		h->cpu = 1;
+		md->hw = h;
+	}
 	return md->hw;
 }
 
@@ -690,6 +730,7 @@ i915init(void)
 	 * bus master cycles: without them it waits on its first store.
 	 */
 	pcisetbme(p);
+	ig.flush = (m->cpuiddx & Clflush) != 0;
 	if((uvlong)ig.ngtt*BY2PG < (uvlong)Gmaps + Gmapmin){
 		print("i915: a GTT of %lud pages is too small\n", ig.ngtt);
 		return -1;
@@ -895,6 +936,7 @@ zupload(Memimage *i, Zcopy *z)
 				t32[x] = (p[1] | p[2]<<8 | p[3]<<16);
 		}
 	}
+	cflush(z->t, z->size);
 }
 
 static void
@@ -905,6 +947,7 @@ zdownload(Memimage *i, Zcopy *z)
 	u16int *t16;
 	u32int *t32, v;
 
+	cflush(z->t, z->size);
 	for(y = 0; y < Dy(z->r); y++){
 		p = byteaddr(i, Pt(z->r.min.x, z->r.min.y+y));
 		if(z->bpp == 2){
@@ -981,6 +1024,7 @@ static void
 i915sync(Memimage *i, Rectangle r, int mode)
 {
 	Zcopy *z;
+	Hw *h;
 
 	if(i == nil){
 		gpuidle();
@@ -988,7 +1032,16 @@ i915sync(Memimage *i, Rectangle r, int mode)
 	}
 	if(ishwimage(i) && waitseq(ig.scrseq) < 0)
 		return;
-	hwwait(i->data->hw);
+	h = i->data->hw;
+	hwwait(h);
+	if(h != nil){
+		if(h->gpu){
+			cflushimage(i);
+			h->gpu = 0;
+		}
+		if(mode != Mread)
+			h->cpu = 1;
+	}
 	z = zof(i->data);
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
@@ -1067,6 +1120,7 @@ i915draw(Memdrawparam *par)
 				for(i = 0; i < Dx(z->r); i++)
 					((u32int*)(z->t + y*z->pitch))[z->xo + i] = v;
 		}
+		cflush(z->t, z->size);
 		z->state = Zgpu;
 		return 1;
 	}
@@ -1759,6 +1813,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	c.gm[0] = hd->rt;
 	c.rtga = ga;
+	if(hd->rt != nil && hd->cpu){
+		cflushimage(dst);
+		hd->cpu = 0;
+	}
 	if(c.m.tex){
 		if((hs = gethw(src->data)) == nil)
 			return 0;
@@ -1769,6 +1827,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		c.gm[1] = hs->tex;
 		if(ga & (Texalign-1))
 			return 0;
+		if(hs->tex != nil && hs->cpu){
+			cflushimage(src);
+			hs->cpu = 0;
+		}
 		c.texga = ga;
 	}
 	if(z != nil){
@@ -1854,6 +1916,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		gstamp(c.gm[k]);
 	if(i > 0){
 		hd->seq = ig.seq;
+		if(hd->rt != nil)
+			hd->gpu = 1;
 		if(ishwimage(dst))
 			ig.scrseq = ig.seq;
 		if(c.m.tex)
