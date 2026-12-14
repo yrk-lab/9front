@@ -117,6 +117,7 @@ wlit(Window *w)
 	Wctlmesg wcm;
 
 	if(w != nil){
+		wlight(w);
 		wcm.type = Repaint;
 		wcm.r = ZR;
 		wcm.p = nil;
@@ -1296,6 +1297,7 @@ wmk(Image *i, Mousectl *mc, Channel *ck, Channel *cctl, int scrolling)
 	w->label = estrdup("<unnamed>");
 	r = insetrect(w->i->r, Selborder);
 	draw(w->i, r, cols[BACK], nil, w->entire.min);
+	wlight(w);	/* born current: lit from its first frame */
 	wborder(w);
 	wscrdraw(w);
 	bartop();
@@ -1423,6 +1425,12 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		if(w->i==nil || Dx(w->screenr)<=0)
 			break;
 		wrefresh(w);
+		flushimage(display, 1);
+		break;
+	case Relit:
+		if(w->i==nil || Dx(w->screenr)<=0)
+			break;
+		wborder(w);
 		flushimage(display, 1);
 		break;
 	case Movemouse:

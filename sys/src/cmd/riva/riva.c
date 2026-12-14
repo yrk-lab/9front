@@ -22,7 +22,8 @@ void		hide(void);
 void		unhide(int);
 void		newtile(int);
 void		confirmexit(void);
-Image*	sweep(void);
+Image*	sweep(Window*, Point*);
+void	backdropdrag(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -215,6 +216,7 @@ threadmain(int argc, char *argv[])
 	barinit();
 
 	timerinit();
+	litinit();
 	threadcreate(mousethread, nil, STACK);
 	threadcreate(winclosethread, nil, STACK);
 	filsys = filsysinit(xfidinit());
@@ -360,8 +362,6 @@ killprocs(void)
  * previous and next desktop, 1 to 4 to that one, N makes a new
  * one, Up is At Glance, F is fullscreen and back
  */
-static int	superdown;
-
 static int
 superkey(char *s)
 {
@@ -387,6 +387,9 @@ superkey(char *s)
 	case 'f':
 	case 'F':
 		nbsendul(cmdc, Cfull);
+		return 1;
+	case '\t':
+		nbsendul(cmdc, shiftdown? Ccycleback : Ccycle);
 		return 1;
 	}
 	if(r >= '1' && r < '1'+Maxdesk){
@@ -414,6 +417,10 @@ runcmd(int c)
 		break;
 	case Cfull:
 		wfullscreen(input);
+		break;
+	case Ccycle:
+	case Ccycleback:
+		cycle(c == Ccycleback);
 		break;
 	default:
 		if(c >= Cdesk)
@@ -715,7 +722,8 @@ mousethread(void*)
 				/* w->topped will be zero or less if window has been bottomed */
 				if(w==nil || (w==winput && w->topped>0)){
 					if(mouse->buttons & 1){
-						;
+						if(w == nil)
+							backdropdrag();
 					}else if(mouse->buttons & 2){
 						if(winput && !winput->deleted && !winput->mouseopen){
 							incref(winput);
@@ -899,7 +907,7 @@ button3menu(void)
 	case -1:
 		break;
 	case New:
-		new(sweep(), FALSE, scrolling, 0, nil, "/bin/rc", nil);
+		new(sweep(nil, nil), FALSE, scrolling, 0, nil, "/bin/rc", nil);
 		break;
 	case Reshape:
 		resize();
@@ -989,47 +997,133 @@ onscreen(Point p)
 	return p;
 }
 
-Image*
-sweep(void)
+/*
+ * button 1 on the bare backdrop: a click is the backdrop's (it has
+ * no program yet); dragged past a few pixels, it sweeps a new window
+ */
+void
+backdropdrag(void)
 {
-	Image *i, *oi;
+	Point p0;
+	Image *i;
+
+	p0 = mouse->xy;
+	while(mouse->buttons == 1 && abs(mouse->xy.x-p0.x)+abs(mouse->xy.y-p0.y) < 4)
+		readmouse(mousectl);
+	if(mouse->buttons == 1){
+		i = sweep(nil, &p0);
+		if(i != nil)
+			new(i, FALSE, scrolling, 0, nil, "/bin/rc", nil);
+	}
+	while(mouse->buttons)
+		readmouse(mousectl);
+}
+
+enum
+{
+	Bandwid	= 2,	/* the rubber band */
+	Bracket	= 14,	/* Resize's corner brackets: length */
+	Bracketwid	= 4,	/* and width */
+};
+
+/*
+ * the rubber band of a sweep, made of thin windows over the rest:
+ * New's is filled faintly with the window colour (a window of what
+ * is under it, tinted); Resize's is hollow, with corner brackets
+ */
+static void
+band(Rectangle r, int resize)
+{
+	static Image *e[4+8], *fill, *quarter;
+	Rectangle b[4+8];
+	Point c[4];
+	int i, n;
+
+	for(i=0; i<nelem(e); i++){
+		freeimage(e[i]);
+		e[i] = nil;
+	}
+	freeimage(fill);
+	fill = nil;
+	if(Dx(r) <= 2*Bracket || Dy(r) <= 2*Bracket){
+		flushimage(display, 1);
+		return;
+	}
+	if(!resize){
+		/* what is under it, so the band goes first */
+		flushimage(display, 1);
+		if(quarter == nil)
+			quarter = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x40404040);
+		fill = allocwindow(wscreen, r, Refbackup, DNofill);
+		if(fill != nil){
+			draw(fill, r, screen, nil, r.min);
+			draw(fill, r, role[DBack], quarter, ZP);
+		}
+	}
+	b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+Bandwid);
+	b[1] = Rect(r.min.x, r.max.y-Bandwid, r.max.x, r.max.y);
+	b[2] = Rect(r.min.x, r.min.y+Bandwid, r.min.x+Bandwid, r.max.y-Bandwid);
+	b[3] = Rect(r.max.x-Bandwid, r.min.y+Bandwid, r.max.x, r.max.y-Bandwid);
+	n = 4;
+	if(resize){
+		c[0] = r.min;
+		c[1] = Pt(r.max.x-Bracket, r.min.y);
+		c[2] = Pt(r.min.x, r.max.y-Bracket);
+		c[3] = Pt(r.max.x-Bracket, r.max.y-Bracket);
+		for(i=0; i<4; i++){
+			b[n++] = Rect(c[i].x, (i<2? r.min.y : r.max.y-Bracketwid), c[i].x+Bracket, (i<2? r.min.y+Bracketwid : r.max.y));
+			b[n++] = Rect((i&1? r.max.x-Bracketwid : r.min.x), c[i].y, (i&1? r.max.x : r.min.x+Bracketwid), c[i].y+Bracket);
+		}
+	}
+	for(i=0; i<n; i++){
+		e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
+		if(e[i] != nil)
+			draw(e[i], b[i], role[DOutlinehi], nil, ZP);
+	}
+	flushimage(display, 1);
+}
+
+/*
+ * sweep a rectangle with button 3, or, from *start, button 1 (it
+ * is down already); a new window's or, if w is not nil, w's new size
+ */
+Image*
+sweep(Window *w, Point *start)
+{
+	Image *i;
 	Rectangle r;
 	Point p0, p;
+	int but;
 
-	i = nil;
 	menuing = TRUE;
-	riosetcursor(&crosscursor);
-	while(mouse->buttons == 0)
-		readmouse(mousectl);
-	p0 = onscreen(mouse->xy);
+	riosetcursor(w!=nil? &sizecursor : &newcursor);
+	if(w != nil){
+		w->sizing = TRUE;
+		wsendctlmesg(w, Repaint, ZR, nil);
+	}
+	if(start != nil){
+		p0 = onscreen(*start);
+		but = 1;
+	}else{
+		while(mouse->buttons == 0)
+			readmouse(mousectl);
+		p0 = onscreen(mouse->xy);
+		but = 4;
+	}
 	p = p0;
-	r.min = p;
-	r.max = p;
-	oi = nil;
-	while(mouse->buttons == 4){
+	r = Rpt(p0, p0);
+	while(mouse->buttons == but){
 		if(!eqpt(mouse->xy, p)){
 			p = onscreen(mouse->xy);
 			r = canonrect(Rpt(p0, p));
-			r = whichrect(r, p, whichcorner(r, p));
-			if(Dx(r)>5 && Dy(r)>5){
-				i = allocwindow(wscreen, r, Refnone, DNofill);
-				freeimage(oi);
-				if(i == nil)
-					goto Rescue;
-				oi = i;
-				border(i, r, Selborder, sizecol, ZP);
-				draw(i, insetrect(r, Selborder), cols[BACK], nil, ZP);
-			}
+			band(r, w != nil);
 		}
 		readmouse(mousectl);
 	}
-	if(mouse->buttons != 0)
+	band(ZR, 0);
+	if(mouse->buttons != 0 || !goodrect(r))
 		goto Rescue;
-	if(i==nil || !goodrect(r))
-		goto Rescue;
-	oi = i;
-	i = allocwindow(wscreen, oi->r, Refbackup, DNofill);
-	freeimage(oi);
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i == nil)
 		goto Rescue;
 	riosetcursor(corners[whichcorner(i->r, mouse->xy)]);
@@ -1037,13 +1131,17 @@ sweep(void)
 
  Rescue:
 	riosetcursor(nil);
-	freeimage(i);
 	i = nil;
 	flushimage(display, 1);
 	while(mouse->buttons)
 		readmouse(mousectl);
 
  Return:
+	if(w != nil){
+		w->sizing = FALSE;
+		if(i == nil)
+			wsendctlmesg(w, Repaint, ZR, nil);
+	}
 	menuing = FALSE;
 	return i;
 }
@@ -1228,7 +1326,7 @@ resize(void)
 	if(w == nil)
 		return;
 	incref(w);
-	i = sweep();
+	i = sweep(w, nil);
 	if(i!=nil){
 		w->fullscreen = 0;
 		wcurrent(w);

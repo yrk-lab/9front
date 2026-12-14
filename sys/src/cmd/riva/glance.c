@@ -13,7 +13,17 @@
 /*
  * At Glance: the current desktop's windows as tiles in a grid.
  * A click on a tile makes it current; Esc or the eye leaves.
+ * The keys pick too: Tab and Shift-Tab move the focus ring down and
+ * up the stack, the arrows move it across the grid, and Return, or
+ * letting go of Super after Super-Tab, picks the ringed tile.
  */
+
+/* the focus ring round tile r, in col */
+static void
+ring(Image *o, Rectangle r, Image *col)
+{
+	border(o, insetrect(r, -4), 3, col, ZP);
+}
 
 /* draw src's rectangle sr into dr of dst, scaled by point sampling */
 static void
@@ -44,7 +54,7 @@ glance(void)
 	Image *o;
 	Channel *k;
 	Point p;
-	int i, n, cols, rows, cw, ch, dw, dh, sw, sh, len;
+	int i, n, cols, rows, cw, ch, dw, dh, sw, sh, len, sel, osel, super;
 	char *s;
 	Rune c;
 	Alt alts[3];
@@ -91,14 +101,17 @@ glance(void)
 		tr[i] = Rect(p.x-sw/2, p.y-sh/2, p.x-sw/2+sw, p.y-sh/2+sh);
 		shrink(o, tr[i], w->i, r);
 		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
-		if(w == input)
-			border(o, insetrect(tr[i], -4), 3, role[DFocus], ZP);
 		s = w->label;
 		len = strlen(s);
 		while(len > 0 && stringnwidth(font, s, len) > cw-16)
 			len--;
 		stringn(o, Pt(p.x-stringnwidth(font, s, len)/2, tr[i].max.y+8), role[DTextdim], ZP, font, s, len);
 	}
+	sel = n-1;	/* v is bottom first */
+	for(i=0; i<n; i++)
+		if(v[i] == input)
+			sel = i;
+	ring(o, tr[sel], role[DFocus]);
 	topwindow(bar);
 	flushimage(display, 1);
 
@@ -114,14 +127,48 @@ glance(void)
 	alts[1].op = CHANRCV;
 	alts[2].op = CHANEND;
 	pick = nil;
+	super = 0;
 	for(;;){
 		if(alt(alts) == 1){
 			c = 0;
 			if(*s == 'c')
 				chartorune(&c, s+1);
+			else if(super && (*s == 'k' || *s == 'K') && utfrune(s+1, Kmod4) == nil)
+				c = '\n';	/* Super let go after Super-Tab */
 			free(s);
-			if(c == Kesc)
+			osel = sel;
+			switch(c){
+			case Kesc:
+				goto Out;
+			case '\n':
+				pick = v[sel];
+				goto Out;
+			case '\t':
+				super = superdown;
+				sel = (sel + (shiftdown? 1 : n-1)) % n;
 				break;
+			case Kleft:
+				if(sel%cols > 0)
+					sel--;
+				break;
+			case Kright:
+				if(sel%cols < cols-1 && sel+1 < n)
+					sel++;
+				break;
+			case Kup:
+				if(sel >= cols)
+					sel -= cols;
+				break;
+			case Kdown:
+				if(sel+cols < n)
+					sel += cols;
+				break;
+			}
+			if(sel != osel){
+				ring(o, tr[osel], role[DDesk]);
+				ring(o, tr[sel], role[DFocus]);
+				flushimage(display, 1);
+			}
 			continue;
 		}
 		if((mouse->buttons & 1) == 0)
@@ -136,6 +183,7 @@ glance(void)
 			break;
 		}
 	}
+Out:
 	kbdgrab = nil;
 	while(nbrecv(k, &s) > 0)
 		free(s);

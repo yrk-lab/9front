@@ -40,11 +40,126 @@ gradfill(Image *dst, Rectangle r, int g, Rectangle span)
 int
 wgrad(Window *w)
 {
+	if(w->sizing)
+		return Gother;
 	if(w->holding)
 		return Ghold;
 	if(w == input)
 		return Gcur;
 	return Gother;
+}
+
+/*
+ * The focus animation: a window that becomes current lights its
+ * whole border for Litfull ms, then the light drains down the sides
+ * and opens at the bottom middle into the two focus marks, over
+ * Nlit-1 frames of Litstep ms.  w->lit is the frame, from 1.  If
+ * the frames come late (slow drawing), it jumps to the end.
+ */
+enum
+{
+	Litfull	= 600,
+	Litstep	= 60,
+	Nlit	= 6,
+};
+
+static void
+litborder(Window *w, Rectangle r)
+{
+	int f, y, gap, mid;
+	Image *c;
+
+	c = role[DFocus];
+	if(w->lit == 1){
+		border(w->i, r, Focuswid, c, ZP);
+		return;
+	}
+	f = w->lit - 1;	/* 1 to Nlit-1 */
+	y = r.min.y + (Dy(r)-Focusup)*f/(Nlit-1);
+	gap = (Dx(r)-2*Focuslen)*f/(Nlit-1);
+	mid = (r.min.x+r.max.x)/2;
+	draw(w->i, Rect(r.min.x, y, r.min.x+Focuswid, r.max.y), c, nil, ZP);
+	draw(w->i, Rect(r.max.x-Focuswid, y, r.max.x, r.max.y), c, nil, ZP);
+	draw(w->i, Rect(r.min.x, r.max.y-Focuswid, mid-gap/2, r.max.y), c, nil, ZP);
+	draw(w->i, Rect(mid+gap/2, r.max.y-Focuswid, r.max.x, r.max.y), c, nil, ZP);
+}
+
+static void
+litstep(Window *w)
+{
+	Wctlmesg wcm;
+
+	wcm.type = Relit;
+	wcm.r = ZR;
+	wcm.p = nil;
+	nbsend(w->cctl, &wcm);
+}
+
+static Channel	*litc;
+
+static int
+msec(void)
+{
+	return nsec()/1000000;
+}
+
+/*
+ * one thread, in the main proc for its timers, steps every lit
+ * window; it sleeps on litc while none is
+ */
+static void
+litthread(void*)
+{
+	Window *w;
+	Timer *t;
+	int i, f, n, now, then;
+
+	threadsetname("litthread");
+	for(;;){
+		recvul(litc);
+		then = msec();
+		do{
+			t = timerstart(Litstep);
+			recv(t->c, nil);
+			timerstop(t);
+			now = msec();
+			n = 0;
+			for(i=0; i<nwindow; i++){
+				w = window[i];
+				if(w->lit == 0)
+					continue;
+				f = 1;
+				if(now-w->litt >= Litfull)
+					f = 2 + (now-w->litt-Litfull)/Litstep;
+				if(w->deleted || w != input || f >= Nlit || now-then > 4*Litstep)
+					f = 0;	/* done, or frames too slow */
+				if(f != w->lit){
+					w->lit = f;
+					if(!w->deleted)
+						litstep(w);
+				}
+				if(f)
+					n++;
+			}
+			then = now;
+		}while(n > 0);
+	}
+}
+
+void
+litinit(void)
+{
+	litc = chancreate(sizeof(ulong), 1);
+	threadcreate(litthread, nil, STACK);
+}
+
+/* light w's border: it has just become current, or is new */
+void
+wlight(Window *w)
+{
+	w->lit = 1;
+	w->litt = msec();
+	nbsendul(litc, 1);
 }
 
 /*
@@ -68,7 +183,12 @@ wborder(Window *w)
 	gradfill(w->i, Rect(s.min.x, s.min.y, s.min.x+2, s.max.y), g, r);
 	gradfill(w->i, Rect(s.max.x-2, s.min.y, s.max.x, s.max.y), g, r);
 	border(w->i, insetrect(r, Selborder-1), 1, role[DBorder], ZP);
-	if(w == input){
+	if(w->lit > 0 && !w->sizing){
+		litborder(w, r);
+		wcomp(w);
+		return;
+	}
+	if(w == input && !w->sizing){
 		draw(w->i, Rect(r.min.x, r.max.y-Focuswid, r.min.x+Focuslen, r.max.y), role[DFocus], nil, ZP);
 		draw(w->i, Rect(r.min.x, r.max.y-Focusup, r.min.x+Focuswid, r.max.y), role[DFocus], nil, ZP);
 		draw(w->i, Rect(r.max.x-Focuslen, r.max.y-Focuswid, r.max.x, r.max.y), role[DFocus], nil, ZP);

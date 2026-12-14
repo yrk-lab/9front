@@ -76,6 +76,96 @@ wmakecurrent(Window *w)
 	wclose(w);
 }
 
+/* a frame of thin windows over r's edge, width wid; a nil col takes it away */
+static void
+frame(Rectangle r, int wid, Image *col)
+{
+	static Image *e[4];
+	Rectangle b[4];
+	int i;
+
+	for(i=0; i<4; i++){
+		freeimage(e[i]);
+		e[i] = nil;
+	}
+	if(col != nil){
+		b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+wid);
+		b[1] = Rect(r.min.x, r.max.y-wid, r.max.x, r.max.y);
+		b[2] = Rect(r.min.x, r.min.y+wid, r.min.x+wid, r.max.y-wid);
+		b[3] = Rect(r.max.x-wid, r.min.y+wid, r.max.x, r.max.y-wid);
+		for(i=0; i<4; i++){
+			e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
+			if(e[i] != nil)
+				draw(e[i], b[i], col, nil, ZP);
+		}
+	}
+	flushimage(display, 1);
+}
+
+/*
+ * Super-Tab, Super-Shift-Tab: while Super is held, Tab moves a
+ * focus coloured frame over the windows shown, down the stack from
+ * the current one, Shift-Tab up; nothing changes until Super is
+ * let go, when the framed window is made current.  Escape cancels.
+ */
+void
+cycle(int back)
+{
+	Window *v[Maxwin], *t;
+	Channel *k;
+	char *s;
+	Rune c;
+	int i, n, done;
+
+	n = deskwins(v, Shown, curdesk);
+	if(n == 0)
+		return;
+	/* top first */
+	for(i=0; i<n/2; i++){
+		t = v[i];
+		v[i] = v[n-1-i];
+		v[n-1-i] = t;
+	}
+	i = 0;
+	while(i < n && v[i] != input)
+		i++;
+	if(i == n)
+		i = 0;
+	i = (i + (back? n-1 : 1)) % n;
+	frame(v[i]->screenr, Selborder, role[DFocus]);
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	done = 0;
+	if(!superdown)	/* let go already */
+		done = 1;
+	while(done == 0){
+		s = recvp(k);
+		switch(*s){
+		case 'c':
+			chartorune(&c, s+1);
+			if(c == '\t'){
+				i = (i + (shiftdown? n-1 : 1)) % n;
+				frame(v[i]->screenr, Selborder, role[DFocus]);
+			}else if(c == Kesc)
+				done = -1;
+			break;
+		case 'k':
+		case 'K':
+			if(utfrune(s+1, Kmod4) == nil)
+				done = 1;
+			break;
+		}
+		free(s);
+	}
+	kbdgrab = nil;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
+	frame(ZR, 0, nil);
+	if(done > 0 && iswindow(v[i]))
+		wmakecurrent(v[i]);
+}
+
 void
 deskgo(int d)
 {

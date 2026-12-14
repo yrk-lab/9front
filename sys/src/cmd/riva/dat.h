@@ -74,6 +74,7 @@ enum	/* control messages */
 	Truncate,
 	Deleted,
 	Exited,
+	Relit,		/* draw the border again: the focus animation */
 };
 
 struct Wctlmesg
@@ -182,6 +183,8 @@ struct Window
 	uchar		fullscreen;
 	Rectangle		normr;		/* where it was before fullscreen */
 	int			lit;		/* focus animation: frame, 0 when none */
+	int			litt;		/* when it was lit, ms */
+	uchar		sizing;		/* being resized: dimmed, no marks */
 };
 
 void		winctl(void*);
@@ -297,6 +300,8 @@ Image	*view;
 Screen	*wscreen;
 Cursor	boxcursor;
 Cursor	crosscursor;
+Cursor	newcursor;
+Cursor	sizecursor;
 Cursor	sightcursor;
 Cursor	whitearrow;
 Cursor	query;
@@ -346,6 +351,8 @@ enum
 	Cnext,
 	Cnewdesk,
 	Cfull,
+	Ccycle,		/* Super-Tab */
+	Ccycleback,	/* Super-Shift-Tab */
 	Cdesk	= 16,	/* + n: go to desktop n */
 };
 
@@ -394,4 +401,5 @@ int		menuing;		/* menu action is pending; waiting for window to be indicated */
 int		snarfversion;	/* updated each time it is written */
 int		messagesize;		/* negotiated in 9P version setup */
 int		shiftdown;
+int		superdown;
 int		debug;

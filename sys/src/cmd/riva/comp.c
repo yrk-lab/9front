@@ -262,7 +262,9 @@ wcomp(Window *w)
 	default:
 		e = Eother;
 	}
-	if(w->lit)
+	if(w->lit == 1)
 		e = Elit;
+	else if(w->lit > 1)
+		e = Ecur;
 	mark(w->i, w==input? Ktop : Kshadow, edge[e]);
 }
