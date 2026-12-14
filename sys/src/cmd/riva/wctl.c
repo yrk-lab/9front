@@ -30,7 +30,6 @@ enum
 	Hide,
 	Unhide,
 	Delete,
-	Overview,
 	Desktop,
 	Fullscreen,
 	Nofullscreen,
@@ -49,7 +48,6 @@ static char *cmds[] = {
 	[Hide]	= "hide",
 	[Unhide]	= "unhide",
 	[Delete]	= "delete",
-	[Overview]	= "overview",
 	[Desktop]	= "desktop",
 	[Fullscreen]	= "fullscreen",
 	[Nofullscreen]	= "nofullscreen",
@@ -71,7 +69,10 @@ enum
 	R,
 	Scrolling,
 	Noscrolling,
+	Desk,
 };
+
+static int	newdesk;	/* new's -desktop, 0 for none */
 
 static char *params[] = {
 	[Cd]	 			= "-cd",
@@ -87,6 +88,7 @@ static char *params[] = {
 	[R]				= "-r",
 	[Scrolling]			= "-scroll",
 	[Noscrolling]		= "-noscroll",
+	[Desk]			= "-desktop",
 	nil
 };
 
@@ -217,6 +219,7 @@ parsewctl(char **argp, Rectangle r, Rectangle *rp, int *pidp, int *idp, int *hid
 	*hiddenp = 0;
 	*scrollingp = scrolling;
 	*cdp = nil;
+	newdesk = 0;
 	cmd = word(&s, cmds);
 	if(cmd < 0){
 		strcpy(err, "unrecognized wctl command");
@@ -295,6 +298,13 @@ parsewctl(char **argp, Rectangle r, Rectangle *rp, int *pidp, int *idp, int *hid
 		case Maxy:
 			r.max.y = set(sign, r.max.y-xy, xy, r.max.y+xy);
 			break;
+		case Desk:
+			if(sign != 0 || xy < 1 || xy > Maxdesk){
+				strcpy(err, "no such desktop");
+				return -1;
+			}
+			newdesk = xy;
+			break;
 		case Deltax:
 			r.max.x = set(sign, r.max.x-xy, r.min.x+xy, r.max.x+xy);
 			break;
@@ -330,8 +340,9 @@ parsewctl(char **argp, Rectangle r, Rectangle *rp, int *pidp, int *idp, int *hid
 int
 wctlnew(Rectangle rect, char *arg, int pid, int hideit, int scrollit, char *dir, char *err)
 {
-	char **argv;
+	char **argv, *e;
 	Image *i;
+	Window *w;
 
 	if(!goodrect(rect)){
 		strcpy(err, Ebadwr);
@@ -358,9 +369,17 @@ wctlnew(Rectangle rect, char *arg, int pid, int hideit, int scrollit, char *dir,
 		return -1;
 	}
 
-	new(i, hideit, scrollit, pid, dir, "/bin/rc", argv);
-
+	w = new(i, hideit, scrollit, pid, dir, "/bin/rc", argv);
 	free(argv);	/* when new() returns, argv and args have been copied */
+	if(w != nil && newdesk > 0){
+		/* on desktop n, made if need be, staying where we are */
+		while(ndesk < newdesk && ndesk < Maxdesk)
+			ndesk++;
+		if((e = deskmove(w, newdesk-1)) != nil){
+			strcpy(err, e);
+			return -1;
+		}
+	}
 	return 1;
 }
 
@@ -419,6 +438,12 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 		wbottomme(w);
 		return 1;
 	case Current:
+		if(w->deskaway && w->desk != curdesk){
+			/* its desktop shown, with it current */
+			deskcur[w->desk] = w;
+			nbsendul(cmdc, Cdesk+w->desk);
+			return 1;
+		}
 		if(Dx(w->screenr)<=0){
 			strcpy(err, "window is hidden");
 			return -1;
@@ -498,27 +523,6 @@ writewctl(Xfid *x, char *err)
 		}
 	}
 
-	if(cmd == Overview){
-		nbsendul(cmdc, Coverview);
-		return 1;
-	}
-	if(cmd == Desktop){
-		/* desktop new | desktop n, counted from 1 */
-		while(isspace(*arg))
-			arg++;
-		if(strncmp(arg, "new", 3) == 0){
-			nbsendul(cmdc, Cnewdesk);
-			return 1;
-		}
-		n = atoi(arg);
-		if(n < 1 || n > ndesk){
-			strcpy(err, "no such desktop");
-			return -1;
-		}
-		nbsendul(cmdc, Cdesk+n-1);
-		return 1;
-	}
-
 	if(w == nil && cmd != New){
 		strcpy(err, "command needs to be run within a window");
 		return -1;
@@ -527,6 +531,20 @@ writewctl(Xfid *x, char *err)
 	switch(cmd){
 	case New:
 		return wctlnew(r, arg, pid, hideit, scrollit, dir, err);
+	case Desktop:
+		/* this window to desktop n, counted from 1 */
+		while(isspace(*arg))
+			arg++;
+		n = atoi(arg);
+		if(!isdigit(*arg) || n < 1 || n > ndesk){
+			strcpy(err, "no such desktop");
+			return -1;
+		}
+		if((arg = deskmove(w, n-1)) != nil){
+			strcpy(err, arg);
+			return -1;
+		}
+		return 1;
 	case Set:
 		if(pid > 0)
 			wsetpid(w, pid, 0);

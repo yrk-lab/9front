@@ -484,7 +484,9 @@ runcmd(int c)
 		cycle(c == Ccycleback);
 		break;
 	default:
-		if(c >= Cdesk)
+		if(c >= Cdeldesk)
+			deskdelete(c-Cdeldesk);
+		else if(c >= Cdesk)
 			deskgo(c-Cdesk);
 		break;
 	}
