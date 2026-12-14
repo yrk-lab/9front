@@ -72,8 +72,9 @@ alpha(Display *d, Image **m, int a)
  * The scroll bar in column r: the column is bg, the text's own
  * background, cut from the text by a 1 px border rule at its right;
  * the thumb, at thumb's height, is a 7 px rounded bar in backalt
- * with a 1 px outline graded down it, lit where typing goes, and
- * tinted with the hold colour in hold mode.
+ * with a 1 px outline graded down it, lit (thumb, with a stronger
+ * outline) where typing goes, and tinted with the hold colour in
+ * hold mode.
  */
 void
 drawscroll(Image *b, Rectangle r, Rectangle thumb, Image *bg, int style)
@@ -98,24 +99,26 @@ drawscroll(Image *b, Rectangle r, Rectangle thumb, Image *bg, int style)
 }
 
 /*
- * the thumb alone: a bar in backalt with a 1 px outline graded
- * down it, its corners cut round to bg
+ * the thumb alone: a bar in backalt, or thumb when lit, with a
+ * 1 px outline graded down it, its corners cut round to bg
  */
 void
 drawthumb(Image *b, Rectangle thumb, Image *bg, int style)
 {
 	Display *d;
-	Image **t, *top, *bot;
+	Image **t, *top, *bot, *fill;
 	Rectangle rr;
 
 	if(Dx(thumb) < 1 || Dy(thumb) < 1)
 		return;
 	d = b->display;
 	t = d->theme;
+	fill = t[DBackalt];
 	switch(style){
 	case Lit:
 		top = t[DOutlinehi];
-		bot = t[DOutline];
+		bot = t[DThumbedge];
+		fill = t[DThumb];
 		break;
 	case Held:
 		top = t[DHold];
@@ -129,7 +132,7 @@ drawthumb(Image *b, Rectangle thumb, Image *bg, int style)
 	if(Dx(thumb) <= 2 || Dy(thumb) <= 2)
 		return;
 	rr = insetrect(thumb, 1);
-	draw(b, rr, t[DBackalt], nil, ZP);
+	draw(b, rr, fill, nil, ZP);
 	if(style == Held)
 		draw(b, rr, t[DHold], alpha(d, &holdthumb, 0x40), ZP);
 	if(Dx(thumb) < 6 || Dy(thumb) < 6)

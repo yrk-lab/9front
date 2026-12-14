@@ -53,9 +53,11 @@ can serve a theme: one colour for each of the roles
 .BR DLink ,
 .BR DShadow ,
 .BR DBlend ,
-.B DTint
+.BR DTint ,
+.BR DHint ,
+.B DThumb
 and
-.BR DHint .
+.BR DThumbedge .
 It names a 1×1 replicated image for each,
 .B theme.
 followed by the entry of
@@ -77,6 +79,12 @@ are
 .B GREY8
 masks saying how much of a program's own colour to lay over a role:
 much, a little and a trace.
+.B DThumb
+and
+.B DThumbedge
+are the fill of the lit scroll bar thumb and the bottom of its
+outline, which runs down from
+.BR DOutlinehi .
 .PP
 .I Initdraw
 and

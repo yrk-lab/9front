@@ -179,6 +179,8 @@ extern	int	isbufchan(ulong);
  * DShadow is an RGBA colour; DBlend, DTint and DHint are
  * GREY8 masks: how much of a program's own colour to lay
  * over a role (fully, lightly, faintly).
+ * DThumb and DThumbedge are the lit scroll bar thumb's fill and
+ * the bottom of its outline, which starts at DOutlinehi.
  */
 enum {
 	DDesk,
@@ -203,6 +205,8 @@ enum {
 	DBlend,
 	DTint,
 	DHint,
+	DThumb,
+	DThumbedge,
 	Nthemerole,
 };
 
