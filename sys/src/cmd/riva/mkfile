@@ -10,6 +10,7 @@ OFILES=\
 	desk.$O\
 	fsys.$O\
 	glance.$O\
+	items.$O\
 	menu.$O\
 	scrl.$O\
 	time.$O\

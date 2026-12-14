@@ -345,7 +345,7 @@ drawbar(void)
 {
 	Rectangle r, m, f;
 	Point p;
-	int x, d, cy, n, wid;
+	int x, d, cy, n, wid, right;
 	char clock[32], *s;
 	Tm *tm;
 
@@ -384,17 +384,18 @@ drawbar(void)
 	}
 	x += 4;
 
-	/* the clock, at the right, and the theme to its left */
+	/* right to left: the theme, the clock, the other items */
+	piller = Rect(r.max.x-12-36, cy-8, r.max.x-12, cy+9);
+	drawpill(bar, piller);
 	tm = localtime(time(0));
 	snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
 		days[tm->wday], tm->mday, months[tm->mon], tm->hour, tm->min);
-	p = Pt(r.max.x-12-stringwidth(font, clock), cy-font->height/2);
+	p = Pt(piller.min.x-16-stringwidth(font, clock), cy-font->height/2);
 	string(bar, p, role[DTextdim], ZP, font, clock);
-	piller = Rect(p.x-16-36, cy-8, p.x-16, cy+9);
-	drawpill(bar, piller);
+	right = drawitems(bar, p.x-16, cy, Rect(p.x-4, r.min.y, piller.min.x-8, r.max.y));
 
 	/* the current window's label, between */
-	labelr = Rect(x, r.min.y, piller.min.x-16, r.max.y);
+	labelr = Rect(x, r.min.y, right, r.max.y);
 	if(editing){
 		f = Rect(x-4, r.min.y+4, labelr.max.x, r.max.y-5);
 		draw(bar, f, role[DBackalt], nil, ZP);
@@ -452,6 +453,8 @@ barclick(Mouse *m)
 			themeswitch();
 		return 1;
 	}
+	if(itemclick(m))
+		return 1;
 	if(ptinrect(m->xy, labelr)){
 		if(b & 1)
 			labeledit(labelr);
@@ -576,6 +579,7 @@ barinit(void)
 		barc = chancreate(sizeof(ulong), 1);
 		threadcreate(barthread, nil, STACK);
 		proccreate(clockproc, nil, STACK);
+		iteminit();
 	}
 	drawbar();
 	flushimage(display, 1);
