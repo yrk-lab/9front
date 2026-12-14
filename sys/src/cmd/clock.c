@@ -71,11 +71,11 @@ main(int, char**)
 
 	if (initdraw(0, 0, "clock") < 0)
 		sysfatal("initdraw failed");
-	back = allocimagemix(display, DPalebluegreen, DWhite);
-
-	hrhand = allocimage(display, Rect(0,0,1,1), CMAP8, 1, DDarkblue);
-	minhand = allocimage(display, Rect(0,0,1,1), CMAP8, 1, DPaleblue);
-	dots = allocimage(display, Rect(0,0,1,1), CMAP8, 1, DBlue);
+	/* the theme's background, faintly tinted, and its text */
+	back = thememix(display, DPalebluegreen, DBack, DHint);
+	hrhand = display->theme[DText];
+	minhand = display->theme[DTextdim];
+	dots = display->theme[DLink];
 	redraw(screen);
 
 	einit(Emouse);
