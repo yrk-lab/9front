@@ -12,7 +12,10 @@
 
 /*
  * At Glance: the current desktop's windows as tiles in a grid,
- * the windows gliding to their tiles and back.  A click on a tile makes it current; Esc or the eye leaves.
+ * the windows gliding to their tiles and back.  A click on a tile
+ * makes it current; Esc or the eye leaves.  A click on a desktop on
+ * the bar, Super-Left, Super-Right or Super-1 on go to that desktop
+ * and show its windows.
  * The keys pick too: Tab and Shift-Tab move the focus ring down and
  * up the stack, the arrows move it across the grid, and Return, or
  * letting go of Super after Super-Tab, picks the ringed tile.
@@ -197,6 +200,7 @@ glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 		glanceback(b, k);
 		for(i=0; i<n; i++)
 			shrink(b, between(v[i]->screenr, tr[i], k), v[i]->i, v[i]->screenr);
+		barshade(b);
 		draw(o, deskr, b, nil, deskr.min);
 		flushimage(display, 1);
 		if(t == 1000)
@@ -206,18 +210,17 @@ glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 	freeimage(b);
 }
 
-void
-glance(void)
+/*
+ * the tiles for the windows shown on the desktop, v bottom first,
+ * in a grid of *cols columns *cw wide; their number
+ */
+static int
+tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
 {
-	Window *v[Maxwin], *w, *pick;
-	Rectangle tr[Maxwin], a, r;
-	Image *o;
-	Channel *k;
+	Window *w;
+	Rectangle a, r;
 	Point p;
-	int i, n, cols, rows, cw, ch, dw, dh, sw, sh, sel, osel, super;
-	char *s;
-	Rune c;
-	Alt alts[3];
+	int i, n, cols, rows, cw, ch, dw, dh, sw, sh;
 
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++){
@@ -225,16 +228,10 @@ glance(void)
 		if(!w->deleted && w != wkeyboard && w->desk == curdesk && Dx(w->screenr) > 0)
 			v[n++] = w;
 	}
-	if(n == 0)
-		return;
 	qsort(v, n, sizeof v[0], wtopcmp);
-	o = allocwindow(wscreen, deskr, Refbackup, DNofill);
-	if(o == nil)
-		return;
-	riosetcursor(nil);
 	for(cols=1; cols*cols<n; cols++)
 		;
-	rows = (n+cols-1)/cols;
+	rows = n > 0? (n+cols-1)/cols : 1;
 	a = insetrect(deskr, 24);
 	cw = Dx(a)/cols;
 	ch = Dy(a)/rows;
@@ -259,19 +256,106 @@ glance(void)
 		p.y = a.min.y + (i/cols)*ch + (ch-labelfont()->height-Labelgap)/2;
 		tr[i] = Rect(p.x-sw/2, p.y-sh/2, p.x-sw/2+sw, p.y-sh/2+sh);
 	}
-	topwindow(bar);
-	glide(o, v, tr, n, 1);
-	sel = n-1;	/* v is bottom first */
-	for(i=0; i<n; i++)
-		if(v[i] == input)
-			sel = i;
+	*colsp = cols;
+	*cwp = cw;
+	return n;
+}
+
+/* the tiles at rest, sel ringed, in o */
+static void
+canvas(Image *o, Window **v, Rectangle *tr, int n, int cw, int sel)
+{
+	int i;
+
 	glanceback(o, 1000);
 	for(i=0; i<n; i++){
 		shrink(o, tr[i], v[i]->i, v[i]->screenr);
 		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
 		label(o, v[i], tr[i], cw, i == sel);
 	}
-	ring(o, tr[sel], role[DFocus]);
+	if(n > 0)
+		ring(o, tr[sel], role[DFocus]);
+	barshade(o);
+}
+
+/* the ring on the current window, else the top one */
+static int
+cursel(Window **v, int n)
+{
+	int i;
+
+	for(i=0; i<n; i++)
+		if(v[i] == input)
+			return i;
+	return n-1;
+}
+
+/*
+ * to desktop d under the glance: what the screen shows is held while
+ * its windows are shown, under o, then the old tiles slide away as
+ * the new come in
+ */
+static int
+glancedesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, int *selp)
+{
+	Image *a, *b;
+	Timer *tm;
+	int n, dir;
+
+	dir = d > curdesk? 1 : -1;
+	a = allocimage(display, deskr, screen->chan, 0, DNofill);
+	b = allocimage(display, deskr, screen->chan, 0, DNofill);
+	if(a != nil)
+		draw(a, deskr, o, nil, deskr.min);
+	comphold(1);
+	flushimage(display, 1);
+	deskswitch(d, 0);
+	topwindow(o);
+	topwindow(bar);
+	flushimage(display, 1);
+	/* let the windows shown paint before the tiles are taken */
+	tm = timerstart(3*Glidestep);
+	recv(tm->c, nil);
+	timerstop(tm);
+	n = tiles(v, tr, colsp, cwp);
+	*selp = cursel(v, n);
+	if(a == nil || b == nil){
+		canvas(o, v, tr, n, *cwp, *selp);
+		comphold(0);
+		flushimage(display, 1);
+	}else{
+		canvas(b, v, tr, n, *cwp, *selp);
+		slide(o, deskr, a, b, dir, 0);
+	}
+	freeimage(a);
+	freeimage(b);
+	barchanged();
+	return n;
+}
+
+void
+glance(void)
+{
+	Window *v[Maxwin], *pick;
+	Rectangle tr[Maxwin];
+	Image *o;
+	Channel *k;
+	int i, d, n, cols, cw, sel, osel, super;
+	char *s;
+	Rune c;
+	Alt alts[3];
+
+	n = tiles(v, tr, &cols, &cw);
+	if(n == 0 && ndesk == 1)
+		return;
+	o = allocwindow(wscreen, deskr, Refbackup, DNofill);
+	if(o == nil)
+		return;
+	riosetcursor(nil);
+	topwindow(bar);
+	glide(o, v, tr, n, 1);
+	sel = cursel(v, n);
+	canvas(o, v, tr, n, cw, sel);
 	flushimage(display, 1);
 
 	k = chancreate(sizeof(char*), 16);
@@ -295,6 +379,24 @@ glance(void)
 			else if(super && (*s == 'k' || *s == 'K') && utfrune(s+1, Kmod4) == nil)
 				c = '\n';	/* Super let go after Super-Tab */
 			free(s);
+			/* Super-Left, Super-Right and Super-1 on: another desktop */
+			d = -1;
+			if(superdown && c == Kleft)
+				d = curdesk-1;
+			else if(superdown && c == Kright)
+				d = curdesk+1;
+			else if(superdown && c >= '1' && c < '1'+ndesk)
+				d = c-'1';
+			if(d >= 0 || (superdown && (c == Kleft || c == Kright))){
+				if(d >= 0 && d < ndesk && d != curdesk)
+					n = glancedesk(o, d, v, tr, &cols, &cw, &sel);
+				continue;
+			}
+			if(n == 0){
+				if(c == Kesc || c == '\n')
+					goto Out;
+				continue;
+			}
 			osel = sel;
 			switch(c){
 			case Kesc:
@@ -336,6 +438,14 @@ glance(void)
 			continue;
 		if(ptinrect(mouse->xy, eyer))
 			break;
+		/* a desktop on the bar: its windows */
+		if((d = barmini(mouse->xy)) >= 0){
+			if(d != curdesk)
+				n = glancedesk(o, d, v, tr, &cols, &cw, &sel);
+			while(mouse->buttons)
+				readmouse(mousectl);
+			continue;
+		}
 		for(i=0; i<n; i++)
 			if(ptinrect(mouse->xy, tr[i]))
 				break;

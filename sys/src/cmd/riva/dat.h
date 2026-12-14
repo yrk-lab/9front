@@ -369,6 +369,7 @@ enum
 	Ccycle,		/* Super-Tab */
 	Ccycleback,	/* Super-Shift-Tab */
 	Cspaces,	/* drop fullscreen spaces left empty */
+	Cbarsink,	/* the floating bar may go up */
 	Cdesk	= 16,	/* + n: go to desktop n */
 };
 
@@ -384,9 +385,18 @@ enum	/* how devdraw composes a window ('k') */
 	Kplain,		/* square, no shadow */
 	Kshadow,	/* rounded, with a shadow */
 	Ktop,		/* rounded, with the current window's shadow */
-	Kbar,		/* square, a short shadow below it: the bar */
+	Kbar,		/* square, a short shadow below it on the backdrop: the bar */
+	Kfloat,		/* as Kbar, its shadow over windows: the bar over a fullscreen one */
 };
-int	composing;	/* devdraw took 'K' */
+int	composing;	/* devdraw took 'K'; 2 if 'J' and Kfloat too */
+
+enum	/* moves and resizes */
+{
+	Auto,		/* live if the screen is up to it */
+	Live,
+	Outline,
+};
+int	livemode;
 
 Window	**window;
 Window	*wkeyboard;	/* window of simulated keyboard */

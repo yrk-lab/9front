@@ -226,6 +226,7 @@ void
 compinit(void)
 {
 	int i, o, dy, n, rc;
+	Image *t;
 
 	if(cmask == nil){
 		cmask = mkmask();
@@ -256,6 +257,57 @@ compinit(void)
 		return;
 	}
 	composing = 1;
+	/* a devdraw that composes into images too */
+	t = allocimage(display, Rpt(screen->r.min, addpt(screen->r.min, Pt(1, 1))), screen->chan, 0, DNofill);
+	if(t == nil)
+		return;
+	_lockdisplay(display);
+	rc = drawcmd(display, "blllb", 'J', t->id, wscreen->id, 0, 1);
+	_unlockdisplay(display);
+	if(rc >= 0 && flushimage(display, 0) >= 0)
+		composing = 2;
+	freeimage(t);
+}
+
+/*
+ * the screen as devdraw composes it, into dst (in the screen's
+ * coordinates), leaving out window skip and, if nobar, the bar's
+ * shadow; -1 if devdraw cannot
+ */
+int
+composeto(Image *dst, Image *skip, int nobar)
+{
+	int rc;
+
+	if(composing < 2)
+		return -1;
+	_lockdisplay(display);
+	rc = drawcmd(display, "blllb", 'J', dst->id, wscreen->id, skip!=nil? skip->id : 0, nobar!=0);
+	_unlockdisplay(display);
+	return rc;
+}
+
+/* hold what the screen shows, for at most a second, or let it go */
+void
+comphold(int on)
+{
+	if(composing < 2)
+		return;
+	_lockdisplay(display);
+	drawcmd(display, "blllb", 'J', 0, wscreen->id, 0, on? 2 : 4);
+	_unlockdisplay(display);
+}
+
+/* the bar's shadow over dst, along the top of the desktop */
+void
+barshade(Image *dst)
+{
+	Rectangle r;
+
+	if(!composing || barshadow == nil)
+		return;
+	r = Rect(screen->r.min.x, deskr.min.y, screen->r.max.x, deskr.min.y+Barshadow);
+	draw(dst, r, barshadow, nil, ZP);
 }
 
 /* the radius of windows' corners: 0 if square */
