@@ -474,6 +474,7 @@ fails the write; the client can carry on without it.
 .B k
 .IR id [4]
 .IR how [1]
+.IR edgeid [4]
 .br
 Say how the window
 .I id
@@ -483,6 +484,15 @@ on a composed screen is drawn:
 .IR shadowid ;
 2, with rounded corners and the shadow
 .IR topshadowid .
+.I Edgeid
+is 0 or an
+.B RGBA32
+image of the client's the size of the corner mask, whose quarters
+are drawn over the window's corners, cut by the mask like them:
+the corners of a border, say, clear where the window should show.
+What the window's program draws there then does not cover them.
+The device keeps the image while the window uses it;
+a change to its pixels shows where the screen is next composed.
 Windows start at 0.
 On a screen that is not composed it does nothing.
 .HP
