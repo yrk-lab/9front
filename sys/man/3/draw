@@ -407,6 +407,85 @@ character cells, each with
 ascent
 .IR ascent .
 .HP
+.B K
+.IR screenid [4]
+.IR maskid [4]
+.IR shadowid [4]
+.IR topshadowid [4]
+.br
+Compose the screen
+.IR screenid :
+from now on the device draws the screen's windows itself,
+back to front over the screen's fill,
+within the parts of it that changed,
+when the client flushes
+.RB ( v ).
+Drawing in a window goes to its backing store,
+so new windows on a composed screen have
+.B Refbackup
+whatever their
+.IR refresh .
+Each window marked with
+.B k
+gets rounded corners and a shadow.
+The other three ids are images of the client's, made once and kept
+by the device for as long as it composes the screen;
+0 is none.
+.I Maskid
+is a square
+.B GREY8
+image
+.RI 2 r
+by
+.RI 2 r ,
+an antialiased disc whose four quarters cut the four corners
+of a window, of radius
+.IR r .
+.I Shadowid
+and
+.I topshadowid
+are
+.B RGBA32
+images of the shadow of a model square window
+.RI [0, n )×[0, n ),
+with corners of radius
+.IR r :
+the image's rectangle is the model's, out by
+.I o
+on every side and moved down by
+.IR dy ,
+that is
+.RI ( −o ,
+.IR −o+dy )
+to
+.RI ( n+o ,
+.IR n+o+dy ).
+Its corners are drawn at a window's corners and its middle
+.RI ( n −2 r
+pixels) is repeated along the edges; the device allocates nothing
+to draw it.
+The first is for windows marked 1, the second for windows marked 2.
+With all three ids 0, the device stops composing the screen
+and its windows are drawn square, as before.
+A device that does not know
+.B K
+fails the write; the client can carry on without it.
+.HP
+.B k
+.IR id [4]
+.IR how [1]
+.br
+Say how the window
+.I id
+on a composed screen is drawn:
+0, square and without a shadow;
+1, with rounded corners and the shadow
+.IR shadowid ;
+2, with rounded corners and the shadow
+.IR topshadowid .
+Windows start at 0.
+On a screen that is not composed it does nothing.
+.HP
 .B l
 .IR cacheid [4]
 .IR srcid [4]
