@@ -511,6 +511,142 @@ uartconf(char *s)
 		uart = -1;
 }
 
+static char*
+decfmt(char *s, ulong v)
+{
+	char b[12], *p;
+
+	p = b+sizeof b;
+	do
+		*--p = '0' + v%10;
+	while((v /= 10) != 0);
+	while(p < b+sizeof b)
+		*s++ = *p++;
+	return s;
+}
+
+static ulong
+decval(char **s)
+{
+	ulong v;
+
+	v = 0;
+	while(**s >= '0' && **s <= '9')
+		v = v*10 + *(*s)++ - '0';
+	return v;
+}
+
+/*
+ * vgasize=auto or WxHxD: a VESA BIOS mode of that size with a
+ * linear framebuffer, set just before the kernel runs and passed
+ * on as *bootscreen, so the kernel's boot screen is there from its
+ * first line; auto takes the size from the monitor's EDID, at 32
+ * bits.  When anything is missing the screen stays in text mode.
+ */
+static void
+vbeconf(void)
+{
+	uchar *b, *m;
+	ushort mode[128];
+	char buf[64], chan[16], *s, *c;
+	ulong w, h, d, fb, bpl;
+	int i, n, k, t, md, sz[3], pos[3];
+
+	b = (uchar*)BIOSXCHG;
+	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
+		return;
+	if(memcmp(s, "auto", 5) == 0){
+		memset(b, 0, 128);
+		if(vbe(0x4F15, 1, 0) != 0x4F || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0)
+			return;
+		if(b[54] == 0 && b[55] == 0)	/* no detailed timing first */
+			return;
+		w = b[56] | (b[58]&0xF0)<<4;
+		h = b[59] | (b[61]&0xF0)<<4;
+		d = 32;
+	}else{
+		w = decval(&s);
+		if(*s++ != 'x')
+			return;
+		h = decval(&s);
+		d = 32;
+		if(*s++ == 'x')
+			d = decval(&s);
+	}
+	if(w == 0 || h == 0 || (d != 16 && d != 24 && d != 32))
+		return;
+
+	memset(b, 0, 512);
+	memmove(b, "VBE2", 4);
+	if(vbe(0x4F00, 0, 0) != 0x4F || memcmp(b, "VESA", 4) != 0)
+		return;
+	/* the list may be in the buffer the next calls overwrite */
+	m = (uchar*)((b[17]<<12 | b[16]<<4) + (b[15]<<8 | b[14]));
+	for(n=0; n<128-1; n++){
+		mode[n] = m[2*n] | m[2*n+1]<<8;
+		if(mode[n] == 0xFFFF)
+			break;
+	}
+	for(i=0; i<n; i++){
+		memset(b, 0, 256);
+		if(vbe(0x4F01, 0, mode[i]) != 0x4F)
+			continue;
+		if((b[0] & 0x91) != 0x91 || b[27] != 6)	/* supported, graphics, linear; direct colour */
+			continue;
+		if((b[18] | b[19]<<8) == w && (b[20] | b[21]<<8) == h && b[25] == d)
+			goto Found;
+	}
+	return;
+
+Found:
+	md = mode[i];
+	fb = b[40] | b[41]<<8 | b[42]<<16 | b[43]<<24;
+	bpl = b[16] | b[17]<<8;
+	if(fb == 0 || bpl < w*d/8)
+		return;
+	/* the channel string, from the top bit down: r8g8b8 and the like */
+	for(k=0; k<3; k++){
+		sz[k] = b[31+2*k];
+		pos[k] = b[32+2*k];
+	}
+	c = chan;
+	for(k=d; k>0; k-=n){
+		for(i=0; i<3; i++)
+			if(sz[i] != 0 && pos[i]+sz[i] == k)
+				break;
+		if(i < 3){
+			*c++ = "rgb"[i];
+			n = sz[i];
+		}else{
+			t = 0;
+			for(i=0; i<3; i++)
+				if(pos[i]+sz[i] < k && pos[i]+sz[i] > t)
+					t = pos[i]+sz[i];
+			*c++ = 'x';
+			n = k-t;
+		}
+		if(n <= 0 || n > 9 || c >= chan+sizeof chan-2)
+			return;
+		*c++ = '0'+n;
+	}
+	*c = 0;
+
+	if(vbe(0x4F02, md | 0x4000, 0) != 0x4F)
+		return;
+	memmove(confend, "*bootscreen=", 12);
+	confend = decfmt(confend+12, bpl/(d/8));
+	*confend++ = 'x';
+	confend = decfmt(confend, h);
+	*confend++ = 'x';
+	confend = decfmt(confend, d);
+	*confend++ = ' ';
+	memmove(confend, chan, n = strlen(chan));
+	confend += n;
+	addconfx(" 0x", 8, fb);
+	*confend++ = '\n';
+	*confend = 0;
+}
+
 static ulong
 beswal(ulong l)
 {
@@ -561,6 +697,7 @@ bootkern(void *f)
 	unload();
 
 	print("boot\n");
+	vbeconf();
 
 	jump(e);
 
