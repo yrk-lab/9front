@@ -134,7 +134,9 @@ messages of
 .IR draw (3)),
 saying for each window which shadow it gets; fullscreen windows get
 none and stay square.
-Riva rounds its border to follow the corners.
+The corners of the border, round to follow the cut, are images of
+riva's too, which the draw device draws over each window's corners,
+so a program painting its corners does not cover them.
 With a draw device that does not compose,
 .I riva
 says so once and its windows stay square.
@@ -173,9 +175,7 @@ riva -i riostart
 .IR rio (1),
 .IR draw (3)
 .SH BUGS
-A prototype, without animation.
-A program that redraws the corners of its window covers the
-rounding of the border's inside there until riva next draws the border.
+A prototype.
 The edited label is riva's; a program that writes
 .B /dev/label
 later wins.

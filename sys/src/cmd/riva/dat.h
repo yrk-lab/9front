@@ -181,6 +181,7 @@ struct Window
 	uchar		soloed;		/* hidden to leave the current window alone */
 	uchar		fullscreen;
 	Rectangle		normr;		/* where it was before fullscreen */
+	int			lit;		/* focus animation: frame, 0 when none */
 };
 
 void		winctl(void*);

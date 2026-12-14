@@ -59,7 +59,6 @@ void	compinit(void);
 void	compshadows(void);
 void	compmark(Image*, int);
 void	wcomp(Window*);
-void	wcorners(Window*);
 void	themepublish(void);
 void	runcmd(int);
 

@@ -74,7 +74,7 @@ wborder(Window *w)
 		draw(w->i, Rect(r.max.x-Focuslen, r.max.y-Focuswid, r.max.x, r.max.y), role[DFocus], nil, ZP);
 		draw(w->i, Rect(r.max.x-Focuswid, r.max.y-Focusup, r.max.x, r.max.y), role[DFocus], nil, ZP);
 	}
-	wcorners(w);
+	wcomp(w);
 }
 
 /*

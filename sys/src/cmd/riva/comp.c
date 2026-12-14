@@ -13,10 +13,13 @@
 /*
  * Rounded corners and shadows, drawn by devdraw from images riva
  * makes once: a corner mask, a disc whose quarters are the four
- * corners, and two shadows, one for windows and a heavier one for
- * the current window.  'K' hands them over for the screen; 'k' says
- * how to draw each window.  An old devdraw refuses 'K', and riva
- * stays square.
+ * corners; two shadows, one for windows and a heavier one for the
+ * current window; and the corners of the border, one image for each
+ * look of it, which devdraw draws over each window's corners so
+ * what the program paints there does not cover them.  'K' hands
+ * over the first three for the screen; 'k' says how to draw each
+ * window and with which corners.  An old devdraw refuses 'K', and
+ * riva stays square.
  */
 
 enum
@@ -36,20 +39,19 @@ static struct
 	{ 18, 6, 12 },
 };
 
-static Image	*cmask;
-static Image	*cscratch;	/* a corner of a window, kept while its border is drawn */
-static Image	*shadow[2];
-
-static int
-sendk(Image *i, int how)
+enum	/* looks of the border */
 {
-	int rc;
+	Eother,
+	Ecur,
+	Ehold,
+	Eholdcur,
+	Elit,		/* all of it in the focus colour */
+	Nedge,
+};
 
-	_lockdisplay(display);
-	rc = drawcmd(display, "blb", 'k', i->id, how);
-	_unlockdisplay(display);
-	return rc;
-}
+static Image	*cmask;
+static Image	*shadow[2];
+static Image	*edge[Nedge];
 
 /* a disc of radius Radius in a 2Radius square, 4×4 samples a pixel */
 static Image*
@@ -119,7 +121,49 @@ loadshadow(Image *s, int out, int dy, int a)
 	free(buf);
 }
 
-/* the shadows in the theme's darkness */
+/*
+ * one corner of the border, in the quarter q of e: as wborder draws
+ * it, but round: each line goes through the disc moved in by its
+ * distance from the edge (d is the way in); inside the border the
+ * image is clear, so the window shows through
+ */
+static void
+paintcorner(Image *e, Point q, Point d, Image *outer, Image *mid)
+{
+	Rectangle r;
+
+	r = Rpt(q, addpt(q, Pt(Radius, Radius)));
+	draw(e, r, outer, nil, ZP);
+	if(mid != nil)
+		gendraw(e, r, mid, ZP, cmask, subpt(q, d));
+	gendraw(e, r, role[DBorder], ZP, cmask, subpt(q, mulpt(d, Selborder-1)));
+	gendrawop(e, r, display->black, ZP, cmask, subpt(q, mulpt(d, Selborder)), DoutS);
+}
+
+static void
+paintedge(Image *e, int g, int focus, int lit)
+{
+	Image *top, *bot, *topmid, *botmid;
+
+	top = bot = role[DBorder];
+	topmid = grad[g][0];
+	botmid = grad[g][Nband-1];
+	if(focus){
+		bot = role[DFocus];
+		botmid = nil;
+	}
+	if(lit){
+		top = role[DFocus];
+		topmid = nil;
+	}
+	draw(e, e->r, display->transparent, nil, ZP);
+	paintcorner(e, Pt(0, 0), Pt(1, 1), top, topmid);
+	paintcorner(e, Pt(Radius, 0), Pt(-1, 1), top, topmid);
+	paintcorner(e, Pt(0, Radius), Pt(1, -1), bot, botmid);
+	paintcorner(e, Pt(Radius, Radius), Pt(-1, -1), bot, botmid);
+}
+
+/* the shadows and corners in the theme's colours */
 void
 compshadows(void)
 {
@@ -133,6 +177,16 @@ compshadows(void)
 			a = 0xFF;
 		loadshadow(shadow[i], shadows[i].out, shadows[i].dy, a);
 	}
+	if(cmask == nil)
+		return;
+	for(i=0; i<Nedge; i++)
+		if(edge[i] == nil)
+			return;
+	paintedge(edge[Eother], Gother, 0, 0);
+	paintedge(edge[Ecur], Gcur, 1, 0);
+	paintedge(edge[Ehold], Ghold, 0, 0);
+	paintedge(edge[Eholdcur], Ghold, 1, 0);
+	paintedge(edge[Elit], Gcur, 1, 1);
 }
 
 /* after allocscreen: hand devdraw the images for wscreen */
@@ -143,17 +197,21 @@ compinit(void)
 
 	if(cmask == nil){
 		cmask = mkmask();
-		cscratch = allocimage(display, Rect(0, 0, Radius, Radius), screen->chan, 0, DNofill);
 		for(i=0; i<2; i++){
 			o = shadows[i].out;
 			dy = shadows[i].dy;
 			shadow[i] = allocimage(display, Rect(-o, -o+dy, Model+o, Model+o+dy), RGBA32, 0, DTransparent);
 		}
+		for(i=0; i<Nedge; i++)
+			edge[i] = allocimage(display, Rect(0, 0, 2*Radius, 2*Radius), RGBA32, 0, DTransparent);
 		compshadows();
 	}
 	composing = 0;
-	if(cmask == nil || cscratch == nil || shadow[0] == nil || shadow[1] == nil)
+	if(cmask == nil || shadow[0] == nil || shadow[1] == nil)
 		return;
+	for(i=0; i<Nedge; i++)
+		if(edge[i] == nil)
+			return;
 	if(flushimage(display, 0) < 0)
 		return;
 	_lockdisplay(display);
@@ -166,68 +224,45 @@ compinit(void)
 	composing = 1;
 }
 
-/*
- * a corner of w's border, rounded to follow devdraw's cut: c is the
- * corner's square, mp the mask's quarter for it, d the way in.
- * Each colour goes through the disc moved in by k; what the program
- * drew is put back through the disc moved in by the whole border.
- */
+/* how devdraw is to draw window image i: Kplain, Kshadow or Ktop, with corners e */
 static void
-corner(Window *w, Rectangle c, Point mp, Point d, Image *edge)
+mark(Image *i, int how, Image *e)
 {
-	draw(cscratch, cscratch->r, w->i, nil, c.min);
-	if(edge == role[DFocus])
-		draw(w->i, c, edge, nil, ZP);	/* the focus mark is the outside */
-	else{
-		draw(w->i, c, role[DBorder], nil, ZP);
-		gendraw(w->i, c, edge, ZP, cmask, subpt(mp, d));
-	}
-	gendraw(w->i, c, role[DBorder], ZP, cmask, subpt(mp, mulpt(d, Selborder-1)));
-	gendraw(w->i, c, cscratch, ZP, cmask, subpt(mp, mulpt(d, Selborder)));
+	if(!composing || i == nil || i->screen == nil)
+		return;
+	_lockdisplay(display);
+	drawcmd(display, "blbl", 'k', i->id, how, e!=nil? e->id : 0);
+	_unlockdisplay(display);
 }
 
-void
-wcorners(Window *w)
-{
-	Rectangle r;
-	Image *top, *bot;
-	int g;
-
-	if(!composing || w->fullscreen || w->i == nil)
-		return;
-	r = w->i->r;
-	if(Dx(r) < 2*Radius || Dy(r) < 2*Radius)
-		return;
-	g = wgrad(w);
-	top = grad[g][0];
-	bot = grad[g][Nband-1];
-	if(w == input)
-		bot = role[DFocus];
-	corner(w, Rect(r.min.x, r.min.y, r.min.x+Radius, r.min.y+Radius), Pt(0, 0), Pt(1, 1), top);
-	corner(w, Rect(r.max.x-Radius, r.min.y, r.max.x, r.min.y+Radius), Pt(Radius, 0), Pt(-1, 1), top);
-	corner(w, Rect(r.min.x, r.max.y-Radius, r.min.x+Radius, r.max.y), Pt(0, Radius), Pt(1, -1), bot);
-	corner(w, Rect(r.max.x-Radius, r.max.y-Radius, r.max.x, r.max.y), Pt(Radius, Radius), Pt(-1, -1), bot);
-}
-
-/* how devdraw is to draw window image i: Kplain, Kshadow or Ktop */
 void
 compmark(Image *i, int how)
 {
-	if(composing && i != nil && i->screen != nil)
-		sendk(i, how);
+	mark(i, how, nil);
 }
 
 void
 wcomp(Window *w)
 {
-	int how;
+	int e;
 
 	if(w == nil || w->deleted || w->i == nil)
 		return;
-	how = Kshadow;
-	if(w->fullscreen)
-		how = Kplain;
-	else if(w == input)
-		how = Ktop;
-	compmark(w->i, how);
+	if(w->fullscreen){
+		mark(w->i, Kplain, nil);
+		return;
+	}
+	switch(wgrad(w)){
+	case Ghold:
+		e = w==input? Eholdcur : Ehold;
+		break;
+	case Gcur:
+		e = Ecur;
+		break;
+	default:
+		e = Eother;
+	}
+	if(w->lit)
+		e = Elit;
+	mark(w->i, w==input? Ktop : Kshadow, edge[e]);
 }
