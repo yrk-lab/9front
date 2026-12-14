@@ -1,0 +1,86 @@
+.TH RIVA 1
+.SH NAME
+riva \- window system, rio with themes and a status bar
+.SH SYNOPSIS
+.B riva
+[
+.BI "-i '"cmd '
+]
+[
+.BI "-k '"kbdcmd '
+]
+[
+.B -s
+]
+[
+.B -f
+.I font
+]
+[
+.B -t
+.B dark
+|
+.B light
+]
+.SH DESCRIPTION
+.I Riva
+is
+.IR rio (1)
+with a new look.
+Its windows, menus, mouse and keyboard work as in
+.IR rio ,
+and it serves the same files, so
+.IR window ,
+.IR label ,
+.I wctl
+and
+.B /dev/wsys
+are used as they are.
+The options are
+.IR rio 's,
+but
+.B -b
+is gone:
+.B -t
+picks the colour theme,
+.B dark
+(the default) or
+.BR light .
+.PP
+Colours come from a small table of roles (desktop, window back
+and text, dimmed text, selection, hold, border, outline, focus),
+one set per theme.
+Each window has a 4 pixel border: a dark line, a band
+shading from top to bottom, a dark line.
+The current window's band is lit and it has focus marks at its
+two bottom corners; in hold mode the band and all the text take
+the hold colour.
+Text in other windows is dimmed.
+The scroll bar is a narrow thumb outlined like the border.
+.PP
+A status bar along the top of the screen shows an eye, a
+miniature of the desktop with the current window lit, the
+current window's label, and at the right the date and time,
+updated every 30 seconds.
+Windows are not placed, swept, moved or resized over it.
+.SH EXAMPLES
+To run
+.I riva
+instead of
+.IR rio ,
+change the
+.B rio
+line in
+.B $home/lib/profile
+to
+.IP
+.EX
+riva -i riostart
+.EE
+.SH SOURCE
+.B /sys/src/cmd/riva
+.SH SEE ALSO
+.IR rio (1)
+.SH BUGS
+A first cut: no rounded corners or shadows, one desktop, and
+nothing on the bar but what is above.
