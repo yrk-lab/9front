@@ -171,3 +171,4 @@ bootdir
 	/$objtype/bin/paqfs
 	/$objtype/bin/auth/factotum
 	$CONF.bootfs.paq	bootfs.paq
+	/lib/riva/logo	rivalogo

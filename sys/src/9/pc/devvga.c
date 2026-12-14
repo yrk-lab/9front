@@ -40,6 +40,7 @@ enum {
 	CMsoftscreen,
 	CMpcidev,
 	CMtilt,
+	CMbootcons,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -56,6 +57,7 @@ static Cmdtab vgactlmsg[] = {
 	CMsoftscreen,	"softscreen",	2,
 	CMpcidev,	"pcidev",	2,
 	CMtilt,		"tilt",		2,
+	CMbootcons,	"bootcons",	2,
 };
 
 static void
@@ -362,6 +364,17 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			align = strtoul(cb->f[2], 0, 0);
 		if(screenaperture(scr, size, align) < 0)
 			error("not enough free address space");
+		return;
+
+	case CMbootcons:
+		qlock(&drawlock);
+		if(waserror()){
+			qunlock(&drawlock);
+			nexterror();
+		}
+		vgabootcons(scr, cb->f[1]);
+		poperror();
+		qunlock(&drawlock);
 		return;
 
 	case CMhwaccel:

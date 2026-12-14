@@ -85,6 +85,22 @@ addbootfile(char *name, uchar *contents, ulong len)
 }
 
 /*
+ *  the contents of a boot file, for the kernel's own use
+ */
+uchar*
+bootfile(char *name, ulong *len)
+{
+	int i;
+
+	for(i=1; i<bootlist.ndir; i++)
+		if(strcmp(bootdir[i].name, name) == 0){
+			*len = bootdir[i].length;
+			return bootdata[i];
+		}
+	return nil;
+}
+
+/*
  *  add a root directory
  */
 static void

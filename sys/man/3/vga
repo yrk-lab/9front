@@ -39,6 +39,29 @@ bits as specified by
 whose format is described in
 .IR image (6).
 .TP
+.BI bootcons " how
+Until a window system takes the screen, the console is a boot
+screen in fixed dark colours: the logo, if the kernel carries
+.B /lib/riva/logo
+as its boot file
+.BR rivalogo ,
+centred, and under it the last four lines of the console, each
+older one fainter.
+.B "bootcons toggle
+shows the console in full, every line that fits under the logo on
+a darker background, and back;
+.B full
+and
+.B strip
+choose one;
+.B legend
+shows that Escape does it (see
+.IR kbdfs (8)).
+.B *bootcons=full
+in
+.IR plan9.ini (8)
+starts in full.
+.TP
 .BI actualsize " X" x Y
 Set the physical size of the display to be
 .I X
