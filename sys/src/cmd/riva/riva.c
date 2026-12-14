@@ -50,7 +50,7 @@ enum
 	Delete,
 	Hide,
 	Full,
-	Glance,
+	Overview,
 	Exit,
 };
 
@@ -90,7 +90,7 @@ char		*menu3str[100] = {
  [Delete]		"Delete",
  [Hide]		"Hide",
  [Full]		"Fullscreen",
- [Glance]		"At Glance",
+ [Overview]		"Overview",
  [Exit]		"Exit",
 			nil
 };
@@ -415,7 +415,7 @@ killprocs(void)
 /*
  * Super with a key is riva's: Left and Right go to the
  * previous and next desktop, 1 to 4 to that one, N makes a new
- * one, Up is At Glance, F is fullscreen and back
+ * one, Up is Overview, F is fullscreen and back
  */
 static int
 superkey(char *s)
@@ -437,7 +437,7 @@ superkey(char *s)
 		nbsendul(cmdc, Cnewdesk);
 		return 1;
 	case Kup:
-		nbsendul(cmdc, Cglance);
+		nbsendul(cmdc, Coverview);
 		return 1;
 	case 'f':
 	case 'F':
@@ -458,8 +458,8 @@ void
 runcmd(int c)
 {
 	switch(c){
-	case Cglance:
-		glance();
+	case Coverview:
+		overview();
 		break;
 	case Cprev:
 		deskgo(curdesk-1);
@@ -966,7 +966,7 @@ button3menu(void)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	switch(i = rmenuhit(3, mousectl, &menu3, wscreen)){
+	switch(i = rmenuhit(3, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0)){
 	case -1:
 		break;
 	case New:
@@ -990,9 +990,9 @@ button3menu(void)
 		else
 			wfullscreen(pointto(TRUE));
 		break;
-	case Glance:
+	case Overview:
 		sweeping = FALSE;
-		glance();
+		overview();
 		break;
 	case Exit:
 		confirmexit();
@@ -1011,7 +1011,7 @@ button2menu(Window *w)
 		menu2str[Scroll] = "noscroll";
 	else
 		menu2str[Scroll] = "scroll";
-	switch(rmenuhit(2, mousectl, &menu2, wscreen)){
+	switch(rmenuhit(2, mousectl, &menu2, wscreen, 0)){
 	case Cut:
 		wsnarf(w);
 		wcut(w);
@@ -1699,7 +1699,7 @@ ishidden(Window *w)
 /*
  * the kernel prints to the screen, over the windows, unless
  * someone reads /dev/kprint: a hidden window does, with its own
- * cat, labelled kprint; the eye on the bar has a dot while it has
+ * cat, labelled kprint; the tiles on the bar has a dot while it has
  * news.  riva holds the file only until the cat has it.
  */
 static void

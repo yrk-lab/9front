@@ -352,7 +352,7 @@ char	*baritems[];
 
 Rectangle	deskr;	/* the screen less the status bar: where windows go */
 Image	*bar;		/* the status bar, a window kept on top */
-Rectangle	eyer;		/* the eye on the bar */
+Rectangle	tilesr;		/* the tiles on the bar */
 
 enum
 {
@@ -360,7 +360,7 @@ enum
 	Maxwin	= 100,	/* as hidden[] */
 
 	/* commands for the mouse thread, on cmdc */
-	Cglance	= 1,
+	Coverview	= 1,
 	Cprev,
 	Cnext,
 	Cnewdesk,
@@ -417,6 +417,7 @@ Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
 int		barheight;	/* the status bar's, from the font */
+int		barheld;	/* the bar not drawn: the theme changing */
 int		clockshort;	/* the bar's clock the time only */
 int		chipht;	/* its items', the font's and 4, even */
 int		nsnarf;

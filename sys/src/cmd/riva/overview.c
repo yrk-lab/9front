@@ -11,9 +11,9 @@
 #include "fns.h"
 
 /*
- * At Glance: the current desktop's windows as tiles in a grid,
+ * Overview: the current desktop's windows as tiles in a grid,
  * the windows gliding to their tiles and back.  A click on a tile
- * makes it current; Esc or the eye leaves.  A click on a desktop on
+ * makes it current; Esc or the tiles leave.  A click on a desktop on
  * the bar, Super-Left, Super-Right or Super-1 on go to that desktop
  * and show its windows.
  * The keys pick too: Tab and Shift-Tab move the focus ring down and
@@ -73,7 +73,7 @@ between(Rectangle a, Rectangle b, int k)
  * the way: the dark desk to about 3A3A3E, the light one to 5E5E5E
  */
 static void
-glanceback(Image *b, int k)
+overviewback(Image *b, int k)
 {
 	Image *d;
 	ulong a;
@@ -126,7 +126,7 @@ unring(Image *o, Rectangle r)
 	if(b == nil)
 		return;
 	draw(b, s, background, nil, s.min);
-	glanceback(b, 1000);
+	overviewback(b, 1000);
 	draw(b, insetrect(r, -1), o, nil, insetrect(r, -1).min);
 	draw(o, s, b, nil, s.min);
 	freeimage(b);
@@ -161,7 +161,7 @@ label(Image *o, Window *w, Rectangle r, int cw, int cur)
 	b = allocimage(display, lr, screen->chan, 0, DNofill);
 	if(b != nil){
 		draw(b, lr, background, nil, lr.min);
-		glanceback(b, 1000);
+		overviewback(b, 1000);
 		draw(o, lr, b, nil, lr.min);
 		freeimage(b);
 	}
@@ -197,7 +197,7 @@ glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 		k = 1000 - (1000-t)*(1000-t)/1000;
 		if(!out)
 			k = 1000-k;
-		glanceback(b, k);
+		overviewback(b, k);
 		for(i=0; i<n; i++)
 			shrink(b, between(v[i]->screenr, tr[i], k), v[i]->i, v[i]->screenr);
 		barshade(b);
@@ -267,7 +267,7 @@ canvas(Image *o, Window **v, Rectangle *tr, int n, int cw, int sel)
 {
 	int i;
 
-	glanceback(o, 1000);
+	overviewback(o, 1000);
 	for(i=0; i<n; i++){
 		shrink(o, tr[i], v[i]->i, v[i]->screenr);
 		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
@@ -291,12 +291,12 @@ cursel(Window **v, int n)
 }
 
 /*
- * to desktop d under the glance: what the screen shows is held while
+ * to desktop d under the overview: what the screen shows is held while
  * its windows are shown, under o, then the old tiles slide away as
  * the new come in
  */
 static int
-glancedesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, int *selp)
+overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, int *selp)
 {
 	Image *a, *b;
 	Timer *tm;
@@ -334,7 +334,7 @@ glancedesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, int
 }
 
 void
-glance(void)
+overview(void)
 {
 	Window *v[Maxwin], *pick;
 	Rectangle tr[Maxwin];
@@ -389,7 +389,7 @@ glance(void)
 				d = c-'1';
 			if(d >= 0 || (superdown && (c == Kleft || c == Kright))){
 				if(d >= 0 && d < ndesk && d != curdesk)
-					n = glancedesk(o, d, v, tr, &cols, &cw, &sel);
+					n = overviewdesk(o, d, v, tr, &cols, &cw, &sel);
 				continue;
 			}
 			if(n == 0){
@@ -436,12 +436,12 @@ glance(void)
 		}
 		if((mouse->buttons & 1) == 0)
 			continue;
-		if(ptinrect(mouse->xy, eyer))
+		if(ptinrect(mouse->xy, tilesr))
 			break;
 		/* a desktop on the bar: its windows */
 		if((d = barmini(mouse->xy)) >= 0){
 			if(d != curdesk)
-				n = glancedesk(o, d, v, tr, &cols, &cw, &sel);
+				n = overviewdesk(o, d, v, tr, &cols, &cw, &sel);
 			while(mouse->buttons)
 				readmouse(mousectl);
 			continue;

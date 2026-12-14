@@ -9,7 +9,7 @@ OFILES=\
 	deco.$O\
 	desk.$O\
 	fsys.$O\
-	glance.$O\
+	overview.$O\
 	items.$O\
 	menu.$O\
 	scrl.$O\

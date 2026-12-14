@@ -428,7 +428,7 @@ graphmenu3(void)
 
 	for(i=0; i<Ngraph; i++)
 		memmove(graphmenustr[i], graph[i].on? "drop " : "add  ", Opwid);
-	n = rmenuhit(3, mousectl, &graphmenu, wscreen);
+	n = rmenuhit(3, mousectl, &graphmenu, wscreen, 0);
 	if(n >= 0 && n < Ngraph)
 		graph[n].on = !graph[n].on;
 }

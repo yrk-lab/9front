@@ -652,12 +652,19 @@ themeswitch(void)
 {
 	Window *v[Maxwin];
 	Image *im;
-	int i, n;
+	Timer *tm;
+	int i, n, t;
 
+	/*
+	 * what the screen shows held while the windows repaint, each
+	 * in its own thread at once; the backdrop and the bar, drawn
+	 * straight to the screen, last, so all shows in one flush
+	 */
+	comphold(1);
+	flushimage(display, 1);
+	barheld = 1;
 	themeset(!theme);
 	compshadows();
-	backdrop();
-	draw(view, view->r, background, nil, ZP);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && Dx(window[i]->screenr) > 0)
@@ -671,13 +678,31 @@ themeswitch(void)
 		wsendctlmesg(v[i], Reshaped, v[i]->screenr, im);
 		wclose(v[i]);
 	}
+	/* until each window has taken its message, and a little more */
+	for(t=0; t<400; t+=10){
+		tm = timerstart(10);
+		recv(tm->c, nil);
+		timerstop(tm);
+		for(i=0; i<n; i++)
+			if(v[i]->cctl->n > 0)
+				break;
+		if(i == n)
+			break;
+	}
+	tm = timerstart(30);
+	recv(tm->c, nil);
+	timerstop(tm);
+	backdrop();
+	draw(view, view->r, background, nil, ZP);
 	bartop();
-	barchanged();
+	barheld = 0;
+	drawbar();
+	comphold(0);
 	flushimage(display, 1);
 }
 
 /*
- * the eye's button 2 menu, a menu like button 3's: the desktop's
+ * the tiles' button 2 menu, a menu like button 3's: the desktop's
  * windows, top first, then the hidden ones; it opens at the mouse
  * with the last one chosen under it
  */
@@ -709,7 +734,7 @@ windowlist(Mousectl *mc)
 	liststr[k] = nil;
 	if(k == 0)
 		return;
-	i = rmenuhit(2, mc, &listmenu, wscreen);
+	i = rmenuhit(2, mc, &listmenu, wscreen, k > n? n : 0);
 	if(i < 0 || !iswindow(listw[i]))
 		return;
 	if(Dx(listw[i]->screenr) <= 0)

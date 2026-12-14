@@ -13,7 +13,9 @@
 /*
  * libdraw's menuhit in riva's look: a thin window, round at the
  * corners, the items spaced as the design has them; the selected
- * item on a lighter rounded band with a focus mark at its left
+ * item on a lighter rounded band with a focus mark at its left.
+ * Items from group on, if it is not 0, are a second group: dim,
+ * under a rule.
  */
 
 enum
@@ -31,7 +33,20 @@ enum
 	Maxunscroll = 25,	/* maximum #entries before scrolling turns on */
 	Nscroll = 20,		/* number entries in scrolling part */
 	Menuscrollwid = 12,	/* width of scroll bar */
+	Sep = 9,		/* the rule between the groups and round it */
+	Sepin = 10,		/* the rule from the frame */
 };
+
+static int	group;	/* the second group's first item, 0 for none */
+static int	gap;	/* the row the rule is over, as drawn, -1 for none */
+
+static void
+setgap(int off, int nitemdrawn)
+{
+	gap = -1;
+	if(group > off && group < off+nitemdrawn)
+		gap = group-off;
+}
 
 static int
 itemht(void)
@@ -46,6 +61,8 @@ menurect(Rectangle r, int i)
 	if(i < 0)
 		return Rect(0, 0, 0, 0);
 	r.min.y += itemht()*i;
+	if(gap >= 0 && i >= gap)
+		r.min.y += Sep;
 	r.max.y = r.min.y+itemht();
 	return r;
 }
@@ -54,9 +71,17 @@ menurect(Rectangle r, int i)
 static int
 menusel(Rectangle r, Point p)
 {
+	int y;
+
 	if(!ptinrect(p, r))
 		return -1;
-	return (p.y-r.min.y)/itemht();
+	y = p.y-r.min.y;
+	if(gap >= 0 && y >= gap*itemht()){
+		if(y < gap*itemht()+Sep)
+			return -1;
+		y -= Sep;
+	}
+	return y/itemht();
 }
 
 static void
@@ -88,7 +113,7 @@ paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, 
 	}
 	pt.x = (r.min.x+r.max.x-stringwidth(font, item))/2;
 	pt.y = r.min.y+Vspacing/2;
-	string(m, pt, role[DText], pt, font, item);
+	string(m, pt, role[group > 0 && i+off >= group && !highlight? DTextdim : DText], pt, font, item);
 }
 
 /*
@@ -121,8 +146,19 @@ menupaint(Image *b, Menu *menu, Rectangle textr, int off, int nitemdrawn)
 {
 	int i;
 
+	Rectangle r;
+
 	for(i = 0; i<nitemdrawn; i++)
 		paintitem(b, menu, textr, off, i, 0, nil, nil);
+	if(group > 0){
+		/* the rule, or where it was */
+		r = Rect(textr.min.x, textr.max.y-Sep, textr.max.x, textr.max.y);
+		if(gap >= 0)
+			r = Rect(textr.min.x, textr.min.y+gap*itemht(), textr.max.x, textr.min.y+gap*itemht()+Sep);
+		draw(b, r, role[DBackalt], nil, ZP);
+		if(gap >= 0)
+			draw(b, Rect(r.min.x+Sepin, r.min.y+Sep/2, r.max.x-Sepin, r.min.y+Sep/2+1), role[DBorder], nil, ZP);
+	}
 }
 
 /* the scroll bar as a window's: a rule and a rounded thumb */
@@ -143,7 +179,7 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
 }
 
 int
-rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
+rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
 	int scrolling;
@@ -164,6 +200,9 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	}
 	if(menu->lasthit<0 || menu->lasthit>=nitem)
 		menu->lasthit = 0;
+	group = grp;
+	if(group >= nitem)
+		group = 0;
 	screenitem = (Dy(screen->r)-2*Vmargin-10)/itemht();
 	sw = 0;
 	if(nitem>Maxunscroll || nitem>screenitem){
@@ -187,8 +226,9 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	wid = maxwid + 2*Hmargin;
 	if(wid < Minwid)
 		wid = Minwid;
-	r = Rect(0, 0, sw+wid, nitemdrawn*itemht()+2*Vmargin);
-	r = rectsubpt(r, Pt(sw+wid/2, Vmargin+lasti*itemht()+itemht()/2));
+	setgap(off, nitemdrawn);
+	r = Rect(0, 0, sw+wid, nitemdrawn*itemht()+2*Vmargin+(group > 0? Sep : 0));
+	r = rectsubpt(r, Pt(sw+wid/2, Vmargin+lasti*itemht()+(gap >= 0 && lasti >= gap? Sep : 0)+itemht()/2));
 	r = rectaddpt(r, mc->xy);
 	pt = ZP;
 	if(r.max.x>screen->r.max.x)
@@ -234,6 +274,7 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 					noff = nitem-nitemdrawn;
 				if(noff != off){
 					off = noff;
+					setgap(off, nitemdrawn);
 					menupaint(b, menu, textr, off, nitemdrawn);
 					menuscrollpaint(b, scrollr, off, nitem, nitemdrawn);
 				}
