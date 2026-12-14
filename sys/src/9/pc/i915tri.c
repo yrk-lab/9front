@@ -469,35 +469,62 @@ zof(Memdata *md)
 	return h != nil ? h->z : nil;
 }
 
-/* gpubusy's accounting: the engine seen idle, or sent work */
+/*
+ * gpubusy's accounting: the engine seen idle, or sent work. The
+ * clock (i915tick) and processes do it, on any processor, so under
+ * busylock; and as the processors' fastticks need not agree, an
+ * interval is never less than 0, nor the count less than it was.
+ */
+static Lock busylock;
+
+static uvlong
+since(uvlong t0)
+{
+	uvlong t;
+
+	t = fastticks(nil);
+	return (vlong)(t - t0) > 0 ? t - t0 : 0;
+}
+
 static void
 idleseen(void)
 {
+	ilock(&busylock);
 	if(ig.running && (int)(ig.hws[Seqno] - ig.seq) >= 0){
-		ig.busy += fastticks(nil) - ig.t0;
+		ig.busy += since(ig.t0);
 		ig.running = 0;
 	}
+	iunlock(&busylock);
 }
 
 static void
 started(void)
 {
+	ilock(&busylock);
 	if(!ig.running){
 		ig.t0 = fastticks(nil);
 		ig.running = 1;
 	}
+	iunlock(&busylock);
 }
 
 static uvlong
 i915busy(void)
 {
+	static uvlong last;
 	uvlong b;
 
 	idleseen();
+	ilock(&busylock);
 	b = ig.busy;
 	if(ig.running)
-		b += fastticks(nil) - ig.t0;
-	return fastticks2ns(b);
+		b += since(ig.t0);
+	b = fastticks2ns(b);
+	if(b < last)
+		b = last;
+	last = b;
+	iunlock(&busylock);
+	return b;
 }
 
 static int	i915fill(VGAscr*, Rectangle, ulong);
