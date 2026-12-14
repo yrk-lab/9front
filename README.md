@@ -163,3 +163,13 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva8-apps.png, riva8-apps-light.png | sam's layer framed as riva's windows, focus marks on the current one; mothra's scroll bars; the libcontrol demo |
 | riva8-sam-zoom.png, riva8-sam-light-zoom.png, riva8-mothra-zoom.png | 2x of the same |
 | riva8-ctl.png, riva8-ctl-zoom.png | libcontrol: frames with a graded outline and radius 3 corners, the slider as a rule, fill and thumb |
+
+## phase 9
+
+| file | what |
+|---|---|
+| riva9-boot-strip.png | the boot mark with the word clear of Glenda's feet: 28 px between them, the space between Plan and 9 being 23 px |
+| riva9-backdrop.png | the same mark as the desk's watermark |
+| riva9-ctl-focus.png, -zoom | libcontrol: the entry holding the keyboard, framed in the focus colour |
+| riva9-sam.png, -zoom, -bottom-zoom | sam with two files, the bottom layer current: its outline lit, the focus marks at its corners, the other layer dimmed |
+| riva9-sam-light.png, -zoom | the same in the light theme |
