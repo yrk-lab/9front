@@ -27,18 +27,21 @@ enum
 {
 	Radius	= 8,		/* of the corners */
 	Tile	= 32,		/* a shadow's edges are drawn this much at a time */
-	Model	= 2*Radius+Tile,	/* the window a shadow image is the shadow of */
 	Barshadow	= 12,	/* how far the bar's shadow reaches */
 };
 
+/*
+ * a window's shadow is black blurred by a gaussian of deviation
+ * dev, fallen dy, reaching out 5dev/2, as strong as alpha[theme]
+ */
 static struct
 {
-	int	out;		/* how far it reaches out */
-	int	dy;		/* how far down it falls */
-	int	weight;	/* its alpha over the theme's, in eighths */
+	int	dev;
+	int	dy;
+	int	alpha[2];	/* dark, light */
 } shadows[2] = {
-	{ 10, 3, 8 },
-	{ 18, 6, 12 },
+	{ 12, 8, { 0x73, 0x38 } },
+	{ 24, 16, { 0xB3, 0x66 } },
 };
 
 enum	/* looks of the border */
@@ -83,37 +86,47 @@ mkmask(void)
 	return m;
 }
 
+/* how far a shadow reaches out, and its model window's size */
+static int
+reach(int i)
+{
+	return 5*shadows[i].dev/2;
+}
+
+static int
+model(int i)
+{
+	return 2*(reach(i) > Radius? reach(i) : Radius) + Tile;
+}
+
+/* the share of a gaussian of deviation dev up to x, near enough */
+static double
+cum(double x, double dev)
+{
+	return 1/(1 + exp(-1.702*x/dev));
+}
+
 /*
- * the shadow of the model window [0,Model)², corners of Radius,
- * dropped dy and blurred out, as black with alpha a at most
+ * the shadow of the model window [0,n)², its edges blurred by dev
+ * and dropped dy, as black with alpha a at most: across and down the
+ * blur of a square is the product of the blurs of its two sides
  */
 static void
-loadshadow(Image *s, int out, int dy, int a)
+loadshadow(Image *s, int n, int dev, int dy, int a)
 {
 	uchar *buf, *p;
 	int x, y, w, h;
-	double px, py, qx, qy, d, f, half;
+	double px, py, f;
 
 	w = Dx(s->r);
 	h = Dy(s->r);
 	buf = emalloc(w*h*4);
-	half = Model/2.0;
 	p = buf;
 	for(y=s->r.min.y; y<s->r.max.y; y++)
 		for(x=s->r.min.x; x<s->r.max.x; x++){
 			px = x + 0.5;
-			py = y + 0.5;
-			qx = fabs(px - half) - (half - Radius);
-			qy = fabs(py - half - dy) - (half - Radius);
-			d = sqrt((qx>0? qx*qx : 0) + (qy>0? qy*qy : 0)) - Radius;
-			if(qx < 0 && qy < 0)
-				d = (qx > qy? qx : qy) - Radius;
-			if(d <= 0)
-				f = 1;
-			else if(d >= out)
-				f = 0;
-			else
-				f = (1 - d/out)*(1 - d/out);
+			py = y + 0.5 - dy;
+			f = cum(px, dev) * cum(n-px, dev) * cum(py, dev) * cum(n-py, dev);
 			p[0] = a*f;	/* RGBA32: a, b, g, r */
 			p[1] = 0;
 			p[2] = 0;
@@ -188,19 +201,14 @@ loadbarshadow(Image *s, int a)
 void
 compshadows(void)
 {
-	int i, a;
+	int i;
 
 	if(barshadow != nil)
 		loadbarshadow(barshadow, theme == 0? 0x73 : 0x40);
 
-	for(i=0; i<2; i++){
-		if(shadow[i] == nil)
-			continue;
-		a = (themeshadow() & 0xFF) * shadows[i].weight / 8;
-		if(a > 0xFF)
-			a = 0xFF;
-		loadshadow(shadow[i], shadows[i].out, shadows[i].dy, a);
-	}
+	for(i=0; i<2; i++)
+		if(shadow[i] != nil)
+			loadshadow(shadow[i], model(i), shadows[i].dev, shadows[i].dy, shadows[i].alpha[theme]);
 	if(cmask == nil)
 		return;
 	for(i=0; i<Nedge; i++)
@@ -217,14 +225,15 @@ compshadows(void)
 void
 compinit(void)
 {
-	int i, o, dy, rc;
+	int i, o, dy, n, rc;
 
 	if(cmask == nil){
 		cmask = mkmask();
 		for(i=0; i<2; i++){
-			o = shadows[i].out;
+			o = reach(i);
 			dy = shadows[i].dy;
-			shadow[i] = allocimage(display, Rect(-o, -o+dy, Model+o, Model+o+dy), RGBA32, 0, DTransparent);
+			n = model(i);
+			shadow[i] = allocimage(display, Rect(-o, -o+dy, n+o, n+o+dy), RGBA32, 0, DTransparent);
 		}
 		barshadow = allocimage(display, Rect(0, 0, 1, Barshadow), RGBA32, 1, DTransparent);
 		for(i=0; i<Nedge; i++)

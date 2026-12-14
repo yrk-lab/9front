@@ -54,7 +54,6 @@ void	labeledit(Rectangle);
 int	barclick(Mouse*);
 void	themeswitch(void);
 void	themeset(int);
-ulong	themeshadow(void);
 void	backdrop(void);
 void	cycle(int);
 void	iteminit(void);

@@ -357,13 +357,6 @@ themepublish(void)
 	}
 }
 
-/* the theme's shadow colour, for the compositor's shadows */
-ulong
-themeshadow(void)
-{
-	return roles[theme][DShadow];
-}
-
 static void
 repaint(Image *i, ulong c)
 {
