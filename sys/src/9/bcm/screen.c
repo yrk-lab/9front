@@ -148,6 +148,7 @@ screeninit(void)
 	uchar *fb;
 	int set;
 	ulong chan;
+	char *p;
 
 	set = screensize() == 0;
 	fb = fbinit(set, &xgscreen.r.max.x, &xgscreen.r.max.y, &xgscreen.depth);
@@ -174,6 +175,10 @@ screeninit(void)
 	}
 	memsetchan(&xgscreen, chan);
 	conf.monitor = 1;
+	if((p = getconf("*dpi")) != nil)
+		drawdpi = atoi(p);
+	else
+		drawdpi = fbdpi(Dx(xgscreen.r));
 	xgdata.bdata = fb;
 	xgdata.ref = 1;
 	gscreen = &xgscreen;

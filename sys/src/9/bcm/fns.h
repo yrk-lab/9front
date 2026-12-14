@@ -34,6 +34,7 @@ extern int dmawait(int);
 extern uintptr dmaaddr(void *va);
 extern void egpset(uint, int);
 extern int fbblank(int);
+extern int fbdpi(int);
 extern void* fbinit(int, int*, int*, int*);
 extern u32int farget(void);
 extern void fpon(void);
