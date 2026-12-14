@@ -12,7 +12,7 @@
 
 /*
  * The bar's items left of the clock, right to left: the battery and
- * the wifi network (each only if there is one), the keyboard layout,
+ * a wifi mark (each only if there is one), the keyboard layout,
  * and little load graphs, which button 3 adds and drops with the
  * menu of stats(1).  A proc samples them every second.  The clock's
  * month calendar is here too.
@@ -284,10 +284,25 @@ iteminit(void)
 static void
 drawgraph(Image *b, Graph *g, Rectangle r)
 {
+	static Image *faint;
+	static int faintof = -1;
+	char name[16], *e;
 	uvlong max, v;
 	int i, h, n;
 
 	draw(b, r, role[DTextdim], role[DHint], ZP);
+	/* its name under the samples, faint, as a watermark */
+	if(faintof != theme){
+		freeimage(faint);
+		faint = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, setalpha(rolecol(DTextdim), 0x60));
+		faintof = theme;
+	}
+	snprint(name, sizeof name, "%s", graphstr[g-graph]+Opwid);
+	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
+		e[-1] = 0;
+	if(faint != nil)
+		string(b, Pt((r.min.x+r.max.x-stringwidth(font, name))/2, (r.min.y+r.max.y-font->height)/2),
+			faint, ZP, font, name);
 	max = g->max;
 	if(max == 0)
 		for(i=0; i<Nhist; i++)
@@ -351,9 +366,7 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		x = r.min.x - 14;
 	}
 	if(essid[0]){
-		x -= stringwidth(font, essid);
-		string(b, Pt(x, bartexty()), role[DTextdim], ZP, font, essid);
-		/* three arcs, the outer as high as the chip but 4 */
+		/* the network's name only in wifi/ctl: three arcs, the outer as high as the chip but 4 */
 		n = (chipht-4)/3;
 		p = Pt(x-6-2*n, cy+(chipht-4)/2);
 		for(i=1; i<=3; i++)
