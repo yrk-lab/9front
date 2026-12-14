@@ -13,6 +13,24 @@
 #include <cursor.h>
 #include "screen.h"
 
+/*
+ * Gen3 (915, 945): the GTT is not in the registers' BAR, and the
+ * cursor is read from a physical address, not a graphics one.
+ */
+static int
+isgen3(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x2582:	/* 915G */
+	case 0x2592:	/* 915GM */
+	case 0x2772:	/* 945G */
+	case 0x27a2:	/* 945GM */
+	case 0x27ae:	/* 945GME */
+		return 1;
+	}
+	return 0;
+}
+
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
@@ -24,6 +42,8 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 		print("igfx: no memory for cursor image\n");
 		return 0;
 	}
+	if(isgen3(pci))
+		return PADDR(buf);
 	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
 	p = (u32int*)((uchar*)mmio + pci->mem[0].size/2) + n;
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
@@ -425,7 +445,10 @@ igfxcurload(VGAscr* scr, Cursor* curs)
 
 	if(scr->storage == 0)
 		return;
-	p = (u32int*)((uchar*)scr->vaddr + scr->storage);
+	if(isgen3(scr->pci))
+		p = KADDR(scr->storage);
+	else
+		p = (u32int*)((uchar*)scr->vaddr + scr->storage);
 	memset(p, 0, 64*64*4);
 	for(i=0;i<32;i++) {
 		set = curs->set[i];
@@ -439,6 +462,8 @@ igfxcurload(VGAscr* scr, Cursor* curs)
 		if(i & 1)
 			p += 64-16;
 	}
+	if(isgen3(scr->pci))
+		wbinvd();	/* the display reads memory, not the CPU's cache */
 	scr->offset = curs->offset;
 }
 
@@ -478,6 +503,8 @@ igfxcurregs(VGAscr* scr, int pipe)
 			return nil;
 		break;
 	case 0x2592:	/* GM915 */
+	case 0x27a2:	/* GM945: its panel is on pipe B */
+	case 0x27ae:	/* GME945 */
 	case 0x2a42:	/* X200 */
 	case 0x29a2:	/* 82P965/G965 HECI desktop */
 	case 0x2a02:	/* CF-R7 */

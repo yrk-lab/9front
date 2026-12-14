@@ -452,10 +452,15 @@ ctlr
 	ctlr=igfx linear=1
 
 ctlr
+	vid=0x8086 did=0x27a2	# Intel GM945/82940GML
+	link=vga
+	hwgc=igfxhwgc
+	ctlr=igfx linear=1
+
+ctlr
 	vid=0x8086 did=0xa011   # PineView Graphics
 	vid=0x8086 did=0x2592	# Intel 915GM
 	vid=0x8086 did=0x27ae	# Intel 945GME
-	vid=0x8086 did=0x27a2	# Intel GM945/82940GML (hardware cursor broken)
 	vid=0x8086 did=0x2a02	# Intel GM965/GL960/X3100 (hardware cursor broken)
 	link=vga
 	ctlr=igfx linear=1
