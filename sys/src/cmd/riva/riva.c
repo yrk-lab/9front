@@ -239,6 +239,8 @@ threadmain(int argc, char *argv[])
 	}
 	iconinit();
 	backdrop();
+	if(getenv("wsys") == nil)	/* on the bare console, after the boot screen */
+		bootglide();
 	ndesk = 2;
 	cmdc = chancreate(sizeof(ulong), 8);
 

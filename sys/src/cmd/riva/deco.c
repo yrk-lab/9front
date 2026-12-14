@@ -254,6 +254,65 @@ backdrop(void)
 	draw(background, r, role[DDeskmark], logo, logo->r.min);
 }
 
+/* a colour k/n of the way from a to b, both RGBA */
+static ulong
+mixcol(ulong a, ulong b, int k, int n)
+{
+	ulong c;
+	int i, x, y;
+
+	c = 0;
+	for(i=8; i<32; i+=8){
+		x = a>>i & 0xFF;
+		y = b>>i & 0xFF;
+		c |= (ulong)(x + (y-x)*k/n) << i;
+	}
+	return c | 0xFF;
+}
+
+/*
+ * riva's first frames on the bare console: the kernel's boot screen
+ * again, the logo on the dark desk where the kernel drew it, held a
+ * moment, then gliding to the backdrop's mark as the desk turns to
+ * the theme's
+ */
+void
+bootglide(void)
+{
+	enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
+	Point c, p0, p1, p;
+	Image *desk, *col;
+	ulong d1, m1;
+	int k;
+
+	if(logo == nil || background == role[DDesk])
+		return;
+	c = Pt((screen->r.min.x+screen->r.max.x)/2, screen->r.min.y + Dy(screen->r)*467/1000);
+	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
+	p1 = subpt(screen->r.max, subpt(logo->r.max, logo->r.min));
+	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
+	d1 = rolecol(DDesk);
+	m1 = rolecol(DDeskmark);
+	for(k=0; k<=Steps; k++){
+		desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, d1, k, Steps));
+		col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, m1, k, Steps));
+		if(desk == nil || col == nil){
+			freeimage(desk);
+			freeimage(col);
+			return;
+		}
+		/* ease out: most of the way early */
+		p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
+		p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
+		draw(screen, screen->r, desk, nil, ZP);
+		draw(screen, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
+		flushimage(display, 1);
+		freeimage(desk);
+		freeimage(col);
+		sleep(k == 0? Hold : Step);
+	}
+}
+
 /*
  * the status bar
  */
