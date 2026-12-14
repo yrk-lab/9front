@@ -149,7 +149,7 @@ does with button 3; a button 1 click on the backdrop does nothing
 yet.
 The rubber band of
 .B New
-is faintly filled with the window colour and its cursor has a plus;
+is faintly filled with its own colour and its cursor has a plus;
 that of
 .B Resize
 is hollow with corner brackets, its cursor has a corner, and the

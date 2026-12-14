@@ -1028,13 +1028,13 @@ enum
 
 /*
  * the rubber band of a sweep, made of thin windows over the rest:
- * New's is filled faintly with the window colour (a window of what
+ * New's is filled faintly with the band's colour (a window of what
  * is under it, tinted); Resize's is hollow, with corner brackets
  */
 static void
 band(Rectangle r, int resize)
 {
-	static Image *e[4+8], *fill, *quarter;
+	static Image *e[4+8], *fill, *faint;
 	Rectangle b[4+8];
 	Point c[4];
 	int i, n;
@@ -1052,12 +1052,12 @@ band(Rectangle r, int resize)
 	if(!resize){
 		/* what is under it, so the band goes first */
 		flushimage(display, 1);
-		if(quarter == nil)
-			quarter = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x40404040);
+		if(faint == nil)
+			faint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x26262626);
 		fill = allocwindow(wscreen, r, Refbackup, DNofill);
 		if(fill != nil){
 			draw(fill, r, screen, nil, r.min);
-			draw(fill, r, role[DBack], quarter, ZP);
+			draw(fill, r, role[DOutlinehi], faint, ZP);
 		}
 	}
 	b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+Bandwid);
