@@ -70,6 +70,7 @@ enum {
 	 */
 	Gbase	= 48<<20,
 	Ringsz	= 4*BY2PG,
+	Headmask	= 0x1FFFFC,	/* the head's offset; above it, a count of wraps */
 	Nslot	= 16,
 	Slotsz	= 128<<10,
 	Fixedsz	= Ringsz + Nslot*Slotsz,
@@ -105,7 +106,7 @@ enum {
 	Rtalign	= 64,
 	Texalign	= 4,
 
-	Hangms	= 2000,	/* a batch not done in this long hung the engine */
+	Hangms	= 4000,	/* the engine not moving on for this long has hung */
 };
 
 /* instructions */
@@ -263,6 +264,7 @@ static struct {
 	u32int	*gtt;
 	ulong	ngtt;	/* entries */
 	ulong	fb;	/* the fixed part's graphics address */
+	u32int	offseq;	/* the last number sent when the engine seemed hung */
 	uchar	*fixed;	/* its kernel memory, at Gbase */
 	uchar	*hwsmem;	/* the status page's */
 	u32int	*hws;	/* the status page */
@@ -285,6 +287,7 @@ static struct {
 #define	gpage(ga)	((u32int*)((uchar*)ig.scr->vaddr + (ga)))
 #define	Ring	ig.fb
 #define	Batch	(ig.fb + Ringsz + ig.slot*Slotsz)
+#define	Batch0	(ig.fb + Ringsz)
 
 static int	waitseq(u32int);
 
@@ -442,13 +445,6 @@ gaddr(Gmap **o, uchar *a, ulong n)
 	return m->ga + ((uintptr)a - m->p0);
 }
 
-static void
-gstamp(Gmap *m)
-{
-	if(m != nil && (int)(m->seq - ig.seq) > 0)
-		m->seq = ig.seq;
-}
-
 static Hw*
 gethw(Memdata *md)
 {
@@ -501,20 +497,52 @@ i915busy(void)
 	return fastticks2ns(b);
 }
 
+static int	i915fill(VGAscr*, Rectangle, ulong);
+static int	i915scroll(VGAscr*, Rectangle, Rectangle);
+
 static void
 i915tick(void)
 {
 	if(ig.init > 0)
 		idleseen();
+	else if(ig.init < 0 && ig.offseq != 0 && (int)(ig.hws[Seqno] - ig.offseq) >= 0
+	&& (ig.mmio[Rhead] & Headmask) == (ig.mmio[Rtail] & 0x1FFFF8)){
+		/* it was slow, not hung: everything sent is done */
+		print("i915: the engine finished after all; on again\n");
+		ig.offseq = 0;
+		ig.running = 0;
+		ig.init = 1;
+		ig.scr->fill = i915fill;
+		ig.scr->scroll = i915scroll;
+	}
 }
 
 static void
 off(char *why)
 {
+	u32int a, *p;
+	int i;
+
+	a = ig.mmio[Acthd];
 	print("i915: %s: head %#ux tail %#ux acthd %#ux ipeir %#ux ipehr %#ux eir %#ux esr %#ux\n",
-		why, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipeir],
+		why, ig.mmio[Rhead], ig.mmio[Rtail], a, ig.mmio[Ipeir],
 		ig.mmio[Ipehr], ig.mmio[Eir], ig.mmio[Esr]);
 	print("i915: last done %ud, last sent %ud; the GPU is off\n", ig.hws[Seqno], ig.seq);
+	/* the commands round the one the engine is at, if it is in our batches */
+	if(ig.fb != 0 && a >= Batch0 && a < Batch0 + Nslot*Slotsz){
+		a &= ~3;
+		p = gpage(a < Batch0 + 32 ? Batch0 : a - 32);
+		print("i915: from %#ux:", (u32int)(a < Batch0 + 32 ? Batch0 : a - 32));
+		for(i = 0; i < 24; i++)
+			print(" %.8ux", p[i]);
+		print("\n");
+		p = gpage(a - (a - Batch0) % Slotsz);
+		print("i915: its batch:");
+		for(i = 0; i < 48; i++)
+			print(" %.8ux", p[i]);
+		print("\n");
+	}
+	ig.offseq = ig.seq;
 	ig.init = -1;
 	ig.scr->fill = nil;
 	ig.scr->scroll = nil;
@@ -522,32 +550,49 @@ off(char *why)
 }
 
 /*
- * Wait for the batch or blit numbered s: 0, or -1 if it did not finish
- * in Hangms. There is no engine reset here: after a hang the driver
- * stays off and memdraw draws (what the GPU had queued may be lost).
+ * Wait for the batch or blit numbered s: 0, or -1 if the engine did
+ * not move on (its head, the command it is at, the last number done)
+ * for Hangms. Time alone is no sign of a hang: the waiting process
+ * may not run for a while when the CPU is busy. There is no engine
+ * reset here: after a hang memdraw draws; if the engine finishes
+ * after all, the clock turns it on again (i915tick).
  */
 static int
 waitseq(u32int s)
 {
 	uvlong t0;
+	u32int h, a, d, h0, a0, d0;
 	int i;
 
 	if(ig.init < 0)
 		return -1;
 	t0 = fastticks(nil);
+	h0 = ig.mmio[Rhead];
+	a0 = ig.mmio[Acthd];
+	d0 = ig.hws[Seqno];
 	for(i = 0;; i++){
 		if((int)(ig.hws[Seqno] - s) >= 0){
 			idleseen();
 			return 0;
 		}
 		if((i & 1023) == 1023){
-			if(fastticks2us(fastticks(nil) - t0) > Hangms*1000)
+			h = ig.mmio[Rhead];
+			a = ig.mmio[Acthd];
+			d = ig.hws[Seqno];
+			if(h != h0 || a != a0 || d != d0){
+				h0 = h;
+				a0 = a;
+				d0 = d;
+				t0 = fastticks(nil);
+			}else if(fastticks2us(fastticks(nil) - t0) > Hangms*1000)
 				break;
 			if(islo())
 				sched();
 		}
 	}
-	off("the engine did not finish");
+	if((int)(ig.hws[Seqno] - s) >= 0)
+		return 0;
+	off("the engine stopped");
 	return -1;
 }
 
@@ -575,22 +620,37 @@ hwwait(Hw *h)
 
 /*
  * Wait for n free dwords from t on: the head is what the engine has
- * yet to read, and the tail stays 16 dwords short of it.
+ * yet to read, and the tail stays 16 dwords short of it. -1 if the
+ * engine does not move on for Hangms, as in waitseq.
  */
 static int
 ringwait(int t, int n)
 {
+	uvlong t0;
+	u32int h0, a0;
 	int h, s, i;
 
-	for(i = 0; i < 1000000; i++){
-		h = (ig.mmio[Rhead] & 0x1FFFFC)/4 % (Ringsz/4);
+	t0 = fastticks(nil);
+	h0 = ig.mmio[Rhead];
+	a0 = ig.mmio[Acthd];
+	for(i = 0;; i++){
+		h = (ig.mmio[Rhead] & Headmask)/4 % (Ringsz/4);
 		s = h - (t + 16);
 		if(s < 0)
 			s += Ringsz/4;
 		if(s >= n)
 			return 0;
+		if((i & 1023) == 1023){
+			if(ig.mmio[Rhead] != h0 || ig.mmio[Acthd] != a0){
+				h0 = ig.mmio[Rhead];
+				a0 = ig.mmio[Acthd];
+				t0 = fastticks(nil);
+			}else if(fastticks2us(fastticks(nil) - t0) > Hangms*1000)
+				return -1;
+			if(islo())
+				sched();
+		}
 	}
-	return -1;
 }
 
 /*
@@ -1978,8 +2038,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		if(run() < 0)
 			break;
 	}
+	/* the mappings are in use until the call's last batch is done */
 	for(k = 0; k < nelem(c.gm); k++)
-		gstamp(c.gm[k]);
+		if(c.gm[k] != nil)
+			c.gm[k]->seq = ig.seq;
 	if(i > 0){
 		hd->seq = ig.seq;
 		if(hd->rt != nil)
