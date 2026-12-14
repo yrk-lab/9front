@@ -131,12 +131,60 @@ flclose(Flayer *l)
 	newvisibilities(1);
 }
 
+enum
+{
+	Markwid	= 24,	/* the focus marks along the bottom */
+	Markht	= 8,	/* and up the sides */
+	Markthick	= 3,
+};
+
+/*
+ * A layer's frame, as riva's windows have theirs: the margin in
+ * the layer's background with a 1 px outline graded down it, lit
+ * on the current layer, which has the focus marks at its bottom
+ * corners; its tick and scroll bar follow.
+ */
+static void
+flframe(Flayer *l, int cur)
+{
+	Image *b, **t, *top, *bot;
+	Rectangle r;
+
+	b = l->f.b;
+	r = l->entire;
+	t = display->theme;
+	border(b, r, FLMARGIN, l->f.cols[BACK], ZP);
+	top = cur? t[DOutlinehi] : t[DOutline];
+	bot = cur? t[DOutline] : t[DOutlinelo];
+	draw(b, Rect(r.min.x, r.min.y, r.max.x, r.min.y+1), top, nil, ZP);
+	draw(b, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), bot, nil, ZP);
+	drawgrad(b, Rect(r.min.x, r.min.y, r.min.x+1, r.max.y), top, bot);
+	drawgrad(b, Rect(r.max.x-1, r.min.y, r.max.x, r.max.y), top, bot);
+	if(cur){
+		draw(b, Rect(r.min.x, r.max.y-Markthick, r.min.x+Markwid, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.min.x, r.max.y-Markht, r.min.x+Markthick, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.max.x-Markwid, r.max.y-Markthick, r.max.x, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.max.x-Markthick, r.max.y-Markht, r.max.x, r.max.y), t[DFocus], nil, ZP);
+	}
+	l->f.tickstyle = cur? Lit : Dimmed;
+}
+
 void
 flborder(Flayer *l, int wide)
 {
+	Point p;
+	int tk;
+
 	if(flprepare(l)){
-		border(l->f.b, l->entire, FLMARGIN, l->f.cols[BACK], ZP);
-		border(l->f.b, l->entire, wide? FLMARGIN : 1, l->f.cols[BORD], ZP);
+		tk = l->f.ticked;
+		p = frptofchar(&l->f, l->f.p0);
+		if(tk)
+			frtick(&l->f, p, 0);
+		flframe(l, wide);
+		if(tk)
+			frtick(&l->f, p, 1);
+		l->lastsr = ZR;
+		scrdraw(l, scrtotal(l));
 		if(l->visible==Some)
 			flrefresh(l, l->entire, 0);
 	}
@@ -443,7 +491,7 @@ flprepare(Flayer *l)
 		else if((f->b = allocimage(display, l->entire, screen->chan, 0, 0))==0)
 			return 0;
 		draw(f->b, l->entire, f->cols[BACK], nil, ZP);
-		border(f->b, l->entire, l==llist[0]? FLMARGIN : 1, f->cols[BORD], ZP);
+		flframe(l, l==llist[0]);
 		n = f->nchars;
 		frinit(f, f->entire, f->font, f->b, 0);
 		f->maxtab = maxtab*stringwidth(f->font, "0");
