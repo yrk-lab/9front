@@ -109,31 +109,86 @@ minirect(Rectangle m, Rectangle r)
 	return r;
 }
 
-/* the desktop in little: the windows that show, the current one lit */
-static void
-drawmini(Image *b, Rectangle m)
-{
-	Window *w;
-	int i;
+/* where things are on the bar, for clicks */
+static Rectangle	minir[Maxdesk];
+static Rectangle	plusr;
+static Rectangle	labelr;
+static Rectangle	piller;
+static Image	*dimmask;	/* leaves 60% of what is under it */
 
-	draw(b, m, role[DDesk], nil, ZP);
-	for(i=0; i<nwindow; i++){
+/* the label being edited, if editing */
+static int	editing;
+static char	editbuf[256];
+
+/* desktop d in little: its windows, its current one lit */
+static void
+drawmini(Image *b, Rectangle m, int d)
+{
+	Window *v[Maxwin], *w, *c;
+	Rectangle r;
+	int i, n;
+
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++){
 		w = window[i];
-		if(w == input || w->deleted || w == wkeyboard || Dx(w->screenr) <= 0)
+		if(w->deleted || w == wkeyboard || w->desk != d)
 			continue;
-		draw(b, minirect(m, w->screenr), role[DOutline], nil, ZP);
+		if(d == curdesk ? Dx(w->screenr) > 0 : w->deskaway)
+			v[n++] = w;
 	}
-	if(input != nil && !input->deleted && Dx(input->screenr) > 0)
-		draw(b, minirect(m, input->screenr), role[DOutlinehi], nil, ZP);
-	border(b, insetrect(m, -1), 1, role[DFocus], ZP);
+	qsort(v, n, sizeof v[0], wtopcmp);
+	c = d == curdesk ? input : deskcur[d];
+	draw(b, m, role[DDesk], nil, ZP);
+	for(i=0; i<n; i++){
+		w = v[i];
+		r = Dx(w->screenr) > 0 ? w->screenr : w->i->r;
+		draw(b, minirect(m, r), role[w == c ? DOutlinehi : DOutline], nil, ZP);
+		border(b, minirect(m, r), 1, role[DBorder], ZP);
+	}
+	if(d == curdesk){
+		border(b, insetrect(m, -1), 1, role[DBorder], ZP);
+		border(b, insetrect(m, -2), 1, role[DFocus], ZP);
+		border(b, insetrect(m, -3), 1, role[DBorder], ZP);
+	}else{
+		draw(b, m, role[DBar], dimmask, ZP);
+		border(b, insetrect(m, -1), 1, role[DTextdim], ZP);
+	}
+}
+
+/* sun and moon: a pill with the current theme in its knob */
+static void
+drawpill(Image *b, Rectangle p)
+{
+	Rectangle k;
+	Point c;
+
+	draw(b, p, role[DBackalt], nil, ZP);
+	border(b, p, 1, role[DTextdim], ZP);
+	k = insetrect(p, 2);
+	if(theme == 0)
+		k.max.x = k.min.x+Dy(p);
+	else
+		k.min.x = k.max.x-Dy(p);
+	draw(b, k, role[DBar], nil, ZP);
+	border(b, k, 1, role[DOutline], ZP);
+	c = divpt(addpt(k.min, k.max), 2);
+	if(theme == 0){
+		/* a moon */
+		fillellipse(b, c, 4, 4, role[DText], ZP);
+		fillellipse(b, Pt(c.x+2, c.y-2), 3, 3, role[DBar], ZP);
+	}else{
+		/* a sun */
+		fillellipse(b, c, 2, 2, role[DText], ZP);
+		ellipse(b, c, 4, 4, 0, role[DText], ZP);
+	}
 }
 
 static void
 drawbar(void)
 {
-	Rectangle r, m;
+	Rectangle r, m, f;
 	Point p;
-	int x, cy, n, wid;
+	int x, d, cy, n, wid;
 	char clock[32], *s;
 	Tm *tm;
 
@@ -146,35 +201,186 @@ drawbar(void)
 
 	/* an eye */
 	x = r.min.x+10;
+	eyer = Rect(x-6, r.min.y, x+22, r.max.y);
 	fillellipse(bar, Pt(x+8, cy), 8, 5, role[DTextdim], ZP);
 	fillellipse(bar, Pt(x+8, cy), 7, 4, role[DBar], ZP);
 	fillellipse(bar, Pt(x+8, cy), 3, 3, role[DText], ZP);
 	fillellipse(bar, Pt(x+8, cy), 1, 1, role[DBar], ZP);
-	x += 16+12;
+	x += 16+14;
 
-	/* one desktop */
+	/* the desktops */
 	n = Barheight-12;
 	wid = n*Dx(deskr)/Dy(deskr);
-	m = Rect(x, cy-n/2, x+wid, cy-n/2+n);
-	drawmini(bar, m);
-	x = m.max.x+12;
+	for(d=0; d<ndesk; d++){
+		m = Rect(x, cy-n/2, x+wid, cy-n/2+n);
+		minir[d] = insetrect(m, -3);
+		drawmini(bar, m, d);
+		x = m.max.x+10;
+	}
+	plusr = ZR;
+	if(ndesk < Maxdesk){
+		plusr = Rect(x, cy-n/2, x+n, cy-n/2+n);
+		m = insetrect(plusr, 3);
+		draw(bar, Rect(m.min.x, cy, m.max.x, cy+1), role[DTextdim], nil, ZP);
+		draw(bar, Rect((m.min.x+m.max.x)/2, m.min.y, (m.min.x+m.max.x)/2+1, m.max.y), role[DTextdim], nil, ZP);
+		x = plusr.max.x+10;
+	}
+	x += 4;
 
-	/* the clock, at the right */
+	/* the clock, at the right, and the theme to its left */
 	tm = localtime(time(0));
 	snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
 		days[tm->wday], tm->mday, months[tm->mon], tm->hour, tm->min);
 	p = Pt(r.max.x-12-stringwidth(font, clock), cy-font->height/2);
 	string(bar, p, role[DTextdim], ZP, font, clock);
+	piller = Rect(p.x-16-36, cy-8, p.x-16, cy+9);
+	drawpill(bar, piller);
 
 	/* the current window's label, between */
+	labelr = Rect(x, r.min.y, piller.min.x-16, r.max.y);
+	if(editing){
+		f = Rect(x-4, r.min.y+4, labelr.max.x, r.max.y-5);
+		draw(bar, f, role[DBackalt], nil, ZP);
+		border(bar, f, 1, role[DOutlinehi], ZP);
+		p = string(bar, Pt(x, cy-font->height/2), role[DText], ZP, font, editbuf);
+		draw(bar, Rect(p.x+1, p.y, p.x+2, p.y+font->height), role[DText], nil, ZP);
+		return;
+	}
 	if(input == nil || input->deleted || input->label == nil)
 		return;
 	s = input->label;
 	n = strlen(s);
-	wid = p.x-24-x;
+	wid = Dx(labelr);
 	while(n > 0 && stringnwidth(font, s, n) > wid)
 		n--;
 	stringn(bar, Pt(x, cy-font->height/2), role[DTextdim], ZP, font, s, n);
+}
+
+/*
+ * a button went down on the bar: act on it.
+ * 0 if the point is not on the bar
+ */
+int
+barclick(Mouse *m)
+{
+	int d, b;
+
+	if(bar == nil || !ptinrect(m->xy, bar->r))
+		return 0;
+	b = m->buttons;
+	if(ptinrect(m->xy, eyer)){
+		if(b & 1)
+			glance();
+		else if(b & 2)
+			windowlist(mousectl);
+		else if(b & 4)
+			button3menu();
+		return 1;
+	}
+	for(d=0; d<ndesk; d++)
+		if(ptinrect(m->xy, minir[d])){
+			if(b & 1)
+				deskgo(d);
+			else if((b & 2) && d == curdesk)
+				desksolo();
+			return 1;
+		}
+	if(ptinrect(m->xy, plusr)){
+		if(b & 1)
+			desknew();
+		return 1;
+	}
+	if(ptinrect(m->xy, piller)){
+		if(b & 1)
+			themeswitch();
+		return 1;
+	}
+	if(ptinrect(m->xy, labelr)){
+		if(b & 1)
+			labeledit(labelr);
+		else if(b & 4)
+			button3menu();
+		return 1;
+	}
+	if(b & 4)
+		button3menu();
+	return 1;
+}
+
+/*
+ * edit the current window's label in place: Return, Esc or a
+ * click elsewhere keeps it
+ */
+void
+labeledit(Rectangle)
+{
+	Window *w;
+	Channel *k;
+	char *s;
+	Rune r;
+	int n;
+	Alt alts[3];
+
+	w = input;
+	if(w == nil || w->deleted)
+		return;
+	incref(w);
+	snprint(editbuf, sizeof editbuf, "%s", w->label);
+	editing = 1;
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	drawbar();
+	flushimage(display, 1);
+	while(mouse->buttons)
+		readmouse(mousectl);
+	alts[0].c = mousectl->c;
+	alts[0].v = &mousectl->Mouse;
+	alts[0].op = CHANRCV;
+	alts[1].c = k;
+	alts[1].v = &s;
+	alts[1].op = CHANRCV;
+	alts[2].op = CHANEND;
+	for(;;){
+		if(alt(alts) == 0){
+			if(mouse->buttons)
+				break;
+			continue;
+		}
+		if(*s != 'c'){
+			free(s);
+			continue;
+		}
+		chartorune(&r, s+1);
+		free(s);
+		if(r == '\n' || r == Kesc)
+			break;
+		n = strlen(editbuf);
+		if(r == Kbs){
+			/* back over one rune */
+			if(n > 0)
+				n--;
+			while(n > 0 && (editbuf[n]&0xC0) == 0x80)
+				n--;
+			editbuf[n] = 0;
+		}else if(r >= ' ' && r < KF && n+UTFmax < sizeof editbuf){
+			n += runetochar(editbuf+n, &r);
+			editbuf[n] = 0;
+		}
+		drawbar();
+		flushimage(display, 1);
+	}
+	kbdgrab = nil;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
+	editing = 0;
+	if(!w->deleted){
+		free(w->label);
+		w->label = estrdup(editbuf);
+	}
+	wclose(w);
+	drawbar();
+	flushimage(display, 1);
 }
 
 static void
@@ -209,6 +415,7 @@ barinit(void)
 	if(bar == nil)
 		error("can't allocate status bar");
 	if(barc == nil){
+		dimmask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x666666FF);
 		barc = chancreate(sizeof(ulong), 1);
 		threadcreate(barthread, nil, STACK);
 		proccreate(clockproc, nil, STACK);
@@ -217,12 +424,30 @@ barinit(void)
 	flushimage(display, 1);
 }
 
-/* windows are never over the bar: keep it on top */
+/*
+ * windows are never over the bar: keep it on top,
+ * unless the window on top is fullscreen
+ */
 void
 bartop(void)
 {
-	if(bar != nil)
-		topwindow(bar);
+	Window *w, *t;
+	int i;
+
+	if(bar == nil)
+		return;
+	t = nil;
+	for(i=0; i<nwindow; i++){
+		w = window[i];
+		if(!w->deleted && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
+			t = w;
+	}
+	if(t != nil && t->fullscreen){
+		if(t->i != nil)
+			topwindow(t->i);
+		return;
+	}
+	topwindow(bar);
 }
 
 /* something the bar shows has changed */

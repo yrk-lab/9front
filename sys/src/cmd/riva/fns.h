@@ -38,6 +38,22 @@ void	barinit(void);
 void	bartop(void);
 void	barchanged(void);
 int	rmenuhit(int, Mousectl*, Menu*, Screen*);
+int	wtopcmp(void*, void*);
+Window*	pointto(int);
+void	button3menu(void);
+void	wmakecurrent(Window*);
+void	deskgo(int);
+void	desknew(void);
+void	desksolo(void);
+void	deskforget(Window*);
+void	wfullscreen(Window*);
+void	windowlist(Mousectl*);
+void	glance(void);
+void	labeledit(Rectangle);
+int	barclick(Mouse*);
+void	themeswitch(void);
+void	themeload(int);
+void	runcmd(int);
 
 #define	runemalloc(n)		malloc((n)*sizeof(Rune))
 #define	runerealloc(a, n)	realloc(a, (n)*sizeof(Rune))

@@ -47,6 +47,8 @@ enum
 	Move,
 	Delete,
 	Hide,
+	Full,
+	Glance,
 	Exit,
 };
 
@@ -85,6 +87,8 @@ char		*menu3str[100] = {
  [Move]		"Move",
  [Delete]		"Delete",
  [Hide]		"Hide",
+ [Full]		"Fullscreen",
+ [Glance]		"At Glance",
  [Exit]		"Exit",
 			nil
 };
@@ -183,6 +187,8 @@ threadmain(int argc, char *argv[])
 		exits("display open");
 	}
 	iconinit();
+	ndesk = 2;
+	cmdc = chancreate(sizeof(ulong), 8);
 
 	exitchan = chancreate(sizeof(int), 0);
 	winclosechan = chancreate(sizeof(Window*), 0);
@@ -347,6 +353,57 @@ killprocs(void)
 			write(window[i]->notefd, "hangup", 6); 
 }
 
+/*
+ * Super with a key is riva's: Left and Right go to the
+ * previous and next desktop, N makes a new one, Up is At Glance
+ */
+static int	superdown;
+
+static int
+superkey(char *s)
+{
+	Rune r;
+
+	if(!superdown)
+		return 0;
+	chartorune(&r, s);
+	switch(r){
+	case Kleft:
+		nbsendul(cmdc, Cprev);
+		return 1;
+	case Kright:
+		nbsendul(cmdc, Cnext);
+		return 1;
+	case 'n':
+	case 'N':
+		nbsendul(cmdc, Cnewdesk);
+		return 1;
+	case Kup:
+		nbsendul(cmdc, Cglance);
+		return 1;
+	}
+	return 0;
+}
+
+void
+runcmd(int c)
+{
+	switch(c){
+	case Cglance:
+		glance();
+		break;
+	case Cprev:
+		deskgo(curdesk-1);
+		break;
+	case Cnext:
+		deskgo(curdesk+1);
+		break;
+	case Cnewdesk:
+		desknew();
+		break;
+	}
+}
+
 void
 keyboardtap(void*)
 {
@@ -368,8 +425,19 @@ keyboardtap(void*)
 	for(;;){
 		switch(alt(alts)){
 		case Akbd:
-			if(*s == 'k' || *s == 'K')
+			if(*s == 'k' || *s == 'K'){
 				shiftdown = utfrune(s+1, Kshift) != nil;
+				superdown = utfrune(s+1, Kmod4) != nil;
+			}
+			if(kbdgrab != nil){
+				if(nbsendp(kbdgrab, s) != 1)
+					free(s);
+				break;
+			}
+			if(*s == 'c' && superkey(s+1)){
+				free(s);
+				break;
+			}
 			if(totap == nil)
 				goto Bypass;
 			if(input != nil && input != cur){	/* context change */
@@ -521,9 +589,11 @@ mousethread(void*)
 	enum {
 		MReshape,
 		MMouse,
+		MCmd,
 		NALT
 	};
 	static Alt alts[NALT+1];
+	ulong cmd;
 
 	threadsetname("mousethread");
 	sending = FALSE;
@@ -535,12 +605,18 @@ mousethread(void*)
 	alts[MMouse].c = mousectl->c;
 	alts[MMouse].v = &mousectl->Mouse;
 	alts[MMouse].op = CHANRCV;
+	alts[MCmd].c = cmdc;
+	alts[MCmd].v = &cmd;
+	alts[MCmd].op = CHANRCV;
 	alts[NALT].op = CHANEND;
 
 	for(;;)
 	    switch(alt(alts)){
 		case MReshape:
 			resized();
+			break;
+		case MCmd:
+			runcmd(cmd);
 			break;
 		case MMouse:
 			if(wkeyboard!=nil && (mouse->buttons & (1<<5))){
@@ -589,6 +665,11 @@ mousethread(void*)
 				send(winput->mc.c, &tmp);
 				continue;
 			}
+			if(moving && mouse->buttons == 2){
+				/* button 2 on the border: fullscreen and back */
+				wfullscreen(winput);
+				goto Drain;
+			}
 			if(moving && (mouse->buttons&7)){
 				incref(winput);
 				sweeping = TRUE;
@@ -605,6 +686,8 @@ mousethread(void*)
 				continue;
 			}
 			w = wpointto(mouse->xy);
+			if(w == nil && mouse->buttons && barclick(mouse))
+				goto Drain;
 			if(w!=nil && inborder(w->screenr, mouse->xy))
 				riosetcursor(corners[whichcorner(w->screenr, mouse->xy)]);
 			else
@@ -757,29 +840,36 @@ shortlabel(char *s)
 	return estrdup(buf);
 }
 
+/* the windows the button 3 menu lists: hidden ones of this desktop, then covered ones */
+static Window	*menuw[Maxwin];
+static int	nmenuhidden;
+
 void
 button3menu(void)
 {
-	int i, j, n;
+	int i, n;
+	Window *w;
 
-	n = nhidden;
-	for(i=0; i<nwindow; i++){
-		for(j=0; j<n; j++)
-			if(window[i] == hidden[j])
-				break;
-		if(j == n)
-			if(obscured(window[i], window[i]->screenr, 0)){
-				hidden[n++] = window[i];
-				if(n >= nelem(hidden))
-					break;
-			}
+	n = 0;
+	for(i=0; i<nhidden && n<nelem(menuw); i++)
+		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway)
+			menuw[n++] = hidden[i];
+	nmenuhidden = n;
+	for(i=0; i<nwindow && n<nelem(menuw); i++){
+		w = window[i];
+		if(Dx(w->screenr) > 0 && obscured(w, w->screenr, 0))
+			menuw[n++] = w;
 	}
 	if(n >= nelem(menu3str)-Hidden)
 		n = nelem(menu3str)-Hidden-1;
 	for(i=0; i<n; i++){
 		free(menu3str[i+Hidden]);
-		menu3str[i+Hidden] = shortlabel(hidden[i]->label);
+		menu3str[i+Hidden] = shortlabel(menuw[i]->label);
 	}
+	if(input != nil && input->fullscreen)
+		menu3str[Full] = "Window";
+	else
+		menu3str[Full] = "Fullscreen";
 	for(i+=Hidden; menu3str[i]; i++){
 		free(menu3str[i]);
 		menu3str[i] = nil;
@@ -802,6 +892,16 @@ button3menu(void)
 		break;
 	case Hide:
 		hide();
+		break;
+	case Full:
+		if(input != nil && input->fullscreen)
+			wfullscreen(input);
+		else
+			wfullscreen(pointto(TRUE));
+		break;
+	case Glance:
+		sweeping = FALSE;
+		glance();
 		break;
 	case Exit:
 		confirmexit();
@@ -1110,6 +1210,7 @@ resize(void)
 	incref(w);
 	i = sweep();
 	if(i!=nil){
+		w->fullscreen = 0;
 		wcurrent(w);
 		wsendctlmesg(w, Reshaped, i->r, i);
 	}
@@ -1167,6 +1268,8 @@ wunhide(Window *w)
 			break;
 	if(j == nhidden)
 		return -1;	/* not hidden */
+	w->soloed = 0;
+	w->desk = curdesk;
 	incref(w);
 	wcurrent(w);
 	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
@@ -1197,10 +1300,10 @@ unhide(int j)
 	if(j < Hidden)
 		return;
 	j -= Hidden;
-	w = hidden[j];
+	w = menuw[j];
 	if(w == nil)
 		return;
-	if(j < nhidden){
+	if(j < nmenuhidden){
 		wunhide(w);
 		return;
 	}
@@ -1241,6 +1344,7 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 	mc->image = i;
 	mc->c = cm;
 	w = wmk(i, mc, ck, cctl, scrollit);
+	w->desk = curdesk;
 	free(mc);	/* wmk copies *mc */
 	window = erealloc(window, ++nwindow*sizeof(Window*));
 	window[nwindow-1] = w;

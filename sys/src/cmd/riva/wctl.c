@@ -30,6 +30,7 @@ enum
 	Hide,
 	Unhide,
 	Delete,
+	Glance,
 };
 
 static char *cmds[] = {
@@ -45,6 +46,7 @@ static char *cmds[] = {
 	[Hide]	= "hide",
 	[Unhide]	= "unhide",
 	[Delete]	= "delete",
+	[Glance]	= "glance",
 	nil
 };
 
@@ -367,6 +369,7 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 		r = rectonscreen(r);
 		/* fall through */
 	case Resize:
+		w->fullscreen = 0;
 		if(!goodrect(r)){
 			strcpy(err, Ebadwr);
 			return -1;
@@ -476,6 +479,11 @@ writewctl(Xfid *x, char *err)
 			strcpy(err, "no such window id");
 			return -1;
 		}
+	}
+
+	if(cmd == Glance){
+		nbsendul(cmdc, Cglance);
+		return 1;
 	}
 
 	if(w == nil && cmd != New){

@@ -6,7 +6,9 @@ OFILES=\
 	riva.$O\
 	data.$O\
 	deco.$O\
+	desk.$O\
 	fsys.$O\
+	glance.$O\
 	menu.$O\
 	scrl.$O\
 	time.$O\

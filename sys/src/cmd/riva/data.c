@@ -279,3 +279,32 @@ iconinit(void)
 	cols[HTEXT] = role[DText];
 	sizecol = role[DFocus];
 }
+
+static void
+repaint(Image *i, ulong c)
+{
+	Image *t;
+
+	t = paint(c);
+	draw(i, i->r, t, nil, ZP);
+	freeimage(t);
+}
+
+/*
+ * change to theme th in place: the images keep their names, so
+ * everything that holds one (the screen's fill, frames) follows
+ */
+void
+themeload(int th)
+{
+	ulong *t;
+	int i, k;
+
+	theme = th;
+	t = roles[theme];
+	for(i=0; i<NROLE; i++)
+		repaint(role[i], t[i]);
+	for(i=0; i<NGRAD; i++)
+		for(k=0; k<Nband; k++)
+			repaint(grad[i][k], mix(t[gradroles[i][0]], t[gradroles[i][1]], k, Nband));
+}

@@ -1319,6 +1319,7 @@ wclunk(Window *w)
 		input = nil;
 		riosetcursor(nil);
 	}
+	deskforget(w);
 	barchanged();
 	if(w == wkeyboard)
 		wkeyboard = nil;

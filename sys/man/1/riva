@@ -59,10 +59,56 @@ Text in other windows is dimmed.
 The scroll bar is a narrow thumb outlined like the border.
 .PP
 A status bar along the top of the screen shows an eye, a
-miniature of the desktop with the current window lit, the
-current window's label, and at the right the date and time,
+miniature of each desktop, the current window's label, a
+sun and moon switch, and at the right the date and time,
 updated every 30 seconds.
 Windows are not placed, swept, moved or resized over it.
+.PP
+There are two desktops to start with and up to four.
+A desktop is a set of windows; going to another hides this set
+and shows that one, as
+.B Hide
+does.
+New windows go on the desktop shown.
+Button 1 on a miniature goes to its desktop; button 1 on the
+.B +
+after them adds one.
+Button 2 on the current desktop's miniature hides all its windows
+but the current one, and again brings back just those.
+The keys Super-Left and Super-Right go to the desktop before and
+after, Super-N adds one and Super-Up is
+.BR "At Glance" ;
+other windows do not see them.
+.PP
+Button 1 on the eye shows the desktop
+.BR "At Glance" :
+its windows, made small, in a grid with their labels under them.
+Button 1 on one makes it current; Escape or the eye again leaves.
+Button 2 on the eye is a menu of the desktop's windows, top first,
+then the hidden ones after a rule: the one chosen comes to the top.
+Button 3 on the eye is the button 3 menu.
+.PP
+The button 3 menu has two items after
+.BR Hide :
+.B Fullscreen
+picks a window, like
+.BR Move ,
+and makes it cover the screen, bar and all; while the current
+window is fullscreen the item reads
+.B Window
+and puts it back.
+Button 2 on a window's border does the same.
+.B At Glance
+is as above.
+.PP
+Button 1 on the label in the bar edits it in place.
+Return, Escape or a click elsewhere ends the edit and keeps it.
+Button 1 on the sun and moon switches between the dark and light
+theme while running.
+.PP
+.I Wctl
+also takes
+.BR glance .
 .SH EXAMPLES
 To run
 .I riva
@@ -82,5 +128,13 @@ riva -i riostart
 .SH SEE ALSO
 .IR rio (1)
 .SH BUGS
-A first cut: no rounded corners or shadows, one desktop, and
-nothing on the bar but what is above.
+A prototype: no rounded corners, shadows or animation.
+The edited label is riva's; a program that writes
+.B /dev/label
+later wins.
+.I Wctl
+has no
+.B desktop
+or
+.B fullscreen
+commands yet.

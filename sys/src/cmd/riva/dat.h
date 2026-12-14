@@ -176,6 +176,11 @@ struct Window
 	uchar		winnameread;
 	char			*label;
 	char			*dir;
+	int			desk;		/* the desktop it is on */
+	uchar		deskaway;	/* hidden because its desktop is not shown */
+	uchar		soloed;		/* hidden to leave the current window alone */
+	uchar		fullscreen;
+	Rectangle		normr;		/* where it was before fullscreen */
 };
 
 void		winctl(void*);
@@ -340,6 +345,25 @@ char	*themes[];
 
 Rectangle	deskr;	/* the screen less the status bar: where windows go */
 Image	*bar;		/* the status bar, a window kept on top */
+Rectangle	eyer;		/* the eye on the bar */
+
+enum
+{
+	Maxdesk	= 4,
+	Maxwin	= 100,	/* as hidden[] */
+
+	/* commands for the mouse thread, on cmdc */
+	Cglance	= 1,
+	Cprev,
+	Cnext,
+	Cnewdesk,
+};
+
+int	ndesk;		/* desktops */
+int	curdesk;	/* the one shown */
+Window	*deskcur[Maxdesk];	/* each one's current window, while not shown */
+Channel	*cmdc;		/* chan(ulong) */
+Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
 
 Window	**window;
 Window	*wkeyboard;	/* window of simulated keyboard */
