@@ -622,8 +622,11 @@ drawbar(void)
 	piller = barband(r.max.x-12-chipht*23/10, r.max.x-12);
 	drawpill(bar, piller);
 	tm = localtime(time(0));
-	snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
-		days[tm->wday], tm->mday, months[tm->mon], tm->hour, tm->min);
+	if(clockshort)
+		snprint(clock, sizeof clock, "%.2d:%.2d", tm->hour, tm->min);
+	else
+		snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
+			days[tm->wday], tm->mday, months[tm->mon], tm->hour, tm->min);
 	p = Pt(piller.min.x-16-stringwidth(font, clock), bartexty());
 	string(bar, p, role[DTextdim], ZP, font, clock);
 	right = drawitems(bar, p.x-16, cy, Rect(p.x-4, r.min.y, piller.min.x-8, r.max.y));
