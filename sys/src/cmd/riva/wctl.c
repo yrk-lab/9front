@@ -375,6 +375,8 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 		r = rectonscreen(r);
 		/* fall through */
 	case Resize:
+		if(w->fullscreen)
+			fullout(w);
 		w->fullscreen = 0;
 		if(!goodrect(r)){
 			strcpy(err, Ebadwr);

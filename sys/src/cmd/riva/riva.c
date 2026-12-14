@@ -455,6 +455,9 @@ runcmd(int c)
 	case Cfull:
 		wfullscreen(input);
 		break;
+	case Cspaces:
+		deskspaces();
+		break;
 	case Ccycle:
 	case Ccycleback:
 		cycle(c == Ccycleback);
@@ -1365,6 +1368,8 @@ resize(void)
 	incref(w);
 	i = sweep(w, nil);
 	if(i!=nil){
+		if(w->fullscreen)
+			fullout(w);
 		w->fullscreen = 0;
 		wcurrent(w);
 		wsendctlmesg(w, Reshaped, i->r, i);

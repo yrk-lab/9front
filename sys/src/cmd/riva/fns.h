@@ -47,6 +47,8 @@ void	deskgo(int);
 void	desknew(void);
 void	desksolo(void);
 void	deskforget(Window*);
+void	deskspaces(void);
+void	fullout(Window*);
 void	wfullscreen(Window*);
 void	windowlist(Mousectl*);
 void	glance(void);

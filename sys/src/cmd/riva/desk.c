@@ -247,7 +247,7 @@ desksolo(void)
 	barchanged();
 }
 
-/* the window gone: forget it */
+/* the window gone: forget it; a space it leaves empty goes */
 void
 deskforget(Window *w)
 {
@@ -256,6 +256,121 @@ deskforget(Window *w)
 	for(i=0; i<Maxdesk; i++)
 		if(deskcur[i] == w)
 			deskcur[i] = nil;
+	if(deskfrom[w->desk])
+		nbsendul(cmdc, Cspaces);
+}
+
+/*
+ * a fullscreen window has a space of its own: a desktop after the
+ * one it came from, which goes when the window leaves fullscreen
+ * or goes away.  deskfrom[d] is that desktop plus one, 0 if d is
+ * not a space
+ */
+static void
+deskinsert(int d)
+{
+	int i;
+
+	for(i=ndesk; i>d; i--){
+		deskcur[i] = deskcur[i-1];
+		deskfrom[i] = deskfrom[i-1];
+	}
+	deskcur[d] = nil;
+	deskfrom[d] = 0;
+	ndesk++;
+	for(i=0; i<ndesk; i++)
+		if(deskfrom[i] > d)
+			deskfrom[i]++;
+	for(i=0; i<nwindow; i++)
+		if(window[i]->desk >= d)
+			window[i]->desk++;
+	if(curdesk >= d)
+		curdesk++;
+}
+
+static void
+deskremove(int d)
+{
+	int i, from;
+
+	from = deskfrom[d];
+	for(i=d; i<ndesk-1; i++){
+		deskcur[i] = deskcur[i+1];
+		deskfrom[i] = deskfrom[i+1];
+	}
+	ndesk--;
+	deskcur[ndesk] = nil;
+	deskfrom[ndesk] = 0;
+	for(i=0; i<ndesk; i++)
+		if(deskfrom[i] == d+1)
+			deskfrom[i] = from;
+		else if(deskfrom[i] > d+1)
+			deskfrom[i]--;
+	for(i=0; i<nwindow; i++)
+		if(window[i]->desk > d)
+			window[i]->desk--;
+	if(curdesk > d)
+		curdesk--;
+}
+
+/* w on a space of its own after its desktop, which is shown */
+static void
+fullin(Window *w)
+{
+	int from;
+
+	if(ndesk >= Maxdesk)
+		return;
+	from = w->desk;
+	deskinsert(from+1);
+	deskfrom[from+1] = from+1;
+	w->desk = from+1;
+	if(curdesk == from)
+		deskgo(from+1);
+	if(deskcur[from] == w)
+		deskcur[from] = nil;
+	barchanged();
+}
+
+/* w back on the desktop it came from, its space gone */
+void
+fullout(Window *w)
+{
+	int d, from;
+
+	d = w->desk;
+	if(d < 0 || d >= ndesk || deskfrom[d] == 0)
+		return;
+	from = deskfrom[d]-1;
+	w->desk = from;
+	if(curdesk == d){
+		deskcur[from] = w;
+		deskgo(from);
+	}
+	deskremove(d);
+	barchanged();
+}
+
+/* spaces left empty go, back to where they came from */
+void
+deskspaces(void)
+{
+	int d, i, n;
+
+	for(d=ndesk-1; d>=0; d--){
+		if(deskfrom[d] == 0)
+			continue;
+		n = 0;
+		for(i=0; i<nwindow; i++)
+			if(!window[i]->deleted && window[i]->desk == d)
+				n++;
+		if(n > 0)
+			continue;
+		if(curdesk == d)
+			deskgo(deskfrom[d]-1);
+		deskremove(d);
+	}
+	barchanged();
 }
 
 enum
@@ -331,7 +446,8 @@ fullanim(Rectangle from, Rectangle to, int in)
 
 /*
  * fullscreen: the window's content fills the screen, its border just
- * outside it, over the bar; again, back where it was
+ * outside it, over the bar, on a space of its own after its desktop;
+ * again, back where it was, on its desktop
  */
 void
 wfullscreen(Window *w)
@@ -349,12 +465,17 @@ wfullscreen(Window *w)
 		r = insetrect(screen->r, -Selborder);
 	}
 	a = fullanim(w->screenr, r, !w->fullscreen);
+	w->fullscreen = !w->fullscreen;
+	if(w->fullscreen)
+		fullin(w);
+	else
+		fullout(w);
+	/* after the desktop's windows are back, so it is on top of them */
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i == nil){
 		freeimage(a);
 		return;
 	}
-	w->fullscreen = !w->fullscreen;
 	incref(w);
 	wcurrent(w);
 	wtopme(w);
