@@ -178,3 +178,19 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva9-glance.png | At Glance after the windows glided to their tiles |
 | riva9-kbdon.png | a window whose program reads key messages from cons after kbdon |
 | riva9-dpi.png | a program's display->dpi before and after vgactl dpi 266: GoRegular 13a opened as 26a, the second of a font pair taken |
+
+## phase 10
+
+| shot | what |
+|---|---|
+| riva10-boot-strip.png | the boot strip's lines from the left of the centred box |
+| riva10-acme-dark/-light/-dark2.png | acme's empty column follows dark, light and dark again |
+| riva10-full.png | acme fullscreen on a space of its own |
+| riva10-full-desk1.png | desktop 1 meanwhile, untouched, a third miniature for the space |
+| riva10-full-back.png | acme back on desktop 1, on top, the space gone |
+| riva10-glance-dark/-light.png | At Glance on the dimmed backdrop with its logo, bright labels |
+| riva10-sweep-diag/-rev.png | New's band mid-drag, a fast diagonal and a reversing drag |
+| riva10-sweep-after.png | after the reversing sweep |
+| riva10-bar-dark/-light.png | the bar's layout contour and theme capsule, 3x |
+| riva10-amilo-desk.png | amilo on the riva-colobot kernel: riva, dpi 125 from the panel's EDID |
+| riva10-amilo-after.png | amilo's desktop 1 in use |
