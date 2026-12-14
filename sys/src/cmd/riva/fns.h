@@ -98,6 +98,7 @@ void	compmark(Image*, int);
 int	cornerradius(void);
 void	ringcorner(Image*, int, Image*, int);
 void	wcomp(Window*);
+void	wcompimage(Window*, Image*);
 void	themepublish(void);
 void	runcmd(int);
 
