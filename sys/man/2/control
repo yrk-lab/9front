@@ -468,7 +468,28 @@ It also sets the name
 to refer to the default
 .B font
 variable set up by
-.BR initdraw .
+.BR initdraw ,
+and names the theme's roles (see
+.IR color (2))
+by their own names in lower case:
+.BR back ,
+.BR backalt ,
+.BR text ,
+.BR textdim ,
+.BR border ,
+.BR outline ,
+.BR select ,
+.BR focus ,
+.BR hold ,
+.BR alert ,
+and
+.B selecting
+for a pale selection.
+They are the controls' defaults, so programs follow the theme and
+its changes, redrawing on resize as they do; a colour set by name,
+such as
+.BR white ,
+keeps its value.
 .SS Creation
 Each type of control has an associated creation function:
 .IR createbutton ,
@@ -712,7 +733,7 @@ command) within its rectangle by
 pixels, default zero.
 .TP
 .BI bordercolor " name
-Paint the border of the control with the named color, default black.
+Paint the border of the control with the named color, default border.
 .TP
 .BI focus " n
 The
@@ -772,7 +793,7 @@ is printed through the
 .B mask
 when the state is `on' or `pressed'.
 Otherwise, the image appears unmodified.
-The default image is white; mask opaque; light yellow.
+The default image is back; mask opaque; light select.
 .TP
 .BI font " name
 .TP
@@ -780,7 +801,7 @@ The default image is white; mask opaque; light yellow.
 These commands set the font and color for displaying text.
 The defaults are the default
 .B font
-set up by the draw library, and black.
+set up by the draw library, and text.
 .TP
 .BI value " v
 Set the value of the
@@ -1262,10 +1283,10 @@ Controls the left-right placement of the text in its rectangle.
 Only the origin of the rectangle is significant; menus calculate the appropriate size.
 .TP
 .BI selectcolor " name
-Set the color in which to highlight selected lines; default yellow.
+Set the color in which to highlight selected lines; default select.
 .TP
 .BI selecttextcolor " name
-Set the color in which to draw the text in selected lines; default black.
+Set the color in which to draw the text in selected lines; default text.
 .TP
 .B show
 Display the menu. Not usually needed unless the menu is changed while visible; use
@@ -1388,7 +1409,7 @@ Used to display the indicia.
 .BI image " name
 .TP
 .BI linecolor " name
-The color in which to draw the strokes; default black.
+The color in which to draw the strokes; default text.
 .TP
 .BI rect " minx miny maxx maxy
 .TP
@@ -1511,7 +1532,7 @@ high end of the indicator; otherwise it is represented by the low end.
 .BI image " name
 .TP
 .BI indicatorcolor " name
-Set the color in which to draw the indicator; default black.
+Set the color in which to draw the indicator; default select.
 .TP
 .BI max " n
 Set the maximum value of the range covered by the slider.
@@ -1681,7 +1702,7 @@ to
 .IR m .
 .TP
 .BI selectcolor " name
-Set the color in which to highlight selected lines; default yellow.
+Set the color in which to highlight selected lines; default select.
 .TP
 .BI selectmode " s
 The string

@@ -716,6 +716,31 @@ static struct
 	nil,	0
 };
 
+/*
+ * The theme's roles by their names, lower case without the D:
+ * the controls' defaults.  They are libdraw's copies, which
+ * getwindow repaints when the theme changes, so a program follows
+ * a switch by redrawing on resize.  The colours above keep their
+ * values for programs that ask for them by name.
+ */
+static struct
+{
+	char	*name;
+	int	role;
+}roletab[] = {
+	"back",		DBack,
+	"backalt",		DBackalt,
+	"text",		DText,
+	"textdim",		DTextdim,
+	"border",		DBorder,
+	"outline",		DOutline,
+	"select",		DSelect,
+	"focus",		DFocus,
+	"hold",		DHold,
+	"alert",		DAlert,
+	nil,	0
+};
+
 void
 initcontrols(void)
 {
@@ -731,6 +756,10 @@ initcontrols(void)
 		im = allocimage(display, Rect(0,0,1,1), RGB24, 1, coltab[i].color);
 		namectlimage(im, coltab[i].name);
 	}
+	for(i=0; roletab[i].name!=nil; i++)
+		namectlimage(display->theme[roletab[i].role], roletab[i].name);
+	/* the light theme's selection, hinted into the background */
+	namectlimage(thememix(display, 0x9EEEEEFF, DBack, DHint), "selecting");
 	namectlfont(font, "font");
 	_ctlsnarffd = open("/dev/snarf", OREAD);
 }
