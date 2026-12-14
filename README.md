@@ -52,3 +52,26 @@ test script, dark first.
 | riva3-window-item.png | button 3 menu on the fullscreen window, reading Window |
 | riva3-restored.png | after choosing Window: back where it was |
 | riva3-light.png | riva -t light from the start: acme and stats as they always look |
+
+## phase 3b
+
+Rounded corners and shadows, drawn by devdraw from images riva makes once (a
+corner mask, two shadows) and hands over with the new K message; riva marks each
+window with k. Windows: rc (top left), stats (bottom left), acme (right), clock
+(bottom right, current). Kernel: the branch's pc64 with the new devdraw. The demo
+programs (stats, acme, clock) are rebuilt against the branch's libdraw and libframe.
+
+| file | what |
+|---|---|
+| riva4-dark.png | dark: rc, stats, acme, clock; the clock current, with the deeper shadow |
+| riva4-dark-corner.png | 4x close-up: acme's top left corner over the desk |
+| riva4-dark-corner-over.png | 4x: the clock's top left corner and shadow over acme |
+| riva4-eye-menu.png | button 2 on the eye: a menu like button 3's, at the mouse, last pick under it |
+| riva4-b3-menu.png | the button 3 menu, for comparison (both with a shadow) |
+| riva4-moved-over.png | rc moved over stats and acme (wctl move) |
+| riva4-raised-under.png | stats made current: it comes over rc |
+| riva4-moved-back.png | rc moved back: no leftovers anywhere |
+| riva4-glance.png, riva4-after-glance.png | At Glance and after it |
+| riva4-light.png | after a click on the sun and moon pill |
+| riva4-light-corner.png, riva4-light-corner-over.png | the same close-ups, light |
+| riva4-old-devdraw.png | the stock kernel, whose devdraw has no K: riva square, as before |
