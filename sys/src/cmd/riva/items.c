@@ -82,7 +82,7 @@ enum
 typedef struct Graph Graph;
 struct Graph
 {
-	int	on;
+	int	on;		/* 0, or when it was added: the bar's order */
 	uvlong	v[Nhist];	/* newest last */
 	uvlong	max;		/* 0: the biggest of v */
 	Rectangle	r;	/* on the bar */
@@ -91,9 +91,48 @@ struct Graph
 static char	*graphmenustr[Ngraph+1];
 static Menu	graphmenu = { graphmenustr };
 static Graph	graph[Ngraph];
+static int	graphseq;
+
+/* a graph shown, at the right end, or not */
+static void
+graphset(int k, int on)
+{
+	if(!on)
+		graph[k].on = 0;
+	else if(!graph[k].on)
+		graph[k].on = ++graphseq;
+}
+
+/* the graphs shown, in the order they were added */
+static int
+graphsshown(int *v)
+{
+	int i, j, n, t;
+
+	n = 0;
+	for(i=0; i<Ngraph; i++)
+		if(graph[i].on)
+			v[n++] = i;
+	for(i=1; i<n; i++)
+		for(j=i; j>0 && graph[v[j-1]].on > graph[v[j]].on; j--){
+			t = v[j];
+			v[j] = v[j-1];
+			v[j-1] = t;
+		}
+	return n;
+}
 
 /* the sampled state, written by itemproc */
 static int	battery = -1;	/* percent, -1 for none */
+enum { Bdischarge, Bcharge, Bmains };
+static int	batstate;	/* Bdischarge, Bcharge or Bmains */
+static int	batmins = -1;	/* to empty or to full, -1 unknown */
+static int	batmw = -1;	/* the draw, mW, -1 unknown */
+static int	bathealth = -1;	/* full charge of the design, percent */
+static Rectangle	batr;
+
+static void	batparse(char*);
+static void	popwait(Rectangle);
 static char	essid[32];	/* the wifi network, "" for none */
 
 /* keyboard layouts: /sys/lib/kbmap files; the first is the one at start */
@@ -148,17 +187,50 @@ swapline(char *s, char *name, int g)
 		push(g, v, strtoull(p+1, nil, 10));
 }
 
+/*
+ * the first n numbers in s, words between them skipped, as
+ * stats(8)'s readnums; how many there were
+ */
+static int
+nums(char *s, uvlong *a, int n)
+{
+	int i;
+
+	for(i=0; i<n; i++){
+		while(*s != 0 && (*s < '0' || *s > '9'))
+			s++;
+		if(*s == 0)
+			break;
+		a[i] = strtoull(s, &s, 10);
+	}
+	return i;
+}
+
+/*
+ * The graphs read and scale as stats(8)'s of the same name, a
+ * second apart: its sources, its deltas and its tops (see
+ * stats.c's ...val functions), a value over the top at the top.
+ */
 static void
 sample(int ncpu)
 {
-	static uvlong prev[10], prevg[2];
-	static int first = 1;
-	uvlong g[2];
+	static uvlong prev[10], prevg[2], preve[9];
+	static int first = 1, firste = 1;
+	uvlong g[2], et[9], ea[9];
 	uvlong st[10], a[10];
 	static char buf[8192];
-	char *p, *e, *f[12];
-	int i, n, nf;
+	char *p, *e, *f[12], name[64];
+	int i, n, nf, fd;
+	Dir *dir;
 	static int dg[] = { Gcontext, Gintr, Gsyscall, Gfault, Gtlbmiss, Gtlbpurge };
+	uvlong dmax[] = {
+		Sample*ncpu,		/* context */
+		Sample*ncpu*10,		/* intr */
+		Sample*ncpu,		/* syscall */
+		Sample*ncpu,		/* fault */
+		(Sample/1000)*10*ncpu,	/* tlbmiss */
+		(Sample/1000)*10*ncpu,	/* tlbpurge */
+	};
 
 	memset(st, 0, sizeof st);
 	if(readfile("/dev/sysstat", buf, sizeof buf) != nil){
@@ -177,7 +249,7 @@ sample(int ncpu)
 		}
 		if(!first)
 			for(i=0; i<nelem(dg); i++)
-				push(dg[i], st[1+i]-prev[1+i], 0);
+				push(dg[i], (st[1+i]-prev[1+i])&0xffffffff, dmax[i]);
 		push(Gload, st[7], 1000*ncpu);
 		push(Gidle, st[8], 100*ncpu);
 		push(Ginintr, st[9], 100*ncpu);
@@ -193,8 +265,11 @@ sample(int ncpu)
 	}
 	/* vgactl's gpubusy line: ns each GPU engine drew; the busier one, as stats(8) */
 	if(readfile("/dev/vgactl", buf, sizeof buf) != nil && (p = strstr(buf, "gpubusy ")) != nil){
-		g[0] = strtoull(p+8, &p, 10);
-		g[1] = strtoull(p, nil, 10);
+		/* gpubusy render n blit m */
+		if((e = strchr(p, '\n')) != nil)
+			*e = 0;
+		g[0] = g[1] = 0;
+		nums(p, g, 2);
 		if(prevg[0] != 0 || prevg[1] != 0){
 			/* a count that went back gives 0, not a wrapped huge value */
 			a[0] = g[0] > prevg[0]? g[0]-prevg[0] : 0;
@@ -208,14 +283,101 @@ sample(int ncpu)
 		prevg[0] = g[0];
 		prevg[1] = g[1];
 	}
+	/* every /net/ether*'s stats: in, link, out, errors, overflows */
+	memset(et, 0, sizeof et);
+	n = 0;
+	if((fd = open("/net", OREAD)) >= 0){
+		nf = dirreadall(fd, &dir);
+		close(fd);
+		for(i=0; i<nf; i++){
+			if(strncmp(dir[i].name, "ether", 5) != 0)
+				continue;
+			snprint(name, sizeof name, "/net/%s/stats", dir[i].name);
+			memset(ea, 0, sizeof ea);
+			if(readfile(name, buf, sizeof buf) != nil && nums(buf, ea, nelem(ea)) == nelem(ea)){
+				for(fd=0; fd<nelem(et); fd++)
+					et[fd] += ea[fd];
+				n++;
+			}
+		}
+		if(nf > 0)
+			free(dir);
+	}
+	if(n > 0){
+		if(!firste){
+			for(i=0; i<nelem(et); i++)
+				ea[i] = et[i]-preve[i];
+			push(Getherin, ea[0], Sample);
+			push(Getherout, ea[2], Sample);
+			push(Gether, ea[0]+ea[2], Sample);
+			push(Gethererr, ea[3]+ea[4]+ea[5]+ea[6]+ea[7]+ea[8], (Sample/1000)*10);
+			push(Getherovf, ea[4]+ea[5], (Sample/1000)*10);
+		}
+		memmove(preve, et, sizeof preve);
+		firste = 0;
+	}
+	/* the first CPU's temperature, of 100 */
+	if(readfile("/dev/cputemp", buf, sizeof buf) != nil
+	|| readfile("/mnt/pm/cputemp", buf, sizeof buf) != nil){
+		a[0] = 0;
+		nums(buf, a, 1);
+		if(a[0] == 0xffffffff)
+			a[0] = 0;
+		push(Gtemp, a[0], 100);
+	}
 	battery = -1;
 	if(readfile("/mnt/acpi/battery", buf, sizeof buf) != nil
 	|| readfile("/dev/battery", buf, sizeof buf) != nil){
 		n = strtol(buf, &p, 10);
 		if(p != buf && n >= 0 && n <= 100)
 			battery = n;
+		batparse(buf);
 		push(Gbattery, battery<0? 0 : battery, 100);
 	}
+}
+
+/*
+ * aux/acpi's battery line: percent, unit, capacity, last full,
+ * design, warning, low, mV, voltage, design voltage, time to go
+ * as hh:mm:ss, state, charge start and stop.  Whatever is missing
+ * stays unknown; /dev/battery has the percent alone.
+ */
+static void
+batparse(char *buf)
+{
+	char *f[16], *e;
+	int nf, cap, full, design, h, m, s, secs;
+
+	batstate = Bdischarge;
+	batmins = batmw = bathealth = -1;
+	if((e = strchr(buf, '\n')) != nil)
+		*e = 0;
+	nf = tokenize(buf, f, nelem(f));
+	if(nf < 12)
+		return;
+	cap = atoi(f[2]);
+	full = atoi(f[3]);
+	design = atoi(f[4]);
+	if(design > 0 && full > 0)
+		bathealth = full*100/design;
+	if(strcmp(f[11], "charging") == 0)
+		batstate = Bcharge;
+	else if(strcmp(f[11], "discharging") != 0 && strcmp(f[11], "critical") != 0)
+		batstate = Bmains;
+	h = strtol(f[10], &e, 10);
+	if(*e != ':')
+		return;
+	m = strtol(e+1, &e, 10);
+	if(*e != ':')
+		return;
+	s = strtol(e+1, &e, 10);
+	secs = h*3600+m*60+s;
+	if(secs <= 0)
+		return;
+	batmins = secs/60;
+	/* the rate the time was worked out from, if the unit is energy */
+	if(strcmp(f[1], "mWh") == 0)
+		batmw = (vlong)(batstate == Bcharge? full-cap : cap)*3600/secs;
 }
 
 /* the network of the first wifi interface, from its ifstats */
@@ -276,8 +438,8 @@ iteminit(void)
 		graphmenustr[i] = estrdup(graphstr[i]);
 	layouts[nlayout++] = estrdup("us");
 	layouts[nlayout++] = estrdup("ru");
-	graph[Gload].on = 1;
-	graph[Gmem].on = 1;
+	graphset(Gload, 1);
+	graphset(Gmem, 1);
 	proccreate(itemproc, nil, STACK);
 }
 
@@ -341,6 +503,120 @@ layoutname(void)
 }
 
 /*
+ * the battery in r: an outline with a tip and the charge filled in;
+ * charging, a bolt over it in a cut of the bar's colour, notching
+ * the outline; full on mains, a plug cut out of the fill
+ */
+static void
+drawbattery(Image *b, Rectangle r, Image *col)
+{
+	Point c, p[7];
+	int w, h, i, n;
+	Rectangle f;
+
+	n = Dy(r);
+	c = Pt((r.min.x+r.max.x)/2, (r.min.y+r.max.y)/2);
+	border(b, r, 1, role[DTextdim], ZP);
+	draw(b, Rect(r.max.x, c.y-n/6, r.max.x+2, c.y-n/6+n/3+1), role[DTextdim], nil, ZP);
+	f = insetrect(r, 2);
+	w = Dx(f)*battery/100;
+	if(battery > 0 && w < 2)
+		w = 2;
+	f.max.x = f.min.x+w;
+	draw(b, f, col, nil, ZP);
+	switch(batstate){
+	case Bcharge:
+		/* a bolt a little higher than the body */
+		h = n/2+3;
+		w = h;
+		p[0] = Pt(c.x+w/4, c.y-h);
+		p[1] = Pt(c.x-w/2, c.y+1);
+		p[2] = Pt(c.x, c.y+1);
+		p[3] = Pt(c.x-w/4, c.y+h);
+		p[4] = Pt(c.x+w/2, c.y-1);
+		p[5] = Pt(c.x, c.y-1);
+		p[6] = p[0];
+		poly(b, p, 7, Endsquare, Endsquare, 1, role[DBar], ZP);
+		fillpoly(b, p, 7, 0, role[DBar], ZP);
+		for(i=0; i<7; i++)
+			p[i] = Pt(p[i].x+(c.x-p[i].x)/6, p[i].y+(c.y-p[i].y)/6);
+		fillpoly(b, p, 7, 0, role[DGood], ZP);
+		break;
+	case Bmains:
+		if(battery < 100)
+			break;
+		/* the plug: a body and two prongs to the right */
+		h = n/3;
+		draw(b, Rect(c.x-h, c.y-h/2-1, c.x+1, c.y+h/2+1), role[DBar], nil, ZP);
+		draw(b, Rect(c.x+1, c.y-h/2, c.x+h, c.y-h/2+1), role[DBar], nil, ZP);
+		draw(b, Rect(c.x+1, c.y+h/2-1, c.x+h, c.y+h/2), role[DBar], nil, ZP);
+		draw(b, Rect(c.x-h-2, c.y, c.x-h, c.y+1), role[DBar], nil, ZP);
+		break;
+	}
+}
+
+/* the battery's panel under its item, in a menu's frame */
+static void
+batterypanel(void)
+{
+	Image *c;
+	Rectangle r;
+	char row[5][2][32], buf[32];
+	int i, n, lw, vw, lh, y;
+
+	n = 0;
+	if(batmins >= 0){
+		strcpy(row[n][0], batstate == Bcharge? "To full" : "Time left");
+		snprint(row[n++][1], 32, "%d:%.2d", batmins/60, batmins%60);
+	}
+	if(batmw >= 0){
+		strcpy(row[n][0], "Draw");
+		snprint(row[n++][1], 32, "%d.%d W", batmw/1000, batmw%1000/100);
+	}
+	if(bathealth >= 0){
+		strcpy(row[n][0], "Health");
+		snprint(row[n++][1], 32, "%d%%", bathealth);
+	}
+	strcpy(row[n][0], "Source");
+	strcpy(row[n++][1], batstate == Bdischarge? "battery" : "mains");
+	lw = stringwidth(font, "Time left");
+	vw = stringwidth(font, "battery");
+	for(i=0; i<n; i++){
+		if(stringwidth(font, row[i][0]) > lw)
+			lw = stringwidth(font, row[i][0]);
+		if(stringwidth(font, row[i][1]) > vw)
+			vw = stringwidth(font, row[i][1]);
+	}
+	lh = font->height+8;
+	r = Rect(0, 0, 16+lw+24+vw+16, 6+(n+1)*lh+9+6);
+	r = rectaddpt(r, Pt(batr.max.x-Dx(r), deskr.min.y+4));
+	if(r.min.x < screen->r.min.x)
+		r = rectaddpt(r, Pt(screen->r.min.x-r.min.x, 0));
+	c = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(c == nil)
+		return;
+	compmark(c, Kshadow);
+	draw(c, r, role[DBackalt], nil, ZP);
+	contour(c, r, 8, role[DBackalt]);
+	y = r.min.y+6+4;
+	string(c, Pt(r.min.x+16, y), role[DText], ZP, font, "Battery");
+	snprint(buf, sizeof buf, "%d%%", battery);
+	string(c, Pt(r.max.x-16-stringwidth(font, buf), y), role[battery < 15 && batstate == Bdischarge? DAlert : DText], ZP, font, buf);
+	y += lh;
+	draw(c, Rect(r.min.x+10, y, r.max.x-10, y+1), role[DBorder], nil, ZP);
+	y += 9-4;
+	for(i=0; i<n; i++){
+		string(c, Pt(r.min.x+16, y), role[DTextdim], ZP, font, row[i][0]);
+		string(c, Pt(r.max.x-16-stringwidth(font, row[i][1]), y), role[DText], ZP, font, row[i][1]);
+		y += lh;
+	}
+	flushimage(display, 1);
+	popwait(r);
+	freeimage(c);
+	flushimage(display, 1);
+}
+
+/*
  * draw the items right to left from x, the clock's left; y is the
  * bar's middle; the left end
  */
@@ -349,28 +625,34 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 {
 	Point p;
 	char buf[64], *s;
-	int i, n;
+	int i, k, n, v[Ngraph];
 	Rectangle r;
+	Image *col;
 
 	clockr = clock;
 	if(battery >= 0){
+		/* low: the fill and the number red, on the battery only */
+		col = role[battery < 15 && batstate == Bdischarge? DAlert : DTextdim];
 		snprint(buf, sizeof buf, "%d%%", battery);
 		x -= stringwidth(font, buf);
-		string(b, Pt(x, bartexty()), role[DTextdim], ZP, font, buf);
+		string(b, Pt(x, bartexty()), col, ZP, font, buf);
 		/* the body 1.2 by 0.55 chips, the tip a third of its height */
 		n = chipht*55/100;
 		r = Rect(x-6-chipht*12/10, cy-n/2, x-6, cy-n/2+n);
-		border(b, r, 1, role[DTextdim], ZP);
-		draw(b, Rect(r.max.x, cy-n/6, r.max.x+2, cy-n/6+n/3+1), role[DTextdim], nil, ZP);
-		draw(b, Rect(r.min.x+2, r.min.y+2, r.min.x+2+(Dx(r)-4)*battery/100, r.max.y-2), role[battery<15? DAlert : DTextdim], nil, ZP);
+		batr = Rect(r.min.x-4, bar->r.min.y, x+stringwidth(font, buf), bar->r.max.y);
+		drawbattery(b, r, col);
 		x = r.min.x - 14;
 	}
 	if(essid[0]){
 		/* the network's name only in wifi/ctl: three arcs, the outer as high as the chip but 4 */
 		n = (chipht-4)/3;
-		p = Pt(x-6-2*n, cy+(chipht-4)/2);
-		for(i=1; i<=3; i++)
+		p = Pt(x-6-2*n, cy+(chipht-4)/2-1);
+		/* each arc two pixels thick, a dot at the base */
+		for(i=1; i<=3; i++){
 			arc(b, p, n*i, n*i, 0, role[DTextdim], ZP, 45, 90);
+			arc(b, p, n*i-1, n*i-1, 0, role[DTextdim], ZP, 45, 90);
+		}
+		fillellipse(b, p, 1, 1, role[DTextdim], ZP);
 		x -= 14+4*n;
 	}
 	s = layoutname();
@@ -382,9 +664,8 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 	chip(b, layoutr);
 	string(b, Pt((layoutr.min.x+layoutr.max.x-stringwidth(font, s))/2, bartexty()), role[DTextdim], ZP, font, s);
 	x = layoutr.min.x - 14;
-	for(i=Ngraph-1; i>=0; i--){
-		if(!graph[i].on)
-			continue;
+	for(k=graphsshown(v)-1; k>=0; k--){
+		i = v[k];
 		/* each graph in a thin frame of its own, as the layout's */
 		x -= chipht*23/10;
 		graph[i].r = barband(x, x+chipht*23/10);
@@ -430,7 +711,7 @@ graphmenu3(void)
 		memmove(graphmenustr[i], graph[i].on? "drop " : "add  ", Opwid);
 	n = rmenuhit(3, mousectl, &graphmenu, wscreen, 0);
 	if(n >= 0 && n < Ngraph)
-		graph[n].on = !graph[n].on;
+		graphset(n, !graph[n].on);
 }
 
 static char *wdays[] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
@@ -443,12 +724,9 @@ calendar(void)
 {
 	Image *c;
 	Rectangle r;
-	Channel *k;
 	Tm *tm;
-	char buf[64], *s;
-	Rune ch;
+	char buf[64];
 	int cw, lh, x, y, d, wd, ndays, mday, mon, year, i;
-	Alt alts[3];
 	static int mlen[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
 	tm = localtime(time(0));
@@ -490,6 +768,19 @@ calendar(void)
 			y += lh;
 	}
 	flushimage(display, 1);
+	popwait(r);
+	freeimage(c);
+	flushimage(display, 1);
+}
+
+/* a panel up in r until a click outside it or Escape */
+static void
+popwait(Rectangle r)
+{
+	Channel *k;
+	char *s;
+	Rune ch;
+	Alt alts[3];
 
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
@@ -519,8 +810,6 @@ calendar(void)
 	while(nbrecv(k, &s) > 0)
 		free(s);
 	chanfree(k);
-	freeimage(c);
-	flushimage(display, 1);
 	while(mouse->buttons)
 		readmouse(mousectl);
 }
@@ -531,6 +820,11 @@ itemclick(Mouse *m)
 {
 	int i;
 
+	if(battery >= 0 && ptinrect(m->xy, batr)){
+		if(m->buttons & 1)
+			batterypanel();
+		return 1;
+	}
 	if(ptinrect(m->xy, clockr)){
 		if(m->buttons & 1)
 			calendar();
@@ -593,7 +887,7 @@ char*
 itemread(int i)
 {
 	Fmt f;
-	int k;
+	int k, n, v[Ngraph];
 	char *sep;
 
 	fmtstrinit(&f);
@@ -613,11 +907,11 @@ itemread(int i)
 		break;
 	case Bload:
 		sep = "";
-		for(k=0; k<Ngraph; k++)
-			if(graph[k].on){
-				fmtprint(&f, "%s%s", sep, graphname(k));
-				sep = " ";
-			}
+		n = graphsshown(v);
+		for(k=0; k<n; k++){
+			fmtprint(&f, "%s%s", sep, graphname(v[k]));
+			sep = " ";
+		}
 		fmtprint(&f, "\n");
 		break;
 	case Btheme:
@@ -676,7 +970,7 @@ itemwrite(int i, char *s)
 				break;
 		if(k == Ngraph)
 			return "no such graph";
-		graph[k].on = on;
+		graphset(k, on);
 		break;
 	case Btheme:
 		for(k=0; themes[k] != nil; k++)

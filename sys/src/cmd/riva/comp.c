@@ -27,7 +27,7 @@ enum
 {
 	Radius	= 8,		/* of the corners */
 	Tile	= 32,		/* a shadow's edges are drawn this much at a time */
-	Barshadow	= 12,	/* how far the bar's shadow reaches */
+	Barshadow	= 24,	/* how far the bar's shadow reaches */
 };
 
 /*

@@ -580,7 +580,7 @@ drawbar(void)
 	r = bar->r;
 	draw(bar, r, role[DBar], nil, ZP);
 	draw(bar, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), role[DBorder], nil, ZP);
-	cy = r.min.y+4 + chipht/2;
+	cy = r.min.y+2 + chipht/2;
 
 	/* four tiles, the overview's mark: filled as the minis' windows */
 	x = r.min.x+10;
@@ -808,20 +808,20 @@ clockproc(void*)
 
 /*
  * every item on the bar sits in one band, the chip: the font's
- * height and 4, even, 4 under the top of the bar and 4 over its
+ * height and 4, even, 2 under the top of the bar and 2 over its
  * bottom with its line.  Framed items are chips, a thin window's
  * contour round them; text is set in the band by the font's height.
  */
 Rectangle
 barband(int x0, int x1)
 {
-	return Rect(x0, bar->r.min.y+4, x1, bar->r.min.y+4+chipht);
+	return Rect(x0, bar->r.min.y+2, x1, bar->r.min.y+2+chipht);
 }
 
 int
 bartexty(void)
 {
-	return bar->r.min.y+4 + (chipht-font->height)/2;
+	return bar->r.min.y+2 + (chipht-font->height)/2;
 }
 
 void
@@ -836,7 +836,7 @@ barinit(void)
 {
 	chipht = font->height+4;
 	chipht += chipht&1;
-	barheight = chipht+8;
+	barheight = chipht+4;
 	deskr = screen->r;
 	deskr.min.y += barheight;
 	freeimage(bar);
