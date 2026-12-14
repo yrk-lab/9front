@@ -184,7 +184,8 @@ extern int	hwtriangles(Memtriparam*);
  * brings the CPU's copy up to date. memfreehook drops the back end's
  * copy when the Memdata is freed. While memsyncall is set (the GPU
  * may still be drawing on any image) both hooks are called for every
- * image.
+ * image, and memsynchook with a nil image before the image pool may
+ * move blocks: it must then wait for everything sent.
  */
 enum
 {

@@ -98,6 +98,7 @@ link
 
 	virglcheck	virgltri
 	igfxtri
+	i915tri
 
 misc
 	pci		pcipc

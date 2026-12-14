@@ -5,7 +5,8 @@
 
 /*
  * The CPU's copy of pixels a back end may keep elsewhere: set by
- * the back end, called by memdraw before it touches r of i.
+ * the back end, called by memdraw before it touches r of i, and
+ * with i nil (allocmemimage) to wait for everything sent.
  */
 void	(*memsynchook)(Memimage*, Rectangle, int);
 int	memsyncall;
