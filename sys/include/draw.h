@@ -249,6 +249,7 @@ struct Display
 	Image		*windows;
 	Image		*screenimage;
 	Image		*theme[Nthemerole];
+	int		dpi;	/* the screen's, DefaultDPI if not known */
 };
 
 struct Image
@@ -407,6 +408,12 @@ extern Image*	namedimage(Display*, char*);
 extern int	nameimage(Image*, char*, int);
 extern int	themeload(Display*);
 extern Image*	thememix(Display*, ulong, int, int);
+
+enum
+{
+	DefaultDPI	= 133,	/* as plan9port: sizes are given at this dpi */
+};
+extern int	scalesize(Display*, int);
 
 /* how a tick or scroll bar is drawn */
 enum

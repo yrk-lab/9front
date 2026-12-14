@@ -109,6 +109,25 @@ initdraw(void(*error)(Display*, char*), char *fontname, char *label)
 	return geninitdraw(dev, error, fontname, label, dev, Refnone);
 }
 
+/* the screen's dpi again from the draw device, as the 13th field of ctl */
+static void
+readdpi(Display *d)
+{
+	char info[13*12+1];
+	uchar id[4];
+	int n;
+
+	memset(id, 0, sizeof id);	/* the screen image's */
+	if(write(d->ctlfd, id, sizeof id) != sizeof id)
+		return;
+	n = read(d->ctlfd, info, sizeof info-1);
+	if(n < 13*12-1)
+		return;
+	info[n] = '\0';
+	if(atoi(info+12*12) > 0)
+		d->dpi = atoi(info+12*12);
+}
+
 /*
  * Attach, or possibly reattach, to window.
  * If reattaching, maintain value of screen pointer.
@@ -178,6 +197,7 @@ retry:
 		return -1;
 	}
 	d->screenimage = *winp;
+	readdpi(d);
 	themeload(d);
 	return 1;
 }
@@ -196,7 +216,7 @@ getwindow(Display *d, int ref)
 Display*
 initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 {
-	char buf[128], info[NINFO+1], *t;
+	char buf[128], info[NINFO+12+1], *t;
 	int n, datafd, ctlfd, reffd;
 	Display *disp;
 	Dir *dir;
@@ -229,8 +249,6 @@ initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 		close(ctlfd);
 		goto Error1;
 	}
-	if(n==NINFO+1)
-		n = NINFO;
 	info[n] = '\0';
 	sprint(buf, "%s/draw/%d/data", dev, atoi(info+0*12));
 	datafd = open(buf, ORDWR|OCEXEC);
@@ -287,6 +305,9 @@ initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 		goto Error5;
 
 	disp->image = image;
+	disp->dpi = DefaultDPI;
+	if(n >= NINFO+11 && atoi(info+12*12) > 0)	/* a 13th field: the screen's dpi */
+		disp->dpi = atoi(info+12*12);
 	disp->dirno = atoi(info+0*12);
 	disp->fd = datafd;
 	disp->ctlfd = ctlfd;
