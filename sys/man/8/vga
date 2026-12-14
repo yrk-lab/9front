@@ -196,11 +196,31 @@ and the mode's width, unless
 is set in
 .IR plan9.ini (8)
 or the display gives no size.
+.PP
+A
+.I mode
+of
+.B auto
+is the display's own: the preferred timing of the first display
+that gives an EDID, or else the largest mode it lists, at 32 bits.
+The monitor type may then be
+.BR auto ,
+for the timing from the EDID itself.
+If no display gives a mode, or the controller is unknown,
+.I vga
+changes nothing and exits with an error, so the screen stays in
+text mode.
 .SH EXAMPLES
 Change the display resolution:
 .IP
 .EX
 aux/vga -l 1600x1200x8
+.EE
+.PP
+Set the display's own mode, from its EDID:
+.IP
+.EX
+aux/vga -l auto
 .EE
 .PP
 Show connected and active displays:

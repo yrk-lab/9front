@@ -113,7 +113,7 @@ derror(Display*, char *errorstr)
 void
 usage(void)
 {
-	fprint(2, "usage: riva [-f font] [-i initcmd] [-k kbdcmd] [-s] [-t dark|light]\n");
+	fprint(2, "usage: riva [-f font] [-i initcmd] [-k kbdcmd] [-l live|outline] [-s] [-t dark|light]\n");
 	exits("usage");
 }
 
@@ -183,6 +183,15 @@ threadmain(int argc, char *argv[])
 			usage();
 		kbdin = EARGF(usage());
 		break;
+	case 'l':
+		s = EARGF(usage());
+		if(strcmp(s, "live") == 0)
+			livemode = Live;
+		else if(strcmp(s, "outline") == 0)
+			livemode = Outline;
+		else
+			usage();
+		break;
 	case 's':
 		scrolling = TRUE;
 		break;
@@ -249,6 +258,7 @@ threadmain(int argc, char *argv[])
 	if(wscreen == nil)
 		error("can't allocate screen");
 	compinit();
+	liveinit();
 	draw(view, viewr, background, nil, ZP);
 	barinit();
 
@@ -457,6 +467,9 @@ runcmd(int c)
 		break;
 	case Cspaces:
 		deskspaces();
+		break;
+	case Cbarsink:
+		barsink();
 		break;
 	case Ccycle:
 	case Ccycleback:
@@ -684,6 +697,8 @@ mousethread(void*)
 			runcmd(cmd);
 			break;
 		case MMouse:
+			if(barfloat(mouse))
+				break;
 			if(wkeyboard!=nil && (mouse->buttons & (1<<5))){
 				keyboardhide();
 				break;
@@ -1313,11 +1328,92 @@ drawborder(Rectangle r, Image *col)
 	lastcol = col;
 }
 
+/*
+ * Live moves and resizes: the window itself follows the mouse,
+ * where devdraw composes and the screen is near; else, or once
+ * frames get slow, an outline does.  -l live or -l outline says
+ * which, whatever the screen.
+ */
+enum
+{
+	Slowlink	= 8,	/* ms, a flush slower than this is far away */
+	Slowframe	= 33,	/* ms, live frames slower than this on average */
+	Liveevery	= 50,	/* ms at least between a live resize's new images */
+};
+
+static int	farscreen;	/* the screen is over a slow link */
+
+/* how far the screen is: the time of a few flushes */
+void
+liveinit(void)
+{
+	Image *t;
+	vlong t0;
+	int i;
+
+	farscreen = 0;
+	t = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 0, DBlack);
+	if(t == nil)
+		return;
+	flushimage(display, 1);
+	t0 = nsec();
+	for(i=0; i<4; i++){
+		draw(t, t->r, display->white, nil, ZP);
+		flushimage(display, 1);
+	}
+	if((nsec()-t0)/4000000 > Slowlink)
+		farscreen = 1;
+	freeimage(t);
+}
+
+static int
+golive(void)
+{
+	if(livemode == Live)
+		return 1;
+	return livemode == Auto && composing && !farscreen;
+}
+
+/* the mean of the last frame times, in ms */
+typedef struct Pace Pace;
+struct Pace
+{
+	int	ms[4];
+	int	n;
+};
+
+static int
+paced(Pace *p, vlong t0)
+{
+	int i, n, sum;
+
+	p->ms[p->n++ % nelem(p->ms)] = (nsec()-t0)/1000000;
+	n = p->n < nelem(p->ms)? p->n : nelem(p->ms);
+	sum = 0;
+	for(i=0; i<n; i++)
+		sum += p->ms[i];
+	return livemode == Live || n < 2 || sum/n <= Slowframe;
+}
+
+/* the latest of the mouse events waiting */
+static void
+latestmouse(void)
+{
+	Mouse m;
+
+	readmouse(mousectl);
+	while(nbrecv(mousectl->c, &m) > 0)
+		mousectl->Mouse = m;
+}
+
 Image*
 drag(Window *w)
 {
 	Point p, op, d, dm, om;
 	Rectangle r;
+	Pace pace;
+	vlong t0;
+	int live, moved;
 
 	menuing = TRUE;
 	riosetcursor(&boxcursor);
@@ -1325,16 +1421,29 @@ drag(Window *w)
 	dm = subpt(om, w->screenr.min);
 	d = subpt(w->screenr.max, w->screenr.min);
 	op = subpt(om, dm);
-	drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
+	live = golive();
+	moved = 0;
+	memset(&pace, 0, sizeof pace);
+	if(!live)
+		drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
 	while(mouse->buttons==4){
 		p = subpt(mouse->xy, dm);
 		if(p.y < deskr.min.y)
 			p.y = deskr.min.y;
 		if(!eqpt(p, op)){
-			drawborder(Rect(p.x, p.y, p.x+d.x, p.y+d.y), sizecol);
+			if(live){
+				/* the window itself, its corners and shadow with it */
+				t0 = nsec();
+				originwindow(w->i, w->i->r.min, p);
+				flushimage(display, 1);
+				moved = 1;
+				if(!paced(&pace, t0))
+					live = 0;
+			}else
+				drawborder(Rect(p.x, p.y, p.x+d.x, p.y+d.y), sizecol);
 			op = p;
 		}
-		readmouse(mousectl);
+		latestmouse();
 	}
 	r = Rect(op.x, op.y, op.x+d.x, op.y+d.y);
 	drawborder(r, nil);
@@ -1342,6 +1451,8 @@ drag(Window *w)
 	riosetcursor(inborder(r, p) ? corners[whichcorner(r, p)] : nil);
 	menuing = FALSE;
 	if(mouse->buttons!=0 || !goodrect(r) || eqrect(r, w->screenr)){
+		if(moved)
+			originwindow(w->i, w->i->r.min, w->screenr.min);
 		flushimage(display, 1);
 		while(mouse->buttons)
 			readmouse(mousectl);
@@ -1350,19 +1461,52 @@ drag(Window *w)
 	return allocwindow(wscreen, r, Refbackup, DNofill);
 }
 
+/*
+ * a window's new image at r while it is resized live: the back
+ * colour, and over it the old picture where it was, at the top left
+ */
+static Image*
+liveimage(Window *w, Rectangle r)
+{
+	Image *i;
+
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(i == nil)
+		return nil;
+	draw(i, r, role[DBack], nil, ZP);
+	draw(i, r, w->i, nil, w->i->r.min);
+	return i;
+}
+
+/*
+ * live, the window takes each new size as the mouse goes, as often
+ * as every Liveevery ms, and its program redraws; the last comes
+ * when the button is let go
+ */
 Image*
 bandsize(Window *w)
 {
 	Rectangle r, or;
 	Point p, startp;
-	int which, owhich, but;
+	Image *i;
+	Timer *tm;
+	Pace pace;
+	Alt alts[3];
+	vlong t0, last;
+	int which, owhich, but, live, pending;
 
 	owhich = -1;
 	or = w->screenr;
 	but = mouse->buttons;
 	startp = onscreen(mouse->xy);
-	drawborder(or, sizecol);
-	while(mouse->buttons == but) {
+	live = golive();
+	pending = 0;
+	last = 0;
+	tm = nil;
+	memset(&pace, 0, sizeof pace);
+	if(!live)
+		drawborder(or, sizecol);
+	for(;;){
 		p = onscreen(mouse->xy);
 		which = whichcorner(or, p);
 		if(which != owhich && which != 4 && (owhich|~which) & 1){
@@ -1371,12 +1515,56 @@ bandsize(Window *w)
 		}
 		r = whichrect(or, p, owhich);
 		if(!eqrect(r, or) && goodrect(r)){
-			drawborder(r, sizecol);
+			if(live)
+				pending = 1;
+			else
+				drawborder(r, sizecol);
 			or = r;
 		}
-		readmouse(mousectl);
+		if(mouse->buttons != but)
+			break;
+		if(live && pending && nsec()/1000000-last >= Liveevery){
+			t0 = nsec();
+			i = liveimage(w, or);
+			if(i != nil){
+				flushimage(display, 1);
+				wsendctlmesg(w, Reshaped, or, i);
+			}
+			last = nsec()/1000000;
+			pending = 0;
+			if(!paced(&pace, t0)){
+				live = 0;
+				drawborder(or, sizecol);
+			}
+		}
+		/* the next mouse event, or time for the size waiting */
+		alts[0].c = mousectl->c;
+		alts[0].v = &mousectl->Mouse;
+		alts[0].op = CHANRCV;
+		alts[1].op = CHANEND;
+		if(live && pending){
+			tm = timerstart(Liveevery);
+			alts[1].c = tm->c;
+			alts[1].v = nil;
+			alts[1].op = CHANRCV;
+			alts[2].op = CHANEND;
+		}
+		if(alt(alts) == 0){
+			Mouse m;
+			while(nbrecv(mousectl->c, &m) > 0)
+				mousectl->Mouse = m;
+		}
+		if(tm != nil){
+			timerstop(tm);
+			tm = nil;
+		}
 	}
 	drawborder(or, nil);
+	if(live && !pending && mouse->buttons == 0 && goodrect(or)){
+		/* the window has its size already */
+		flushimage(display, 1);
+		return nil;
+	}
 	if(!goodrect(or))
 		riosetcursor(nil);
 	if(mouse->buttons!=0 || !goodrect(or) || eqrect(or, w->screenr)
@@ -1386,6 +1574,8 @@ bandsize(Window *w)
 			readmouse(mousectl);
 		return nil;
 	}
+	if(live)
+		return liveimage(w, or);
 	return allocwindow(wscreen, or, Refbackup, DNofill);
 }
 

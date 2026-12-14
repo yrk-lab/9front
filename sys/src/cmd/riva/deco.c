@@ -437,34 +437,72 @@ contour(Image *dst, Rectangle r, int rad, Image *col)
  * sun and moon: a capsule with both, the current theme's in a round
  * knob, the other dim
  */
+/* an antialiased disc of radius rad round c */
+static void
+disc(Image *b, Point c, int rad, Image *col)
+{
+	roundfill(b, Rect(c.x-rad, c.y-rad, c.x+rad, c.y+rad), rad, col, ZP);
+}
+
+/* a moon about 11 across, its dark side cut in bg */
+static void
+moon(Image *b, Point c, Image *col, Image *bg)
+{
+	disc(b, c, 6, col);
+	disc(b, Pt(c.x+3, c.y-3), 5, bg);
+}
+
+/* a sun: a disc and eight rays */
+static void
+sun(Image *b, Point c, Image *col)
+{
+	int i;
+	double a;
+
+	disc(b, c, 3, col);
+	for(i=0; i<8; i++){
+		a = i*PI/4;
+		line(b, Pt(c.x+4.3*cos(a)+0.5, c.y+4.3*sin(a)+0.5),
+			Pt(c.x+5.9*cos(a)+0.5, c.y+5.9*sin(a)+0.5), Endsquare, Endsquare, 0, col, ZP);
+	}
+}
+
+/*
+ * sun and moon: a capsule with the moon at its left and the sun at
+ * its right, the current theme's in a round knob, the other dim
+ */
 static void
 drawpill(Image *b, Rectangle p)
 {
+	static Image *sixty;
 	Rectangle k;
-	Point c, o;
+	Point mc, sc, kc;
+	Image *t;
+	int cy;
 
+	if(sixty == nil)
+		sixty = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x999999FF);
 	contour(b, p, Dy(p)/2, role[DBar]);
-	k = insetrect(p, 2);
-	if(theme == 0)
-		k.max.x = k.min.x+Dy(k);
-	else
-		k.min.x = k.max.x-Dy(k);
-	roundfill(b, k, Dy(k)/2, role[DOutline], ZP);
-	roundfill(b, insetrect(k, 1), Dy(k)/2-1, role[DBackalt], ZP);
-	c = divpt(addpt(k.min, k.max), 2);
-	o = Pt((p.min.x+p.max.x) - c.x, c.y);	/* the other half's middle */
+	cy = (p.min.y+p.max.y)/2;
+	mc = Pt(p.min.x+12, cy);
+	sc = Pt(p.min.x+32, cy);
+	kc = theme == 0? mc : sc;
+	/* the knob: the back colour in a ring of dim text at 60% */
+	k = Rect(kc.x-8, kc.y-8, kc.x+8, kc.y+8);
+	t = allocimage(display, k, screen->chan, 0, DNofill);
+	if(t != nil){
+		draw(t, k, b, nil, k.min);
+		roundfill(t, k, 8, role[DTextdim], ZP);
+		draw(b, k, t, sixty, ZP);
+		freeimage(t);
+	}
+	roundfill(b, insetrect(k, 1), 7, role[DBack], ZP);
 	if(theme == 0){
-		/* a moon in the knob, a dim sun */
-		fillellipse(b, c, 4, 4, role[DText], ZP);
-		fillellipse(b, Pt(c.x+2, c.y-2), 3, 3, role[DBackalt], ZP);
-		fillellipse(b, o, 1, 1, role[DTextdim], ZP);
-		ellipse(b, o, 3, 3, 0, role[DTextdim], ZP);
+		moon(b, mc, role[DText], role[DBack]);
+		sun(b, sc, role[DTextdim]);
 	}else{
-		/* a sun in the knob, a dim moon */
-		fillellipse(b, c, 2, 2, role[DText], ZP);
-		ellipse(b, c, 4, 4, 0, role[DText], ZP);
-		fillellipse(b, o, 3, 3, role[DTextdim], ZP);
-		fillellipse(b, Pt(o.x+2, o.y-2), 2, 2, role[DBar], ZP);
+		moon(b, mc, role[DTextdim], role[DBar]);
+		sun(b, sc, role[DText]);
 	}
 }
 
@@ -513,7 +551,8 @@ drawbar(void)
 	x += 4;
 
 	/* right to left: the theme, the clock, the other items */
-	piller = Rect(r.max.x-12-36, cy-8, r.max.x-12, cy+9);
+	/* 44×18, 5 to 23 on a bar 28 high */
+	piller = Rect(r.max.x-12-44, r.min.y+5, r.max.x-12, r.min.y+23);
 	drawpill(bar, piller);
 	tm = localtime(time(0));
 	snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
@@ -586,6 +625,8 @@ barclick(Mouse *m)
 	if(ptinrect(m->xy, labelr)){
 		if(b & 1)
 			labeledit(labelr);
+		else if((b & 2) && input != nil && input->fullscreen)
+			wfullscreen(input);
 		else if(b & 4)
 			button3menu();
 		return 1;
@@ -718,26 +759,195 @@ barinit(void)
  * windows are never over the bar: keep it on top,
  * unless the window on top is fullscreen
  */
-void
-bartop(void)
+/* the top window shown, if it is fullscreen */
+static Window*
+topfull(void)
 {
 	Window *w, *t;
 	int i;
 
-	if(bar == nil)
-		return;
 	t = nil;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
 		if(!w->deleted && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
 			t = w;
 	}
-	if(t != nil && t->fullscreen){
-		if(t->i != nil)
-			topwindow(t->i);
+	if(t != nil && t->fullscreen && t->i != nil)
+		return t;
+	return nil;
+}
+
+static int	floating;	/* the bar is over a fullscreen window */
+
+void
+bartop(void)
+{
+	Window *t;
+
+	if(bar == nil)
+		return;
+	t = topfull();
+	if(t != nil && !floating){
+		topwindow(t->i);
 		return;
 	}
 	topwindow(bar);
+}
+
+/*
+ * Over a fullscreen window the bar is away, under it.  Pushing the
+ * mouse on against the top of the screen, Pushes moves there in a
+ * row, each within Pushtime of the last and not going across, brings
+ * it down over the window, floating, its shadow over the window;
+ * there it works as ever.  A second after the mouse leaves it, it
+ * goes back up.
+ */
+enum
+{
+	Pushes	= 4,
+	Pushtime	= 400,	/* ms */
+	Barhold	= 1000,	/* ms */
+	Floattime	= 120,	/* ms, coming down or going up */
+};
+
+static int	pushes;
+static vlong	lastpush;
+static Point	lastxy;
+static vlong	leftat;	/* ms, when the mouse left the floating bar; 0 if on it */
+
+/* the bar's top dy below the screen's */
+static void
+barat(int dy)
+{
+	originwindow(bar, bar->r.min, Pt(screen->r.min.x, screen->r.min.y+dy));
+}
+
+static void
+barmove(int from, int to)
+{
+	vlong t0;
+	int t, k;
+
+	t0 = nsec();
+	for(;;){
+		t = (nsec()-t0)/(Floattime*1000LL);
+		if(t > 1000)
+			t = 1000;
+		k = 1000 - (1000-t)*(1000-t)/1000;
+		barat(from + (to-from)*k/1000);
+		flushimage(display, 1);
+		if(t == 1000)
+			break;
+		sleep(10);
+	}
+}
+
+/* the bar back in its place, on top or under a fullscreen window */
+static void
+barland(void)
+{
+	floating = 0;
+	leftat = 0;
+	barat(0);
+	compmark(bar, Kbar);
+	bartop();
+	flushimage(display, 1);
+}
+
+static void
+sinkproc(void*)
+{
+	sleep(Barhold);
+	nbsendul(cmdc, Cbarsink);
+}
+
+/* a second after the mouse left the floating bar: it goes up */
+void
+barsink(void)
+{
+	Window *t;
+
+	if(!floating || leftat == 0 || nsec()/1000000 - leftat < Barhold-50 || ptinrect(mouse->xy, bar->r))
+		return;
+	t = topfull();
+	if(t == nil){
+		barland();
+		return;
+	}
+	barmove(0, -Barheight);
+	floating = 0;
+	leftat = 0;
+	topwindow(t->i);
+	barat(0);
+	compmark(bar, Kbar);
+	flushimage(display, 1);
+}
+
+/* the mouse moved: 1 if the floating bar took it */
+int
+barfloat(Mouse *m)
+{
+	vlong now;
+
+	if(bar == nil)
+		return 0;
+	now = nsec()/1000000;
+	if(floating){
+		if(topfull() == nil){
+			barland();
+			return 0;
+		}
+		if(!ptinrect(m->xy, bar->r)){
+			if(leftat == 0){
+				leftat = now;
+				proccreate(sinkproc, nil, 1024);
+			}
+			return 0;
+		}
+		leftat = 0;
+		riosetcursor(nil);
+		if(m->buttons){
+			barclick(m);
+			while(mousectl->buttons)
+				readmouse(mousectl);
+			if(topfull() == nil)
+				barland();
+		}
+		return 1;
+	}
+	if(m->buttons || m->xy.y > screen->r.min.y || topfull() == nil){
+		pushes = 0;
+		return 0;
+	}
+	if(pushes > 0 && now-lastpush < Pushtime && abs(m->xy.x-lastxy.x) <= 2)
+		pushes++;
+	else
+		pushes = 1;
+	lastpush = now;
+	lastxy = m->xy;
+	if(pushes < Pushes)
+		return 0;
+	pushes = 0;
+	floating = 1;
+	leftat = 0;
+	barat(-Barheight);
+	compmark(bar, composing > 1? Kfloat : Kbar);
+	topwindow(bar);
+	drawbar();
+	barmove(-Barheight, 0);
+	return 1;
+}
+
+/* the desktop on the bar at p, -1 if none */
+int
+barmini(Point p)
+{
+	int d;
+
+	for(d=0; d<ndesk; d++)
+		if(ptinrect(p, minir[d]))
+			return d;
+	return -1;
 }
 
 /* something the bar shows has changed */

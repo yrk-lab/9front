@@ -174,6 +174,34 @@ setdpi(Vga *vga)
 	}
 }
 
+/*
+ * vgasize=auto: the monitor's own mode from its EDID, the preferred
+ * timing or else the largest it lists, at 32 bits; nil if none
+ */
+static char*
+automode(Vga *vga)
+{
+	static char buf[32];
+	Modelist *l, *b;
+	Edid *e;
+	int i;
+
+	for(i=0; i<nelem(vga->edid); i++){
+		if((e = vga->edid[i]) == nil || e->modelist == nil)
+			continue;
+		b = e->modelist;
+		if(!e->haspref)
+			for(l=e->modelist; l!=nil; l=l->next)
+				if(l->x*l->y > b->x*b->y)
+					b = l;
+		if(b->x <= 0 || b->y <= 0)
+			continue;
+		snprint(buf, sizeof buf, "%dx%dx32", b->x, b->y);
+		return buf;
+	}
+	return nil;
+}
+
 static Mode*
 dbedidmode(Vga *vga, char *type, char *size)
 {
@@ -351,6 +379,8 @@ main(int argc, char** argv)
 		if(dbvesa(vga) == 0 || vga->ctlr == 0){
 			Bprint(&stdout, "%s: controller not in %s, not vesa\n",
 				argv0, dbname);
+			if(strcmp(psize, "auto") == 0)
+				error("main: vgasize=auto: unknown controller; no change\n");
 			dumpbios(256);
 			type = "vga";
 			vsize = psize = "640x480x1";
@@ -373,6 +403,15 @@ main(int argc, char** argv)
 	for(ctlr = vga->link; ctlr; ctlr = ctlr->link)
 		if(ctlr->flag & Ferror)
 			error("%r\n");
+
+	if(strcmp(psize, "auto") == 0){
+		if((p = automode(vga)) == nil)
+			error("main: vgasize=auto: no mode from the monitor's EDID; no change\n");
+		vsize = psize = p;
+		virtual = 0;
+		if(vflag || !(iflag || lflag))
+			Bprint(&stdout, "%s: auto: %s from the EDID\n", argv0, psize);
+	}
 
 	if(iflag || lflag){
 		if(getenv(type))

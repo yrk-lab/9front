@@ -183,14 +183,153 @@ cycle(int back)
 		wmakecurrent(v[i]);
 }
 
+/* the top window shown is fullscreen */
+static int
+fullshown(void)
+{
+	Window *w, *t;
+	int i;
+
+	t = nil;
+	for(i=0; i<nwindow; i++){
+		w = window[i];
+		if(!w->deleted && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
+			t = w;
+	}
+	return t != nil && t->fullscreen;
+}
+
+static void	deskgo1(int);
+
+enum
+{
+	Slidetime	= 200,	/* ms, from one desktop to another */
+	Slidestep	= 10,	/* ms at least between frames */
+};
+
+/*
+ * Going from one desktop to another, the old one slides out to one
+ * side as the new one comes in from the other, left for a later
+ * one.  devdraw composes both into pictures, the old before the
+ * switch and the new after it, while what the screen shows is held;
+ * the slide is drawn in a window over them, a frame at a time by
+ * the clock, and goes, leaving the new desktop as it was in the
+ * last frame.  The bar stays, its shadow over the slide, unless a
+ * fullscreen window is on either side: then all the screen slides.
+ */
+/*
+ * in window o, over r, picture a slides out to the left (dir 1) or
+ * the right (-1) as b comes in from the other side, by the clock;
+ * with shade, the bar's shadow over it.  What the screen shows is
+ * let go at the first frame.
+ */
+void
+slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade)
+{
+	Image *f;
+	vlong t0;
+	int t, k, dx;
+
+	f = allocimage(display, r, screen->chan, 0, DNofill);
+	if(f == nil){
+		draw(o, r, b, nil, r.min);
+		comphold(0);
+		flushimage(display, 1);
+		return;
+	}
+	t0 = nsec();
+	for(;;){
+		t = (nsec()-t0)/(Slidetime*1000LL);
+		if(t > 1000)
+			t = 1000;
+		k = 1000 - (1000-t)*(1000-t)/1000;
+		dx = Dx(r)*k/1000;
+		draw(f, r, a, nil, Pt(r.min.x+dir*dx, r.min.y));
+		if(dir > 0)
+			draw(f, Rect(r.max.x-dx, r.min.y, r.max.x, r.max.y), b, nil, r.min);
+		else
+			draw(f, Rect(r.min.x, r.min.y, r.min.x+dx, r.max.y), b, nil, Pt(r.max.x-dx, r.min.y));
+		if(shade)
+			barshade(f);
+		draw(o, r, f, nil, r.min);
+		if(t == 0)
+			comphold(0);
+		flushimage(display, 1);
+		if(t == 1000)
+			break;
+		sleep(Slidestep);
+	}
+	freeimage(f);
+}
+
+void
+deskswitch(int d, int doslide)
+{
+	Image *a, *b, *f, *o;
+	Rectangle r;
+	Timer *tm;
+	int full, dir;
+
+	if(d < 0 || d >= ndesk || d == curdesk)
+		return;
+	a = b = f = o = nil;
+	full = fullshown();
+	r = full? screen->r : deskr;
+	dir = d > curdesk? 1 : -1;
+	if(doslide && composing > 1){
+		a = allocimage(display, screen->r, screen->chan, 0, DNofill);
+		b = allocimage(display, screen->r, screen->chan, 0, DNofill);
+		f = allocimage(display, r, screen->chan, 0, DNofill);
+	}
+	if(a == nil || b == nil || f == nil || composeto(a, nil, !full) < 0){
+		deskgo1(d);
+		goto Out;
+	}
+	comphold(1);
+	flushimage(display, 1);
+	deskgo1(d);
+	/* let the windows shown paint before the picture */
+	tm = timerstart(3*Slidestep);
+	recv(tm->c, nil);
+	timerstop(tm);
+	if(!full && fullshown()){
+		full = 1;
+		r = screen->r;
+		freeimage(f);
+		f = allocimage(display, r, screen->chan, 0, DNofill);
+	}
+	composeto(b, nil, !full);
+	if(f != nil)
+		o = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(o == nil){
+		comphold(0);
+		flushimage(display, 1);
+		goto Out;
+	}
+	if(!full)
+		topwindow(bar);
+	slide(o, r, a, b, dir, !full);
+	freeimage(o);
+	flushimage(display, 1);
+Out:
+	freeimage(a);
+	freeimage(b);
+	freeimage(f);
+}
+
 void
 deskgo(int d)
+{
+	deskswitch(d, 1);
+}
+
+/* the switch itself: one desktop's windows hidden, the other's shown */
+static void
+deskgo1(int d)
 {
 	Window *v[Maxwin], *c;
 	int i, n;
 
-	if(d < 0 || d >= ndesk || d == curdesk)
-		return;
 	deskcur[curdesk] = input;
 	n = deskwins(v, Shown, curdesk);
 	for(i=0; i<n; i++){
@@ -326,7 +465,7 @@ fullin(Window *w)
 	deskfrom[from+1] = from+1;
 	w->desk = from+1;
 	if(curdesk == from)
-		deskgo(from+1);
+		deskswitch(from+1, 0);
 	if(deskcur[from] == w)
 		deskcur[from] = nil;
 	barchanged();
@@ -345,7 +484,7 @@ fullout(Window *w)
 	w->desk = from;
 	if(curdesk == d){
 		deskcur[from] = w;
-		deskgo(from);
+		deskswitch(from, 0);
 	}
 	deskremove(d);
 	barchanged();

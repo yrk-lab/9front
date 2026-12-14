@@ -12,10 +12,14 @@ unmount /root
 for(i in ¤ ¶ P S f æ t b m v)
 	bind -qa '#'^$i /dev
 
-# the screen in its mode as early as can be, for the boot screen
+# the screen in its mode as early as can be, for the boot screen;
+# vgasize=auto takes the monitor's own mode from its EDID, and
+# without one stays in text mode
+if(~ $#vgasize 1 && ~ $vgasize auto && ~ $#monitor 0)
+	monitor=auto
 if(~ $#monitor 1 && ~ $#vgasize 1 && ! ~ $vgasize text && test -x /bin/aux/vga) @{
 	rfork n
-	if(~ $monitor vesa)
+	if(~ $monitor vesa auto)
 		aux/realemu
 	aux/vga -l $vgasize
 }

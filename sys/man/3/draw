@@ -485,8 +485,8 @@ is the shadow of a bar along the top of the screen, for windows
 marked 3: an
 .B RGBA32
 column, replicated, whose top row is drawn under the window's bottom
-row, all along it, and the rest below; it falls on what is behind
-the window.
+row, all along it, and the rest below; it falls on the background,
+under every window.
 With all four ids 0, the device stops composing the screen
 and its windows are drawn square, as before.
 A device that does not know
@@ -508,7 +508,9 @@ on a composed screen is drawn:
 .IR topshadowid ;
 3, square, with the shadow
 .I barshadowid
-below it.
+below it, under every window;
+4, as 3, its shadow over what is under it, for a bar floating over
+a window.
 .I Edgeid
 is 0 or an
 .B RGBA32
@@ -518,6 +520,28 @@ the corners of a border, say, clear where the window should show.
 What the window's program draws there then does not cover them.
 The device keeps the image while the window uses it;
 a change to its pixels shows where the screen is next composed.
+.HP
+.B J
+.IR dstid [4]
+.IR screenid [4]
+.IR skipid [4]
+.IR how [1]
+.br
+Compose the screen
+.I screenid
+into the image
+.IR dstid ,
+in the screen's coordinates, leaving out the window
+.I skipid
+if it is not 0 and, if bit 1 of
+.I how
+is set, the bars' shadows: a picture of the screen as it is or
+will be, whatever covers it.
+Bit 2 holds what the screen shows, for at most a second, while its
+windows change; bit 4 lets it go.
+A
+.I dstid
+of 0 composes nothing.
 Windows start at 0.
 On a screen that is not composed it does nothing.
 .HP

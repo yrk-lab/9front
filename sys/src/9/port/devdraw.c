@@ -423,7 +423,8 @@ enum
 	Plain,		/* square, no shadow */
 	Shadow,		/* rounded, the shadow of windows */
 	Topshadow,	/* rounded, the shadow of the top window */
-	Barshadow,	/* square, a shadow below it only */
+	Barshadow,	/* square, a shadow below it only, under every window */
+	Floatbar,	/* as Barshadow, its shadow over what is under it */
 	Nshadow	= 3,
 	Ndeco	= 128,
 };
@@ -443,6 +444,7 @@ struct Comp
 	DImage		*shadow[Nshadow];	/* Shadow, Topshadow, Barshadow */
 	int		margin;		/* how far shadows reach out of a window */
 	Rectangle	damage;
+	ulong		hold;		/* not put up until then (ms), if not 0 */
 	Deco		deco[Ndeco];
 	int		ndeco;
 	Comp		*next;
@@ -515,6 +517,7 @@ extent(Comp *c, Memimage *l)
 	case Plain:
 		return l->layer->screenr;
 	case Barshadow:
+	case Floatbar:
 		r = l->layer->screenr;
 		if(c->shadow[Barshadow-Shadow] != nil)
 			r.max.y += Dy(c->shadow[Barshadow-Shadow]->image->r);
@@ -659,45 +662,70 @@ drawlayer(Memimage *dst, Rectangle clip, Memimage *l, Memimage *m, Memimage *e)
 	piece(dst, clip, Rect(R.max.x-rc, R.max.y-rc, R.max.x, R.max.y), e, addpt(e->r.min, Pt(rc, rc)), m, addpt(m->r.min, Pt(rc, rc)), SoverD);
 }
 
-/* make r of the screen again */
+/* a bar's shadow, down from under layer l */
 static void
-compose(Comp *c, Rectangle r)
+barshadow(Memimage *dst, Rectangle clip, Memimage *l, Memimage *sh)
+{
+	Rectangle R;
+
+	R = l->layer->screenr;
+	piece(dst, clip, Rect(R.min.x, R.max.y, R.max.x, R.max.y+Dy(sh->r)), sh, sh->r.min, memopaque, ZP, SoverD);
+}
+
+/*
+ * make r of the screen again in dst, which is the screen or an image
+ * in its coordinates, leaving out layer skip and, if nobar, the bars'
+ * shadows.  A bar's shadow falls on the backdrop, under every window;
+ * a floating bar's, over what is under it.
+ */
+static void
+composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 {
 	Memscreen *s;
-	Memimage *dst, *l, *m, *sh;
-	Rectangle R;
+	Memimage *l, *m, *sh, *bsh;
 	int how;
 
 	s = c->ds->screen;
-	dst = s->image;
-	if(!rectclip(&r, dst->r))
+	if(!rectclip(&r, s->image->r) || !rectclip(&r, dst->r))
 		return;
 	piece(dst, r, r, s->fill!=nil? s->fill : memwhite, r.min, memopaque, ZP, S);
 	m = nil;
 	if(c->mask != nil)
 		m = c->mask->image;
+	bsh = nil;
+	if(c->shadow[Barshadow-Shadow] != nil && !nobar)
+		bsh = c->shadow[Barshadow-Shadow]->image;
+	if(bsh != nil)
+		for(l=s->rearmost; l!=nil; l=l->layer->front)
+			if(l != c->cover && l != skip && howof(c, l) == Barshadow)
+				barshadow(dst, r, l, bsh);
 	for(l=s->rearmost; l!=nil; l=l->layer->front){
-		if(l == c->cover)
+		if(l == c->cover || l == skip)
 			continue;
 		how = howof(c, l);
-		if(how == Plain){
+		switch(how){
+		case Floatbar:
+			if(bsh != nil)
+				barshadow(dst, r, l, bsh);
+			/* fall through */
+		case Plain:
+		case Barshadow:
 			drawlayer(dst, r, l, nil, nil);
 			continue;
 		}
 		sh = nil;
 		if(c->shadow[how-Shadow] != nil)
 			sh = c->shadow[how-Shadow]->image;
-		if(how == Barshadow){
-			R = l->layer->screenr;
-			if(sh != nil)
-				piece(dst, r, Rect(R.min.x, R.max.y, R.max.x, R.max.y+Dy(sh->r)), sh, sh->r.min, memopaque, ZP, SoverD);
-			drawlayer(dst, r, l, nil, nil);
-			continue;
-		}
 		if(sh != nil)
 			drawshadow(dst, r, l->layer->screenr, sh, m!=nil? Dx(m->r)/2 : 0);
 		drawlayer(dst, r, l, m, edgeof(c, l));
 	}
+}
+
+static void
+compose(Comp *c, Rectangle r)
+{
+	composeinto(c, c->ds->screen->image, r, nil, 0);
 }
 
 static void
@@ -712,6 +740,11 @@ compflush(void)
 		r = c->damage;
 		if(r.min.x >= r.max.x)
 			continue;
+		if(c->hold != 0){
+			if((long)(c->hold - TK2MS(MACHP(0)->ticks)) > 0)
+				continue;
+			c->hold = 0;
+		}
 		c->damage = Rect(0, 0, 0, 0);
 		compose(c, r);
 		/* up to the display */
@@ -2810,10 +2843,43 @@ drawmesg(Client *client, void *av, int n)
 			dst = drawimage(client, dstid);
 			if(dst->layer == nil)
 				error("image is not a window");
-			if(c < Plain || c > Barshadow)
+			if(c < Plain || c > Floatbar)
 				error("bad window composition");
 			if((cp = compof(dst->layer->screen)) != nil)
 				compdeco(cp, dst, c, compimage(client, ni));
+			continue;
+
+		/*
+		 * a composed screen into an image, or held: 'J' dstid[4] screenid[4] skipid[4] how[1]
+		 * how: 1 leaves out the bars' shadows; 2 holds what the screen shows
+		 * for at most a second, 4 lets it go; dstid 0 composes nothing
+		 */
+		case 'J':
+			printmesg(fmt="LLLb", a, 0);
+			m = drawunpack(a, n, "_lllb", &dstid, &scrnid, &ni, &c);
+			dscrn = drawlookupscreen(client, scrnid, &cs);
+			if((cp = compof(dscrn->screen)) == nil)
+				error("screen not composed");
+			if(c & 2){
+				cp->hold = TK2MS(MACHP(0)->ticks) + 1000;
+				if(cp->hold == 0)
+					cp->hold = 1;
+			}
+			if(c & 4){
+				cp->hold = 0;
+				compdamage(cp, dscrn->screen->image->r);
+			}
+			if(dstid == 0)
+				continue;
+			dst = drawimage(client, dstid);
+			src = nil;
+			if(ni != 0){
+				src = drawimage(client, ni);
+				if(src->layer == nil || src->layer->screen != dscrn->screen)
+					error("image is not a window of the screen");
+			}
+			composeinto(cp, dst, dst->clipr, src, c&1);
+			dstflush(dstid, dst, dst->clipr);
 			continue;
 
 		/* visible: 'v' */

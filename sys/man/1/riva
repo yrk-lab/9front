@@ -10,6 +10,12 @@ riva \- window system, rio with themes and a status bar
 .BI "-k '"kbdcmd '
 ]
 [
+.B -l
+.B live
+|
+.B outline
+]
+[
 .B -s
 ]
 [
@@ -110,7 +116,8 @@ spaces included.
 A desktop is a set of windows; going to another hides this set
 and shows that one, as
 .B Hide
-does.
+does, the old desktop sliding out to one side as the new one comes
+in from the other, in a fifth of a second.
 New windows go on the desktop shown.
 Button 1 on a miniature goes to its desktop; button 1 on the
 .B +
@@ -131,6 +138,11 @@ it came from, with a miniature of its own, which the view goes to
 and which goes away when the window leaves fullscreen, is resized or
 is deleted, the view going back to the window's desktop.
 The windows of that desktop stay as they were.
+Over a fullscreen window the bar is away; pushing the mouse on
+against the top of the screen brings it down, floating over the
+window with its shadow, and it works there as ever; a second after
+the mouse leaves it, it goes back up.
+Button 2 on its label there leaves fullscreen.
 Super-Tab, with Super held, puts a focus coloured frame over the
 next window down the stack, and again over the next; Super-Shift-Tab
 goes up.
@@ -143,6 +155,8 @@ Button 1 on the eye shows the desktop
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
 Button 1 on one makes it current; Escape or the eye again leaves.
+Button 1 on a desktop's miniature, Super-Left, Super-Right or
+Super-1 on go to that desktop and show its windows.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
@@ -179,6 +193,25 @@ that of
 is hollow with corner brackets, its cursor has a corner, and the
 window being resized stays put, without its marks, until the button
 is let go.
+.PP
+Moving a window,
+by
+.B Move
+or a drag on its border, and resizing it by its border are live:
+the window itself follows the mouse, and when resized takes each
+new size as often as every twentieth of a second, the new part in
+the back colour until its program redraws.
+That is where devdraw composes the screen and the screen is near;
+over a slow link (drawterm), or when frames come slower than about
+30 a second, an outline follows instead, as in
+.IR rio (1).
+Option
+.B -l
+.B live
+or
+.B -l
+.B outline
+says which, whatever the screen.
 .PP
 Button 1 on the label in the bar edits it in place.
 Return, Escape or a click elsewhere ends the edit and keeps it.

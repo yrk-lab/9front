@@ -141,6 +141,7 @@ typedef struct Edid {
 	uchar		dycm;		/* vertical image size in cm. */
 	int		dxmm;		/* horizontal image size in mm, preferred timing's; 0 = unused */
 	int		dymm;		/* vertical image size in mm, preferred timing's; 0 = unused */
+	int		haspref;	/* modelist starts with the preferred timing */
 	int		gamma;		/* gamma*100 */
 	int		rrmin;		/* minimum vertical refresh rate */
 	int		rrmax;		/* maximum vertical refresh rate */
