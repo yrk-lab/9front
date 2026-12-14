@@ -368,6 +368,8 @@ wresize(Window *w, Image *i)
 	r = insetrect(i->r, Selborder+1);
 	w->scrollr = r;
 	w->scrollr.max.x = r.min.x+Scrollwid;
+	w->scrollr.min.y += Scrollin;
+	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
 	r.min.x += Scrollwid+Scrollgap;
 	frclear(w, FALSE);
@@ -1290,6 +1292,8 @@ wmk(Image *i, Mousectl *mc, Channel *ck, Channel *cctl, int scrolling)
 	w->gone = chancreate(sizeof(char*), 0);
 	w->scrollr = r;
 	w->scrollr.max.x = r.min.x+Scrollwid;
+	w->scrollr.min.y += Scrollin;
+	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
 	r.min.x += Scrollwid+Scrollgap;
 	frinit(w, r, font, i, cols);

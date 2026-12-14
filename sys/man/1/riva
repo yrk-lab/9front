@@ -411,7 +411,13 @@ goes to the next.
 to
 .BR load/ctl :
 show or take away a graph, by its name in the menu of
-.IR stats (8).
+.IR stats (8);
+one added goes to the right of the others, which keep their order,
+and the ctl lists them so.
+At start they are
+.B load
+and
+.BR mem .
 .TP
 .BR dark ", " light ", " toggle
 to
