@@ -557,6 +557,32 @@ newlist(Node *l, Node *r)
 	return new(OLIST, l, r);
 }
 
+/*
+ * #pragma pack natural: a struct or union is aligned like its
+ * strictest member and padded only to that, as other compilers do;
+ * scalars align to their size, up to max.
+ */
+int
+natalign(Type *t, int max)
+{
+	Type *l;
+	int w, m;
+
+	while(t->etype == TARRAY)
+		t = t->link;
+	if(typesu[t->etype]){
+		w = 1;
+		for(l = t->link; l != T; l = l->down)
+			if((m = natalign(l, max)) > w)
+				w = m;
+		return w;
+	}
+	w = ewidth[t->etype];
+	if(w <= 0 || w >= max)
+		w = max;
+	return w;
+}
+
 void
 sualign(Type *t)
 {

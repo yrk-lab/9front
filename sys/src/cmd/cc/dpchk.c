@@ -386,17 +386,24 @@ pragpack(void)
 	Sym *s;
 
 	packflg = 0;
+	packnat = 0;
 	s = getsym();
 	if(s) {
 		packflg = atoi(s->name+1);
 		if(strcmp(s->name, "on") == 0 ||
 		   strcmp(s->name, "yes") == 0)
 			packflg = 1;
+		if(strcmp(s->name, "natural") == 0){
+			packflg = 0;
+			packnat = 1;
+		}
 	}
 	while(getnsc() != '\n')
 		;
 	if(debug['f'])
-		if(packflg)
+		if(packnat)
+			print("%4ld: pack natural\n", lineno);
+		else if(packflg)
 			print("%4ld: pack %d\n", lineno, packflg);
 		else
 			print("%4ld: pack off\n", lineno);

@@ -581,6 +581,8 @@ align(long i, Type *t, int op)
 		w = SZ_LONG;
 		if(packflg)
 			w = packflg;
+		if(packnat)
+			w = natalign(t, SZ_LONG);
 		break;
 
 	case Ael1:	/* initial align of struct element */
@@ -591,6 +593,8 @@ align(long i, Type *t, int op)
 			w = SZ_LONG;
 		if(packflg)
 			w = packflg;
+		if(packnat)
+			w = natalign(t, SZ_LONG);
 		break;
 
 	case Ael2:	/* width of a struct element */
