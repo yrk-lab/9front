@@ -177,3 +177,4 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva9-boot-wide-full.png | Esc: the full console in the same box, from its left edge |
 | riva9-glance.png | At Glance after the windows glided to their tiles |
 | riva9-kbdon.png | a window whose program reads key messages from cons after kbdon |
+| riva9-dpi.png | a program's display->dpi before and after vgactl dpi 266: GoRegular 13a opened as 26a, the second of a font pair taken |
