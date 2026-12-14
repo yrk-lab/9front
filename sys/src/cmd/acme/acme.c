@@ -895,14 +895,14 @@ iconinit(void)
 
 	/* Blue */
 	tagcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
-	tagcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
+	tagcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DSelblend);
 	tagcols[BORD] = thememix(display, DPurpleblue, DBackalt, DBlend);
 	tagcols[TEXT] = display->theme[DText];
 	tagcols[HTEXT] = display->theme[DText];
 
 	/* Yellow */
 	textcols[BACK] = thememix(display, pale(DPaleyellow), DBack, DTint);
-	textcols[HIGH] = thememix(display, DDarkyellow, DBack, DBlend);
+	textcols[HIGH] = thememix(display, DDarkyellow, DBack, DSelblend);
 	textcols[BORD] = thememix(display, DYellowgreen, DBack, DBlend);
 	textcols[TEXT] = display->theme[DText];
 	textcols[HTEXT] = display->theme[DText];

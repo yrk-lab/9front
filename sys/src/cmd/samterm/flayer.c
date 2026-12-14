@@ -52,14 +52,14 @@ flstart(Rectangle r)
 
 	/* Main text is yellowish */
 	maincols[BACK] = thememix(display, pale(DPaleyellow), DBack, DTint);
-	maincols[HIGH] = thememix(display, DDarkyellow, DBack, DBlend);
+	maincols[HIGH] = thememix(display, DDarkyellow, DBack, DSelblend);
 	maincols[BORD] = thememix(display, DYellowgreen, DBack, DBlend);
 	maincols[TEXT] = display->theme[DText];
 	maincols[HTEXT] = display->theme[DText];
 
 	/* Command text is blueish */
 	cmdcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
-	cmdcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
+	cmdcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DSelblend);
 	cmdcols[BORD] = thememix(display, DPurpleblue, DBackalt, DBlend);
 	cmdcols[TEXT] = display->theme[DText];
 	cmdcols[HTEXT] = display->theme[DText];

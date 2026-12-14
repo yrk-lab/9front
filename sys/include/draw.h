@@ -181,6 +181,8 @@ extern	int	isbufchan(ulong);
  * over a role (fully, lightly, faintly).
  * DThumb and DThumbedge are the lit scroll bar thumb's fill and
  * the bottom of its outline, which starts at DOutlinehi.
+ * DSelblend is the GREY8 mask for a program's own selection colour
+ * over the background: a dark theme keeps selections muted.
  */
 enum {
 	DDesk,
@@ -207,6 +209,7 @@ enum {
 	DHint,
 	DThumb,
 	DThumbedge,
+	DSelblend,
 	Nthemerole,
 };
 
