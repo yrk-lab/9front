@@ -179,6 +179,22 @@ used by the graphics engine.
 The default setting is
 .BR on .
 .TP
+.BI dpi " n"
+The screen's resolution in dots per inch, which
+.IR draw (3)
+gives its clients as a thirteenth field and programs read at their
+next
+.I getwindow
+(see
+.IR graphics (2));
+.B *dpi
+in
+.IR plan9.ini (8)
+sets it at boot.
+Reading
+.B vgactl
+shows it once set.
+.TP
 .BI softscreen " mode"
 Depending on whether
 .I mode

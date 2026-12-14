@@ -1538,6 +1538,8 @@ drawclose(Chan *c)
 	poperror();
 }
 
+int	drawdpi;	/* the screen's, set by its driver; 0 if not known */
+
 long
 drawread(Chan *c, void *a, long n, vlong off)
 {
@@ -1578,11 +1580,15 @@ drawread(Chan *c, void *a, long n, vlong off)
 				error(Enodrawimage);
 			i = di->image;
 		}
-		n = sprint(a, "%11d %11d %11s %11d %11d %11d %11d %11d %11d %11d %11d %11d",
+		m = sprint(a, "%11d %11d %11s %11d %11d %11d %11d %11d %11d %11d %11d %11d",
 			cl->clientid, cl->infoid, chantostr(buf, i->chan), (i->flags&Frepl)==Frepl,
 			i->r.min.x, i->r.min.y, i->r.max.x, i->r.max.y,
 			i->clipr.min.x, i->clipr.min.y, i->clipr.max.x, i->clipr.max.y);
-		((char*)a)[n++] = ' ';
+		((char*)a)[m++] = ' ';
+		/* the screen's dpi, 0 if not known, for a reader with room for 13 fields */
+		if(n >= 13*12)
+			m += sprint((char*)a+m, "%11d ", drawdpi);
+		n = m;
 		cl->infoid = -1;
 		break;
 

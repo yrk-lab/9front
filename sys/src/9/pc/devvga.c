@@ -41,6 +41,7 @@ enum {
 	CMpcidev,
 	CMtilt,
 	CMbootcons,
+	CMdpi,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -58,6 +59,7 @@ static Cmdtab vgactlmsg[] = {
 	CMpcidev,	"pcidev",	2,
 	CMtilt,		"tilt",		2,
 	CMbootcons,	"bootcons",	2,
+	CMdpi,		"dpi",		2,
 };
 
 static void
@@ -168,6 +170,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		p = seprint(p, e, "addr p 0x%.8llux v %#p size %#ux\n",
 			scr->paddr, scr->vaddr, scr->apsize);
 		p = seprint(p, e, "softscreen %s\n", scr->softscreen ? "on" : "off");
+		if(drawdpi > 0)
+			p = seprint(p, e, "dpi %d\n", drawdpi);
 		USED(p);
 		n = readstr(offset, a, n, s);
 		poperror();
@@ -375,6 +379,13 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		vgabootcons(scr, cb->f[1]);
 		poperror();
 		qunlock(&drawlock);
+		return;
+
+	case CMdpi:
+		z = strtoul(cb->f[1], &p, 0);
+		if(*p || z < 0 || z > 2000)
+			error(Ebadarg);
+		drawdpi = z;	/* programs see it at their next getwindow */
 		return;
 
 	case CMhwaccel:

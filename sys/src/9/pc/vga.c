@@ -334,6 +334,8 @@ vgascreenwin(VGAscr* scr)
 		return;
 	if(screenputs != vgascreenputs && (p = getconf("*bootcons")) != nil && strcmp(p, "full") == 0)
 		full = 1;
+	if((p = getconf("*dpi")) != nil)
+		drawdpi = atoi(p);
 	loadlogo();
 	lock(&vgascreenlock);
 	memset(conl, 0, sizeof conl);

@@ -55,9 +55,14 @@ and the
 and
 .B max.y 
 of the clipping rectangle. 
-The channel format string is described in 
+The channel format string is described in
 .IR image (6),
 and the other fields are decimal numbers.
+A reader with room for 13 strings gets a thirteenth, the screen's
+resolution in dots per inch, or 0 if it is not known (see
+.B dpi
+in
+.IR vga (3)).
 .PP
 The client can then open the directory
 .BI /dev/draw/ n /
