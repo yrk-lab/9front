@@ -14,7 +14,7 @@
  * libdraw's menuhit in riva's look: a thin window, round at the
  * corners, the items spaced as the design has them; the selected
  * item on a lighter rounded band with a focus mark at its left.
- * Items from group on, if it is not 0, are a second group: dim,
+ * Items from group on, if it is not 0, are a second group,
  * under a rule.
  */
 
@@ -113,7 +113,7 @@ paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, 
 	}
 	pt.x = (r.min.x+r.max.x-stringwidth(font, item))/2;
 	pt.y = r.min.y+Vspacing/2;
-	string(m, pt, role[group > 0 && i+off >= group && !highlight? DTextdim : DText], pt, font, item);
+	string(m, pt, role[DText], pt, font, item);
 }
 
 /*
