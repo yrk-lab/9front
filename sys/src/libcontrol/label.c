@@ -80,7 +80,7 @@ labelshow(Label *l)
 	r = l->rect;
 	draw(l->screen, r, l->image->image, nil, l->image->image->r.min);
 	if(l->border > 0){
-		border(l->screen, r, l->border, l->bordercolor->image, l->bordercolor->image->r.min);
+		_ctlframe(l->screen, r, l->border, l->bordercolor, l->image->image, 0);
 		r = insetrect(r, l->border);
 	}
 	p = _ctlalignpoint(r,

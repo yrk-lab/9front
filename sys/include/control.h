@@ -147,6 +147,7 @@ void		_ctlprint(Control *c, char *fmt, ...);
 CImage*		_getctlimage(char*);
 void		_setctlimage(Control*, CImage**, char*);
 void		_putctlimage(CImage*);
+void		_ctlframe(Image*, Rectangle, int, CImage*, Image*, int);
 CFont*		_getctlfont(char*);
 void		_putctlfont(CFont*);
 

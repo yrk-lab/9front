@@ -8,6 +8,11 @@
 
 typedef struct Slider Slider;
 
+enum
+{
+	Thumb	= 7,	/* the thumb's width along the track */
+};
+
 struct Slider
 {
 	Control;
@@ -81,15 +86,15 @@ sliderfree(Control *c)
 static void
 slidershow(Slider *s)
 {
-	Rectangle r, t;
-	int l, h, d;
+	Rectangle r, t, f;
+	int l, h, d, m, v;
 
 	if (s->hidden)
 		return;
 	r = s->rect;
 	draw(s->screen, r, s->image->image, nil, s->image->image->r.min);
 	if(s->border > 0){
-		border(s->screen, r, s->border, s->bordercolor->image, s->bordercolor->image->r.min);
+		_ctlframe(s->screen, r, s->border, s->bordercolor, s->image->image, 0);
 		r = insetrect(r, s->border);
 	}
 	if(s->max <= 0)
@@ -108,16 +113,41 @@ slidershow(Slider *s)
 		l = 0;
 	}else if(s->clamphigh)
 		h = d;
+	/*
+	 * as a scroll bar: a rule along the middle, the part from a
+	 * clamped end to the value filled in the indicator colour, and
+	 * a thumb at the value, or over the part when it has a size
+	 */
 	t = r;
 	if(s->horizontal){
-		r.max.x = r.min.x+h;
-		r.min.x += l;
+		m = (r.min.y+r.max.y)/2;
+		draw(s->screen, Rect(r.min.x, m, r.max.x, m+1), display->theme[DBorder], nil, ZP);
+		f = Rect(r.min.x+l, m-1, r.min.x+h, m+2);
 	}else{
-		r.max.y = r.min.y+h;
-		r.min.y += l;
+		m = (r.min.x+r.max.x)/2;
+		draw(s->screen, Rect(m, r.min.y, m+1, r.max.y), display->theme[DBorder], nil, ZP);
+		f = Rect(m-1, r.min.y+l, m+2, r.min.y+h);
 	}
-	if(rectclip(&r, t))
-		draw(s->screen, r, s->indicatorcolor->image, nil, s->indicatorcolor->image->r.min);
+	if(s->clamplow || s->clamphigh){
+		if(rectclip(&f, t))
+			draw(s->screen, f, s->indicatorcolor->image, nil, s->indicatorcolor->image->r.min);
+		if(s->clamplow && s->clamphigh)
+			goto Flush;
+		v = s->clamplow? h : l;
+		if(s->horizontal)
+			f = Rect(r.min.x+v-Thumb/2, r.min.y+1, r.min.x+v-Thumb/2+Thumb, r.max.y-1);
+		else
+			f = Rect(r.min.x+1, r.min.y+v-Thumb/2, r.max.x-1, r.min.y+v-Thumb/2+Thumb);
+	}else if(s->horizontal){
+		f.min.y = r.min.y+1;
+		f.max.y = r.max.y-1;
+	}else{
+		f.min.x = r.min.x+1;
+		f.max.x = r.max.x-1;
+	}
+	if(rectclip(&f, t))
+		drawthumb(s->screen, f, s->image->image, Lit);
+Flush:
 	flushimage(display, 1);
 }
 

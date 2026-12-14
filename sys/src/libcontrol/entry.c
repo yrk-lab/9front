@@ -103,7 +103,7 @@ entryshow(Entry *e)
 	r = e->rect;
 	draw(e->screen, r, e->image->image, nil, e->image->image->r.min);
 	if(e->border > 0){
-		border(e->screen, r, e->border, e->bordercolor->image, e->bordercolor->image->r.min);
+		_ctlframe(e->screen, r, e->border, e->bordercolor, e->image->image, e->hasfocus? 2 : 0);
 		dr = insetrect(r, e->border);
 	}else
 		dr = r;

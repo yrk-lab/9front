@@ -178,7 +178,7 @@ textbutton3show(Textbutton3 *t)
 	if(t->pressed || t->toggle)
 		draw(t->screen, t->rect, t->light->image, t->mask->image, t->mask->image->r.min);
 	if(t->border > 0)
-		border(t->screen, t->rect, t->border, t->bordercolor->image, ZP);
+		_ctlframe(t->screen, t->rect, t->border, t->bordercolor, t->image->image, t->pressed || t->toggle);
 	/* text goes here */
 	dx = 0;
 	for(i=0; i<t->nline; i++){

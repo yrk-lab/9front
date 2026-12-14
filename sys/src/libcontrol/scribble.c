@@ -128,7 +128,7 @@ scribshow(Scrib *b)
 		return;
 	if(b->border > 0){
 		r = insetrect(b->rect, b->border);
-		border(b->screen, b->rect, b->border, b->bordercolor->image, ZP);
+		_ctlframe(b->screen, b->rect, b->border, b->bordercolor, b->image->image, 0);
 	}else
 		r = b->rect;
 

@@ -79,7 +79,7 @@ boxshow(Box *b)
 	if(b->hidden)
 		return;
 	if(b->border > 0){
-		border(b->screen, b->rect, b->border, b->bordercolor->image, ZP);
+		_ctlframe(b->screen, b->rect, b->border, b->bordercolor, b->image->image, 0);
 		r = insetrect(b->rect, b->border);
 	}else
 		r = b->rect;

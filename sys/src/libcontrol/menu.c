@@ -102,7 +102,7 @@ menushow(Menu0 *m)
 	f = m->font->font;
 	draw(m->window, m->rect, m->image->image, nil, m->image->image->r.min);
 	if(m->border > 0)
-		border(m->window, m->rect, m->border, m->bordercolor->image, ZP);
+		_ctlframe(m->window, m->rect, m->border, m->bordercolor, m->image->image, 0);
 	/* text goes here */
 	dx = 0;
 	for(i=0; i<m->nline; i++){

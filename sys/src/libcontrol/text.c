@@ -209,7 +209,7 @@ textshow(Text *t)
 	f = t->font->font;
 	draw(t->screen, r, t->image->image, nil, t->image->image->r.min);
 	if(t->border > 0){
-		border(t->screen, r, t->border, t->bordercolor->image, t->bordercolor->image->r.min);
+		_ctlframe(t->screen, r, t->border, t->bordercolor, t->image->image, 0);
 		r = insetrect(r, t->border);
 	}
 	tr = r;

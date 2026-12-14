@@ -84,7 +84,7 @@ buttonshow(Button *b)
 		return;
 	r = b->rect;
 	if(b->border > 0){
-		border(b->screen, r, b->border, b->bordercolor->image, ZP);
+		_ctlframe(b->screen, r, b->border, b->bordercolor, b->image->image, b->pressed);
 		r = insetrect(b->rect, b->border);
 	}
 	draw(b->screen, r, b->image->image, nil, b->image->image->r.min);
