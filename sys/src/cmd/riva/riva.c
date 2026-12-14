@@ -1754,6 +1754,16 @@ whide(Window *w)
 int
 wunhide(Window *w)
 {
+	return wback(w, 1);
+}
+
+/*
+ * w back on the screen as it was hidden; made current only if cur,
+ * so a desktop's windows come back without each being lit in turn
+ */
+int
+wback(Window *w, int cur)
+{
 	int j;
 	Image *i;
 
@@ -1765,7 +1775,8 @@ wunhide(Window *w)
 	w->soloed = 0;
 	w->desk = curdesk;
 	incref(w);
-	wcurrent(w);
+	if(cur)
+		wcurrent(w);
 	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
 	if(i!=nil){
 		--nhidden;

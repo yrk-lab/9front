@@ -199,7 +199,7 @@ fullshown(void)
 	return t != nil && t->fullscreen;
 }
 
-static void	deskgo1(int);
+static Window*	deskgo1(int);
 
 enum
 {
@@ -268,6 +268,7 @@ deskswitch(int d, int doslide)
 	Image *a, *b, *f, *o;
 	Rectangle r;
 	Timer *tm;
+	Window *c;
 	int full, dir;
 
 	if(d < 0 || d >= ndesk || d == curdesk)
@@ -282,12 +283,12 @@ deskswitch(int d, int doslide)
 		f = allocimage(display, r, screen->chan, 0, DNofill);
 	}
 	if(a == nil || b == nil || f == nil || composeto(a, nil, !full) < 0){
-		deskgo1(d);
+		c = deskgo1(d);
 		goto Out;
 	}
 	comphold(1);
 	flushimage(display, 1);
-	deskgo1(d);
+	c = deskgo1(d);
 	/* let the windows shown paint before the picture */
 	tm = timerstart(3*Slidestep);
 	recv(tm->c, nil);
@@ -315,6 +316,8 @@ Out:
 	freeimage(a);
 	freeimage(b);
 	freeimage(f);
+	if(c != nil && iswindow(c))
+		wmakecurrent(c);
 }
 
 void
@@ -323,8 +326,12 @@ deskgo(int d)
 	deskswitch(d, 1);
 }
 
-/* the switch itself: one desktop's windows hidden, the other's shown */
-static void
+/*
+ * the switch itself: one desktop's windows hidden, the other's
+ * shown as they were left, none current; its current window to be
+ * made so, once, when the switch is over
+ */
+static Window*
 deskgo1(int d)
 {
 	Window *v[Maxwin], *c;
@@ -341,11 +348,12 @@ deskgo1(int d)
 	n = deskwins(v, Away, d);
 	for(i=0; i<n; i++){
 		v[i]->deskaway = 0;
-		wunhide(v[i]);
+		wback(v[i], 0);
 	}
-	if(c != nil && iswindow(c))
-		wmakecurrent(c);
 	barchanged();
+	if(c != nil && iswindow(c))
+		return c;
+	return nil;
 }
 
 void
@@ -372,7 +380,7 @@ desksolo(void)
 	n = deskwins(v, Solo, curdesk);
 	if(n > 0){
 		for(i=0; i<n; i++)
-			wunhide(v[i]);
+			wback(v[i], 0);
 		if(c != nil)
 			wmakecurrent(c);
 	}else{

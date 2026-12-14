@@ -1,5 +1,6 @@
 int	whide(Window*);
 int	wunhide(Window*);
+int	wback(Window*, int);
 void	freescrtemps(void);
 int	parsewctl(char**, Rectangle, Rectangle*, int*, int*, int*, int*, char**, char*, char*);
 int	writewctl(Xfid*, char*);
