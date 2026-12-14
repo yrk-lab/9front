@@ -21,10 +21,26 @@ static	Image	*high;
 static	Image	*bord;
 static	Image	*text;
 static	Image	*htext;
+static	Image	*mark;
 
 static void
 menucolors(void)
 {
+	Image **t;
+
+	/* the theme's, which follow it as it changes */
+	t = display->theme;
+	if(t[DBackalt] != nil){
+		menutxt = t[DOutline];
+		back = t[DBackalt];
+		high = t[DSelect];
+		bord = t[DBorder];
+		text = t[DText];
+		htext = t[DText];
+		mark = t[DFocus];
+		return;
+	}
+
 	/* Main tone is greenish, with negative selection */
 	menutxt = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DDarkgreen);
 	back = allocimagemix(display, DPalegreen, DWhite);
@@ -95,6 +111,8 @@ paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, 
 	pt.x = (textr.min.x+textr.max.x-stringwidth(font, item))/2;
 	pt.y = textr.min.y+i*(font->height+Vspacing);
 	draw(m, r, highlight? high : back, nil, pt);
+	if(highlight && mark != nil)
+		draw(m, Rect(r.min.x, r.min.y, r.min.x+3, r.max.y), mark, nil, ZP);
 	string(m, pt, highlight? htext : text, pt, font, item);
 }
 

@@ -8,15 +8,19 @@ int
 genenter(char *ask, char *buf, int len, Mouse *m, void *c, int (*_input)(Mouse*, void*, Rune*), Screen *scr)
 {
 	int done, down, tick, n, h, w, l, i;
-	Image *b, *save, *backcol, *bordcol;
+	Image *b, *save, *backcol, *bordcol, *askcol, *textcol, *mark;
 	Point p, o, t;
 	Rectangle r, vr, sc;
 	Rune k;
 
-	backcol = allocimagemix(display, DPurpleblue, DWhite);
-	bordcol = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DPurpleblue);
-	if(backcol == nil || bordcol == nil)
+	/* the theme's colours, kept up to date by getwindow */
+	if(display->theme[DBackalt] == nil && themeload(display) < 0)
 		return -1;
+	backcol = display->theme[DBackalt];
+	bordcol = display->theme[DBorder];
+	askcol = display->theme[DTextdim];
+	textcol = display->theme[DText];
+	mark = display->theme[DFocus];
 
 	sc = screen->clipr;
 	replclipr(screen, 0, screen->r);
@@ -82,19 +86,21 @@ genenter(char *ask, char *buf, int len, Mouse *m, void *c, int (*_input)(Mouse*,
 			draw(save, vr, b, nil, vr.min);
 		}
 		draw(b, vr, backcol, nil, ZP);
-		border(b, vr, 2, bordcol, ZP);
+		border(b, vr, 1, bordcol, ZP);
+		border(b, insetrect(vr, 1), 1, display->theme[DOutlinehi], ZP);
+		draw(b, Rect(vr.min.x+2, vr.min.y+2, vr.min.x+5, vr.max.y-2), mark, nil, ZP);
 		p = addpt(r.min, Pt(Borderwidth+2, Borderwidth+2));
 		if(ask && ask[0]){
-			p = string(b, p, bordcol, ZP, font, ask);
+			p = string(b, p, askcol, ZP, font, ask);
 			if(buf) p.x += w;
 		}
 		if(buf){
 			t = p;
-			p = stringn(b, p, display->black, ZP, font, buf, utfnlen(buf, tick));
-			draw(b, Rect(p.x-1, p.y, p.x+2, p.y+3), display->black, nil, ZP);
-			draw(b, Rect(p.x, p.y, p.x+1, p.y+h), display->black, nil, ZP);
-			draw(b, Rect(p.x-1, p.y+h-3, p.x+2, p.y+h), display->black, nil, ZP);
-			p = string(b, p, display->black, ZP, font, buf+tick);
+			p = stringn(b, p, textcol, ZP, font, buf, utfnlen(buf, tick));
+			draw(b, Rect(p.x-1, p.y, p.x+2, p.y+2), textcol, nil, ZP);
+			draw(b, Rect(p.x, p.y, p.x+1, p.y+h), textcol, nil, ZP);
+			draw(b, Rect(p.x-1, p.y+h-2, p.x+2, p.y+h), textcol, nil, ZP);
+			p = string(b, p, textcol, ZP, font, buf+tick);
 		}
 		flushimage(display, 1);
 
@@ -207,8 +213,6 @@ nodraw:
 
 	replclipr(screen, 0, sc);
 
-	freeimage(backcol);
-	freeimage(bordcol);
 	flushimage(display, 1);
 
 	return n;

@@ -21,6 +21,14 @@ frinit(Frame *f, Rectangle r, Font *ft, Image *b, Image *cols[NCOL])
 	f->lastlinefull = 0;
 	if(cols != nil)
 		memmove(f->cols, cols, sizeof f->cols);
+	else if(f->cols[BACK] == nil && f->display->theme[DBack] != nil){
+		/* the theme's colours */
+		f->cols[BACK] = f->display->theme[DBack];
+		f->cols[HIGH] = f->display->theme[DSelect];
+		f->cols[BORD] = f->display->theme[DBorder];
+		f->cols[TEXT] = f->display->theme[DText];
+		f->cols[HTEXT] = f->display->theme[DText];
+	}
 	frsetrects(f, r, b);
 	if(f->tick==nil && f->cols[BACK]!=nil)
 		frinittick(f);
@@ -51,9 +59,9 @@ frinittick(Frame *f)
 	draw(f->tick, f->tick->r, display->black, nil, ZP);
 	/* vertical line */
 	draw(f->tick, Rect(FRTICKW/2, 0, FRTICKW/2+1, ft->height), display->white, nil, ZP);
-	/* box on each end */
-	draw(f->tick, Rect(0, 0, FRTICKW, FRTICKW), display->white, nil, ZP);
-	draw(f->tick, Rect(0, ft->height-FRTICKW, FRTICKW, ft->height), display->white, nil, ZP);
+	/* a bar on each end */
+	draw(f->tick, Rect(0, 0, FRTICKW, 2), display->white, nil, ZP);
+	draw(f->tick, Rect(0, ft->height-2, FRTICKW, ft->height), display->white, nil, ZP);
 }
 
 void
