@@ -11,8 +11,8 @@
 #include "fns.h"
 
 /*
- * At Glance: the current desktop's windows as tiles in a grid.
- * A click on a tile makes it current; Esc or the eye leaves.
+ * At Glance: the current desktop's windows as tiles in a grid,
+ * the windows gliding to their tiles and back.  A click on a tile makes it current; Esc or the eye leaves.
  * The keys pick too: Tab and Shift-Tab move the focus ring down and
  * up the stack, the arrows move it across the grid, and Return, or
  * letting go of Super after Super-Tab, picks the ringed tile.
@@ -46,6 +46,55 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 	freeimage(t);
 }
 
+enum
+{
+	Nglide	= 8,	/* frames of the glide */
+	Glidems	= 18,	/* between them */
+};
+
+/* the step k/1000 of the way from a to b */
+static Rectangle
+between(Rectangle a, Rectangle b, int k)
+{
+	Rectangle r;
+
+	r.min.x = a.min.x + (b.min.x-a.min.x)*k/1000;
+	r.min.y = a.min.y + (b.min.y-a.min.y)*k/1000;
+	r.max.x = a.max.x + (b.max.x-a.max.x)*k/1000;
+	r.max.y = a.max.y + (b.max.y-a.max.y)*k/1000;
+	return r;
+}
+
+/*
+ * the windows glide from where they are to their tiles (out) or
+ * back, shrinking or growing on the way, easing in to rest; drawn
+ * off screen a frame at a time and put up whole
+ */
+static void
+glide(Image *o, Window **v, Rectangle *tr, int n, int out)
+{
+	Image *b;
+	int f, i, t, k;
+
+	b = allocimage(display, deskr, screen->chan, 0, DNofill);
+	if(b == nil)
+		return;
+	for(f=1; f<=Nglide; f++){
+		t = f*1000/Nglide;
+		k = 1000 - (1000-t)*(1000-t)/1000;
+		if(!out)
+			k = 1000-k;
+		draw(b, deskr, role[DDesk], nil, ZP);
+		for(i=0; i<n; i++)
+			shrink(b, between(v[i]->screenr, tr[i], k), v[i]->i, v[i]->screenr);
+		draw(o, deskr, b, nil, deskr.min);
+		flushimage(display, 1);
+		if(f < Nglide)
+			sleep(Glidems);
+	}
+	freeimage(b);
+}
+
 void
 glance(void)
 {
@@ -72,7 +121,6 @@ glance(void)
 	if(o == nil)
 		return;
 	riosetcursor(nil);
-	draw(o, deskr, role[DDesk], nil, ZP);
 	for(cols=1; cols*cols<n; cols++)
 		;
 	rows = (n+cols-1)/cols;
@@ -99,7 +147,14 @@ glance(void)
 		p.x = a.min.x + (i%cols)*cw + cw/2;
 		p.y = a.min.y + (i/cols)*ch + (ch-font->height-8)/2;
 		tr[i] = Rect(p.x-sw/2, p.y-sh/2, p.x-sw/2+sw, p.y-sh/2+sh);
-		shrink(o, tr[i], w->i, r);
+	}
+	topwindow(bar);
+	glide(o, v, tr, n, 1);
+	draw(o, deskr, role[DDesk], nil, ZP);
+	for(i=0; i<n; i++){
+		w = v[i];
+		p.x = (tr[i].min.x+tr[i].max.x)/2;
+		shrink(o, tr[i], w->i, w->screenr);
 		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
 		s = w->label;
 		len = strlen(s);
@@ -112,7 +167,6 @@ glance(void)
 		if(v[i] == input)
 			sel = i;
 	ring(o, tr[sel], role[DFocus]);
-	topwindow(bar);
 	flushimage(display, 1);
 
 	k = chancreate(sizeof(char*), 16);
@@ -188,6 +242,7 @@ Out:
 	while(nbrecv(k, &s) > 0)
 		free(s);
 	chanfree(k);
+	glide(o, v, tr, n, 0);
 	freeimage(o);
 	flushimage(display, 1);
 	while(mouse->buttons)
