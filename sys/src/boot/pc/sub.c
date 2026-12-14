@@ -546,7 +546,7 @@ decval(char **s)
  * screen stays in text mode, and a line says why.
  */
 static void
-vbewhy(char *why, ulong w, ulong h, ulong d)
+vbewhy(char *why, ulong w, ulong h, ulong d, char *from)
 {
 	char buf[64], *s;
 
@@ -563,6 +563,13 @@ vbewhy(char *why, ulong w, ulong h, ulong d)
 		*s++ = 'x';
 		s = decfmt(s, d);
 	}
+	if(from != nil){
+		memmove(s, " (from ", 7);
+		s += 7;
+		memmove(s, from, strlen(from));
+		s += strlen(from);
+		*s++ = ')';
+	}
 	*s++ = '\n';
 	*s = 0;
 	print(buf);
@@ -573,26 +580,31 @@ vbeconf(void)
 {
 	uchar *b, *m;
 	ushort mode[128];
-	char buf[64], chan[16], *s, *c;
+	char buf[64], chan[16], *s, *c, *from;
 	ulong w, h, d, x, y, fb, bpl, area;
 	int i, n, k, t, md, sz[3], pos[3];
 
 	b = (uchar*)BIOSXCHG;
 	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
 		return;
+	from = nil;
 	if(memcmp(s, "auto", 5) == 0){
-		memset(b, 0, 128);
-		if(vbe(0x4F15, 1, 0) != 0x4F || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0){
-			vbewhy("no edid", 0, 0, 0);
-			return;
-		}
-		if(b[54] == 0 && b[55] == 0){	/* no detailed timing first */
-			vbewhy("no preferred timing in the edid", 0, 0, 0);
-			return;
-		}
-		w = b[56] | (b[58]&0xF0)<<4;
-		h = b[59] | (b[61]&0xF0)<<4;
+		/*
+		 * the panel's size from its edid; without one (a
+		 * laptop's video bios may not read it) the largest
+		 * mode the bios lists, which is the panel's own there
+		 */
 		d = 32;
+		memset(b, 0, 128);
+		if(vbe(0x4F15, 1, 0) != 0x4F || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0
+		|| (b[54] == 0 && b[55] == 0)){	/* no detailed timing first */
+			w = h = 0xFFFF;
+			from = "the list";
+		}else{
+			w = b[56] | (b[58]&0xF0)<<4;
+			h = b[59] | (b[61]&0xF0)<<4;
+			from = "the edid";
+		}
 	}else{
 		w = decval(&s);
 		if(*s++ != 'x')
@@ -603,14 +615,14 @@ vbeconf(void)
 			d = decval(&s);
 	}
 	if(w == 0 || h == 0 || (d != 16 && d != 24 && d != 32)){
-		vbewhy("no such size", w, h, d);
+		vbewhy("no such size", w, h, d, nil);
 		return;
 	}
 
 	memset(b, 0, 512);
 	memmove(b, "VBE2", 4);
 	if(vbe(0x4F00, 0, 0) != 0x4F || memcmp(b, "VESA", 4) != 0){
-		vbewhy("no vesa bios", 0, 0, 0);
+		vbewhy("no vesa bios", 0, 0, 0, nil);
 		return;
 	}
 	/* the list may be in the buffer the next calls overwrite */
@@ -638,7 +650,7 @@ vbeconf(void)
 	}
 	memset(b, 0, 256);
 	if(md < 0 || vbe(0x4F01, 0, md) != 0x4F){
-		vbewhy("no mode to fit", w, h, d);
+		vbewhy("no mode to fit", w, h, d, nil);
 		return;
 	}
 	w = b[18] | b[19]<<8;
@@ -674,7 +686,7 @@ vbeconf(void)
 	}
 	*c = 0;
 
-	vbewhy("mode", w, h, d);
+	vbewhy("mode", w, h, d, from);
 	if(vbe(0x4F02, md | 0x4000, 0) != 0x4F)
 		return;
 	memmove(confend, "*bootscreen=", 12);
