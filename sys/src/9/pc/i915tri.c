@@ -105,6 +105,12 @@ enum {
 	 */
 	Rtalign	= 64,
 	Texalign	= 4,
+	/*
+	 * A target's rows must be a multiple of 16 bytes apart: else
+	 * the engine gets a scattering of pixels wrong (§7, rows of 4n+2
+	 * pixels). Other targets are drawn on a copy (stagemap).
+	 */
+	Rtpitch	= 16,
 
 	Hangms	= 4000,	/* the engine not moving on for this long has hung */
 };
@@ -279,6 +285,9 @@ static struct {
 	ulong	glo, ghi, gnext;
 	float	*gv;	/* vertices of one call, before batching */
 	int	ngv;
+	uchar	*stage;	/* a target whose rows the engine can draw on (stagein) */
+	ulong	nstage;
+	Gmap	*stagem;
 	/* gpubusy: from a submission to an idle engine, until it is seen idle */
 	uvlong	busy;	/* fastticks */
 	uvlong	t0;
@@ -1689,7 +1698,7 @@ struct Call
 	int	alphatest;	/* the discard rule, as the alpha test */
 	int	opaque;
 	Zcopy	*z;
-	Gmap	*gm[3];
+	Gmap	*gm[4];
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 };
 
@@ -1908,6 +1917,50 @@ mkbatch(Call *c, float *g, int n)
 	return i;
 }
 
+/* the blitter copies r of 32-bit pixels from sga to dga, as numbered by the ring */
+static u32int
+bltcopy(ulong dga, int dpitch, ulong sga, int spitch, Rectangle r)
+{
+	u32int cmd[8];
+
+	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
+	cmd[1] = 3<<24 | 0xCC<<16 | dpitch;	/* 32 bit, SRCCOPY */
+	cmd[2] = r.min.y<<16 | r.min.x;
+	cmd[3] = r.max.y<<16 | r.max.x;
+	cmd[4] = dga;
+	cmd[5] = r.min.y<<16 | r.min.x;
+	cmd[6] = spitch;
+	cmd[7] = sga;
+	return ringput(cmd, nelem(cmd));
+}
+
+/*
+ * The graphics address of n bytes the engine draws on in place of a
+ * target it can't (Rtpitch), kept for the next; ~0 if none. The ring
+ * runs in turn, so a call may use it while the last one's copy back
+ * is yet to be done.
+ */
+static ulong
+stagemap(ulong n)
+{
+	if(n > ig.ghi - ig.glo)
+		return ~0;
+	if(n > ig.nstage){
+		if(ig.stage != nil){
+			if(gpuidle() < 0)
+				return ~0;
+			gdrop(&ig.stagem);
+			free(ig.stage);
+			ig.nstage = 0;
+		}
+		n = ROUND(n, BY2PG);
+		if((ig.stage = mallocalign(n, BY2PG, 0, 0)) == nil)
+			return ~0;
+		ig.nstage = n;
+	}
+	return gaddr(&ig.stagem, ig.stage, ig.nstage);
+}
+
 /*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
@@ -1920,12 +1973,16 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	Zcopy *z;
 	Hw *hd, *hs;
 	float *g;
-	ulong ga;
+	ulong ga, sga, dga;
 	uintptr a;
-	int i, n, k, plain;
+	int i, n, k, plain, stage, spitch, dpitch, done;
+	Rectangle sr;
 
 	dst = p->dst;
 	zb = p->zbuf;
+	sga = dga = 0;
+	spitch = dpitch = 0;
+	sr = ZR;
 	src = p->src;
 	if(p->op != S && p->op != SoverD)
 		return 0;
@@ -1994,7 +2051,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	a = (uintptr)byteaddr(dst, c.m.o);
 	c.xo = (a & (Rtalign-1))/4;
 	if(c.rtw <= 0 || c.rth <= 0 || c.rtw + c.xo > Maxside || c.rth > Maxside
-	|| c.rtpitch > Maxpitch || c.rtpitch & 7)
+	|| c.rtpitch > Maxpitch || c.rtpitch & 3)
 		return 0;
 	c.dr = rectsubpt(r, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
@@ -2063,6 +2120,26 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 	}
 
+	/*
+	 * A target whose rows are not on Rtpitch: the engine draws on a
+	 * copy of its rows made by the blitter, copied back after.
+	 */
+	stage = 0;
+	if(c.rtpitch & (Rtpitch-1)){
+		spitch = ((c.xo + c.rtw)*4 + Rtalign-1) & ~(Rtalign-1);
+		if(spitch > Maxpitch || (sga = stagemap((ulong)spitch*c.rth)) == ~0)
+			return 0;
+		c.gm[3] = ig.stagem;
+		sr = rectaddpt(c.dr, Pt(c.xo, 0));
+		if(bltcopy(sga, spitch, c.rtga, c.rtpitch, sr) == 0)
+			return 0;
+		dga = c.rtga;
+		dpitch = c.rtpitch;
+		c.rtga = sga;
+		c.rtpitch = spitch;
+		stage = 1;
+	}
+
 	/* the vertices, clipped where they leave the guard band */
 	if(ig.ngv < (p->n/3)*3*(Maxclip-2)){
 		g = malloc((p->n/3)*3*(Maxclip-2)*Vsize + 3*Maxclip*Vsize);
@@ -2119,22 +2196,33 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		if(run() < 0)
 			break;
 	}
+	/*
+	 * A staged target is copied back only when all was drawn: dst
+	 * is as it was if not, and memdraw draws it all.
+	 */
+	done = i;
+	if(stage && (i < n || n > 0 && bltcopy(dga, dpitch, sga, spitch, sr) == 0))
+		done = 0;
 	/* the mappings are in use until the call's last batch is done */
 	for(k = 0; k < nelem(c.gm); k++)
 		if(c.gm[k] != nil)
 			c.gm[k]->seq = ig.seq;
-	if(i > 0){
-		hd->seq = ig.seq;
+	hd->seq = ig.seq;	/* drawn on, or read by the blitter */
+	if(done > 0){
 		if(hd->rt != nil)
 			hd->gpu = 1;
 		hd->disc = 0;
 		if(ishwimage(dst))
 			ig.scrseq = ig.seq;
+	}
+	if(i > 0){
 		if(c.m.tex)
 			hs->seq = ig.seq;
 		if(z != nil)
 			((Hw*)zb->data->hw)->seq = ig.seq;
 	}
+	if(stage && done == 0 && n > 0)
+		return 0;
 	if(i < n)
 		return i == 0 ? 0 : 1;
 	if(z != nil && (p->mode & Zwrite) && n > 0)
