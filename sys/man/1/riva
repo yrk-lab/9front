@@ -46,6 +46,19 @@ picks the colour theme,
 .B dark
 (the default) or
 .BR light .
+Without
+.B -f
+or
+.BR $font ,
+riva uses Go Regular, antialiased, from
+.IR fontsrv (4)
+on
+.BR /mnt/font ,
+starting
+.B /bin/fontsrv
+if nothing is mounted there, and sets
+.B $font
+to it for the programs in its windows.
 .PP
 Colours come from a small table of roles (desktop, window back
 and text, dimmed text, selection, hold, border, outline, focus),

@@ -117,6 +117,41 @@ usage(void)
 	exits("usage");
 }
 
+/*
+ * Antialiased text: Go Regular from fontsrv(4) on /mnt/font.  If
+ * nothing is there (or what was there has gone), riva starts
+ * fontsrv, which mounts itself there.  Nil if it can't be had.
+ */
+static char*
+gofont(void)
+{
+	static char go[] = "/mnt/font/GoRegular/13a/font";
+	Dir *d;
+	int fd, n;
+
+	n = -1;
+	if((fd = open("/mnt/font", OREAD)) >= 0){
+		n = dirreadall(fd, &d);
+		if(n > 0)
+			free(d);
+		close(fd);
+	}
+	if(n <= 0 && access("/bin/fontsrv", AEXEC) == 0){
+		unmount(nil, "/mnt/font");
+		switch(fork()){
+		case -1:
+			return nil;
+		case 0:
+			execl("/bin/fontsrv", "fontsrv", nil);
+			_exits("exec");
+		}
+		waitpid();
+	}
+	if(access(go, AREAD) < 0)
+		return nil;
+	return go;
+}
+
 void
 threadmain(int argc, char *argv[])
 {
@@ -164,6 +199,8 @@ threadmain(int argc, char *argv[])
 		startdir = estrdup(buf);
 	if(fontname == nil)
 		fontname = getenv("font");
+	if(fontname == nil)
+		fontname = gofont();
 	s = getenv("tabstop");
 	if(s != nil)
 		maxtab = strtol(s, nil, 0);
