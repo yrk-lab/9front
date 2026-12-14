@@ -113,3 +113,22 @@ Kernel: the branch's pc64. rc moved up to just below the bar.
 | riva5b-supertab-round.png, riva5b-supertab-round-zoom.png | Super-Tab's frame on rc, its corners round (5x) |
 | riva5b-supertab-held.png, riva5b-supertab-esc.png | Super-Tab held, then Escape: the frame goes, the clock stays current |
 | riva5b-new-sweep.png | New's band over acme, filled with outlinehi at 15% |
+
+## phase 6
+
+Kernel: the branch's pc64. The shadow and mark shots have the clock, current, moved over
+acme; from the fonts on, riva uses Go Regular from fontsrv.
+
+| file | what |
+|---|---|
+| riva6-shadows-dark.png, riva6-shadows-light.png | the design's shadows: the current window's broad (deviation 24, fallen 16), the others' smaller (12, 8) |
+| riva6-shadow-cur-dark-zoom.png, riva6-shadow-cur-light-zoom.png | 4x: the current window's shadow at its bottom right corner |
+| riva6-shadow-other-dark-zoom.png, riva6-shadow-other-light-zoom.png | 4x: a window that is not current (stats) |
+| riva6-marks-zoom.png, riva6-marks-light-zoom.png | 6x: a focus mark round the corner and 16 px on, round ended |
+| riva6-bar-files.png | /dev/wsys/bar listed, read and written in an rc window; temp added to the bar's graphs |
+| riva6-bar-items-zoom.png | 3x: the bar with the temp graph |
+| riva6-bar-theme-file.png | after echo toggle >/dev/wsys/bar/theme/ctl |
+| riva6-fonts-dark.png, riva6-fonts-light.png, riva6-fonts-zoom.png | antialiased Go Regular from fontsrv, which riva started |
+| riva6-full-in-mid.png, riva6-full-in-end.png | Super-F: mid-frame (the VM stopped) and the end |
+| riva6-full-out-mid.png, riva6-full-out-end.png | Super-F again: mid-frame and the end |
+| riva6-hold-dark.png, riva6-hold-light.png, riva6-hold-*-zoom.png | hold mode: text, outline and scroll bar in the hold colour |
