@@ -443,14 +443,58 @@ iteminit(void)
 	proccreate(itemproc, nil, STACK);
 }
 
+/*
+ * stats(8)'s hues, a graph the one stats gives the graph in its
+ * place; on the bar only a hint of it, DHint of the way from the
+ * dim text, a line on each column and under it a fill fading down
+ */
+static ulong	hue[] = {
+	0xFFAAAAFF, DPalegreygreen, DDarkyellow, DMedgreen, 0x00AAFFFF, 0xCCCCCCFF,
+};
+static Image	*hint[nelem(hue)], *fade[nelem(hue)];
+static int	hintof = -1, fadeht;
+
 static void
-drawgraph(Image *b, Graph *g, Rectangle r)
+hintcols(int ht)
+{
+	uchar *buf;
+	ulong c;
+	int i, y, a;
+
+	if(hintof == theme && fadeht == ht)
+		return;
+	buf = emalloc(4*ht);
+	for(i=0; i<nelem(hue); i++){
+		c = mixcol(rolecol(DTextdim), hue[i], rolecol(DHint)>>24, 0xFF);
+		freeimage(hint[i]);
+		hint[i] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, c);
+		freeimage(fade[i]);
+		fade[i] = allocimage(display, Rect(0, 0, 1, ht), RGBA32, 0, DTransparent);
+		if(fade[i] == nil)
+			continue;
+		/* 85% at the top to 8% at the bottom, premultiplied */
+		for(y=0; y<ht; y++){
+			a = 0xFF*(85 - 77*y/(ht>1? ht-1 : 1))/100;
+			buf[4*y] = a;	/* RGBA32: a, b, g, r */
+			buf[4*y+1] = (c>>8 & 0xFF)*a/0xFF;
+			buf[4*y+2] = (c>>16 & 0xFF)*a/0xFF;
+			buf[4*y+3] = (c>>24 & 0xFF)*a/0xFF;
+		}
+		loadimage(fade[i], fade[i]->r, buf, 4*ht);
+	}
+	free(buf);
+	hintof = theme;
+	fadeht = ht;
+}
+
+static void
+drawgraph(Image *b, Graph *g, Rectangle r, int col)
 {
 	static Image *faint;
 	static int faintof = -1;
 	char name[16], *e;
 	uvlong max, v;
-	int i, h, n;
+	int i, h, n, x;
 
 	draw(b, r, role[DTextdim], role[DHint], ZP);
 	/* its name under the samples, faint, as a watermark */
@@ -482,8 +526,13 @@ drawgraph(Image *b, Graph *g, Rectangle r)
 			h = 1;
 		if(h > Dy(r))
 			h = Dy(r);
-		if(h > 0)
-			draw(b, Rect(r.max.x-n+i, r.max.y-h, r.max.x-n+i+1, r.max.y), role[DTextdim], nil, ZP);
+		if(h <= 0)
+			continue;
+		/* a column to its value, its top pixel the line */
+		x = r.max.x-n+i;
+		if(fade[col] != nil)
+			draw(b, Rect(x, r.max.y-h, x+1, r.max.y), fade[col], nil, Pt(0, r.max.y-h-r.min.y));
+		draw(b, Rect(x, r.max.y-h, x+1, r.max.y-h+1), hint[col] != nil? hint[col] : role[DTextdim], nil, ZP);
 	}
 }
 
@@ -666,11 +715,12 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 	x = layoutr.min.x - 14;
 	for(k=graphsshown(v)-1; k>=0; k--){
 		i = v[k];
+		hintcols(Dy(barband(0, 0))-4);
 		/* each graph in a thin frame of its own, as the layout's */
 		x -= chipht*23/10;
 		graph[i].r = barband(x, x+chipht*23/10);
 		chip(b, graph[i].r);
-		drawgraph(b, &graph[i], insetrect(graph[i].r, 2));
+		drawgraph(b, &graph[i], insetrect(graph[i].r, 2), k%nelem(hue));
 		x -= 4;
 	}
 	return x - 10;

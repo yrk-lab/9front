@@ -255,7 +255,7 @@ backdrop(void)
 }
 
 /* a colour k/n of the way from a to b, both RGBA */
-static ulong
+ulong
 mixcol(ulong a, ulong b, int k, int n)
 {
 	ulong c;
