@@ -77,9 +77,10 @@ elsewhere or Escape takes it away.
 Button 1 on the layout goes to the next of
 .B us
 and
-.BR ru ,
+.B ru
+(or the layouts written to its file, below),
 writing its
-.B /lib/kbmap
+.B /sys/lib/kbmap
 file to
 .BR /dev/kbmap .
 The graphs start as
@@ -218,6 +219,45 @@ and, for its window,
 .B fullscreen
 and
 .BR nofullscreen .
+.PP
+The bar's items are files too: each is a directory in
+.BR /dev/wsys/bar ,
+.BR battery ,
+.BR clock ,
+.BR layout ,
+.BR load ,
+.B theme
+and
+.BR wifi ,
+holding a
+.B ctl
+file.
+Reading it gives the item's state: the battery's percentage, the
+date as
+.IR date (1)
+prints it, the layouts and the current one, the graphs shown, the
+theme's name and the wifi network; the battery and wifi read empty
+when there is none.
+Writing changes the three that can change, and the bar follows:
+.TP
+.BI layouts " name ..."
+to
+.BR layout/ctl :
+the layouts to cycle, each a file in
+.BR /sys/lib/kbmap ,
+going to the first;
+.B next
+goes to the next.
+.TP
+.BI add " name\fR, " drop " name"
+to
+.BR load/ctl :
+show or take away a graph, by its name in the menu of
+.IR stats (8).
+.TP
+.BR dark ", " light ", " toggle
+to
+.BR theme/ctl .
 .SH EXAMPLES
 To run
 .I riva
@@ -232,6 +272,15 @@ to
 .EX
 riva -i riostart
 .EE
+.PP
+In the script that
+.B -i
+runs:
+.IP
+.EX
+echo layouts us de >/dev/wsys/bar/layout/ctl
+echo add temp >/dev/wsys/bar/load/ctl
+.EE
 .SH SOURCE
 .B /sys/src/cmd/riva
 .SH SEE ALSO
@@ -239,9 +288,6 @@ riva -i riostart
 .IR draw (3)
 .SH BUGS
 A prototype.
-The bar's items are riva's own, not files of
-.BR /dev/wsys .
-The layouts are fixed.
 The edited label is riva's; a program that writes
 .B /dev/label
 later wins.

@@ -7,6 +7,9 @@ enum
 	Qtap,
 	Qwsys,		/* directory of window directories */
 	Qwsysdir,		/* window directory, child of wsys */
+	Qbar,		/* wsys/bar: the bar's items */
+	Qbaritem,		/* an item's directory; its number in the qid */
+	Qbarctl,		/* its ctl file */
 
 	Qcons,
 	Qconsctl,
@@ -335,6 +338,18 @@ Image	*grad[NGRAD][Nband];
 Image	*sizecol;
 int	theme;
 char	*themes[];
+
+enum	/* the bar's items as files */
+{
+	Bbattery,
+	Bclock,
+	Blayout,
+	Bload,
+	Btheme,
+	Bwifi,
+	Nbaritem,
+};
+char	*baritems[];
 
 Rectangle	deskr;	/* the screen less the status bar: where windows go */
 Image	*bar;		/* the status bar, a window kept on top */

@@ -95,9 +95,9 @@ static Graph	graph[Ngraph];
 static int	battery = -1;	/* percent, -1 for none */
 static char	essid[32];	/* the wifi network, "" for none */
 
-/* keyboard layouts: /lib/kbmap files; the first is the one at start */
-static char	*layouts[8] = { "us", "ru" };
-static int	nlayout = 2;
+/* keyboard layouts: /sys/lib/kbmap files; the first is the one at start */
+static char	*layouts[8];
+static int	nlayout;
 static int	layout;
 static Rectangle	layoutr;
 
@@ -255,6 +255,8 @@ iteminit(void)
 
 	for(i=0; i<Ngraph; i++)
 		graphmenustr[i] = estrdup(graphstr[i]);
+	layouts[nlayout++] = estrdup("us");
+	layouts[nlayout++] = estrdup("ru");
 	graph[Gload].on = 1;
 	graph[Gmem].on = 1;
 	proccreate(itemproc, nil, STACK);
@@ -349,7 +351,7 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 	return x - 8;
 }
 
-/* the next keyboard layout: its /lib/kbmap file into /dev/kbmap */
+/* the next keyboard layout: its /sys/lib/kbmap file into /dev/kbmap */
 static void
 nextlayout(void)
 {
@@ -357,7 +359,7 @@ nextlayout(void)
 	int in, out, n;
 
 	layout = (layout+1) % nlayout;
-	snprint(name, sizeof name, "/lib/kbmap/%s", layouts[layout]);
+	snprint(name, sizeof name, "/sys/lib/kbmap/%s", layouts[layout]);
 	in = open(name, OREAD);
 	if(in < 0){
 		fprint(2, "riva: %r\n");
@@ -506,4 +508,135 @@ itemclick(Mouse *m)
 			return 1;
 		}
 	return 0;
+}
+
+/*
+ * The items as files, /dev/wsys/bar/name/ctl.  Reading gives an
+ * item's state; writing changes it, for those that can change:
+ *	layout	layouts us ru ...	the cycle, from its first
+ *		next
+ *	load	add temp, drop mem	a graph, by stats(1)'s name
+ *	theme	dark, light, toggle
+ */
+char *baritems[] = {
+	[Bbattery]	"battery",
+	[Bclock]	"clock",
+	[Blayout]	"layout",
+	[Bload]	"load",
+	[Btheme]	"theme",
+	[Bwifi]	"wifi",
+	nil
+};
+
+/* graph g's name, as in stats(1)'s menu */
+static char*
+graphname(int g)
+{
+	static char buf[16];
+	char *p;
+
+	snprint(buf, sizeof buf, "%s", graphstr[g]+Opwid);
+	if((p = strchr(buf, ' ')) != nil)
+		*p = 0;
+	return buf;
+}
+
+char*
+itemread(int i)
+{
+	Fmt f;
+	int k;
+	char *sep;
+
+	fmtstrinit(&f);
+	switch(i){
+	case Bbattery:
+		if(battery >= 0)
+			fmtprint(&f, "%d\n", battery);
+		break;
+	case Bclock:
+		fmtprint(&f, "%s", ctime(time(0)));
+		break;
+	case Blayout:
+		fmtprint(&f, "layouts");
+		for(k=0; k<nlayout; k++)
+			fmtprint(&f, " %s", layouts[k]);
+		fmtprint(&f, "\ncurrent %s\n", layouts[layout]);
+		break;
+	case Bload:
+		sep = "";
+		for(k=0; k<Ngraph; k++)
+			if(graph[k].on){
+				fmtprint(&f, "%s%s", sep, graphname(k));
+				sep = " ";
+			}
+		fmtprint(&f, "\n");
+		break;
+	case Btheme:
+		fmtprint(&f, "%s\n", themes[theme]);
+		break;
+	case Bwifi:
+		if(essid[0])
+			fmtprint(&f, "%s\n", essid);
+		break;
+	}
+	return fmtstrflush(&f);
+}
+
+/* change item i as s says: nil, or what went wrong */
+char*
+itemwrite(int i, char *s)
+{
+	char *f[nelem(layouts)+2], name[64];
+	int nf, k, on;
+
+	nf = tokenize(s, f, nelem(f));
+	if(nf == 0)
+		return "empty control message";
+	switch(i){
+	default:
+		return "read only";
+	case Blayout:
+		if(strcmp(f[0], "next") == 0 && nf == 1){
+			nextlayout();
+			break;
+		}
+		if(strcmp(f[0], "layouts") != 0 || nf < 2 || nf-1 > nelem(layouts))
+			return "bad layout control";
+		for(k=1; k<nf; k++){
+			snprint(name, sizeof name, "/sys/lib/kbmap/%s", f[k]);
+			if(access(name, AREAD) < 0)
+				return "no such layout";
+		}
+		for(k=0; k<nlayout; k++)
+			free(layouts[k]);
+		for(nlayout=0; nlayout<nf-1; nlayout++)
+			layouts[nlayout] = estrdup(f[nlayout+1]);
+		layout = nlayout-1;
+		nextlayout();	/* to the first */
+		break;
+	case Bload:
+		if(nf != 2 || (on = strcmp(f[0], "add") == 0) == 0 && strcmp(f[0], "drop") != 0)
+			return "bad load control";
+		for(k=0; k<Ngraph; k++)
+			if(strcmp(f[1], graphname(k)) == 0)
+				break;
+		if(k == Ngraph)
+			return "no such graph";
+		graph[k].on = on;
+		break;
+	case Btheme:
+		for(k=0; themes[k] != nil; k++)
+			if(strcmp(f[0], themes[k]) == 0)
+				break;
+		if(strcmp(f[0], "toggle") == 0)
+			k = !theme;
+		else if(themes[k] == nil || nf != 1)
+			return "bad theme control";
+		if(k != theme)
+			themeswitch();
+		break;
+	}
+	barchanged();
+	return nil;
 }

@@ -42,6 +42,11 @@ Dirtab dirtab[]=
 	{ nil, }
 };
 
+/* wsys/bar, a directory for each item, a ctl file in each */
+static Dirtab	bardir = { "bar", QTDIR, Qbar, 0500|DMDIR };
+static Dirtab	itemdir[Nbaritem];
+static Dirtab	itemctl = { "ctl", QTFILE, Qbarctl, 0600 };
+
 static uint		getclock(void);
 static void		filsysproc(void*);
 static Fid*		newfid(Filsys*, int);
@@ -121,7 +126,10 @@ Filsys*
 filsysinit(Channel *cxfidalloc)
 {
 	Filsys *fs;
+	int i;
 
+	for(i=0; i<Nbaritem; i++)
+		itemdir[i] = (Dirtab){ baritems[i], QTDIR, Qbaritem, 0500|DMDIR };
 	fs = emalloc(sizeof(Filsys));
 	if(cexecpipe(&fs->cfd, &fs->sfd) < 0)
 		goto Rescue;
@@ -386,8 +394,12 @@ filsyswalk(Filsys *fs, Xfid *x, Fid *f)
 				type = QTDIR;
 				path = Qdir;
 				dir = dirtab;
-				if(FILE(qid) == Qwsysdir)
+				if(FILE(qid) == Qwsysdir || FILE(qid) == Qbar)
 					path = Qwsys;
+				if(FILE(qid) == Qbaritem){
+					path = Qbar;
+					dir = &bardir;
+				}
 				id = 0;
     Accept:
 				if(i == MAXWELEM){
@@ -401,6 +413,33 @@ filsyswalk(Filsys *fs, Xfid *x, Fid *f)
 				continue;
 			}
 
+			if(qid.path == Qwsys && strcmp(x->wname[i], "bar") == 0){
+				id = 0;
+				path = Qbar;
+				type = QTDIR;
+				dir = &bardir;
+				goto Accept;
+			}
+			if(FILE(qid) == Qbar){
+				for(id=0; id<Nbaritem; id++)
+					if(strcmp(x->wname[i], baritems[id]) == 0)
+						break;
+				if(id == Nbaritem)
+					break;
+				path = Qbaritem;
+				type = QTDIR;
+				dir = &itemdir[id];
+				goto Accept;
+			}
+			if(FILE(qid) == Qbaritem){
+				if(strcmp(x->wname[i], "ctl") != 0)
+					break;
+				id = WIN(qid);
+				path = Qbarctl;
+				type = QTFILE;
+				dir = &itemctl;
+				goto Accept;
+			}
 			if(qid.path == Qwsys){
 				/* is it a numeric name? */
 				if(!numeric(x->wname[i]))
@@ -553,7 +592,30 @@ filsysread(Filsys *fs, Xfid *x, Fid *f)
 			i += len;
 		}
 		break;
+	case Qbar:
+		for(i=0, j=0; j<Nbaritem && i<e; i+=len, j++){
+			len = dostat(fs, j, &itemdir[j], b+n, x->count-n, clock);
+			if(len <= BIT16SZ)
+				break;
+			if(i >= o)
+				n += len;
+		}
+		break;
+	case Qbaritem:
+		if(o == 0){
+			len = dostat(fs, WIN(f->qid), &itemctl, b, x->count, clock);
+			if(len > BIT16SZ)
+				n = len;
+		}
+		break;
 	case Qwsys:
+		i = 0;
+		len = dostat(fs, 0, &bardir, b, x->count, clock);
+		if(len > BIT16SZ){
+			if(o == 0)
+				n = len;
+			i = len;
+		}
 		qlock(&all);
 		ids = emalloc(nwindow*sizeof(int));
 		for(j=0; j<nwindow; j++)
@@ -561,7 +623,7 @@ filsysread(Filsys *fs, Xfid *x, Fid *f)
 		qunlock(&all);
 		qsort(ids, nwindow, sizeof ids[0], idcmp);
 		dt.name = buf;
-		for(i=0, j=0; j<nwindow && i<e; i+=len){
+		for(j=0; j<nwindow && i<e; i+=len){
 			k = ids[j];
 			sprint(dt.name, "%d", k);
 			dt.qid = QID(k, Qdir);

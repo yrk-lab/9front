@@ -59,6 +59,8 @@ void	cycle(int);
 void	iteminit(void);
 int	drawitems(Image*, int, int, Rectangle);
 int	itemclick(Mouse*);
+char*	itemread(int);
+char*	itemwrite(int, char*);
 void	wlight(Window*);
 void	litinit(void);
 void	compinit(void);
