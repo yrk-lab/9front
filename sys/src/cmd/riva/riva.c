@@ -24,6 +24,7 @@ void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
 void	backdropdrag(void);
+static void	kprintinit(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -289,6 +290,7 @@ threadmain(int argc, char *argv[])
 			if(wkeyboard == nil)
 				error("can't create keyboard window");
 		}
+		kprintinit();
 		threadnotify(shutdown, 1);
 		recv(exitchan, nil);
 	}
@@ -1681,6 +1683,50 @@ move(void)
 		wsendctlmesg(w, Reshaped, i->r, i);
 	}
 	wclose(w);
+}
+
+int
+ishidden(Window *w)
+{
+	int j;
+
+	for(j=0; j<nhidden; j++)
+		if(hidden[j] == w)
+			return 1;
+	return 0;
+}
+
+/*
+ * the kernel prints to the screen, over the windows, unless
+ * someone reads /dev/kprint: a hidden window does, with its own
+ * cat, labelled kprint; the eye on the bar has a dot while it has
+ * news.  riva holds the file only until the cat has it.
+ */
+static void
+kprintinit(void)
+{
+	static char cmd[32];
+	static char *argv[] = { "rc", "-c", cmd, nil };
+	Rectangle r;
+	Image *i;
+	int fd;
+
+	fd = open("#c/kprint", OREAD);
+	if(fd < 0){
+		fprint(2, "riva: kernel prints stay on the screen: %r\n");
+		return;
+	}
+	snprint(cmd, sizeof cmd, "exec cat <[0=%d]", fd);
+	r = deskr;
+	r.min.x = r.max.x - Dx(r)/2;
+	r.min.y = r.max.y - Dy(r)/3;
+	i = allocimage(display, r, screen->chan, 0, DNofill);
+	wkprint = new(i, TRUE, TRUE, 0, nil, "/bin/rc", argv);
+	close(fd);
+	if(wkprint != nil){
+		free(wkprint->label);
+		wkprint->label = estrdup("kprint");
+	}
 }
 
 int

@@ -1703,6 +1703,10 @@ winctl(void *arg)
 			continue;
 		case WCwrite:
 			recv(cwm.cw, &pair);
+			if(w == wkprint && ishidden(w)){
+				kprintnew = 1;
+				barchanged();
+			}
 			rp = pair.s;
 			nr = pair.ns;
 			for(i=0; i<nr; i++)

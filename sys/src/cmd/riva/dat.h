@@ -400,6 +400,8 @@ int	livemode;
 
 Window	**window;
 Window	*wkeyboard;	/* window of simulated keyboard */
+Window	*wkprint;	/* hidden window of the kernel's prints */
+int	kprintnew;	/* it has had some since it was last shown */
 int		nwindow;
 int		snarffd;
 int		gotscreen;

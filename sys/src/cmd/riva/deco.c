@@ -588,6 +588,10 @@ drawbar(void)
 	fillellipse(bar, Pt(x+8, cy), 7, 4, role[DBar], ZP);
 	fillellipse(bar, Pt(x+8, cy), 3, 3, role[DText], ZP);
 	fillellipse(bar, Pt(x+8, cy), 1, 1, role[DBar], ZP);
+	if(kprintnew && wkprint != nil && ishidden(wkprint))
+		fillellipse(bar, Pt(x+18, cy-5), 2, 2, role[DAlert], ZP);
+	else
+		kprintnew = 0;
 	x += 16+14;
 
 	/* the desktops */

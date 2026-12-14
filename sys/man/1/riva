@@ -390,6 +390,22 @@ does, key up and down messages instead of typed text, until
 or the close; as for
 .IR kbdfs (8)
 on the console.
+.PP
+The kernel's own prints would be drawn over the windows.
+.I Riva
+starts a hidden window labelled
+.B kprint
+that reads them from
+.BR /dev/kprint ,
+as
+.IR cons (3)
+describes; while that window is hidden and has new lines, the eye
+on the bar has a dot.
+When another program holds
+.B /dev/kprint
+already,
+.I riva
+says so and leaves the prints to the screen.
 .SH EXAMPLES
 To run
 .I riva
