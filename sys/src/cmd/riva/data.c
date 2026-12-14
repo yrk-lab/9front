@@ -240,6 +240,8 @@ static ulong roles[][NROLE] = {
 	[DBlend]	0x999999FF,
 	[DTint]		0x141414FF,
 	[DHint]		0x303030FF,
+	[DThumb]	0x2A2A2EFF,
+	[DThumbedge]	0x6C6C72FF,
 	[DBar]		0x18181BFF,
 	},
 	{	/* light */
@@ -265,6 +267,8 @@ static ulong roles[][NROLE] = {
 	[DBlend]	0xFFFFFFFF,
 	[DTint]		0xFFFFFFFF,
 	[DHint]		0x303030FF,
+	[DThumb]	0xE0E6E6FF,
+	[DThumbedge]	0x4A9696FF,
 	[DBar]		0xECECE8FF,
 	},
 };
