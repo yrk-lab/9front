@@ -249,6 +249,34 @@ compinit(void)
 	composing = 1;
 }
 
+/* the radius of windows' corners: 0 if square */
+int
+cornerradius(void)
+{
+	if(!composing || cmask == nil)
+		return 0;
+	return Radius;
+}
+
+/*
+ * in dst, a cornerradius() square on the screen, corner c (0 top
+ * left, 1 top right, 2 bottom left, 3 bottom right) of a ring wid
+ * wide round a window, over what the screen shows there
+ */
+void
+ringcorner(Image *dst, int c, Image *col, int wid)
+{
+	Rectangle r;
+	Point q, d;
+
+	r = dst->r;
+	q = Pt(c&1? Radius : 0, c&2? Radius : 0);
+	d = Pt(c&1? -1 : 1, c&2? -1 : 1);
+	draw(dst, r, screen, nil, r.min);
+	gendraw(dst, r, col, ZP, cmask, q);
+	gendraw(dst, r, screen, r.min, cmask, subpt(q, mulpt(d, wid)));
+}
+
 /* how devdraw is to draw window image i: Kplain, Kshadow, Ktop or Kbar, with corners e */
 static void
 mark(Image *i, int how, Image *e)

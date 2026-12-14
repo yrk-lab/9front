@@ -76,28 +76,45 @@ wmakecurrent(Window *w)
 	wclose(w);
 }
 
-/* a frame of thin windows over r's edge, width wid; a nil col takes it away */
+/*
+ * a frame of thin windows over r's edge, width wid, its corners
+ * rounded like the windows'; a nil col takes it away
+ */
 static void
 frame(Rectangle r, int wid, Image *col)
 {
-	static Image *e[4];
-	Rectangle b[4];
-	int i;
+	static Image *e[8];
+	Rectangle b[8];
+	int i, n, rc, k;
 
-	for(i=0; i<4; i++){
+	for(i=0; i<nelem(e); i++){
 		freeimage(e[i]);
 		e[i] = nil;
 	}
-	if(col != nil){
-		b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+wid);
-		b[1] = Rect(r.min.x, r.max.y-wid, r.max.x, r.max.y);
-		b[2] = Rect(r.min.x, r.min.y+wid, r.min.x+wid, r.max.y-wid);
-		b[3] = Rect(r.max.x-wid, r.min.y+wid, r.max.x, r.max.y-wid);
-		for(i=0; i<4; i++){
-			e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
-			if(e[i] != nil)
-				draw(e[i], b[i], col, nil, ZP);
-		}
+	flushimage(display, 1);
+	if(col == nil)
+		return;
+	rc = cornerradius();
+	k = rc > wid? rc : wid;
+	b[0] = Rect(r.min.x+rc, r.min.y, r.max.x-rc, r.min.y+wid);
+	b[1] = Rect(r.min.x+rc, r.max.y-wid, r.max.x-rc, r.max.y);
+	b[2] = Rect(r.min.x, r.min.y+k, r.min.x+wid, r.max.y-k);
+	b[3] = Rect(r.max.x-wid, r.min.y+k, r.max.x, r.max.y-k);
+	n = 4;
+	if(rc > 0){
+		b[n++] = Rect(r.min.x, r.min.y, r.min.x+rc, r.min.y+rc);
+		b[n++] = Rect(r.max.x-rc, r.min.y, r.max.x, r.min.y+rc);
+		b[n++] = Rect(r.min.x, r.max.y-rc, r.min.x+rc, r.max.y);
+		b[n++] = Rect(r.max.x-rc, r.max.y-rc, r.max.x, r.max.y);
+	}
+	for(i=0; i<n; i++){
+		e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
+		if(e[i] == nil)
+			continue;
+		if(i < 4)
+			draw(e[i], b[i], col, nil, ZP);
+		else
+			ringcorner(e[i], i-4, col, wid);
 	}
 	flushimage(display, 1);
 }

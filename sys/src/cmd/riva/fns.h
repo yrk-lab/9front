@@ -65,6 +65,8 @@ void	litinit(void);
 void	compinit(void);
 void	compshadows(void);
 void	compmark(Image*, int);
+int	cornerradius(void);
+void	ringcorner(Image*, int, Image*, int);
 void	wcomp(Window*);
 void	themepublish(void);
 void	runcmd(int);
