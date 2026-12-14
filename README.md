@@ -132,3 +132,19 @@ acme; from the fonts on, riva uses Go Regular from fontsrv.
 | riva6-full-in-mid.png, riva6-full-in-end.png | Super-F: mid-frame (the VM stopped) and the end |
 | riva6-full-out-mid.png, riva6-full-out-end.png | Super-F again: mid-frame and the end |
 | riva6-hold-dark.png, riva6-hold-light.png, riva6-hold-*-zoom.png | hold mode: text, outline and scroll bar in the hold colour |
+
+## phase 7
+
+Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, through fontsrv.
+
+| file | what |
+|---|---|
+| riva7-acme-focus.png, riva7-acme-focus-zoom.png | acme's tag boxes: a dirty window's box filled with select, the focus outline on the window and column under the mouse, no box on the row tag; the tick lit there, dimmed elsewhere |
+| riva7-acme-coltag.png, riva7-acme-coltag-zoom.png | the mouse on a column tag: its box outlined, the window's box and ticks dimmed |
+| riva7-acme-light.png, riva7-acme-light-zoom.png | the same in the light theme |
+| riva7-apps-dark.png, riva7-apps-light.png | sam's command window, abaco (tags pale green at hint) and mothra, following the theme |
+| riva7-sam-*-zoom.png, riva7-abaco-*-zoom.png | 3x: sam and abaco in both themes |
+| riva7-ctl-dark.png, riva7-ctl-light.png, riva7-ctl-*-zoom.png | a libcontrol demo on the role names: label, entry, slider, text buttons on and off, a text list |
+| riva7-boot-strip.png | the boot screen: fixed dark colours, the logo centred, the console's last lines fading, the Esc legend |
+| riva7-boot-full.png | after Esc: the full console under the logo |
+| riva7-boot-after.png | riva after the boot screen |
