@@ -173,3 +173,7 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva9-ctl-focus.png, -zoom | libcontrol: the entry holding the keyboard, framed in the focus colour |
 | riva9-sam.png, -zoom, -bottom-zoom | sam with two files, the bottom layer current: its outline lit, the focus marks at its corners, the other layer dimmed |
 | riva9-sam-light.png, -zoom | the same in the light theme |
+| riva9-boot-wide.png, riva9-boot-wide-3.png | the strip in its box, two thirds of the screen wide, centred; -3 earlier in the boot |
+| riva9-boot-wide-full.png | Esc: the full console in the same box, from its left edge |
+| riva9-glance.png | At Glance after the windows glided to their tiles |
+| riva9-kbdon.png | a window whose program reads key messages from cons after kbdon |
