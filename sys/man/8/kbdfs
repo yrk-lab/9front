@@ -4,7 +4,7 @@ kbdfs, console \- keyboard and console filesystem
 .SH SYNOPSIS
 .B aux/kbdfs
 [
-.B -Dd
+.B -bDd
 ] [
 .B -s
 .I srv
@@ -65,6 +65,20 @@ messages and
 prevents 
 .IR kbdfs
 from making its memory private.
+.PP
+With
+.BR -b ,
+for the boot screen (see
+.IR vga (3)),
+.I kbdfs
+writes
+.B bootcons legend
+to
+.B #v/vgactl
+when it starts and, as long as nobody has
+.B kbd
+open, takes Escape to write
+.BR "bootcons toggle" .
 .PP
 The
 .B -s

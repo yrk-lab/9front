@@ -112,6 +112,7 @@ int notefd = -1;
 int killfd = -1;
 
 int kbdopen;
+int bootcons;
 int consctlopen;
 int quiet = 0;
 char *sname = nil;
@@ -1089,6 +1090,20 @@ reqproc(void *aux)
 }
 
 /*
+ * The boot screen's console (see vga(3)): Esc shows it in full and back.
+ */
+void
+bootconsctl(char *how)
+{
+	int fd;
+
+	if((fd = open("#v/vgactl", OWRITE)) < 0)
+		return;
+	fprint(fd, "bootcons %s", how);
+	close(fd);
+}
+
+/*
  * Keep track of rawing state and distribute the runes from
  * runechan to the right channels depending on the state.
  */
@@ -1154,6 +1169,10 @@ ctlproc(void *)
 			}
 			break;
 		case ARUNE:
+			if(bootcons && !kbdopen && r == Kesc){
+				bootconsctl("toggle");
+				break;
+			}
 			if(kbdopen){
 				s = emalloc9p(UTFmax+2);
 				s[0] = 'c';
@@ -1631,7 +1650,7 @@ Srv fs = {
 void
 usage(void)
 {
-	fprint(2, "usage: %s [ -qdD ] [ -s sname ] [ -m mntpnt ] [ file ]\n", argv0);
+	fprint(2, "usage: %s [ -bqdD ] [ -s sname ] [ -m mntpnt ] [ file ]\n", argv0);
 	exits("usage");
 }
 
@@ -1653,6 +1672,9 @@ threadmain(int argc, char** argv)
 		break;
 	case 'q':
 		quiet++;
+		break;
+	case 'b':
+		bootcons++;
 		break;
 	default:
 		usage();
@@ -1685,5 +1707,7 @@ threadmain(int argc, char** argv)
 
 	user = getuser();
 	threadpostmountsrv(&fs, sname, mntpt, MBEFORE);
+	if(bootcons)
+		bootconsctl("legend");
 	threadexits(0);
 }
