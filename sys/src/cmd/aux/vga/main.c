@@ -142,6 +142,38 @@ linear(Vga* vga)
 		vgactlw("linear", "0");
 }
 
+/*
+ * the screen's dpi from the first monitor that gives its size,
+ * for the mode's width; *dpi in plan9.ini wins
+ */
+static void
+setdpi(Vga *vga)
+{
+	char buf[16], *p;
+	int i, dx, dpi;
+	Edid *e;
+
+	if((p = getenv("*dpi")) != nil){
+		free(p);
+		return;
+	}
+	for(i=0; i<nelem(vga->edid); i++){
+		if((e = vga->edid[i]) == nil)
+			continue;
+		dx = e->dxmm;
+		if(dx == 0)
+			dx = e->dxcm*10;
+		if(dx == 0)
+			continue;
+		dpi = (vga->mode->x*254 + dx*5) / (dx*10);
+		if(dpi < 50 || dpi > 1000)	/* a projector, or nonsense */
+			continue;
+		snprint(buf, sizeof buf, "%d", dpi);
+		vgactlw("dpi", buf);
+		return;
+	}
+}
+
 static Mode*
 dbedidmode(Vga *vga, char *type, char *size)
 {
@@ -532,6 +564,8 @@ main(int argc, char** argv)
 
 			if(tilt != nil && *tilt != '\0')
 				vgactlw("tilt", tilt);
+
+			setdpi(vga);
 
 			if(pflag)
 				dump(vga);

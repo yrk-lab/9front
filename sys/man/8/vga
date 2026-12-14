@@ -181,6 +181,21 @@ aux/vga -l text
 .PP
 switches out of graphics mode back into text mode.
 It uses the VESA BIOS.
+.PP
+After loading a mode,
+.I vga
+sets the screen's resolution for
+.IR draw (3)
+clients
+.RB ( dpi
+in
+.IR vga (3))
+from the image size the first connected display gives in its EDID
+and the mode's width, unless
+.B *dpi
+is set in
+.IR plan9.ini (8)
+or the display gives no size.
 .SH EXAMPLES
 Change the display resolution:
 .IP

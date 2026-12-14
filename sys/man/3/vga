@@ -191,7 +191,9 @@ next
 .B *dpi
 in
 .IR plan9.ini (8)
-sets it at boot.
+sets it at boot, and otherwise
+.IR vga (8)
+sets it from the display's EDID when it loads a mode.
 Reading
 .B vgactl
 shows it once set.
