@@ -309,6 +309,13 @@ rolechan(int r)
 	return screen->chan;
 }
 
+/* role r's colour in the current theme, RGBA */
+ulong
+rolecol(int r)
+{
+	return roles[theme][r];
+}
+
 /* step k of n from colour a to colour b */
 static ulong
 mix(ulong a, ulong b, int k, int n)
