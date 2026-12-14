@@ -235,7 +235,7 @@ static ulong roles[][NROLE] = {
 	[DAlert]	0xCC2222FF,
 	[DGood]		0x228B22FF,
 	[DLink]		0x0055CCFF,
-	[DShadow]	0x00000038,
+	[DShadow]	0x00000050,
 	[DBlend]	0xFFFFFFFF,
 	[DTint]		0xFFFFFFFF,
 	[DHint]		0x303030FF,
