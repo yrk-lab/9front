@@ -517,9 +517,6 @@ Mouse		*mouse;
 Mousectl		*mousectl;
 Keyboardctl	*keyboardctl;
 Reffont		reffont;
-Image		*modbutton;
-Image		*colbutton;
-Image		*button;
 Image		*but2col;
 Image		*but3col;
 Image		*paper;	/* behind columns and rows */
@@ -531,6 +528,8 @@ Disk			*disk;
 Text			*seltext;
 Text			*argtext;
 Text			*mousetext;	/* global because Text.close needs to clear it */
+Text			*focustext;	/* where typing goes, as last shown */
+Column		*boxcol;		/* column whose box is shown as active */
 Text			*typetext;		/* global because Text.close needs to clear it */
 Text			*barttext;		/* shared between mousetask and keyboardthread */
 int			bartflag;

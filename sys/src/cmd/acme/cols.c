@@ -33,7 +33,7 @@ colinit(Column *c, Rectangle r)
 	draw(screen, r1, ink, nil, ZP);
 	textinsert(t, 0, L"New Cut Paste Snarf Sort Zerox Delcol ", 38, TRUE);
 	textsetselect(t, t->file->nc, t->file->nc);
-	draw(screen, t->scrollr, colbutton, nil, colbutton->r.min);
+	colbox(c);
 	c->safe = TRUE;
 }
 
@@ -122,6 +122,8 @@ colclose(Column *c, Window *w, int dofree)
 			goto Found;
 	error("can't find window");
   Found:
+	if(focustext!=nil && focustext->w==w)
+		focustext = nil;
 	r = w->r;
 	w->tag.col = nil;
 	w->body.col = nil;
@@ -166,6 +168,8 @@ colcloseall(Column *c)
 
 	if(c == activecol)
 		activecol = nil;
+	if(c == boxcol)
+		boxcol = nil;
 	textclose(&c->tag);
 	for(i=0; i<c->nw; i++){
 		w = c->w[i];
@@ -175,6 +179,12 @@ colcloseall(Column *c)
 	free(c->w);
 	free(c);
 	clearmouse();
+}
+
+void
+colbox(Column *c)
+{
+	drawbox(c->tag.scrollr, 0, c == activecol);
 }
 
 void
@@ -194,7 +204,7 @@ colresize(Column *c, Rectangle r)
 	r1 = r;
 	r1.max.y = r1.min.y + c->tag.font->height;
 	textresize(&c->tag, r1, TRUE);
-	draw(screen, c->tag.scrollr, colbutton, nil, colbutton->r.min);
+	colbox(c);
 	r1.min.y = r1.max.y;
 	r1.max.y += Border;
 	draw(screen, r1, ink, nil, ZP);

@@ -415,6 +415,7 @@ keyboardthread(void *)
 			}
 			if(nbrecv(keyboardctl->c, &r) > 0)
 				goto casekeyboard;
+			showfocus(nil);
 			flushimage(display, 1);
 			break;
 		}
@@ -498,6 +499,7 @@ mousethread(void *)
 				winunlock(mousetext->w);
 			}
 			mousetext = t;
+			showfocus(t);
 			if(t == nil)
 				goto Continue;
 			w = t->w;
@@ -576,6 +578,7 @@ mousethread(void *)
 				goto Continue;
 			}
     Continue:
+			showfocus(nil);
 			qunlock(&row);
 			break;
 		}
@@ -888,8 +891,6 @@ pale(ulong c)
 void
 iconinit(void)
 {
-	Rectangle r;
-
 	/* Blue */
 	tagcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
 	tagcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
@@ -904,32 +905,85 @@ iconinit(void)
 	textcols[TEXT] = display->theme[DText];
 	textcols[HTEXT] = display->theme[DText];
 
-	if(button){
-		freeimage(button);
-		freeimage(modbutton);
-		freeimage(colbutton);
-	}
-
-	r = Rect(0, 0, Scrollwid, font->height+1);
-	button = allocimage(display, r, screen->chan, 0, DNofill);
-	draw(button, r, tagcols[BACK], nil, r.min);
-	border(button, r, 2, tagcols[BORD], ZP);
-
-	r = button->r;
-	modbutton = allocimage(display, r, screen->chan, 0, DNofill);
-	draw(modbutton, r, tagcols[BACK], nil, r.min);
-	border(modbutton, r, 2, tagcols[BORD], ZP);
-	r = insetrect(r, 2);
-	draw(modbutton, r, thememix(display, DMedblue, DBackalt, DBlend), nil, ZP);
-
-	r = button->r;
-	colbutton = allocimage(display, r, screen->chan, 0, DNofill);
-	draw(colbutton, r, tagcols[BORD], nil, ZP);
-
 	but2col = display->theme[DSelect2];
 	but3col = display->theme[DSelect3];
 	paper = thememix(display, DWhite, DBack, DTint);
 	ink = thememix(display, DBlack, DBorder, DTint);
+}
+
+/*
+ * The box at the left of a tag is an outline, filled with the
+ * selection colour when the window is dirty and outlined in the
+ * focus colour where typing goes; a column's box is outlined so
+ * in the column new windows go to.
+ */
+void
+drawbox(Rectangle r, int dirty, int focus)
+{
+	r.max.x = r.min.x + Scrollwid;
+	r.max.y = r.min.y + font->height + 1;
+	draw(screen, r, dirty? display->theme[DSelect] : tagcols[BACK], nil, ZP);
+	border(screen, r, 2, focus? display->theme[DFocus] : tagcols[BORD], ZP);
+}
+
+static void
+settick(Text *t, Image *c)
+{
+	Point p;
+
+	if(t->tickcol == c)
+		return;
+	if(t->ticked){
+		p = frptofchar(t, t->p0);
+		frtick(t, p, 0);
+		t->tickcol = c;
+		frtick(t, p, 1);
+	}else
+		t->tickcol = c;
+}
+
+/* a window's tag and body light or dim together */
+static void
+lighttext(Text *t, int on)
+{
+	Image *c;
+
+	c = on? nil : display->theme[DOutline];
+	if(t->w != nil){
+		settick(&t->w->tag, c);
+		settick(&t->w->body, c);
+		winbox(t->w);
+	}else
+		settick(t, c);
+}
+
+/*
+ * Typing goes to the text under the mouse: its window's box is
+ * outlined in the focus colour and its ticks are lit, all other
+ * ticks dimmed.  The active column's box is outlined too.
+ */
+void
+showfocus(Text *t)
+{
+	Text *old;
+	Column *c;
+
+	old = focustext;
+	if(t != nil && t != old && (old == nil || t->w == nil || old->w != t->w)){
+		focustext = t;
+		if(old != nil)
+			lighttext(old, 0);
+		lighttext(t, 1);
+	}else if(t != nil)
+		focustext = t;
+	if(activecol != boxcol){
+		c = boxcol;
+		boxcol = activecol;
+		if(c != nil)
+			colbox(c);
+		if(boxcol != nil)
+			colbox(boxcol);
+	}
 }
 
 /*
