@@ -11,53 +11,59 @@
 #include "fns.h"
 
 /*
- * libdraw's menuhit in riva's colours: the selected item on a lighter
- * band with a focus mark at its left
+ * libdraw's menuhit in riva's look: a thin window, round at the
+ * corners, the items spaced as the design has them; the selected
+ * item on a lighter rounded band with a focus mark at its left
  */
 
 enum
 {
-	Margin = 4,		/* outside to text */
-	Border = 2,		/* outside to selection boxes */
-	Edge = 2,		/* width of outlining border */
-	Vspacing = 2,		/* extra spacing between lines of text */
+	Vmargin = 6,		/* frame to the first and after the last item */
+	Hmargin = 16,		/* frame to the widest item, each side */
+	Vspacing = 8,		/* an item is the font's height and this */
+	Edge = 2,		/* the frame: a dark line and the outline */
+	Bandin = 2,		/* an item's row to its selection band */
+	Bandrad = 4,		/* the band's corners */
+	Markwid = 3,		/* the focus mark */
+	Markht = 12,
+	Minwid = 96,		/* the narrowest menu */
+	Menurad = 8,		/* the frame's corners, as windows' */
 	Maxunscroll = 25,	/* maximum #entries before scrolling turns on */
 	Nscroll = 20,		/* number entries in scrolling part */
-	Menuscrollwid = 14,	/* width of scroll bar */
-	Gap = 4,		/* between text and scroll bar */
+	Menuscrollwid = 12,	/* width of scroll bar */
 };
 
-/*
- * r is a rectangle holding the text elements.
- * return the rectangle, including its edge, holding element i.
- */
+static int
+itemht(void)
+{
+	return font->height+Vspacing;
+}
+
+/* the row of item i: textr's width, one item high */
 static Rectangle
 menurect(Rectangle r, int i)
 {
 	if(i < 0)
 		return Rect(0, 0, 0, 0);
-	r.min.y += (font->height+Vspacing)*i;
-	r.max.y = r.min.y+font->height+Vspacing;
-	return insetrect(r, Border-Margin);
+	r.min.y += itemht()*i;
+	r.max.y = r.min.y+itemht();
+	return r;
 }
 
-/*
- * r is a rectangle holding the text elements.
- * return the element number containing p.
- */
+/* the element number containing p, or -1 */
 static int
 menusel(Rectangle r, Point p)
 {
 	if(!ptinrect(p, r))
 		return -1;
-	return (p.y-r.min.y)/(font->height+Vspacing);
+	return (p.y-r.min.y)/itemht();
 }
 
 static void
 paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, Image *save, Image *restore)
 {
 	char *item;
-	Rectangle r;
+	Rectangle r, band;
 	Point pt;
 
 	if(i < 0)
@@ -70,16 +76,23 @@ paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, 
 	if(save)
 		draw(save, save->r, m, nil, r.min);
 	item = menu->item? menu->item[i+off] : (*menu->gen)(i+off);
-	pt.x = (textr.min.x+textr.max.x-stringwidth(font, item))/2;
-	pt.y = textr.min.y+i*(font->height+Vspacing);
-	draw(m, r, highlight? role[DOutlinelo] : role[DBackalt], nil, pt);
-	if(highlight)
-		draw(m, Rect(r.min.x, r.min.y, r.min.x+Focuswid, r.max.y), role[DFocus], nil, ZP);
+	draw(m, r, role[DBackalt], nil, ZP);
+	if(highlight){
+		band = Rect(r.min.x+Bandin, r.min.y+1, r.max.x-Bandin, r.max.y-1);
+		roundfill(m, band, Bandrad, role[DOutlinelo], ZP);
+		band.min.x += 4;
+		band.min.y = (r.min.y+r.max.y-Markht)/2;
+		band.max.x = band.min.x+Markwid;
+		band.max.y = band.min.y+Markht;
+		roundfill(m, band, 1, role[DFocus], ZP);
+	}
+	pt.x = (r.min.x+r.max.x-stringwidth(font, item))/2;
+	pt.y = r.min.y+Vspacing/2;
 	string(m, pt, role[DText], pt, font, item);
 }
 
 /*
- * menur is a rectangle holding all the highlightable text elements.
+ * textr holds the items' rows.
  * track mouse while inside the box, return what's selected when button
  * is raised, -1 as soon as it leaves box.
  * invariant: nothing is highlighted on entry or exit.
@@ -108,31 +121,31 @@ menupaint(Image *b, Menu *menu, Rectangle textr, int off, int nitemdrawn)
 {
 	int i;
 
-	draw(b, insetrect(textr, Border-Margin), role[DBackalt], nil, ZP);
 	for(i = 0; i<nitemdrawn; i++)
 		paintitem(b, menu, textr, off, i, 0, nil, nil);
 }
 
+/* the scroll bar as a window's: a rule and a rounded thumb */
 static void
 menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
 {
 	Rectangle r;
 
 	draw(b, scrollr, role[DBackalt], nil, ZP);
-	r.min.x = scrollr.min.x;
-	r.max.x = scrollr.max.x;
+	draw(b, Rect(scrollr.max.x-1, scrollr.min.y, scrollr.max.x, scrollr.max.y), role[DBorder], nil, ZP);
+	r.min.x = scrollr.min.x+2;
+	r.max.x = scrollr.max.x-3;
 	r.min.y = scrollr.min.y + (Dy(scrollr)*off)/nitem;
 	r.max.y = scrollr.min.y + (Dy(scrollr)*(off+nitemdrawn))/nitem;
-	if(r.max.y < r.min.y+2)
-		r.max.y = r.min.y+2;
-	border(b, r, 1, role[DOutline], ZP);
-	draw(b, insetrect(r, 1), role[DOutlinelo], nil, ZP);
+	if(r.max.y < r.min.y+6)
+		r.max.y = r.min.y+6;
+	contour(b, r, 3, role[DBackalt]);
 }
 
 int
 rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 {
-	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, screenitem;
+	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
 	int scrolling;
 	Rectangle r, menur, sc, textr, scrollr;
 	Image *b, *save;
@@ -151,13 +164,14 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	}
 	if(menu->lasthit<0 || menu->lasthit>=nitem)
 		menu->lasthit = 0;
-	screenitem = (Dy(screen->r)-10)/(font->height+Vspacing);
+	screenitem = (Dy(screen->r)-2*Vmargin-10)/itemht();
+	sw = 0;
 	if(nitem>Maxunscroll || nitem>screenitem){
 		scrolling = 1;
 		nitemdrawn = Nscroll;
 		if(nitemdrawn > screenitem)
 			nitemdrawn = screenitem;
-		wid = maxwid + Gap + Menuscrollwid;
+		sw = Menuscrollwid;
 		off = menu->lasthit - nitemdrawn/2;
 		if(off < 0)
 			off = 0;
@@ -167,12 +181,14 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	}else{
 		scrolling = 0;
 		nitemdrawn = nitem;
-		wid = maxwid;
 		off = 0;
 		lasti = menu->lasthit;
 	}
-	r = insetrect(Rect(0, 0, wid, nitemdrawn*(font->height+Vspacing)), -Margin);
-	r = rectsubpt(r, Pt(wid/2, lasti*(font->height+Vspacing)+font->height/2));
+	wid = maxwid + 2*Hmargin;
+	if(wid < Minwid)
+		wid = Minwid;
+	r = Rect(0, 0, sw+wid, nitemdrawn*itemht()+2*Vmargin);
+	r = rectsubpt(r, Pt(sw+wid/2, Vmargin+lasti*itemht()+itemht()/2));
 	r = rectaddpt(r, mc->xy);
 	pt = ZP;
 	if(r.max.x>screen->r.max.x)
@@ -184,23 +200,19 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	if(r.min.y<screen->r.min.y)
 		pt.y = screen->r.min.y-r.min.y;
 	menur = rectaddpt(r, pt);
-	textr.max.x = menur.max.x-Margin;
-	textr.min.x = textr.max.x-maxwid;
-	textr.min.y = menur.min.y+Margin;
-	textr.max.y = textr.min.y + nitemdrawn*(font->height+Vspacing);
-	if(scrolling){
-		scrollr = insetrect(menur, Border);
-		scrollr.max.x = scrollr.min.x+Menuscrollwid;
-	}else
+	textr = Rect(menur.min.x+Edge+sw, menur.min.y+Vmargin, menur.max.x-Edge, menur.max.y-Vmargin);
+	if(scrolling)
+		scrollr = Rect(menur.min.x+Edge, textr.min.y, menur.min.x+Edge+sw, textr.max.y);
+	else
 		scrollr = Rect(0, 0, 0, 0);
 
 	b = allocwindow(scr, menur, Refbackup, DNofill);
 	if(b == nil)
 		b = screen;
 	compmark(b, Kshadow);
+	/* the frame drawn round, so its corners show on any backdrop */
 	draw(b, menur, role[DBackalt], nil, ZP);
-	border(b, menur, 1, role[DBorder], ZP);
-	border(b, insetrect(menur, 1), Edge-1, role[DOutline], ZP);
+	contour(b, menur, Menurad, role[DBackalt]);
 	save = allocimage(display, menurect(textr, 0), screen->chan, 0, -1);
 	r = menurect(textr, lasti);
 	if(pt.x || pt.y)

@@ -5,14 +5,17 @@
 
 enum
 {
-	Margin = 4,		/* outside to text */
-	Border = 2,		/* outside to selection boxes */
-	Blackborder = 2,	/* width of outlining border */
-	Vspacing = 2,		/* extra spacing between lines of text */
+	Vmargin = 6,		/* frame to the first and after the last item */
+	Hmargin = 16,		/* frame to the widest item, each side */
+	Edge = 2,		/* the frame: a dark line and the outline */
+	Vspacing = 8,		/* an item is the font's height and this */
+	Bandin = 2,		/* an item's row to its selection band */
+	Markwid = 3,		/* the focus mark */
+	Markht = 12,
+	Minwid = 96,		/* the narrowest menu */
 	Maxunscroll = 25,	/* maximum #entries before scrolling turns on */
 	Nscroll = 20,		/* number entries in scrolling part */
-	Scrollwid = 14,		/* width of scroll bar */
-	Gap = 4,			/* between text and scroll bar */
+	Scrollwid = 12,		/* width of scroll bar */
 };
 
 static	Image	*menutxt;
@@ -33,7 +36,7 @@ menucolors(void)
 	if(t[DBackalt] != nil){
 		menutxt = t[DOutline];
 		back = t[DBackalt];
-		high = t[DSelect];
+		high = t[DOutlinelo];
 		bord = t[DBorder];
 		text = t[DText];
 		htext = t[DText];
@@ -66,8 +69,8 @@ menucolors(void)
 }
 
 /*
- * r is a rectangle holding the text elements.
- * return the rectangle, including its black edge, holding element i.
+ * r is a rectangle holding the items' rows.
+ * return the row of element i.
  */
 static Rectangle
 menurect(Rectangle r, int i)
@@ -76,7 +79,7 @@ menurect(Rectangle r, int i)
 		return Rect(0, 0, 0, 0);
 	r.min.y += (font->height+Vspacing)*i;
 	r.max.y = r.min.y+font->height+Vspacing;
-	return insetrect(r, Border-Margin);
+	return r;
 }
 
 /*
@@ -109,10 +112,17 @@ paintitem(Image *m, Menu *menu, Rectangle textr, int off, int i, int highlight, 
 		draw(save, save->r, m, nil, r.min);
 	item = menu->item? menu->item[i+off] : (*menu->gen)(i+off);
 	pt.x = (textr.min.x+textr.max.x-stringwidth(font, item))/2;
-	pt.y = textr.min.y+i*(font->height+Vspacing);
-	draw(m, r, highlight? high : back, nil, pt);
-	if(highlight && mark != nil)
-		draw(m, Rect(r.min.x, r.min.y, r.min.x+3, r.max.y), mark, nil, ZP);
+	pt.y = r.min.y+Vspacing/2;
+	draw(m, r, back, nil, ZP);
+	if(highlight){
+		r = Rect(r.min.x+Bandin, r.min.y+1, r.max.x-Bandin, r.max.y-1);
+		draw(m, r, high, nil, ZP);
+		if(mark != nil){
+			r.min.x += 4;
+			r.min.y = (r.min.y+r.max.y-Markht)/2;
+			draw(m, Rect(r.min.x, r.min.y, r.min.x+Markwid, r.min.y+Markht), mark, nil, ZP);
+		}
+	}
 	string(m, pt, highlight? htext : text, pt, font, item);
 }
 
@@ -146,7 +156,6 @@ menupaint(Image *b, Menu *menu, Rectangle textr, int off, int nitemdrawn)
 {
 	int i;
 
-	draw(b, insetrect(textr, Border-Margin), back, nil, ZP);
 	for(i = 0; i<nitemdrawn; i++)
 		paintitem(b, menu, textr, off, i, 0, nil, nil);
 }
@@ -157,8 +166,9 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
 	Rectangle r;
 
 	draw(b, scrollr, back, nil, ZP);
-	r.min.x = scrollr.min.x;
-	r.max.x = scrollr.max.x;
+	draw(b, Rect(scrollr.max.x-1, scrollr.min.y, scrollr.max.x, scrollr.max.y), bord, nil, ZP);
+	r.min.x = scrollr.min.x+2;
+	r.max.x = scrollr.max.x-3;
 	r.min.y = scrollr.min.y + (Dy(scrollr)*off)/nitem;
 	r.max.y = scrollr.min.y + (Dy(scrollr)*(off+nitemdrawn))/nitem;
 	if(r.max.y < r.min.y+2)
@@ -170,7 +180,7 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
 int
 genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*, Point), Menu *menu, Screen *scr)
 {
-	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, screenitem;
+	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
 	int scrolling;
 	Rectangle r, menur, sc, textr, scrollr;
 	Image *b, *save, *backup;
@@ -191,13 +201,14 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 	}
 	if(menu->lasthit<0 || menu->lasthit>=nitem)
 		menu->lasthit = 0;
-	screenitem = (Dy(screen->r)-10)/(font->height+Vspacing);
+	screenitem = (Dy(screen->r)-2*Vmargin-10)/(font->height+Vspacing);
+	sw = 0;
 	if(nitem>Maxunscroll || nitem>screenitem){
 		scrolling = 1;
 		nitemdrawn = Nscroll;
 		if(nitemdrawn > screenitem)
 			nitemdrawn = screenitem;
-		wid = maxwid + Gap + Scrollwid;
+		sw = Scrollwid;
 		off = menu->lasthit - nitemdrawn/2;
 		if(off < 0)
 			off = 0;
@@ -207,12 +218,15 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 	}else{
 		scrolling = 0;
 		nitemdrawn = nitem;
-		wid = maxwid;
 		off = 0;
 		lasti = menu->lasthit;
 	}
-	r = insetrect(Rect(0, 0, wid, nitemdrawn*(font->height+Vspacing)), -Margin);
-	r = rectsubpt(r, Pt(wid/2, lasti*(font->height+Vspacing)+font->height/2));
+	wid = maxwid + 2*Hmargin;
+	if(wid < Minwid)
+		wid = Minwid;
+	wid += sw + 2*Edge;
+	r = Rect(0, 0, wid, nitemdrawn*(font->height+Vspacing)+2*Vmargin);
+	r = rectsubpt(r, Pt(sw+Edge+(wid-sw-2*Edge)/2,Vmargin+lasti*(font->height+Vspacing)+(font->height+Vspacing)/2));
 	r = rectaddpt(r, m->xy);
 	pt = ZP;
 	if(r.max.x>screen->r.max.x)
@@ -224,14 +238,10 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 	if(r.min.y<screen->r.min.y)
 		pt.y = screen->r.min.y-r.min.y;
 	menur = rectaddpt(r, pt);
-	textr.max.x = menur.max.x-Margin;
-	textr.min.x = textr.max.x-maxwid;
-	textr.min.y = menur.min.y+Margin;
-	textr.max.y = textr.min.y + nitemdrawn*(font->height+Vspacing);
-	if(scrolling){
-		scrollr = insetrect(menur, Border);
-		scrollr.max.x = scrollr.min.x+Scrollwid;
-	}else
+	textr = Rect(menur.min.x+Edge+sw, menur.min.y+Vmargin, menur.max.x-Edge, menur.max.y-Vmargin);
+	if(scrolling)
+		scrollr = Rect(menur.min.x+Edge, textr.min.y, menur.min.x+Edge+sw, textr.max.y);
+	else
 		scrollr = Rect(0, 0, 0, 0);
 
 	if(scr){
@@ -246,7 +256,8 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 			draw(backup, menur, screen, nil, menur.min);
 	}
 	draw(b, menur, back, nil, ZP);
-	border(b, menur, Blackborder, bord, ZP);
+	border(b, menur, 1, bord, ZP);
+	border(b, insetrect(menur, 1), Edge-1, menutxt, ZP);
 	save = allocimage(display, menurect(textr, 0), screen->chan, 0, -1);
 	r = menurect(textr, lasti);
 	if(pt.x || pt.y)

@@ -399,7 +399,7 @@ roundmask(Rectangle r, int rad)
 }
 
 /* draw src over r of dst through a mask rounding its corners to rad */
-static void
+void
 roundfill(Image *dst, Rectangle r, int rad, Image *src, Point sp)
 {
 	Image *m;

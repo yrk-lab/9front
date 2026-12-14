@@ -32,6 +32,7 @@ int	goodrect(Rectangle);
 Rectangle	rectonscreen(Rectangle);
 int	inborder(Rectangle, Point);
 void	contour(Image*, Rectangle, int, Image*);
+void	roundfill(Image*, Rectangle, int, Image*, Point);
 int	composeto(Image*, Image*, int);
 void	comphold(int);
 void	barshade(Image*);

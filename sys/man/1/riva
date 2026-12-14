@@ -65,6 +65,64 @@ starting
 if nothing is mounted there, and sets
 .B $font
 to it for the programs in its windows.
+An empty
+.B $font
+counts as unset.
+.PP
+The options:
+.TP
+.BI -i " cmd"
+Run
+.I cmd
+in riva's namespace once it is up, as with
+.IR rio ;
+typically
+.BR riostart ,
+which makes the first windows.
+.TP
+.BI -k " kbdcmd"
+Run
+.I kbdcmd
+at startup and take the characters it provides as keyboard input,
+as with
+.IR rio 's
+.BR -k .
+.TP
+.B -l live\fR | \fPoutline
+How windows follow the mouse when moved or resized:
+.B live
+moves and resizes the window itself as the mouse goes;
+.B outline
+sweeps an outline, as
+.I rio
+does.
+Without
+.BR -l ,
+riva goes live where the screen is composited and near, and
+sweeps an outline on a slow drawterm link or an old devdraw.
+.TP
+.B -s
+New windows start in scroll mode: text written to them scrolls
+into view, as after
+.B scroll
+in the button 2 menu, instead of stopping at the bottom.
+This is
+.IR rio 's
+.BR -s .
+.TP
+.BI -f " font"
+Use
+.I font
+for riva's own text and as
+.B $font
+for its windows, instead of Go Regular.
+.TP
+.B -t dark\fR | \fPlight
+The colour theme at start; the bar's switch and
+.B theme
+in the bar's
+.B ctl
+change it later.
 .PP
 Colours come from a small table of roles (desktop, window back
 and text, dimmed text, selection, hold, border, outline, focus),
