@@ -20,8 +20,8 @@
 
 enum
 {
-	Nhist	= 36,		/* samples in a graph, a pixel each */
-	Gwid	= Nhist,
+	Nhist	= 40,		/* samples in a graph, a pixel each */
+	Gbox	= Nhist+6,	/* a graph in its thin frame */
 	Sample	= 1000,		/* ms */
 	Opwid	= 5,		/* strlen("add  ") */
 };
@@ -331,11 +331,10 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 {
 	Point p;
 	char buf[64], *s;
-	int i, n, h;
+	int i, n;
 	Rectangle r;
 
 	clockr = clock;
-	h = Barheight-14;
 	if(battery >= 0){
 		snprint(buf, sizeof buf, "%d%%", battery);
 		x -= stringwidth(font, buf);
@@ -355,23 +354,26 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		x -= 26;
 	}
 	s = layoutname();
-	n = stringwidth(font, s);
-	if(n < 28-10)
-		n = 28-10;
-	/* a thin inactive window round it, 17 high at 13a */
-	layoutr = Rect(x-n-10, cy-8, x, cy+9);
-	contour(b, layoutr, 4, role[DBar]);
+	n = stringwidth(font, s) + 2*10;
+	if(n < 36)
+		n = 36;
+	/* a thin inactive window round it, 21 high, the name clear of it */
+	layoutr = Rect(x-n, cy-10, x, cy+11);
+	contour(b, layoutr, 5, role[DBar]);
 	string(b, Pt((layoutr.min.x+layoutr.max.x-stringwidth(font, s))/2, cy-font->height/2), role[DTextdim], ZP, font, s);
 	x = layoutr.min.x - 14;
 	for(i=Ngraph-1; i>=0; i--){
 		if(!graph[i].on)
 			continue;
-		x -= Gwid;
-		graph[i].r = Rect(x, cy-h/2, x+Gwid, cy-h/2+h);
-		drawgraph(b, &graph[i], graph[i].r);
-		x -= 6;
+		/* each graph in a thin frame of its own, as the layout's */
+		x -= Gbox;
+		graph[i].r = Rect(x, cy-10, x+Gbox, cy+11);
+		contour(b, graph[i].r, 4, role[DBar]);
+		r = graph[i].r;
+		drawgraph(b, &graph[i], Rect(r.min.x+3, r.min.y+3, r.max.x-3, r.max.y-2));
+		x -= 4;
 	}
-	return x - 8;
+	return x - 10;
 }
 
 /* the next keyboard layout: its /sys/lib/kbmap file into /dev/kbmap */
