@@ -197,9 +197,14 @@ sample(int ncpu)
 		g[0] = strtoull(p+8, &p, 10);
 		g[1] = strtoull(p, nil, 10);
 		if(prevg[0] != 0 || prevg[1] != 0){
-			a[0] = g[0]-prevg[0];
-			a[1] = g[1]-prevg[1];
-			push(Ggpu, a[0] > a[1]? a[0] : a[1], Sample*1000000ULL);
+			/* a count that went back gives 0, not a wrapped huge value */
+			a[0] = g[0] > prevg[0]? g[0]-prevg[0] : 0;
+			a[1] = g[1] > prevg[1]? g[1]-prevg[1] : 0;
+			if(a[1] > a[0])
+				a[0] = a[1];
+			if(a[0] > Sample*1000000ULL)
+				a[0] = Sample*1000000ULL;
+			push(Ggpu, a[0], Sample*1000000ULL);
 		}
 		prevg[0] = g[0];
 		prevg[1] = g[1];
