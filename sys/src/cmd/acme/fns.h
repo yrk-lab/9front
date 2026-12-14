@@ -94,7 +94,4 @@ long	nlcounttopos(Text*, long, long, long);
 #define	runemalloc(a)		(Rune*)emalloc((a)*sizeof(Rune))
 #define	runerealloc(a, b)	(Rune*)erealloc((a), (b)*sizeof(Rune))
 #define	runemove(a, b, c)	memmove((a), (b), (c)*sizeof(Rune))
-void	drawbox(Rectangle, int, int);
-void	winbox(Window*);
-void	colbox(Column*);
 void	showfocus(Text*);

@@ -134,15 +134,13 @@ temporarily hiding other windows in the column.
 (They will return
 .I en masse
 if any of them needs attention.)
-The layout box in a window is normally an empty outline; when it is filled
-with the selection colour,
+The layout box in a window is normally white; when it is black in the center,
 it records that the file is `dirty':
 .I acme
 believes it is modified from its original
 contents.
-The box of the window under the mouse, where typing goes, is outlined
-in the focus colour, and so is the box of the column that new windows
-go to; only there is the typing tick lit, elsewhere it is dimmed.
+The typing tick is lit only in the window under the mouse, where
+typing goes; elsewhere it is dimmed.
 .PP
 Tags exist at the top of each column and across the whole display.
 .I Acme

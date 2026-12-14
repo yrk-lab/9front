@@ -16,7 +16,7 @@ int	winid;
 void
 wininit(Window *w, Window *clone, Rectangle r)
 {
-	Rectangle r1;
+	Rectangle r1, br;
 	File *f;
 	Reffont *rf;
 	Rune *rp;
@@ -72,7 +72,10 @@ wininit(Window *w, Window *clone, Rectangle r)
 	textscrdraw(&w->body);
 	w->r = r;
 	w->r.max.y = w->body.r.max.y;
-	winbox(w);
+	br.min = w->tag.scrollr.min;
+	br.max.x = br.min.x + Dx(button->r);
+	br.max.y = br.min.y + Dy(button->r);
+	draw(screen, br, button, nil, button->r.min);
 	w->filemenu = TRUE;
 	w->maxlines = w->body.maxlines;
 	for(i=0; i<NINDENT; i++)
@@ -84,13 +87,6 @@ wininit(Window *w, Window *clone, Rectangle r)
 		textsetselect(&w->body, clone->body.q0, clone->body.q1);
 		winsettag(w);
 	}
-}
-
-void
-winbox(Window *w)
-{
-	drawbox(w->tag.scrollr, !w->isdir && !w->isscratch && (w->body.file->mod || w->body.ncache),
-		focustext!=nil && focustext->w==w);
 }
 
 int
@@ -174,6 +170,8 @@ winresize(Window *w, Rectangle r, int safe, int fillfringe)
 	int oy, y, mouseintag, mouseinbody;
 	Point p;
 	Rectangle r1;
+	Image *b;
+	Rectangle br;
 
 	mouseintag = ptinrect(mouse->xy, w->tag.all);
 	mouseinbody = ptinrect(mouse->xy, w->body.all);
@@ -197,7 +195,13 @@ winresize(Window *w, Rectangle r, int safe, int fillfringe)
 	if(!safe || !w->tagsafe || !eqrect(w->tag.r, r1)){
 		textresize(&w->tag, r1, TRUE);
 		y = w->tag.r.max.y;
-		winbox(w);
+		b = button;
+		if(w->body.file->mod && !w->isdir && !w->isscratch)
+			b = modbutton;
+		br.min = w->tag.scrollr.min;
+		br.max.x = br.min.x + Dx(b->r);
+		br.max.y = br.min.y + Dy(b->r);
+		draw(screen, br, b, nil, b->r.min);
 
 		w->tagsafe = TRUE;
 
@@ -434,7 +438,9 @@ winsettag1(Window *w)
 {
 	int i, j, k, n, bar, dirty;
 	Rune *new, *old, *r;
+	Image *b;
 	uint q0, q1;
+	Rectangle br;
 
 	/* there are races that get us here with stuff in the tag cache, so we take extra care to sync it */
 	if(w->tag.ncache!=0 || w->tag.file->mod)
@@ -526,7 +532,13 @@ winsettag1(Window *w)
 	if(w->tag.q1 > n)
 		w->tag.q1 = n;
 	textsetselect(&w->tag, w->tag.q0, w->tag.q1);
-	winbox(w);
+	b = button;
+	if(!w->isdir && !w->isscratch && (w->body.file->mod || w->body.ncache))
+		b = modbutton;
+	br.min = w->tag.scrollr.min;
+	br.max.x = br.min.x + Dx(b->r);
+	br.max.y = br.min.y + Dy(b->r);
+	draw(screen, br, b, nil, b->r.min);
 	if(w->tagsafe == FALSE)
 		winresize(w, w->r, TRUE, TRUE);
 }
