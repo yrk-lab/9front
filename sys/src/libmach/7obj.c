@@ -71,6 +71,7 @@ _read7(Biobuf *bp, Prog *p)
 	else if(as == AGLOBL)
 		p->kind = aData;
 	n = (uchar)Bgetc(bp);	/* reg and flag (1) */
+	p->dupok = (n & DUPOK) != 0;
 	skip(bp, 4);		/* lineno(4) */
 	a = addr(bp);
 	if(n & 0x40)
