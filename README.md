@@ -75,3 +75,28 @@ programs (stats, acme, clock) are rebuilt against the branch's libdraw and libfr
 | riva4-light.png | after a click on the sun and moon pill |
 | riva4-light-corner.png, riva4-light-corner-over.png | the same close-ups, light |
 | riva4-old-devdraw.png | the stock kernel, whose devdraw has no K: riva square, as before |
+
+## phase 5
+
+Kernel: the branch's pc64. Windows as in phase 3b (rc, stats, acme, clock), plus the
+paint test program for the corner check and new windows made in the shots.
+
+| file | what |
+|---|---|
+| riva5-paint.png | paint fills its whole window red, corners and all |
+| riva5-paint-corner.png, riva5-paint-corner-br.png | 4x: the border corners stay round over the red (devdraw draws riva's corner images over them) |
+| riva5-paint-other.png, riva5-paint-other-corner.png | the same with paint not current |
+| riva5-light-shadows.png | light theme, the stronger shadows |
+| riva5-backdrop-dark.png, riva5-backdrop-light.png | the backdrop mark: Glenda and "Plan 9" from /lib/riva/logo, in deskmark |
+| riva5-supertab.png | Super held after Tab: the frame on acme, the clock still current |
+| riva5-focus-lit.png | rc just made current: its whole border lit |
+| riva5-focus-anim-early.png, riva5-focus-anim.png | the light draining down the sides and opening at the bottom |
+| riva5-new-sweep.png | button 1 dragged on the backdrop: New's band, the plus cursor |
+| riva5-born.png | the new window, born current, its whole border lit |
+| riva5-resize-sweep.png | Resize: hollow band, rc without its marks |
+| riva5-resize-corner.png | 4x: a corner bracket and the corner cursor |
+| riva5-calendar.png | button 1 on the clock |
+| riva5-bar.png | 3x: load and mem graphs, layout, clock, theme |
+| riva5-graphs-menu.png | button 3 on a graph: stats(8)'s menu |
+| riva5-graphs-bar.png | 3x: idle added from that menu |
+| riva5-glance.png, riva5-glance-tab.png, riva5-glance-picked.png | At Glance; Super-Tab moves the ring; letting Super go picks acme |
