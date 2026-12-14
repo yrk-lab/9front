@@ -84,21 +84,27 @@ void
 wcurrent(Window *w)
 {
 	Channel *c;
+	Window *old;
 
 	if(input == nil){
 		input = w;
 		wlit(w);
+		wcomp(w);
 		return;
 	}
 	if(w == input)
 		return;
-	incref(input);
+	old = input;
+	incref(old);
 	c = chancreate(sizeof(Window*), 0);
-	wsendctlmesg(input, Repaint, ZR, c);
+	wsendctlmesg(old, Repaint, ZR, c);
 	sendp(c, w);		/* send the new input */
-	wclose(recvp(c));	/* release old input */
+	recvp(c);
 	chanfree(c);
 	wlit(w);
+	wcomp(old);
+	wcomp(w);
+	wclose(old);		/* release old input */
 }
 
 /*
@@ -131,6 +137,7 @@ wuncurrent(Window *w)
 	sendp(c, nil);
 	recvp(c);
 	chanfree(c);
+	wcomp(w);
 	barchanged();
 }
 
@@ -370,6 +377,7 @@ wresize(Window *w, Image *i)
 	}
 	wborder(w);
 	bartop();
+	wcomp(w);
 	barchanged();
 	flushimage(display, 1);
 	wsetname(w);

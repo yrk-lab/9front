@@ -4,6 +4,7 @@ BIN=/$objtype/bin
 TARG=riva
 OFILES=\
 	riva.$O\
+	comp.$O\
 	data.$O\
 	deco.$O\
 	desk.$O\

@@ -354,6 +354,14 @@ Window	*deskcur[Maxdesk];	/* each one's current window, while not shown */
 Channel	*cmdc;		/* chan(ulong) */
 Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
 
+enum	/* how devdraw composes a window ('k') */
+{
+	Kplain,		/* square, no shadow */
+	Kshadow,	/* rounded, with a shadow */
+	Ktop,		/* rounded, with the current window's shadow */
+};
+int	composing;	/* devdraw took 'K' */
+
 Window	**window;
 Window	*wkeyboard;	/* window of simulated keyboard */
 int		nwindow;

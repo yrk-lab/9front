@@ -68,12 +68,13 @@ wborder(Window *w)
 	gradfill(w->i, Rect(s.min.x, s.min.y, s.min.x+2, s.max.y), g, r);
 	gradfill(w->i, Rect(s.max.x-2, s.min.y, s.max.x, s.max.y), g, r);
 	border(w->i, insetrect(r, Selborder-1), 1, role[DBorder], ZP);
-	if(w != input)
-		return;
-	draw(w->i, Rect(r.min.x, r.max.y-Focuswid, r.min.x+Focuslen, r.max.y), role[DFocus], nil, ZP);
-	draw(w->i, Rect(r.min.x, r.max.y-Focusup, r.min.x+Focuswid, r.max.y), role[DFocus], nil, ZP);
-	draw(w->i, Rect(r.max.x-Focuslen, r.max.y-Focuswid, r.max.x, r.max.y), role[DFocus], nil, ZP);
-	draw(w->i, Rect(r.max.x-Focuswid, r.max.y-Focusup, r.max.x, r.max.y), role[DFocus], nil, ZP);
+	if(w == input){
+		draw(w->i, Rect(r.min.x, r.max.y-Focuswid, r.min.x+Focuslen, r.max.y), role[DFocus], nil, ZP);
+		draw(w->i, Rect(r.min.x, r.max.y-Focusup, r.min.x+Focuswid, r.max.y), role[DFocus], nil, ZP);
+		draw(w->i, Rect(r.max.x-Focuslen, r.max.y-Focuswid, r.max.x, r.max.y), role[DFocus], nil, ZP);
+		draw(w->i, Rect(r.max.x-Focuswid, r.max.y-Focusup, r.max.x, r.max.y), role[DFocus], nil, ZP);
+	}
+	wcorners(w);
 }
 
 /*

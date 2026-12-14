@@ -193,6 +193,7 @@ themeswitch(void)
 	int i, n;
 
 	themeset(!theme);
+	compshadows();
 	draw(view, view->r, background, nil, ZP);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
@@ -213,11 +214,12 @@ themeswitch(void)
 }
 
 /*
- * the eye's button 2 menu: the desktop's windows, top first,
- * then the hidden ones after a rule
+ * the eye's button 2 menu, a menu like button 3's: the desktop's
+ * windows, top first, then the hidden ones; it opens at the mouse
+ * with the last one chosen under it
  */
-static char	*liststr[Maxwin+2];
-static Window	*listw[Maxwin+2];
+static char	*liststr[Maxwin+1];
+static Window	*listw[Maxwin+1];
 static Menu	listmenu = { liststr };
 
 void
@@ -225,7 +227,6 @@ windowlist(Mousectl *mc)
 {
 	Window *v[Maxwin];
 	int i, n, k;
-	Point at;
 
 	for(i=0; liststr[i]; i++){
 		free(liststr[i]);
@@ -235,27 +236,18 @@ windowlist(Mousectl *mc)
 	n = deskwins(v, Shown, curdesk);
 	for(i=n-1; i>=0; i--){
 		listw[k] = v[i];
-		liststr[k++] = estrdup(v[i]->label);
+		liststr[k++] = shortlabel(v[i]->label);
 	}
-	n = 0;
-	for(i=0; i<nhidden && n<Maxwin; i++)
-		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway && hidden[i] != wkeyboard)
-			v[n++] = hidden[i];
-	if(n > 0 && k > 0){
-		listw[k] = nil;
-		liststr[k++] = estrdup("――――");
-	}
-	for(i=0; i<n; i++){
-		listw[k] = v[i];
-		liststr[k++] = estrdup(v[i]->label);
-	}
+	for(i=0; i<nhidden && k<Maxwin; i++)
+		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway && hidden[i] != wkeyboard){
+			listw[k] = hidden[i];
+			liststr[k++] = shortlabel(hidden[i]->label);
+		}
 	liststr[k] = nil;
 	if(k == 0)
 		return;
-	listmenu.lasthit = 0;
-	at = Pt(eyer.min.x, deskr.min.y);
-	i = rmenuhit(2, mc, &listmenu, wscreen, &at);
-	if(i < 0 || listw[i] == nil || !iswindow(listw[i]))
+	i = rmenuhit(2, mc, &listmenu, wscreen);
+	if(i < 0 || !iswindow(listw[i]))
 		return;
 	if(Dx(listw[i]->screenr) <= 0)
 		wunhide(listw[i]);

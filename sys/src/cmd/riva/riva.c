@@ -209,6 +209,7 @@ threadmain(int argc, char *argv[])
 	wscreen = allocscreen(screen, background, 0);
 	if(wscreen == nil)
 		error("can't allocate screen");
+	compinit();
 	draw(view, viewr, background, nil, ZP);
 	barinit();
 
@@ -765,6 +766,7 @@ resized(void)
 	wscreen = allocscreen(screen, background, 0);
 	if(wscreen == nil)
 		error("can't re-allocate screen");
+	compinit();
 	draw(view, view->r, background, nil, ZP);
 	barinit();
 	o = subpt(viewr.max, viewr.min);
@@ -830,7 +832,7 @@ obscured(Window *w, Rectangle r, int i)
 	return 0;
 }
 
-static char*
+char*
 shortlabel(char *s)
 {
 	enum { NBUF=60 };
@@ -891,7 +893,7 @@ button3menu(void)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	switch(i = rmenuhit(3, mousectl, &menu3, wscreen, nil)){
+	switch(i = rmenuhit(3, mousectl, &menu3, wscreen)){
 	case -1:
 		break;
 	case New:
@@ -936,7 +938,7 @@ button2menu(Window *w)
 		menu2str[Scroll] = "noscroll";
 	else
 		menu2str[Scroll] = "scroll";
-	switch(rmenuhit(2, mousectl, &menu2, wscreen, nil)){
+	switch(rmenuhit(2, mousectl, &menu2, wscreen)){
 	case Cut:
 		wsnarf(w);
 		wcut(w);
