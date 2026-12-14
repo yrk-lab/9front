@@ -21,13 +21,15 @@ fn ask {
 }
 
 if(test -f /dev/vgactl || bind -a '#v' /dev >[2] /dev/null){
-	ask vgasize ' is (text, 640x480x8, 1024x768x16, ...)' 1024x768x16
+	ask vgasize ' is (text, auto, 640x480x8, 1024x768x16, ...)' 1024x768x16
 	if(! ~ $"vgasize '' text none){
+		if(~ $"vgasize auto && ~ $#monitor 0)
+			monitor=auto
 		ask monitor ' is (vesa, xga, lcd, ...)' vesa
 		if(! ~ $"monitor ''){
 			@{
 				rfork n
-				if(~ $monitor vesa)
+				if(~ $monitor vesa auto)
 					aux/realemu
 				aux/vga -l $vgasize
 			}

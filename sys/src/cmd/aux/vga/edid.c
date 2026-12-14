@@ -335,7 +335,8 @@ parseedid128(void *v)
 	 * The preferred timing's image size in mm, finer than dxcm and dycm.
 	 */
 	p = (uchar*)v+8+10+2+5+10+3+16;
-	if(p[0] || p[1]){
+	if((p[0] || p[1]) && e->modelist != nil){
+		e->haspref = 1;
 		e->dxmm = (p[14] & 0xF0)<<4 | p[12];
 		e->dymm = (p[14] & 0x0F)<<8 | p[13];
 	}
