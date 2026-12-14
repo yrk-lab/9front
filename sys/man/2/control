@@ -470,7 +470,7 @@ to refer to the default
 variable set up by
 .BR initdraw ,
 and names the theme's roles (see
-.IR color (2))
+.IR theme (2))
 by their own names in lower case:
 .BR back ,
 .BR backalt ,
@@ -490,6 +490,27 @@ its changes, redrawing on resize as they do; a colour set by name,
 such as
 .BR white ,
 keeps its value.
+.PP
+A control whose
+.B bordercolor
+is
+.BR border ,
+the default, is framed as the window system frames its windows:
+a 1 pixel outline graded down from
+.B outline
+to a darker shade, its corners cut round with radius 3,
+lit while a button is pressed or a text button is on,
+and in
+.B focus
+while an entry has the keyboard.
+A border wider than 1 is filled in
+.B border
+inside the outline.
+A frame in any other colour is drawn plainly, as
+.I border
+(see
+.IR draw (2))
+draws it.
 .SS Creation
 Each type of control has an associated creation function:
 .IR createbutton ,
@@ -1489,6 +1510,23 @@ The
 is the visual representation of the
 .I vis
 portion of the controlled object.
+.PP
+The slider is drawn as a scroll bar (see
+.I drawthumb
+in
+.IR theme (2)):
+a 1 pixel
+.B border
+rule along its middle and a rounded thumb.
+Unclamped, the thumb is the indicator, and with no
+.B vis
+nothing shows; a volume slider sets
+.B clamp
+.B low
+.BR 1 .
+With one end clamped, the indicator is the rule thickened in
+.B indicatorcolor
+from that end to the value, with a thumb at the value.
 .PP
 The control messages the slider accepts are:
 .TF "\fLabsolute n"
