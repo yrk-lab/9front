@@ -14,9 +14,10 @@
 
 /*
  * The boot screen, always in the dark theme's colours whatever the
- * desktop's: the logo centred, when the kernel carries one
- * (/lib/riva/logo as the boot file rivalogo), and under it the
- * console as a strip of its last four lines, each older one fainter.
+ * desktop's: the logo centred, a little above the middle, when the
+ * kernel carries one (/lib/riva/logo as the boot file rivalogo), and
+ * under it the console as a strip of its last four lines, each
+ * centred and each older one fainter.
  * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
  * the console in full instead: every line that fits under the logo,
  * in the text colour on the window background; *bootcons=full starts
@@ -144,7 +145,7 @@ logor(Rectangle s)
 
 	if(logo == nil)
 		return Rect(s.min.x, s.min.y, s.max.x, s.min.y+Margin);
-	c = divpt(addpt(s.min, s.max), 2);
+	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
 	return rectaddpt(rectsubpt(logo->r, logo->r.min), subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2)));
 }
 
@@ -188,11 +189,16 @@ drawcons(VGAscr *scr)
 	p = Pt(r.min.x, r.max.y);
 	for(i=0; i<n; i++){
 		p.y -= h;
-		c = full? col[Nstrip+2] : col[i];
-		memimagestring(scr->gscreen, p, c, ZP, scr->memdefont, conl[Nline-1-o-i]);
+		s = conl[Nline-1-o-i];
+		c = col[Nstrip+2];
+		if(!full){
+			c = col[i];
+			p.x = (r.min.x+r.max.x - memsubfontwidth(scr->memdefont, s).x)/2;
+		}
+		memimagestring(scr->gscreen, p, c, ZP, scr->memdefont, s);
 	}
-	if(legend && !full){
-		s = "Esc  console";
+	if(legend){
+		s = full? "Esc  back" : "Esc  console";
 		p = memsubfontwidth(scr->memdefont, s);
 		p = Pt(scr->gscreen->clipr.max.x-Margin-p.x, r.max.y-h);
 		memimagestring(scr->gscreen, p, col[Nstrip-1], ZP, scr->memdefont, s);
