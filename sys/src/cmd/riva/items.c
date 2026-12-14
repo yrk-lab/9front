@@ -36,6 +36,7 @@ static char *graphstr[] = {
 	"add  etherout",
 	"add  etherovf",
 	"add  fault   ",
+	"add  gpu     ",
 	"add  idle    ",
 	"add  inintr  ",
 	"add  intr    ",
@@ -62,6 +63,7 @@ enum
 	Getherout,
 	Getherovf,
 	Gfault,
+	Ggpu,
 	Gidle,
 	Ginintr,
 	Gintr,
@@ -150,8 +152,9 @@ swapline(char *s, char *name, int g)
 static void
 sample(int ncpu)
 {
-	static uvlong prev[10];
+	static uvlong prev[10], prevg[2];
 	static int first = 1;
+	uvlong g[2];
 	uvlong st[10], a[10];
 	static char buf[8192];
 	char *p, *e, *f[12];
@@ -188,6 +191,18 @@ sample(int ncpu)
 		swapline(buf, " reclaim", Greclaim);
 		swapline(buf, " kernel malloc", Gkern);
 		swapline(buf, " kernel draw", Gdraw);
+	}
+	/* vgactl's gpubusy line: ns each GPU engine drew; the busier one, as stats(8) */
+	if(readfile("/dev/vgactl", buf, sizeof buf) != nil && (p = strstr(buf, "gpubusy ")) != nil){
+		g[0] = strtoull(p+8, &p, 10);
+		g[1] = strtoull(p, nil, 10);
+		if(prevg[0] != 0 || prevg[1] != 0){
+			a[0] = g[0]-prevg[0];
+			a[1] = g[1]-prevg[1];
+			push(Ggpu, a[0] > a[1]? a[0] : a[1], Sample*1000000ULL);
+		}
+		prevg[0] = g[0];
+		prevg[1] = g[1];
 	}
 	battery = -1;
 	if(readfile("/mnt/acpi/battery", buf, sizeof buf) != nil
