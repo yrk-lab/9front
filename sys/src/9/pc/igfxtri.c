@@ -51,6 +51,11 @@ enum {
 	Gttflush	= 0x101008/4,	/* GFX_FLSH_CNTL: GTT TLB flush */
 	Instpm	= 0x20c0/4,	/* the render ring's INSTPM: masked bits */
 	Gdrst	= 0x941C/4,	/* GEN6_GDRST: bit 1 resets the render engine */
+	Instdone	= 0x206c/4,	/* the render engine's units that are idle */
+	Instdone1	= 0x207c/4,
+	Instps	= 0x2070/4,
+	Rpnswreq	= 0xA008/4,	/* the GPU clock asked for, 50 MHz units at bit 25 */
+	Rpstat1	= 0xA01C/4,	/* GEN6_RPSTAT1: the clock now, 50 MHz units at bit 8 */
 	Maxreset	= 3,	/* resets close together, then off */
 	Resetgap	= 60,	/* seconds after which a reset is forgotten */
 	Tlbinval	= 1<<9,
@@ -257,6 +262,7 @@ gttmap(ulong ga, uintptr p, uintptr e)
 }
 
 static int	waitseq(u32int);
+static void	hangdump(u32int);
 int	igfxbltpending(void);
 void	igfxbltwait(void);
 
@@ -429,7 +435,9 @@ engreset(void)
  * call. After Maxreset resets each within Resetgap seconds of the
  * one before, or a failed one, the driver stays off: a client that
  * hangs the engine again and again would stall the screen 2 s each
- * time. Hangs farther apart start the count again.
+ * time. Hangs farther apart start the count again. The engine is
+ * reset before it is left off, so that a kernel booted after (fshalt
+ * -r) finds the ring idle and can take it.
  * The batches in flight may touch any image, and memsyncall has
  * memdraw call igfxsync, which waits, before it touches one.
  */
@@ -457,12 +465,19 @@ waitseq(u32int s)
 	print("igfx: the 3D engine did not finish batch %ud in 2 s: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux\n",
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
+	hangdump(ig.mmio[Acthd]);
 	memsyncall = 0;
 	t0 = fastticks(nil);
 	if(ig.resets > 0 && fastticks2us(t0 - ig.lastreset) > Resetgap*1000000ULL)
 		ig.resets = 0;
 	ig.lastreset = t0;
-	if(++ig.resets > Maxreset || engreset() < 0){
+	/* reset even to turn off: a hung ring left to the next kernel keeps 3D off there too */
+	if(engreset() < 0){
+		print("igfx: 3D off, the engine did not come out of reset\n");
+		ig.init = -1;
+		return -1;
+	}
+	if(++ig.resets > Maxreset){
 		print("igfx: 3D off, after %d resets\n", ig.resets-1);
 		ig.init = -1;
 		return -1;
@@ -1500,6 +1515,10 @@ setstate(Call *c)
 	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->zdiscard);
 }
 
+/* each slot's last call and its vertices, for hangdump */
+static Call	slotcall[Nslot];
+static int	slotn[Nslot];
+
 /* the batch drawing the n vertices at Vbuf; returns its length */
 static int
 mkbatch(Call *c, int n)
@@ -1507,6 +1526,8 @@ mkbatch(Call *c, int n)
 	u32int *b;
 	int i, attrs;
 
+	slotcall[ig.slot] = *c;
+	slotn[ig.slot] = n;
 	b = gpage(Batch);
 	i = 0;
 	/*
@@ -1678,6 +1699,74 @@ mkbatch(Call *c, int n)
 	b[i++] = 0x05000000;		/* MI_BATCH_BUFFER_END */
 	b[i++] = 0;
 	return i;
+}
+
+/*
+ * What the batch the engine stopped in (a, its acthd) draws, to tell
+ * which draw did not finish: the call, the units still busy, and the
+ * vertices' extent, x y in pixels, z q in millionths.
+ */
+static void
+hangdump(u32int a)
+{
+	Call *c;
+	float *v;
+	u32int u, *b;
+	int s, i, j, n, bad, lo[4], hi[4], x;
+
+	print("igfx: instdone %#ux instdone1 %#ux instps %#ux, clock asked %ud MHz, at %ud\n",
+		ig.mmio[Instdone], ig.mmio[Instdone1], ig.mmio[Instps],
+		(ig.mmio[Rpnswreq]>>25)*50, (ig.mmio[Rpstat1]>>8 & 0x7F)*50);
+	if(a < Gbase || a >= Fixedend || (a - Gbase)%Slotsz < 0x2000)
+		return;
+	s = (a - Gbase)/Slotsz;
+	/* the batch as sent: where the engine stood, its depth buffer and vertex buffer */
+	b = gpage(Gbase + s*Slotsz + 0x2000);
+	print("igfx: at batch dword %d:", (a - (Gbase + s*Slotsz + 0x2000))/4);
+	for(i = 0; i < (0x10000-0x2000)/4 - 4; i++){
+		if(b[i] == 0x79050005)
+			print(" depth %#ux %#ux %#ux", b[i+1], b[i+2], b[i+3]);
+		else if(b[i] == 0x78080003)
+			print(" vb %#ux..%#ux", b[i+2], b[i+3]);
+		else if(b[i] == (0x7b000000 | 4<<10 | 4)){
+			print(" prim %ud", b[i+1]);
+			break;
+		}
+	}
+	print("\n");
+	c = &slotcall[s];
+	n = slotn[s];
+	print("igfx: slot %d, batch %ud, %d vertices: op %d mode %#lux target %dx%d pitch %d dr %d %d %d %d"
+		" tex %d fmt %#x %dx%d repl %d smooth %d depth %d"
+		" gouraud %d zdiscard %d opaque %d zonly %d\n",
+		s, ig.slotseq[s], n, c->op, c->mode, c->rtw, c->rth, c->rtpitch,
+		c->dr.min.x, c->dr.min.y, c->dr.max.x, c->dr.max.y,
+		c->m.tex, c->texfmt, c->m.tw, c->m.th, c->m.repl, c->smooth,
+		c->m.zbits,
+		c->gouraud, c->zdiscard, c->opaque, c->zonly);
+	v = gpage(Gbase + s*Slotsz + 0x20000);
+	bad = 0;
+	for(j = 0; j < 4; j++){
+		lo[j] = 0x7FFFFFFF;
+		hi[j] = -0x7FFFFFFF;
+	}
+	for(i = 0; i < n && i < Maxv; i++)
+		for(j = 0; j < Vfloats; j++){
+			u = fu(v[i*Vfloats+j]);
+			if((u>>23 & 0xFF) == 0xFF){
+				bad++;
+				continue;
+			}
+			if(j >= 4)
+				continue;
+			x = j < 2 ? v[i*Vfloats+j] : v[i*Vfloats+j]*1e6;
+			if(x < lo[j])
+				lo[j] = x;
+			if(x > hi[j])
+				hi[j] = x;
+		}
+	print("igfx: x %d..%d y %d..%d z %d..%d q %d..%d, %d not finite\n",
+		lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], bad);
 }
 
 /*
