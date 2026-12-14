@@ -216,3 +216,6 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva12-scroll-light-full.png | riva, acme and sam in the light theme |
 | riva12-sel-dark-before/-after.png | acme's selections in the dark theme: button 1 with button 2 held, then button 1 with button 3 held; before and after selblend |
 | riva12-sel-light-before/-after.png | the same in the light theme |
+| riva12-9boot-loader.png | 9bootfat under SeaBIOS with vgasize=auto, in text mode, a second before the kernel |
+| riva12-9boot-kernel.png | the next second: the kernel's boot screen, logo and strip, from its CPU lines on |
+| riva12-9boot-noedid-5.png | the same disk with the VGA's EDID off: text mode, as before |
