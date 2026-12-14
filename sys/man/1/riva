@@ -76,15 +76,17 @@ after them adds one.
 Button 2 on the current desktop's miniature hides all its windows
 but the current one, and again brings back just those.
 The keys Super-Left and Super-Right go to the desktop before and
-after, Super-N adds one and Super-Up is
-.BR "At Glance" ;
+after, Super-1 to Super-4 to that desktop, Super-N adds one,
+Super-Up is
+.B "At Glance"
+and Super-F makes the current window fullscreen and back;
 other windows do not see them.
 .PP
 Button 1 on the eye shows the desktop
 .BR "At Glance" :
 its windows, made small, in a grid with their labels under them.
 Button 1 on one makes it current; Escape or the eye again leaves.
-Button 2 on the eye is a menu of the desktop's windows, top first,
+Button 2 on the eye drops down a menu of the desktop's windows, top first,
 then the hidden ones after a rule: the one chosen comes to the top.
 Button 3 on the eye is the button 3 menu.
 .PP
@@ -108,7 +110,18 @@ theme while running.
 .PP
 .I Wctl
 also takes
-.BR glance .
+.B glance
+(At Glance),
+.B desktop
+.I n
+(go to desktop
+.IR n ,
+from 1),
+.B desktop new
+and, for its window,
+.B fullscreen
+and
+.BR nofullscreen .
 .SH EXAMPLES
 To run
 .I riva
@@ -132,9 +145,3 @@ A prototype: no rounded corners, shadows or animation.
 The edited label is riva's; a program that writes
 .B /dev/label
 later wins.
-.I Wctl
-has no
-.B desktop
-or
-.B fullscreen
-commands yet.

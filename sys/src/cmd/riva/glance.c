@@ -72,8 +72,9 @@ glance(void)
 	for(i=0; i<n; i++){
 		w = v[i];
 		r = w->screenr;
-		dw = cw-48;
-		dh = ch-40-font->height;
+		/* at most a third of the desktop each way */
+		dw = min(cw-48, Dx(deskr)/3);
+		dh = min(ch-40-font->height, Dy(deskr)/3);
 		if(Dx(r)*dh > Dy(r)*dw){
 			sw = dw;
 			sh = Dy(r)*dw/Dx(r);

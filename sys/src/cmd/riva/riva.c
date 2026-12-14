@@ -355,7 +355,8 @@ killprocs(void)
 
 /*
  * Super with a key is riva's: Left and Right go to the
- * previous and next desktop, N makes a new one, Up is At Glance
+ * previous and next desktop, 1 to 4 to that one, N makes a new
+ * one, Up is At Glance, F is fullscreen and back
  */
 static int	superdown;
 
@@ -381,6 +382,14 @@ superkey(char *s)
 	case Kup:
 		nbsendul(cmdc, Cglance);
 		return 1;
+	case 'f':
+	case 'F':
+		nbsendul(cmdc, Cfull);
+		return 1;
+	}
+	if(r >= '1' && r < '1'+Maxdesk){
+		nbsendul(cmdc, Cdesk+r-'1');
+		return 1;
 	}
 	return 0;
 }
@@ -400,6 +409,13 @@ runcmd(int c)
 		break;
 	case Cnewdesk:
 		desknew();
+		break;
+	case Cfull:
+		wfullscreen(input);
+		break;
+	default:
+		if(c >= Cdesk)
+			deskgo(c-Cdesk);
 		break;
 	}
 }
@@ -875,7 +891,7 @@ button3menu(void)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	switch(i = rmenuhit(3, mousectl, &menu3, wscreen)){
+	switch(i = rmenuhit(3, mousectl, &menu3, wscreen, nil)){
 	case -1:
 		break;
 	case New:
@@ -920,7 +936,7 @@ button2menu(Window *w)
 		menu2str[Scroll] = "noscroll";
 	else
 		menu2str[Scroll] = "scroll";
-	switch(rmenuhit(2, mousectl, &menu2, wscreen)){
+	switch(rmenuhit(2, mousectl, &menu2, wscreen, nil)){
 	case Cut:
 		wsnarf(w);
 		wcut(w);

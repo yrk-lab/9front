@@ -224,6 +224,7 @@ windowlist(Mousectl *mc)
 {
 	Window *v[Maxwin];
 	int i, n, k;
+	Point at;
 
 	for(i=0; liststr[i]; i++){
 		free(liststr[i]);
@@ -251,7 +252,8 @@ windowlist(Mousectl *mc)
 	if(k == 0)
 		return;
 	listmenu.lasthit = 0;
-	i = rmenuhit(2, mc, &listmenu, wscreen);
+	at = Pt(eyer.min.x, deskr.min.y);
+	i = rmenuhit(2, mc, &listmenu, wscreen, &at);
 	if(i < 0 || listw[i] == nil || !iswindow(listw[i]))
 		return;
 	if(Dx(listw[i]->screenr) <= 0)

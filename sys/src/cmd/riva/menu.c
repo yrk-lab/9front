@@ -129,8 +129,12 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
 	draw(b, insetrect(r, 1), role[DOutlinelo], nil, ZP);
 }
 
+/*
+ * as menuhit; if at is not nil the menu drops down from there,
+ * with nothing selected, instead of opening around the mouse
+ */
 int
-rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
+rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, Point *at)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, screenitem;
 	int scrolling;
@@ -172,8 +176,13 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 		lasti = menu->lasthit;
 	}
 	r = insetrect(Rect(0, 0, wid, nitemdrawn*(font->height+Vspacing)), -Margin);
-	r = rectsubpt(r, Pt(wid/2, lasti*(font->height+Vspacing)+font->height/2));
-	r = rectaddpt(r, mc->xy);
+	if(at != nil){
+		r = rectaddpt(r, subpt(*at, r.min));
+		lasti = -1;
+	}else{
+		r = rectsubpt(r, Pt(wid/2, lasti*(font->height+Vspacing)+font->height/2));
+		r = rectaddpt(r, mc->xy);
+	}
 	pt = ZP;
 	if(r.max.x>screen->r.max.x)
 		pt.x = screen->r.max.x-r.max.x;
@@ -202,7 +211,7 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr)
 	border(b, insetrect(menur, 1), Edge-1, role[DOutline], ZP);
 	save = allocimage(display, menurect(textr, 0), screen->chan, 0, -1);
 	r = menurect(textr, lasti);
-	if(pt.x || pt.y)
+	if(at == nil && (pt.x || pt.y))
 		moveto(mc, divpt(addpt(r.min, r.max), 2));
 	menupaint(b, menu, textr, off, nitemdrawn);
 	if(scrolling)

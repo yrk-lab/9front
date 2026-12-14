@@ -37,7 +37,7 @@ void	wborder(Window*);
 void	barinit(void);
 void	bartop(void);
 void	barchanged(void);
-int	rmenuhit(int, Mousectl*, Menu*, Screen*);
+int	rmenuhit(int, Mousectl*, Menu*, Screen*, Point*);
 int	wtopcmp(void*, void*);
 Window*	pointto(int);
 void	button3menu(void);

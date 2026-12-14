@@ -357,6 +357,8 @@ enum
 	Cprev,
 	Cnext,
 	Cnewdesk,
+	Cfull,
+	Cdesk	= 16,	/* + n: go to desktop n */
 };
 
 int	ndesk;		/* desktops */

@@ -31,6 +31,9 @@ enum
 	Unhide,
 	Delete,
 	Glance,
+	Desktop,
+	Fullscreen,
+	Nofullscreen,
 };
 
 static char *cmds[] = {
@@ -47,6 +50,9 @@ static char *cmds[] = {
 	[Unhide]	= "unhide",
 	[Delete]	= "delete",
 	[Glance]	= "glance",
+	[Desktop]	= "desktop",
+	[Fullscreen]	= "fullscreen",
+	[Nofullscreen]	= "nofullscreen",
 	nil
 };
 
@@ -310,7 +316,7 @@ parsewctl(char **argp, Rectangle r, Rectangle *rp, int *pidp, int *idp, int *hid
 
 	while(isspace(*s))
 		s++;
-	if(cmd!=New && *s!='\0'){
+	if(cmd!=New && cmd!=Desktop && *s!='\0'){
 		strcpy(err, "extraneous text in wctl message");
 		return -1;
 	}
@@ -446,6 +452,15 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 	case Delete:
 		wsendctlmesg(w, Deleted, ZR, nil);
 		return 1;
+	case Fullscreen:
+	case Nofullscreen:
+		if(Dx(w->screenr)<=0){
+			strcpy(err, "window is hidden");
+			return -1;
+		}
+		if(w->fullscreen != (cmd == Fullscreen))
+			wfullscreen(w);
+		return 1;
 	}
 
 	strcpy(err, "invalid wctl message");
@@ -455,7 +470,7 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 int
 writewctl(Xfid *x, char *err)
 {
-	int cnt, cmd, id, hideit, scrollit, pid;
+	int cnt, cmd, id, hideit, scrollit, pid, n;
 	char *arg, *dir;
 	Rectangle r;
 	Window *w;
@@ -483,6 +498,22 @@ writewctl(Xfid *x, char *err)
 
 	if(cmd == Glance){
 		nbsendul(cmdc, Cglance);
+		return 1;
+	}
+	if(cmd == Desktop){
+		/* desktop new | desktop n, counted from 1 */
+		while(isspace(*arg))
+			arg++;
+		if(strncmp(arg, "new", 3) == 0){
+			nbsendul(cmdc, Cnewdesk);
+			return 1;
+		}
+		n = atoi(arg);
+		if(n < 1 || n > ndesk){
+			strcpy(err, "no such desktop");
+			return -1;
+		}
+		nbsendul(cmdc, Cdesk+n-1);
 		return 1;
 	}
 
