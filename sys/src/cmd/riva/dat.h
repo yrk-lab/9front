@@ -357,7 +357,7 @@ Rectangle	eyer;		/* the eye on the bar */
 
 enum
 {
-	Maxdesk	= 4,
+	Maxdesk	= 8,	/* fullscreen spaces included */
 	Maxwin	= 100,	/* as hidden[] */
 
 	/* commands for the mouse thread, on cmdc */
@@ -368,12 +368,14 @@ enum
 	Cfull,
 	Ccycle,		/* Super-Tab */
 	Ccycleback,	/* Super-Shift-Tab */
+	Cspaces,	/* drop fullscreen spaces left empty */
 	Cdesk	= 16,	/* + n: go to desktop n */
 };
 
 int	ndesk;		/* desktops */
 int	curdesk;	/* the one shown */
 Window	*deskcur[Maxdesk];	/* each one's current window, while not shown */
+int	deskfrom[Maxdesk];	/* a fullscreen space's desktop, plus one; 0 if not a space */
 Channel	*cmdc;		/* chan(ulong) */
 Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
 

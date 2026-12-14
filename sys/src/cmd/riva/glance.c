@@ -48,8 +48,8 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 
 enum
 {
-	Nglide	= 8,	/* frames of the glide */
-	Glidems	= 18,	/* between them */
+	Glidetime	= 150,	/* ms, the whole glide */
+	Glidestep	= 10,	/* ms at least between frames */
 };
 
 /* the step k/1000 of the way from a to b */
@@ -66,31 +66,142 @@ between(Rectangle a, Rectangle b, int k)
 }
 
 /*
+ * behind the tiles, the backdrop with its logo, dimmed k/1000 of
+ * the way: the dark desk to about 3A3A3E, the light one to 5E5E5E
+ */
+static void
+glanceback(Image *b, int k)
+{
+	Image *d;
+	ulong a;
+
+	draw(b, deskr, background, nil, deskr.min);
+	a = (theme == 0? 0x5C : 0x36)*k/1000;
+	if(a == 0)
+		return;
+	d = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, a);
+	if(d == nil)
+		return;
+	draw(b, deskr, d, nil, ZP);
+	freeimage(d);
+}
+
+/* the labels' font: the bold of riva's Go font, if fontsrv has it */
+static Font*
+labelfont(void)
+{
+	static Font *f;
+	static int tried;
+	char *s, *p;
+
+	if(tried)
+		return f != nil? f : font;
+	tried = 1;
+	if(font->name != nil && (p = strstr(font->name, "/GoRegular/")) != nil){
+		s = smprint("%.*s/GoBold/%s", (int)(p-font->name), font->name, p+11);
+		if(s != nil)
+			f = openfont(display, s);
+		free(s);
+	}
+	return f != nil? f : font;
+}
+
+enum
+{
+	Labelgap	= 14,	/* tile to label's top */
+};
+
+/* the ring taken away: the backdrop back under it */
+static void
+unring(Image *o, Rectangle r)
+{
+	Image *b;
+	Rectangle s;
+
+	s = insetrect(r, -5);
+	b = allocimage(display, s, screen->chan, 0, DNofill);
+	if(b == nil)
+		return;
+	draw(b, s, background, nil, s.min);
+	glanceback(b, 1000);
+	draw(b, insetrect(r, -1), o, nil, insetrect(r, -1).min);
+	draw(o, s, b, nil, s.min);
+	freeimage(b);
+}
+
+/*
+ * w's label, centred under its tile, bright on the dimmed backdrop,
+ * brightest for the current tile
+ */
+static void
+label(Image *o, Window *w, Rectangle r, int cw, int cur)
+{
+	static Image *col[2][2];	/* [theme][cur] */
+	static ulong want[2][2] = {
+		{ 0xB4B4B2FF, 0xE8E8E6FF },	/* dark */
+		{ 0xDCDCDCFF, 0xFFFFFFFF },	/* light */
+	};
+	Image *c, *b;
+	Font *f;
+	Rectangle lr;
+	char *s;
+	int len, x, t;
+
+	t = theme != 0;
+	if(col[t][cur] == nil)
+		col[t][cur] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, want[t][cur]);
+	c = col[t][cur];
+	if(c == nil)
+		c = role[DText];
+	f = labelfont();
+	lr = Rect(r.min.x+(Dx(r)-cw)/2, r.max.y+Labelgap, r.min.x+(Dx(r)+cw)/2, r.max.y+Labelgap+f->height);
+	b = allocimage(display, lr, screen->chan, 0, DNofill);
+	if(b != nil){
+		draw(b, lr, background, nil, lr.min);
+		glanceback(b, 1000);
+		draw(o, lr, b, nil, lr.min);
+		freeimage(b);
+	}
+	s = w->label;
+	len = strlen(s);
+	while(len > 0 && stringnwidth(f, s, len) > cw-16)
+		len--;
+	x = (r.min.x+r.max.x)/2 - stringnwidth(f, s, len)/2;
+	stringn(o, Pt(x, lr.min.y), c, ZP, f, s, len);
+}
+
+/*
  * the windows glide from where they are to their tiles (out) or
  * back, shrinking or growing on the way, easing in to rest; drawn
- * off screen a frame at a time and put up whole
+ * off screen a frame at a time and put up whole, by the clock, so
+ * a slow screen gets fewer frames, not a longer glide
  */
 static void
 glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 {
 	Image *b;
-	int f, i, t, k;
+	vlong t0;
+	int i, t, k;
 
 	b = allocimage(display, deskr, screen->chan, 0, DNofill);
 	if(b == nil)
 		return;
-	for(f=1; f<=Nglide; f++){
-		t = f*1000/Nglide;
+	t0 = nsec();
+	for(;;){
+		t = (nsec()-t0)/(Glidetime*1000LL);
+		if(t > 1000)
+			t = 1000;
 		k = 1000 - (1000-t)*(1000-t)/1000;
 		if(!out)
 			k = 1000-k;
-		draw(b, deskr, role[DDesk], nil, ZP);
+		glanceback(b, k);
 		for(i=0; i<n; i++)
 			shrink(b, between(v[i]->screenr, tr[i], k), v[i]->i, v[i]->screenr);
 		draw(o, deskr, b, nil, deskr.min);
 		flushimage(display, 1);
-		if(f < Nglide)
-			sleep(Glidems);
+		if(t == 1000)
+			break;
+		sleep(Glidestep);
 	}
 	freeimage(b);
 }
@@ -103,7 +214,7 @@ glance(void)
 	Image *o;
 	Channel *k;
 	Point p;
-	int i, n, cols, rows, cw, ch, dw, dh, sw, sh, len, sel, osel, super;
+	int i, n, cols, rows, cw, ch, dw, dh, sw, sh, sel, osel, super;
 	char *s;
 	Rune c;
 	Alt alts[3];
@@ -132,7 +243,7 @@ glance(void)
 		r = w->screenr;
 		/* at most a third of the desktop each way */
 		dw = min(cw-48, Dx(deskr)/3);
-		dh = min(ch-40-font->height, Dy(deskr)/3);
+		dh = min(ch-40-Labelgap-labelfont()->height, Dy(deskr)/3);
 		if(Dx(r)*dh > Dy(r)*dw){
 			sw = dw;
 			sh = Dy(r)*dw/Dx(r);
@@ -145,27 +256,21 @@ glance(void)
 			sh = Dy(r);
 		}
 		p.x = a.min.x + (i%cols)*cw + cw/2;
-		p.y = a.min.y + (i/cols)*ch + (ch-font->height-8)/2;
+		p.y = a.min.y + (i/cols)*ch + (ch-labelfont()->height-Labelgap)/2;
 		tr[i] = Rect(p.x-sw/2, p.y-sh/2, p.x-sw/2+sw, p.y-sh/2+sh);
 	}
 	topwindow(bar);
 	glide(o, v, tr, n, 1);
-	draw(o, deskr, role[DDesk], nil, ZP);
-	for(i=0; i<n; i++){
-		w = v[i];
-		p.x = (tr[i].min.x+tr[i].max.x)/2;
-		shrink(o, tr[i], w->i, w->screenr);
-		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
-		s = w->label;
-		len = strlen(s);
-		while(len > 0 && stringnwidth(font, s, len) > cw-16)
-			len--;
-		stringn(o, Pt(p.x-stringnwidth(font, s, len)/2, tr[i].max.y+8), role[DTextdim], ZP, font, s, len);
-	}
 	sel = n-1;	/* v is bottom first */
 	for(i=0; i<n; i++)
 		if(v[i] == input)
 			sel = i;
+	glanceback(o, 1000);
+	for(i=0; i<n; i++){
+		shrink(o, tr[i], v[i]->i, v[i]->screenr);
+		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
+		label(o, v[i], tr[i], cw, i == sel);
+	}
 	ring(o, tr[sel], role[DFocus]);
 	flushimage(display, 1);
 
@@ -219,8 +324,10 @@ glance(void)
 				break;
 			}
 			if(sel != osel){
-				ring(o, tr[osel], role[DDesk]);
+				unring(o, tr[osel]);
+				label(o, v[osel], tr[osel], cw, 0);
 				ring(o, tr[sel], role[DFocus]);
+				label(o, v[sel], tr[sel], cw, 1);
 				flushimage(display, 1);
 			}
 			continue;

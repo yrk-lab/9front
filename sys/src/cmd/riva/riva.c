@@ -455,6 +455,9 @@ runcmd(int c)
 	case Cfull:
 		wfullscreen(input);
 		break;
+	case Cspaces:
+		deskspaces();
+		break;
 	case Ccycle:
 	case Ccycleback:
 		cycle(c == Ccycleback);
@@ -1064,61 +1067,153 @@ enum
 };
 
 /*
- * the rubber band of a sweep, made of thin windows over the rest:
- * New's is filled faintly with the band's colour (a window of what
- * is under it, tinted); Resize's is hollow, with corner brackets
+ * the rubber band of a sweep, drawn in a window over the whole
+ * screen holding a picture of it taken as the sweep starts: New's
+ * is filled faintly with the band's colour; Resize's is hollow,
+ * with corner brackets.  Between mouse moves only what changes is
+ * put back from the picture and drawn again, composed off screen
+ * and flushed once, so no frame shows the band half gone
  */
-static void
-band(Rectangle r, int resize)
+static Image	*bandov, *bandunder, *bandtmp;
+static Rectangle	bandr;
+static int	bandresize;
+
+static int
+bandshown(Rectangle r)
 {
-	static Image *e[4+8], *fill, *faint;
+	return Dx(r) > 2*Bracket && Dy(r) > 2*Bracket;
+}
+
+/* the band for r drawn into the scratch image, clipped to d */
+static void
+banddraw(Rectangle r, Rectangle d)
+{
+	static Image *faint;
 	Rectangle b[4+8];
 	Point c[4];
 	int i, n;
 
-	for(i=0; i<nelem(e); i++){
-		freeimage(e[i]);
-		e[i] = nil;
-	}
-	freeimage(fill);
-	fill = nil;
-	if(Dx(r) <= 2*Bracket || Dy(r) <= 2*Bracket){
-		flushimage(display, 1);
-		return;
-	}
-	if(!resize){
-		/* what is under it, so the band goes first */
-		flushimage(display, 1);
-		if(faint == nil)
-			faint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x26262626);
-		fill = allocwindow(wscreen, r, Refbackup, DNofill);
-		if(fill != nil){
-			draw(fill, r, screen, nil, r.min);
-			draw(fill, r, role[DOutlinehi], faint, ZP);
+	replclipr(bandtmp, 0, d);
+	draw(bandtmp, d, bandunder, nil, d.min);
+	if(bandshown(r)){
+		if(!bandresize){
+			if(faint == nil)
+				faint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x26262626);
+			draw(bandtmp, r, role[DOutlinehi], faint, ZP);
 		}
-	}
-	b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+Bandwid);
-	b[1] = Rect(r.min.x, r.max.y-Bandwid, r.max.x, r.max.y);
-	b[2] = Rect(r.min.x, r.min.y+Bandwid, r.min.x+Bandwid, r.max.y-Bandwid);
-	b[3] = Rect(r.max.x-Bandwid, r.min.y+Bandwid, r.max.x, r.max.y-Bandwid);
-	n = 4;
-	if(resize){
-		c[0] = r.min;
-		c[1] = Pt(r.max.x-Bracket, r.min.y);
-		c[2] = Pt(r.min.x, r.max.y-Bracket);
-		c[3] = Pt(r.max.x-Bracket, r.max.y-Bracket);
-		for(i=0; i<4; i++){
-			b[n++] = Rect(c[i].x, (i<2? r.min.y : r.max.y-Bracketwid), c[i].x+Bracket, (i<2? r.min.y+Bracketwid : r.max.y));
-			b[n++] = Rect((i&1? r.max.x-Bracketwid : r.min.x), c[i].y, (i&1? r.max.x : r.min.x+Bracketwid), c[i].y+Bracket);
+		b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+Bandwid);
+		b[1] = Rect(r.min.x, r.max.y-Bandwid, r.max.x, r.max.y);
+		b[2] = Rect(r.min.x, r.min.y+Bandwid, r.min.x+Bandwid, r.max.y-Bandwid);
+		b[3] = Rect(r.max.x-Bandwid, r.min.y+Bandwid, r.max.x, r.max.y-Bandwid);
+		n = 4;
+		if(bandresize){
+			c[0] = r.min;
+			c[1] = Pt(r.max.x-Bracket, r.min.y);
+			c[2] = Pt(r.min.x, r.max.y-Bracket);
+			c[3] = Pt(r.max.x-Bracket, r.max.y-Bracket);
+			for(i=0; i<4; i++){
+				b[n++] = Rect(c[i].x, (i<2? r.min.y : r.max.y-Bracketwid), c[i].x+Bracket, (i<2? r.min.y+Bracketwid : r.max.y));
+				b[n++] = Rect((i&1? r.max.x-Bracketwid : r.min.x), c[i].y, (i&1? r.max.x : r.min.x+Bracketwid), c[i].y+Bracket);
+			}
 		}
+		for(i=0; i<n; i++)
+			draw(bandtmp, b[i], role[DOutlinehi], nil, ZP);
 	}
-	for(i=0; i<n; i++){
-		e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
-		if(e[i] != nil)
-			draw(e[i], b[i], role[DOutlinehi], nil, ZP);
+	draw(bandov, d, bandtmp, nil, d.min);
+}
+
+/* the parts of a not in b, at most 4 */
+static int
+rectminus(Rectangle a, Rectangle b, Rectangle *out)
+{
+	int n;
+
+	if(!rectXrect(a, b)){
+		out[0] = a;
+		return 1;
 	}
+	n = 0;
+	if(a.min.y < b.min.y)
+		out[n++] = Rect(a.min.x, a.min.y, a.max.x, b.min.y);
+	if(a.max.y > b.max.y)
+		out[n++] = Rect(a.min.x, b.max.y, a.max.x, a.max.y);
+	if(a.min.x < b.min.x)
+		out[n++] = Rect(a.min.x, max(a.min.y, b.min.y), b.min.x, min(a.max.y, b.max.y));
+	if(a.max.x > b.max.x)
+		out[n++] = Rect(b.max.x, max(a.min.y, b.min.y), a.max.x, min(a.max.y, b.max.y));
+	return n;
+}
+
+/* the edges of r, Bracket wide inwards: where band and brackets are */
+static int
+rectedges(Rectangle r, Rectangle *out)
+{
+	int w;
+
+	w = Bracket;
+	out[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+w);
+	out[1] = Rect(r.min.x, r.max.y-w, r.max.x, r.max.y);
+	out[2] = Rect(r.min.x, r.min.y, r.min.x+w, r.max.y);
+	out[3] = Rect(r.max.x-w, r.min.y, r.max.x, r.max.y);
+	return 4;
+}
+
+/* the sweep over: the band and its window go */
+static void
+bandend(void)
+{
+	freeimage(bandov);
+	freeimage(bandunder);
+	freeimage(bandtmp);
+	bandov = bandunder = bandtmp = nil;
+	bandr = ZR;
 	flushimage(display, 1);
 }
+
+static void
+band(Rectangle r, int resize)
+{
+	Rectangle d[16], s;
+	int i, n;
+
+	if(bandov == nil){
+		s = screen->r;
+		bandunder = allocimage(display, s, screen->chan, 0, DNofill);
+		bandtmp = allocimage(display, s, screen->chan, 0, DNofill);
+		if(bandunder == nil || bandtmp == nil)
+			goto Out;
+		draw(bandunder, s, screen, nil, s.min);
+		bandov = allocwindow(wscreen, s, Refbackup, DNofill);
+		if(bandov == nil)
+			goto Out;
+		draw(bandov, s, bandunder, nil, s.min);
+		bandr = ZR;
+	}
+	bandresize = resize;
+	if(!bandshown(r))
+		r = ZR;
+	n = 0;
+	if(!bandshown(bandr))
+		bandr = ZR;
+	if(Dx(bandr) > 0 && Dx(r) > 0){
+		n += rectminus(bandr, r, d+n);
+		n += rectminus(r, bandr, d+n);
+		n += rectedges(bandr, d+n);
+		n += rectedges(r, d+n);
+	}else if(Dx(bandr) > 0)
+		d[n++] = bandr;
+	else if(Dx(r) > 0)
+		d[n++] = r;
+	for(i=0; i<n; i++)
+		if(Dx(d[i]) > 0 && Dy(d[i]) > 0)
+			banddraw(r, d[i]);
+	bandr = r;
+	flushimage(display, 1);
+	return;
+Out:
+	bandend();
+}
+
 
 /*
  * sweep a rectangle with button 3, or, from *start, button 1 (it
@@ -1157,7 +1252,7 @@ sweep(Window *w, Point *start)
 		}
 		readmouse(mousectl);
 	}
-	band(ZR, 0);
+	bandend();
 	if(mouse->buttons != 0 || !goodrect(r))
 		goto Rescue;
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
@@ -1365,6 +1460,8 @@ resize(void)
 	incref(w);
 	i = sweep(w, nil);
 	if(i!=nil){
+		if(w->fullscreen)
+			fullout(w);
 		w->fullscreen = 0;
 		wcurrent(w);
 		wsendctlmesg(w, Reshaped, i->r, i);

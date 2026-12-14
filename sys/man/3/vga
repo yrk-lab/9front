@@ -45,8 +45,9 @@ screen in fixed dark colours: the logo, if the kernel carries
 .B /lib/riva/logo
 as its boot file
 .BR rivalogo ,
-centred, and under it the last four lines of the console, each
-older one fainter.
+centred, and under it the last four lines of the console, from the
+left of a centred box two thirds of the screen wide, each older one
+fainter.
 .B "bootcons toggle
 shows the console in full, every line that fits under the logo on
 a darker background, and back;
