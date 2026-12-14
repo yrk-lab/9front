@@ -148,3 +148,18 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva7-boot-strip.png | the boot screen: fixed dark colours, the logo centred, the console's last lines fading, the Esc legend |
 | riva7-boot-full.png | after Esc: the full console under the logo |
 | riva7-boot-after.png | riva after the boot screen |
+
+## phase 8
+
+| file | what |
+|---|---|
+| riva8-boot-strip.png | the boot screen: the word under Glenda as in the design, the strip's four lines centred, the legend |
+| riva8-boot-full.png, riva8-boot-back.png | Esc: the full console, left-aligned; Esc again: back to the strip |
+| riva8-boot-after.png | riva after the boot screen |
+| riva8-backdrop.png | the desk's watermark, the same mark as the boot logo |
+| riva8-acme*.png (acme, coltag, light) | acme's tag boxes as before (the yellow boxes are on branch acme-tagbox); the tick lit only under the mouse |
+| riva8-acme-tick.png, -zoom | libframe's tick (1 px stem, 3 px ends, graded, a halo of the background) and libdraw's scroll bar in acme |
+| riva8-scroll*.png | a riva window's scroll bar from libdraw: no band, a border rule, a rounded thumb; scrolled down a page; light theme |
+| riva8-apps.png, riva8-apps-light.png | sam's layer framed as riva's windows, focus marks on the current one; mothra's scroll bars; the libcontrol demo |
+| riva8-sam-zoom.png, riva8-sam-light-zoom.png, riva8-mothra-zoom.png | 2x of the same |
+| riva8-ctl.png, riva8-ctl-zoom.png | libcontrol: frames with a graded outline and radius 3 corners, the slider as a rule, fill and thumb |
