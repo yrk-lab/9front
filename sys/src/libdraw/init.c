@@ -178,6 +178,7 @@ retry:
 		return -1;
 	}
 	d->screenimage = *winp;
+	themeload(d);
 	return 1;
 }
 

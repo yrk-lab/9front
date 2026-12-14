@@ -161,6 +161,43 @@ extern	char*	chantostr(char*, ulong);
 extern	ulong	strtochan(char*);
 extern	int	chantodepth(ulong);
 
+/*
+ * Colour roles of the theme, served by the window system as
+ * named images theme.desk, theme.back, ... and copied into
+ * display->theme at initdraw and getwindow.
+ * DShadow is an RGBA colour; DBlend, DTint and DHint are
+ * GREY8 masks: how much of a program's own colour to lay
+ * over a role (fully, lightly, faintly).
+ */
+enum {
+	DDesk,
+	DDeskmark,
+	DBack,
+	DBackalt,
+	DText,
+	DTextdim,
+	DSelect,
+	DSelect2,
+	DSelect3,
+	DHold,
+	DBorder,
+	DOutlinelo,
+	DOutline,
+	DOutlinehi,
+	DFocus,
+	DAlert,
+	DGood,
+	DLink,
+	DShadow,
+	DBlend,
+	DTint,
+	DHint,
+	Nthemerole,
+};
+
+extern	char*	themename[Nthemerole];
+extern	ulong	themelight[Nthemerole];
+
 struct	Point
 {
 	int	x;
@@ -211,6 +248,7 @@ struct Display
 	Subfont		*defaultsubfont;
 	Image		*windows;
 	Image		*screenimage;
+	Image		*theme[Nthemerole];
 };
 
 struct Image
@@ -367,6 +405,8 @@ extern int	wordsperline(Rectangle, int);
 extern int	writeimage(int, Image*, int);
 extern Image*	namedimage(Display*, char*);
 extern int	nameimage(Image*, char*, int);
+extern int	themeload(Display*);
+extern Image*	thememix(Display*, ulong, int, int);
 extern Image*	allocimagemix(Display*, ulong, ulong);
 
 /*
