@@ -25,6 +25,7 @@ extern void	setcursor(Cursor*);
 
 /* devdraw.c */
 extern QLock	drawlock;
+extern int	drawdpi;
 
 #define ishwimage(i)	1		/* for ../port/devdraw.c */
 

@@ -159,6 +159,7 @@ extern int dmawait(int);
 /* vcore */
 extern void* fbinit(int set, int *width, int *height, int *depth);
 extern int fbblank(int blank);
+extern int fbdpi(int width);
 extern void setpower(int dev, int on);
 extern int getpower(int dev);
 extern char* getethermac(void);

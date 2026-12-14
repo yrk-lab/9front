@@ -53,6 +53,7 @@ enum {
 	TagSetEgpioConf	= 0x00038043,
 
 	TagGettemp	= 0x00030006,
+	TagGetedid	= 0x00030020,
 	TagXhciReset	= 0x00030058,
 	TagFballoc	= 0x00040001,
 	TagFbfree	= 0x00048001,
@@ -227,6 +228,40 @@ fbinit(int set, int *width, int *height, int *depth)
 	if(va)
 		memset((char*)va, 0x7F, fi->screensize);
 	return (void*)va;
+}
+
+/*
+ * the display's dpi for a screen width pixels wide, from the image
+ * size in its edid: the preferred timing's in mm, else the basic in cm;
+ * 0 if it gives none
+ */
+int
+fbdpi(int width)
+{
+	static uchar magic[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+	u32int buf[2+128/4];
+	uchar *e, *d;
+	int dx, dpi;
+
+	buf[0] = 0;	/* block */
+	buf[1] = 0;
+	if(vcreq(TagGetedid, buf, 4, sizeof buf) != sizeof buf || buf[1] != 0)
+		return 0;
+	e = (uchar*)&buf[2];
+	if(memcmp(e, magic, sizeof magic) != 0)
+		return 0;
+	d = e+54;
+	dx = 0;
+	if(d[0] || d[1])
+		dx = (d[14] & 0xF0)<<4 | d[12];
+	if(dx == 0)
+		dx = e[21]*10;
+	if(dx == 0)
+		return 0;
+	dpi = (width*254 + dx*5) / (dx*10);
+	if(dpi < 50 || dpi > 1000)	/* a projector, or nonsense */
+		return 0;
+	return dpi;
 }
 
 int
