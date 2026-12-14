@@ -147,8 +147,11 @@ battery
 .RB ( /mnt/acpi/battery
 or
 .BR /dev/battery ,
-if there is one), the wifi network (if there is one), the keyboard
-layout and small load graphs.
+if there is one), a wifi mark when on a wifi network (its name is
+in the bar's
+.B wifi
+file, below), the keyboard layout and small load graphs, each with
+its name faint behind it.
 Button 1 on the date drops a month calendar under it; a click
 elsewhere or Escape takes it away.
 Button 1 on the layout goes to the next of
