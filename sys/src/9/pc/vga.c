@@ -16,8 +16,8 @@
  * The boot screen, always in the dark theme's colours whatever the
  * desktop's: the logo centred, a little above the middle, when the
  * kernel carries one (/lib/riva/logo as the boot file rivalogo), and
- * under it the console as a strip of its last four lines, each
- * centred and each older one fainter.
+ * under it the console as a strip of its last four lines, from the
+ * left of a centred box, each older one fainter.
  * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
  * the console in full instead: every line that fits under the logo,
  * in the text colour on the window background; *bootcons=full starts
@@ -195,10 +195,8 @@ drawcons(VGAscr *scr)
 		p.y -= h;
 		s = conl[Nline-1-o-i];
 		c = col[Nstrip+2];
-		if(!full){
+		if(!full)
 			c = col[i];
-			p.x = (r.min.x+r.max.x - memsubfontwidth(scr->memdefont, s).x)/2;
-		}
 		memimagestring(scr->gscreen, p, c, ZP, scr->memdefont, s);
 	}
 	if(legend){
