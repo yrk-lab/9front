@@ -46,6 +46,26 @@ configuration file preventing automatic boot.
 .TP
 .B boot
 will end the console and attempt booting the kernel.
+.PP
+When the configuration has
+.B vgasize=auto
+or
+.BI vgasize= W x H x D\fR,
+and no
+.BR *bootscreen= ,
+the BIOS loaders set a graphics mode just before they start the
+kernel, so its boot screen is up from its first line.
+With
+.B auto
+the size is the monitor's preferred timing, read from its EDID
+through the VESA BIOS, at 32 bits per pixel.
+The mode is the VESA BIOS mode of that size and depth with a
+linear framebuffer, passed on to the kernel as
+.BR *bootscreen= ;
+.IR vga (8)
+later sets the mode again with the card's own driver.
+When the BIOS has no such mode, or no EDID, the screen stays
+in text mode.
 .SS
 There are many ways to boot a PC so
 .IR 9boot

@@ -41,6 +41,9 @@ ulong e820(ulong bx, void *p);
 /* apm.s */
 void apm(int id);
 
+/* vbe.s */
+int vbe(int ax, int bx, int cx);
+
 /* uart.s */
 void uartinit(int p, int c);
 void uartputc(int p, int c);
