@@ -15,6 +15,7 @@ int idle_spin;
 
 extern void (*i8237alloc)(void);
 extern void bootscreeninit(void);
+extern void vgabootlogo(void);
 
 void
 confinit(void)
@@ -210,6 +211,7 @@ main(void)
 		arch->clockenable();
 	procinit0();
 	links();
+	vgabootlogo();
 	chandevreset();
 	preallocpages();
 	pageinit();

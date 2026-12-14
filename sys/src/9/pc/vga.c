@@ -344,6 +344,27 @@ vgascreenwin(VGAscr* scr)
 	screenputs = vgascreenputs;
 }
 
+/*
+ * the boot files, the logo's among them, are there only from
+ * links(), after the boot screen is up: draw it again with the logo
+ */
+void
+vgabootlogo(void)
+{
+	VGAscr *scr;
+
+	scr = &vgascreen[0];
+	if(logo != nil || scr->gscreen == nil || screenputs != vgascreenputs)
+		return;
+	loadlogo();
+	if(logo == nil)
+		return;
+	lock(&vgascreenlock);
+	drawboot(scr);
+	flushmemscreen(scr->gscreen->clipr);
+	unlock(&vgascreenlock);
+}
+
 /* called with drawlock held, from vgactl */
 void
 vgabootcons(VGAscr *scr, char *how)
