@@ -566,7 +566,7 @@ drawpill(Image *b, Rectangle p)
 	}
 }
 
-static void
+void
 drawbar(void)
 {
 	Rectangle r, m, f;
@@ -582,20 +582,21 @@ drawbar(void)
 	draw(bar, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), role[DBorder], nil, ZP);
 	cy = r.min.y+4 + chipht/2;
 
-	/* an eye */
+	/* four tiles, the overview's mark: filled as the minis' windows */
 	x = r.min.x+10;
-	/* an eye as wide as 0.8 chips and half as high */
-	n = chipht*2/5;
-	eyer = Rect(x-6, r.min.y, x+2*n+6, r.max.y);
-	fillellipse(bar, Pt(x+n, cy), n, n*5/8, role[DTextdim], ZP);
-	fillellipse(bar, Pt(x+n, cy), n-1, n*5/8-1, role[DBar], ZP);
-	fillellipse(bar, Pt(x+n, cy), n*3/8, n*3/8, role[DText], ZP);
-	fillellipse(bar, Pt(x+n, cy), n/8, n/8, role[DBar], ZP);
+	n = (chipht*7/10-2)/2;	/* a tile's side */
+	tilesr = Rect(x-6, r.min.y, x+2*n+2+6, r.max.y);
+	for(d=0; d<4; d++){
+		f = Rect(0, 0, n, n);
+		f = rectaddpt(f, Pt(x+(d&1)*(n+2), cy-n-1+(d>>1)*(n+2)));
+		roundfill(bar, f, 1, role[DTextdim], ZP);
+		draw(bar, insetrect(f, 1), role[DOutline], nil, ZP);
+	}
 	if(kprintnew && wkprint != nil && ishidden(wkprint))
-		fillellipse(bar, Pt(x+2*n+2, cy-n*5/8), 2, 2, role[DAlert], ZP);
+		fillellipse(bar, Pt(x+2*n+2, cy-n-1), 2, 2, role[DAlert], ZP);
 	else
 		kprintnew = 0;
-	x += 2*n+14;
+	x += 2*n+2+14;
 
 	/* the desktops */
 	m = barband(0, 0);
@@ -663,9 +664,9 @@ barclick(Mouse *m)
 	if(bar == nil || !ptinrect(m->xy, bar->r))
 		return 0;
 	b = m->buttons;
-	if(ptinrect(m->xy, eyer)){
+	if(ptinrect(m->xy, tilesr)){
 		if(b & 1)
-			glance();
+			overview();
 		else if(b & 2)
 			windowlist(mousectl);
 		else if(b & 4)
@@ -788,6 +789,8 @@ barthread(void*)
 	threadsetname("barthread");
 	for(;;){
 		recvul(barc);
+		if(barheld)
+			continue;
 		drawbar();
 		flushimage(display, 1);
 	}

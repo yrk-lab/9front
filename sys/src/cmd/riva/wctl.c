@@ -30,7 +30,7 @@ enum
 	Hide,
 	Unhide,
 	Delete,
-	Glance,
+	Overview,
 	Desktop,
 	Fullscreen,
 	Nofullscreen,
@@ -49,7 +49,7 @@ static char *cmds[] = {
 	[Hide]	= "hide",
 	[Unhide]	= "unhide",
 	[Delete]	= "delete",
-	[Glance]	= "glance",
+	[Overview]	= "overview",
 	[Desktop]	= "desktop",
 	[Fullscreen]	= "fullscreen",
 	[Nofullscreen]	= "nofullscreen",
@@ -498,8 +498,8 @@ writewctl(Xfid *x, char *err)
 		}
 	}
 
-	if(cmd == Glance){
-		nbsendul(cmdc, Cglance);
+	if(cmd == Overview){
+		nbsendul(cmdc, Coverview);
 		return 1;
 	}
 	if(cmd == Desktop){

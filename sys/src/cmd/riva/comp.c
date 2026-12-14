@@ -40,8 +40,8 @@ static struct
 	int	dy;
 	int	alpha[2];	/* dark, light */
 } shadows[2] = {
-	{ 12, 8, { 0x73, 0x38 } },
-	{ 24, 16, { 0xB3, 0x66 } },
+	{ 12, 8, { 0x94, 0x4D } },
+	{ 24, 16, { 0xD9, 0x85 } },
 };
 
 enum	/* looks of the border */
@@ -204,7 +204,7 @@ compshadows(void)
 	int i;
 
 	if(barshadow != nil)
-		loadbarshadow(barshadow, theme == 0? 0x73 : 0x40);
+		loadbarshadow(barshadow, theme == 0? 0x94 : 0x52);
 
 	for(i=0; i<2; i++)
 		if(shadow[i] != nil)

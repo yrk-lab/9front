@@ -140,7 +140,7 @@ If the screen is too slow for that, it goes straight to the marks.
 Text in other windows is dimmed.
 The scroll bar is a narrow thumb outlined like the border.
 .PP
-A status bar along the top of the screen shows an eye, a
+A status bar along the top of the screen shows four tiles, a
 miniature of each desktop and the current window's label, and,
 from the right, a sun and moon switch, the date and time, the
 battery
@@ -189,7 +189,7 @@ but the current one, and again brings back just those.
 The keys Super-Left and Super-Right go to the desktop before and
 after, Super-1 to Super-4 to that desktop, Super-N adds one,
 Super-Up is
-.B "At Glance"
+.B "Overview"
 and Super-F makes the current window fullscreen and back;
 other windows do not see them.
 Going fullscreen, the window grows to the screen in a quarter of a
@@ -212,22 +212,22 @@ Nothing else changes until Super is let go, when the framed window
 becomes current and comes to the top; Escape first leaves things as
 they were.
 .PP
-Button 1 on the eye shows the desktop
-.BR "At Glance" :
+Button 1 on the tiles shows the desktop
+.BR "Overview" :
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
-Button 1 on one makes it current; Escape or the eye again leaves.
+Button 1 on one makes it current; Escape or the tiles again leaves.
 Button 1 on a desktop's miniature, Super-Left, Super-Right or
 Super-1 on go to that desktop and show its windows.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
 picks.
-Button 2 on the eye is a menu of the desktop's windows, top first,
+Button 2 on the tiles is a menu of the desktop's windows, top first,
 then the hidden ones; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release
 comes to the top.
-Button 3 on the eye is the button 3 menu.
+Button 3 on the tiles is the button 3 menu.
 .PP
 The button 3 menu has two items after
 .BR Hide :
@@ -239,7 +239,7 @@ window is fullscreen the item reads
 .B Window
 and puts it back.
 Button 2 on a window's border does the same.
-.B At Glance
+.B Overview
 is as above.
 .PP
 Button 1 dragged a few pixels on the bare backdrop sweeps a new
@@ -325,8 +325,8 @@ says so once and its windows stay square.
 .PP
 .I Wctl
 also takes
-.B glance
-(At Glance),
+.B overview
+(Overview),
 .B desktop
 .I n
 (go to desktop
@@ -424,8 +424,8 @@ that reads them from
 .BR /dev/kprint ,
 as
 .IR cons (3)
-describes; while that window is hidden and has new lines, the eye
-on the bar has a dot.
+describes; while that window is hidden and has new lines, the tiles
+on the bar have a dot.
 When another program holds
 .B /dev/kprint
 already,
