@@ -20,8 +20,7 @@
 
 enum
 {
-	Nhist	= 40,		/* samples in a graph, a pixel each */
-	Gbox	= Nhist+6,	/* a graph in its thin frame */
+	Nhist	= 128,		/* samples kept, a pixel each; the newest shown */
 	Sample	= 1000,		/* ms */
 	Opwid	= 5,		/* strlen("add  ") */
 };
@@ -285,8 +284,8 @@ iteminit(void)
 static void
 drawgraph(Image *b, Graph *g, Rectangle r)
 {
-	uvlong max;
-	int i, h;
+	uvlong max, v;
+	int i, h, n;
 
 	draw(b, r, role[DTextdim], role[DHint], ZP);
 	max = g->max;
@@ -296,14 +295,18 @@ drawgraph(Image *b, Graph *g, Rectangle r)
 				max = g->v[i];
 	if(max == 0)
 		max = 1;
-	for(i=0; i<Nhist && i<Dx(r); i++){
-		h = g->v[i] * Dy(r) / max;
-		if(h == 0 && g->v[i] > 0)
+	n = Dx(r);
+	if(n > Nhist)
+		n = Nhist;
+	for(i=0; i<n; i++){
+		v = g->v[Nhist-n+i];
+		h = v * Dy(r) / max;
+		if(h == 0 && v > 0)
 			h = 1;
 		if(h > Dy(r))
 			h = Dy(r);
 		if(h > 0)
-			draw(b, Rect(r.min.x+i, r.max.y-h, r.min.x+i+1, r.max.y), role[DTextdim], nil, ZP);
+			draw(b, Rect(r.max.x-n+i, r.max.y-h, r.max.x-n+i+1, r.max.y), role[DTextdim], nil, ZP);
 	}
 }
 
@@ -338,39 +341,42 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 	if(battery >= 0){
 		snprint(buf, sizeof buf, "%d%%", battery);
 		x -= stringwidth(font, buf);
-		string(b, Pt(x, cy-font->height/2), role[DTextdim], ZP, font, buf);
-		r = Rect(x-22, cy-4, x-6, cy+5);
+		string(b, Pt(x, bartexty()), role[DTextdim], ZP, font, buf);
+		/* the body 1.2 by 0.55 chips, the tip a third of its height */
+		n = chipht*55/100;
+		r = Rect(x-6-chipht*12/10, cy-n/2, x-6, cy-n/2+n);
 		border(b, r, 1, role[DTextdim], ZP);
-		draw(b, Rect(r.max.x, cy-2, r.max.x+2, cy+3), role[DTextdim], nil, ZP);
+		draw(b, Rect(r.max.x, cy-n/6, r.max.x+2, cy-n/6+n/3+1), role[DTextdim], nil, ZP);
 		draw(b, Rect(r.min.x+2, r.min.y+2, r.min.x+2+(Dx(r)-4)*battery/100, r.max.y-2), role[battery<15? DAlert : DTextdim], nil, ZP);
 		x = r.min.x - 14;
 	}
 	if(essid[0]){
 		x -= stringwidth(font, essid);
-		string(b, Pt(x, cy-font->height/2), role[DTextdim], ZP, font, essid);
-		p = Pt(x-12, cy+5);
+		string(b, Pt(x, bartexty()), role[DTextdim], ZP, font, essid);
+		/* three arcs, the outer as high as the chip but 4 */
+		n = (chipht-4)/3;
+		p = Pt(x-6-2*n, cy+(chipht-4)/2);
 		for(i=1; i<=3; i++)
-			arc(b, p, 3*i, 3*i, 0, role[DTextdim], ZP, 45, 90);
-		x -= 26;
+			arc(b, p, n*i, n*i, 0, role[DTextdim], ZP, 45, 90);
+		x -= 14+4*n;
 	}
 	s = layoutname();
-	n = stringwidth(font, s) + 2*10;
-	if(n < 36)
-		n = 36;
-	/* a thin inactive window round it, 21 high, the name clear of it */
-	layoutr = Rect(x-n, cy-10, x, cy+11);
-	contour(b, layoutr, 5, role[DBar]);
-	string(b, Pt((layoutr.min.x+layoutr.max.x-stringwidth(font, s))/2, cy-font->height/2), role[DTextdim], ZP, font, s);
+	n = stringwidth(font, s) + 2*(chipht/5);
+	if(n < chipht*16/10)
+		n = chipht*16/10;
+	/* a thin inactive window round it in the band, the name clear of it */
+	layoutr = barband(x-n, x);
+	chip(b, layoutr);
+	string(b, Pt((layoutr.min.x+layoutr.max.x-stringwidth(font, s))/2, bartexty()), role[DTextdim], ZP, font, s);
 	x = layoutr.min.x - 14;
 	for(i=Ngraph-1; i>=0; i--){
 		if(!graph[i].on)
 			continue;
 		/* each graph in a thin frame of its own, as the layout's */
-		x -= Gbox;
-		graph[i].r = Rect(x, cy-10, x+Gbox, cy+11);
-		contour(b, graph[i].r, 4, role[DBar]);
-		r = graph[i].r;
-		drawgraph(b, &graph[i], Rect(r.min.x+3, r.min.y+3, r.max.x-3, r.max.y-2));
+		x -= chipht*23/10;
+		graph[i].r = barband(x, x+chipht*23/10);
+		chip(b, graph[i].r);
+		drawgraph(b, &graph[i], insetrect(graph[i].r, 2));
 		x -= 4;
 	}
 	return x - 10;

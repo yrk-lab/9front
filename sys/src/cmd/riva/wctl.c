@@ -159,7 +159,7 @@ newrect(void)
 	dx = min(600, Dx(deskr) - 2*Borderwidth);
 	dy = min(400, Dy(deskr) - 2*Borderwidth);
 	minx = 32 + 16*i;
-	miny = Barheight + 32 + 16*i;
+	miny = barheight + 32 + 16*i;
 	i++;
 	i %= 10;
 

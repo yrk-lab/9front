@@ -326,7 +326,7 @@ barrect(void)
 	Rectangle r;
 
 	r = screen->r;
-	r.max.y = r.min.y+Barheight;
+	r.max.y = r.min.y+barheight;
 	return r;
 }
 
@@ -505,24 +505,24 @@ disc(Image *b, Point c, int rad, Image *col)
 
 /* a moon about 11 across, its dark side cut in bg */
 static void
-moon(Image *b, Point c, Image *col, Image *bg)
+moon(Image *b, Point c, int r, Image *col, Image *bg)
 {
-	disc(b, c, 6, col);
-	disc(b, Pt(c.x+3, c.y-3), 5, bg);
+	disc(b, c, r, col);
+	disc(b, Pt(c.x+r/2, c.y-r/2), r*5/6, bg);
 }
 
 /* a sun: a disc and eight rays */
 static void
-sun(Image *b, Point c, Image *col)
+sun(Image *b, Point c, int r, Image *col)
 {
 	int i;
 	double a;
 
-	disc(b, c, 3, col);
+	disc(b, c, r/2, col);
 	for(i=0; i<8; i++){
 		a = i*PI/4;
-		line(b, Pt(c.x+4.3*cos(a)+0.5, c.y+4.3*sin(a)+0.5),
-			Pt(c.x+5.9*cos(a)+0.5, c.y+5.9*sin(a)+0.5), Endsquare, Endsquare, 0, col, ZP);
+		line(b, Pt(c.x+0.72*r*cos(a)+0.5, c.y+0.72*r*sin(a)+0.5),
+			Pt(c.x+0.98*r*cos(a)+0.5, c.y+0.98*r*sin(a)+0.5), Endsquare, Endsquare, 0, col, ZP);
 	}
 }
 
@@ -537,31 +537,32 @@ drawpill(Image *b, Rectangle p)
 	Rectangle k;
 	Point mc, sc, kc;
 	Image *t;
-	int cy;
+	int cy, kr;
 
 	if(sixty == nil)
 		sixty = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x999999FF);
 	contour(b, p, Dy(p)/2, role[DBar]);
 	cy = (p.min.y+p.max.y)/2;
-	mc = Pt(p.min.x+12, cy);
-	sc = Pt(p.min.x+32, cy);
+	kr = Dy(p)/2-2;
+	mc = Pt(p.min.x+Dy(p)/2+3, cy);
+	sc = Pt(p.max.x-Dy(p)/2-3, cy);
 	kc = theme == 0? mc : sc;
 	/* the knob: the back colour in a ring of dim text at 60% */
-	k = Rect(kc.x-8, kc.y-8, kc.x+8, kc.y+8);
+	k = Rect(kc.x-kr, kc.y-kr, kc.x+kr, kc.y+kr);
 	t = allocimage(display, k, screen->chan, 0, DNofill);
 	if(t != nil){
 		draw(t, k, b, nil, k.min);
-		roundfill(t, k, 8, role[DTextdim], ZP);
+		roundfill(t, k, kr, role[DTextdim], ZP);
 		draw(b, k, t, sixty, ZP);
 		freeimage(t);
 	}
-	roundfill(b, insetrect(k, 1), 7, role[DBack], ZP);
+	roundfill(b, insetrect(k, 1), kr-1, role[DBack], ZP);
 	if(theme == 0){
-		moon(b, mc, role[DText], role[DBack]);
-		sun(b, sc, role[DTextdim]);
+		moon(b, mc, kr*3/4, role[DText], role[DBack]);
+		sun(b, sc, kr*3/4, role[DTextdim]);
 	}else{
-		moon(b, mc, role[DTextdim], role[DBar]);
-		sun(b, sc, role[DText]);
+		moon(b, mc, kr*3/4, role[DTextdim], role[DBar]);
+		sun(b, sc, kr*3/4, role[DText]);
 	}
 }
 
@@ -579,33 +580,36 @@ drawbar(void)
 	r = bar->r;
 	draw(bar, r, role[DBar], nil, ZP);
 	draw(bar, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), role[DBorder], nil, ZP);
-	cy = r.min.y + (Barheight-1)/2;
+	cy = r.min.y+4 + chipht/2;
 
 	/* an eye */
 	x = r.min.x+10;
-	eyer = Rect(x-6, r.min.y, x+22, r.max.y);
-	fillellipse(bar, Pt(x+8, cy), 8, 5, role[DTextdim], ZP);
-	fillellipse(bar, Pt(x+8, cy), 7, 4, role[DBar], ZP);
-	fillellipse(bar, Pt(x+8, cy), 3, 3, role[DText], ZP);
-	fillellipse(bar, Pt(x+8, cy), 1, 1, role[DBar], ZP);
+	/* an eye as wide as 0.8 chips and half as high */
+	n = chipht*2/5;
+	eyer = Rect(x-6, r.min.y, x+2*n+6, r.max.y);
+	fillellipse(bar, Pt(x+n, cy), n, n*5/8, role[DTextdim], ZP);
+	fillellipse(bar, Pt(x+n, cy), n-1, n*5/8-1, role[DBar], ZP);
+	fillellipse(bar, Pt(x+n, cy), n*3/8, n*3/8, role[DText], ZP);
+	fillellipse(bar, Pt(x+n, cy), n/8, n/8, role[DBar], ZP);
 	if(kprintnew && wkprint != nil && ishidden(wkprint))
-		fillellipse(bar, Pt(x+18, cy-5), 2, 2, role[DAlert], ZP);
+		fillellipse(bar, Pt(x+2*n+2, cy-n*5/8), 2, 2, role[DAlert], ZP);
 	else
 		kprintnew = 0;
-	x += 16+14;
+	x += 2*n+14;
 
 	/* the desktops */
-	n = Barheight-12;
+	m = barband(0, 0);
+	n = Dy(m);
 	wid = n*Dx(deskr)/Dy(deskr);
 	for(d=0; d<ndesk; d++){
-		m = Rect(x, cy-n/2, x+wid, cy-n/2+n);
+		m = barband(x, x+wid);
 		minir[d] = insetrect(m, -3);
 		drawmini(bar, m, d);
 		x = m.max.x+10;
 	}
 	plusr = ZR;
 	if(ndesk < Maxdesk){
-		plusr = Rect(x, cy-n/2, x+n, cy-n/2+n);
+		plusr = barband(x, x+n);
 		m = insetrect(plusr, 3);
 		draw(bar, Rect(m.min.x, cy, m.max.x, cy+1), role[DTextdim], nil, ZP);
 		draw(bar, Rect((m.min.x+m.max.x)/2, m.min.y, (m.min.x+m.max.x)/2+1, m.max.y), role[DTextdim], nil, ZP);
@@ -614,23 +618,23 @@ drawbar(void)
 	x += 4;
 
 	/* right to left: the theme, the clock, the other items */
-	/* 44×18, 5 to 23 on a bar 28 high */
-	piller = Rect(r.max.x-12-44, r.min.y+5, r.max.x-12, r.min.y+23);
+	/* a chip 2.3 times as wide as high */
+	piller = barband(r.max.x-12-chipht*23/10, r.max.x-12);
 	drawpill(bar, piller);
 	tm = localtime(time(0));
 	snprint(clock, sizeof clock, "%s %d %s  %.2d:%.2d",
 		days[tm->wday], tm->mday, months[tm->mon], tm->hour, tm->min);
-	p = Pt(piller.min.x-16-stringwidth(font, clock), cy-font->height/2);
+	p = Pt(piller.min.x-16-stringwidth(font, clock), bartexty());
 	string(bar, p, role[DTextdim], ZP, font, clock);
 	right = drawitems(bar, p.x-16, cy, Rect(p.x-4, r.min.y, piller.min.x-8, r.max.y));
 
 	/* the current window's label, between */
 	labelr = Rect(x, r.min.y, right, r.max.y);
 	if(editing){
-		f = Rect(x-4, r.min.y+4, labelr.max.x, r.max.y-5);
+		f = barband(x-4, labelr.max.x);
 		draw(bar, f, role[DBackalt], nil, ZP);
 		border(bar, f, 1, role[DOutlinehi], ZP);
-		p = string(bar, Pt(x, cy-font->height/2), role[DText], ZP, font, editbuf);
+		p = string(bar, Pt(x, bartexty()), role[DText], ZP, font, editbuf);
 		draw(bar, Rect(p.x+1, p.y, p.x+2, p.y+font->height), role[DText], nil, ZP);
 		return;
 	}
@@ -641,7 +645,7 @@ drawbar(void)
 	wid = Dx(labelr);
 	while(n > 0 && stringnwidth(font, s, n) > wid)
 		n--;
-	stringn(bar, Pt(x, cy-font->height/2), role[DTextdim], ZP, font, s, n);
+	stringn(bar, Pt(x, bartexty()), role[DTextdim], ZP, font, s, n);
 }
 
 /*
@@ -796,12 +800,39 @@ clockproc(void*)
 	}
 }
 
+/*
+ * every item on the bar sits in one band, the chip: the font's
+ * height and 4, even, 4 under the top of the bar and 4 over its
+ * bottom with its line.  Framed items are chips, a thin window's
+ * contour round them; text is set in the band by the font's height.
+ */
+Rectangle
+barband(int x0, int x1)
+{
+	return Rect(x0, bar->r.min.y+4, x1, bar->r.min.y+4+chipht);
+}
+
+int
+bartexty(void)
+{
+	return bar->r.min.y+4 + (chipht-font->height)/2;
+}
+
+void
+chip(Image *b, Rectangle r)
+{
+	contour(b, r, Dy(r)/4, role[DBar]);
+}
+
 /* (re)make the status bar for the screen as it is now */
 void
 barinit(void)
 {
+	chipht = font->height+4;
+	chipht += chipht&1;
+	barheight = chipht+8;
 	deskr = screen->r;
-	deskr.min.y += Barheight;
+	deskr.min.y += barheight;
 	freeimage(bar);
 	bar = allocwindow(wscreen, barrect(), Refbackup, DNofill);
 	if(bar == nil)
@@ -937,7 +968,7 @@ barsink(void)
 		barland();
 		return;
 	}
-	barmove(0, -Barheight);
+	barmove(0, -barheight);
 	floating = 0;
 	leftat = 0;
 	/* moving a window brings it to the front: the window over it after */
@@ -994,11 +1025,11 @@ barfloat(Mouse *m)
 	pushes = 0;
 	floating = 1;
 	leftat = 0;
-	barat(-Barheight);
+	barat(-barheight);
 	compmark(bar, composing > 1? Kfloat : Kbar);
 	topwindow(bar);
 	drawbar();
-	barmove(-Barheight, 0);
+	barmove(-barheight, 0);
 	return 1;
 }
 
