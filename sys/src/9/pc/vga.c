@@ -149,7 +149,11 @@ logor(Rectangle s)
 	return rectaddpt(rectsubpt(logo->r, logo->r.min), subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2)));
 }
 
-/* where the console's lines go */
+/*
+ * where the console's lines go: a box two thirds of the screen
+ * wide, centred, at the bottom for the strip and from under the
+ * logo for the full console; lines wrap at its width
+ */
 static Rectangle
 consr(VGAscr *scr)
 {
@@ -158,7 +162,7 @@ consr(VGAscr *scr)
 
 	s = scr->gscreen->clipr;
 	h = scr->memdefont->height;
-	r = Rect(s.min.x+Margin, 0, s.max.x-Margin, s.max.y-Margin);
+	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
 	if(full)
 		r.min.y = logor(s).max.y + h;
 	else
