@@ -877,8 +877,9 @@ barsink(void)
 	barmove(0, -Barheight);
 	floating = 0;
 	leftat = 0;
-	topwindow(t->i);
+	/* moving a window brings it to the front: the window over it after */
 	barat(0);
+	topwindow(t->i);
 	compmark(bar, Kbar);
 	flushimage(display, 1);
 }
