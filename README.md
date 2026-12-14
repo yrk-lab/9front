@@ -207,3 +207,12 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva11-live-resize/-resized.png | a window resized live, mid-drag and after |
 | riva11-float.png | the bar floating over a fullscreen window after pushing at the top |
 | riva11-float-gone.png | gone again a second after the mouse left it |
+
+## phase 12
+
+| shot | what |
+|---|---|
+| riva12-scroll-light.png / -dark.png | the lit scroll bar thumb of a riva text window, light (now a teal edge on a tinted fill) and dark (as before), 3x |
+| riva12-scroll-light-full.png | riva, acme and sam in the light theme |
+| riva12-sel-dark-before/-after.png | acme's selections in the dark theme: button 1 with button 2 held, then button 1 with button 3 held; before and after selblend |
+| riva12-sel-light-before/-after.png | the same in the light theme |
