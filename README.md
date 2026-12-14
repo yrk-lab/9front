@@ -32,3 +32,23 @@ Each shot is a step of one run of the test script.
 | riva2-solo.png | button 2 on the current miniature: only the current window left |
 | riva2-label-edit.png | the bar's label being edited in place |
 | riva2-light-toggle.png | after a click on the sun and moon pill: light, windows redrawn |
+
+## phase 3
+
+Programs follow the theme: libdraw copies riva's named theme images into each
+program's display, and acme and stats take their colours from them. Windows: rc
+(top left), stats (bottom left), acme on libdraw/theme.c (right). One run of the
+test script, dark first.
+
+| file | what |
+|---|---|
+| riva3-dark.png | dark: rc, stats and acme all dark |
+| riva3-dark-stats-menu.png | libdraw's menuhit (stats, button 3) in the dark theme |
+| riva3-eye-list.png | button 2 on the eye: the window list drops down under the bar |
+| riva3-glance.png | At Glance with three windows, tiles at most a third of the screen |
+| riva3-toggle-before.png, riva3-toggle-after.png | a click on the sun and moon pill: every program redraws in light |
+| riva3-light-stats-menu.png | the same menu after the switch |
+| riva3-fullscreen.png | wctl fullscreen on the rc window: it covers the bar |
+| riva3-window-item.png | button 3 menu on the fullscreen window, reading Window |
+| riva3-restored.png | after choosing Window: back where it was |
+| riva3-light.png | riva -t light from the start: acme and stats as they always look |
