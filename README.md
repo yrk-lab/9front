@@ -100,3 +100,16 @@ paint test program for the corner check and new windows made in the shots.
 | riva5-graphs-menu.png | button 3 on a graph: stats(8)'s menu |
 | riva5-graphs-bar.png | 3x: idle added from that menu |
 | riva5-glance.png, riva5-glance-tab.png, riva5-glance-picked.png | At Glance; Super-Tab moves the ring; letting Super go picks acme |
+
+## phase 5b
+
+Kernel: the branch's pc64. rc moved up to just below the bar.
+
+| file | what |
+|---|---|
+| riva5b-bar-shadow-dark.png, riva5b-bar-shadow-dark-zoom.png | the bar's shadow over rc and the backdrop (6x) |
+| riva5b-bar-shadow-light.png, riva5b-bar-shadow-light-zoom.png | the same in the light theme, lighter |
+| riva5b-fullscreen.png | rc fullscreen: it covers the bar and its shadow |
+| riva5b-supertab-round.png, riva5b-supertab-round-zoom.png | Super-Tab's frame on rc, its corners round (5x) |
+| riva5b-supertab-held.png, riva5b-supertab-esc.png | Super-Tab held, then Escape: the frame goes, the clock stays current |
+| riva5b-new-sweep.png | New's band over acme, filled with outlinehi at 15% |
