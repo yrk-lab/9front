@@ -254,6 +254,8 @@ struct Hw
 	u32int	seq;	/* the last batch or blit that drew on or with the image */
 	uchar	cpu;	/* the CPU's cache may hold newer pixels */
 	uchar	gpu;	/* the GPU drew since the CPU last looked */
+	uchar	disc;	/* discards' look at the texels, plus 1; 0 not looked */
+	Rectangle	discr;	/* of this rectangle of them */
 };
 
 static struct {
@@ -1121,8 +1123,10 @@ i915sync(Memimage *i, Rectangle r, int mode)
 			cflushimage(i);
 			h->gpu = 0;
 		}
-		if(mode != Mread)
+		if(mode != Mread){
 			h->cpu = 1;
+			h->disc = 0;
+		}
 	}
 	z = zof(i->data);
 	if(z == nil || !eqrect(z->r, i->r))
@@ -1270,6 +1274,7 @@ i915draw(Memdrawparam *par)
 				return 0;
 			h->seq = s;
 			h->gpu = 1;
+			h->disc = 0;
 			return 1;
 		}
 	}
@@ -1300,26 +1305,17 @@ alphazero(u32int t)
 	return (t & 0xFF) == 0 ? (t == 0 ? Kkill : Kadd) : Kclear;
 }
 
+/* the rule for the texels of src alone */
 static int
-discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+texdiscards(Memimage *src)
 {
-	int i, x, y, k, r, sh, w;
+	int x, y, r, sh, w;
 	u32int t, *p;
 
 	r = Kclear;
-	for(i = 0; i < n; i++)
-		if((k = alphazero(v[i].c)) > r)
-			r = k;
-	if(plain){
-		if((k = alphazero(srgba)) > r)
-			r = k;
-		return r;
-	}
-	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
-		return r;
 	sh = src->chan == RGBA32 ? 0 : 24;
 	w = Dx(src->r);
-	for(y = src->r.min.y; y < src->r.max.y && r != Kadd; y++){
+	for(y = src->r.min.y; y < src->r.max.y; y++){
 		p = (u32int*)byteaddr(src, Pt(src->r.min.x, y));
 		for(x = 0; x < w; x++){
 			t = p[x];
@@ -1330,6 +1326,41 @@ discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 		}
 	}
 	return r;
+}
+
+static int
+discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+{
+	int i, k, r;
+	Hw *h;
+
+	r = Kclear;
+	for(i = 0; i < n; i++)
+		if((k = alphazero(v[i].c)) > r)
+			r = k;
+	if(plain){
+		if((k = alphazero(srgba)) > r)
+			r = k;
+		return r;
+	}
+	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32 || r == Kadd)
+		return r;
+	/*
+	 * Looking at every texel takes long for a big texture drawn
+	 * often: the answer is kept with the image until it is drawn on
+	 * (i915sync, or by the GPU).
+	 */
+	h = ishwimage(src) ? nil : gethw(src->data);
+	if(h != nil && h->disc != 0 && eqrect(h->discr, src->r))
+		k = h->disc - 1;
+	else{
+		k = texdiscards(src);
+		if(h != nil){
+			h->disc = k + 1;
+			h->discr = src->r;
+		}
+	}
+	return k > r ? k : r;
 }
 
 typedef struct Map Map;
@@ -2069,6 +2100,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		hd->seq = ig.seq;
 		if(hd->rt != nil)
 			hd->gpu = 1;
+		hd->disc = 0;
 		if(ishwimage(dst))
 			ig.scrseq = ig.seq;
 		if(c.m.tex)
