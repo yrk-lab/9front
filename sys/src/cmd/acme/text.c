@@ -33,7 +33,7 @@ textinit(Text *t, File *f, Rectangle r, Reffont *rf, Image *cols[NCOL])
 	t->reffont = rf;
 	t->tabstop = maxtab;
 	memmove(t->Frame.cols, cols, sizeof t->Frame.cols);
-	t->tickcol = display->theme[DOutline];	/* dim until the mouse comes */
+	t->tickstyle = Dimmed;	/* until the mouse comes */
 	textredraw(t, r, rf->f, screen, -1);
 }
 

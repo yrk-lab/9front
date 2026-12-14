@@ -72,10 +72,7 @@ textscrdraw(Text *t)
 		/* move r1, r2 to (0,0) to avoid clipping */
 		r2 = rectsubpt(r2, r1.min);
 		r1 = rectsubpt(r1, r1.min);
-		draw(b, r1, t->cols[BORD], nil, ZP);
-		draw(b, r2, t->cols[BACK], nil, ZP);
-		r2.min.x = r2.max.x-1;
-		draw(b, r2, t->cols[BORD], nil, ZP);
+		drawscroll(b, r1, r2, t->cols[BACK], t->tickstyle);
 		draw(t->b, r, b, nil, Pt(0, r1.min.y));
 /*flushimage(display, 1);/*BUG?*/
 	}

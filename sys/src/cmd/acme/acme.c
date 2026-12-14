@@ -936,33 +936,35 @@ iconinit(void)
 }
 
 static void
-settick(Text *t, Image *c)
+settick(Text *t, int style)
 {
 	Point p;
 
-	if(t->tickcol == c)
+	if(t->tickstyle == style)
 		return;
 	if(t->ticked){
 		p = frptofchar(t, t->p0);
 		frtick(t, p, 0);
-		t->tickcol = c;
+		t->tickstyle = style;
 		frtick(t, p, 1);
 	}else
-		t->tickcol = c;
+		t->tickstyle = style;
 }
 
-/* a window's tag and body light or dim together */
+/* a window's tag, body and scroll bar light or dim together */
 static void
 lighttext(Text *t, int on)
 {
-	Image *c;
+	int s;
 
-	c = on? nil : display->theme[DOutline];
+	s = on? Lit : Dimmed;
 	if(t->w != nil){
-		settick(&t->w->tag, c);
-		settick(&t->w->body, c);
+		settick(&t->w->tag, s);
+		settick(&t->w->body, s);
+		t->w->body.lastsr = nullrect;
+		textscrdraw(&t->w->body);
 	}else
-		settick(t, c);
+		settick(t, s);
 }
 
 /*
