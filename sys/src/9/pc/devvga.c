@@ -161,6 +161,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 			r = actualscreensize(scr);
 			if(scr->width != r.max.x || scr->height != r.max.y)
 				p = seprint(p, e, "actualsize %dx%d\n", r.max.x, r.max.y);
+			if(drawdpi > 0)
+				p = seprint(p, e, "dpi %d\n", drawdpi);
 			p = seprint(p, e, "tilt %s\n", tiltstr[scr->tilt]);
 		}
 		p = seprint(p, e, "hwgc %s\n",
@@ -170,8 +172,6 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		p = seprint(p, e, "addr p 0x%.8llux v %#p size %#ux\n",
 			scr->paddr, scr->vaddr, scr->apsize);
 		p = seprint(p, e, "softscreen %s\n", scr->softscreen ? "on" : "off");
-		if(drawdpi > 0)
-			p = seprint(p, e, "dpi %d\n", drawdpi);
 		USED(p);
 		n = readstr(offset, a, n, s);
 		poperror();
