@@ -55,13 +55,17 @@ enum	/* looks of the border */
 };
 
 static Image	*cmask;
+static Image	*ring[Selborder+1];	/* discs round cmask's centre, radius Radius-k */
 static Image	*shadow[2];
 static Image	*barshadow;
 static Image	*edge[Nedge];
 
-/* a disc of radius Radius in a 2Radius square, 4×4 samples a pixel */
+/*
+ * a disc of radius rad round the middle of a 2Radius square, each
+ * pixel the share of it inside, from 16×16 samples
+ */
 static Image*
-mkmask(void)
+mkmask(int rad)
 {
 	uchar buf[2*Radius*2*Radius];
 	int x, y, i, j, n, dx, dy;
@@ -70,14 +74,14 @@ mkmask(void)
 	for(y=0; y<2*Radius; y++)
 		for(x=0; x<2*Radius; x++){
 			n = 0;
-			for(j=0; j<4; j++)
-				for(i=0; i<4; i++){
-					dx = 8*x + 2*i + 1 - 8*Radius;
-					dy = 8*y + 2*j + 1 - 8*Radius;
-					if(dx*dx + dy*dy <= 64*Radius*Radius)
+			for(j=0; j<16; j++)
+				for(i=0; i<16; i++){
+					dx = 32*x + 2*i + 1 - 32*Radius;
+					dy = 32*y + 2*j + 1 - 32*Radius;
+					if(dx*dx + dy*dy <= 1024*rad*rad)
 						n++;
 				}
-			buf[y*2*Radius + x] = n*255/16;
+			buf[y*2*Radius + x] = (n*255+128)/256;
 		}
 	m = allocimage(display, Rect(0, 0, 2*Radius, 2*Radius), GREY8, 0, DBlack);
 	if(m == nil)
@@ -139,21 +143,22 @@ loadshadow(Image *s, int n, int dev, int dy, int a)
 
 /*
  * one corner of the border, in the quarter q of e: as wborder draws
- * it, but round: each line goes through the disc moved in by its
- * distance from the edge (d is the way in); inside the border the
- * image is clear, so the window shows through
+ * it, but round: the line k in from the edge goes round the circle
+ * of radius Radius-k about the corner's centre, as the window's own
+ * outline does about it; inside the border the image is clear, so
+ * the window shows through
  */
 static void
-paintcorner(Image *e, Point q, Point d, Image *outer, Image *mid)
+paintcorner(Image *e, Point q, Point, Image *outer, Image *mid)
 {
 	Rectangle r;
 
 	r = Rpt(q, addpt(q, Pt(Radius, Radius)));
 	draw(e, r, outer, nil, ZP);
 	if(mid != nil)
-		gendraw(e, r, mid, ZP, cmask, subpt(q, d));
-	gendraw(e, r, role[DBorder], ZP, cmask, subpt(q, mulpt(d, Selborder-1)));
-	gendrawop(e, r, display->black, ZP, cmask, subpt(q, mulpt(d, Selborder)), DoutS);
+		gendraw(e, r, mid, ZP, ring[1], q);
+	gendraw(e, r, role[DBorder], ZP, ring[Selborder-1], q);
+	gendrawop(e, r, display->black, ZP, ring[Selborder], q, DoutS);
 }
 
 static void
@@ -229,7 +234,9 @@ compinit(void)
 	Image *t;
 
 	if(cmask == nil){
-		cmask = mkmask();
+		for(i=0; i<=Selborder; i++)
+			ring[i] = mkmask(Radius-i);
+		cmask = ring[0];
 		for(i=0; i<2; i++){
 			o = reach(i);
 			dy = shadows[i].dy;
