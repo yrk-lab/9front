@@ -250,7 +250,7 @@ backdrop(void)
 	}
 	draw(background, background->r, role[DDesk], nil, ZP);
 	r = rectaddpt(logo->r, subpt(screen->r.max, logo->r.max));
-	r = rectaddpt(r, Pt(-Dy(logo->r)/4, -Dy(logo->r)/4));
+	r = rectaddpt(r, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
 	draw(background, r, role[DDeskmark], logo, logo->r.min);
 }
 

@@ -21,7 +21,7 @@ struct Gray
 	uchar	*p;	/* coverage, 0 to 255 */
 };
 
-int	height = 200;
+int	height = 300;
 
 void
 usage(void)
@@ -300,7 +300,7 @@ main(int argc, char *argv[])
 	char *bunny, *font;
 	Gray g, t, d;
 	Memimage *m;
-	int gw, th, tw, gap;
+	int gh, gw, th, tw, tx, half;
 
 	bunny = "/lib/bunny.bit";
 	font = "/lib/font/bit/lucidasans/lsr.24";
@@ -318,15 +318,27 @@ main(int argc, char *argv[])
 	if(argc > 2 || height < 16)
 		usage();
 	memimageinit();
+	/*
+	 * as the design has it: the word under Glenda, its capitals
+	 * 0.19 of her height, its centre 0.12 of it to the right of
+	 * hers, tucked 0.013 of it up under her feet; the image is
+	 * centred on Glenda, so whoever centres it centres her
+	 */
 	g = silhouette(bunny);
 	t = word(font, "Plan 9");
-	gw = g.w * height / g.h;
-	th = height * 3/10;		/* the word's capitals */
+	gh = height * 1000 / 1177;
+	gw = g.w * gh / g.h;
+	th = gh * 19/100;
 	tw = t.w * th / t.h;
-	gap = height/8;
-	d = grayalloc(gw + gap + tw, height);
-	place(d, g, 0, 0, height);
-	place(d, t, gw+gap, height - th - height/20, th);
+	tx = gh * 12/100 - tw/2;	/* from Glenda's centre */
+	half = gw/2;
+	if(tx+tw > half)
+		half = tx+tw;
+	if(-tx > half)
+		half = -tx;
+	d = grayalloc(2*half, gh + th - gh*13/1000);
+	place(d, g, half - gw/2, 0, gh);
+	place(d, t, half + tx, gh - gh*13/1000, th);
 	m = allocmemimage(Rect(0, 0, d.w, d.h), GREY8);
 	if(m == nil)
 		sysfatal("allocmemimage: %r");
