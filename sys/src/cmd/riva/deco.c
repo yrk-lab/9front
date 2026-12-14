@@ -163,6 +163,31 @@ wlight(Window *w)
 }
 
 /*
+ * the focus marks, over the outer line and the gradient: from each
+ * bottom corner along the bottom and up to the end of the corner,
+ * the ends rounded by a pixel; devdraw draws the corners themselves
+ * round, from the border's corner image
+ */
+static void
+focusmarks(Image *i, Rectangle r)
+{
+	Image *c;
+	int y;
+
+	c = role[DFocus];
+	y = r.max.y - Focuswid;
+	draw(i, Rect(r.min.x, y, r.min.x+Focuslen-1, r.max.y), c, nil, ZP);
+	draw(i, Rect(r.min.x+Focuslen-1, y+1, r.min.x+Focuslen, r.max.y-1), c, nil, ZP);
+	draw(i, Rect(r.max.x-Focuslen+1, y, r.max.x, r.max.y), c, nil, ZP);
+	draw(i, Rect(r.max.x-Focuslen, y+1, r.max.x-Focuslen+1, r.max.y-1), c, nil, ZP);
+	y = r.max.y - Focusup;
+	draw(i, Rect(r.min.x, y+1, r.min.x+Focuswid, r.max.y), c, nil, ZP);
+	draw(i, Rect(r.min.x+1, y, r.min.x+Focuswid-1, y+1), c, nil, ZP);
+	draw(i, Rect(r.max.x-Focuswid, y+1, r.max.x, r.max.y), c, nil, ZP);
+	draw(i, Rect(r.max.x-Focuswid+1, y, r.max.x-1, y+1), c, nil, ZP);
+}
+
+/*
  * the 4 pixel border: a dark line, two pixels of gradient, a dark line;
  * the current window has focus marks at its bottom corners
  */
@@ -188,12 +213,8 @@ wborder(Window *w)
 		wcomp(w);
 		return;
 	}
-	if(w == input && !w->sizing){
-		draw(w->i, Rect(r.min.x, r.max.y-Focuswid, r.min.x+Focuslen, r.max.y), role[DFocus], nil, ZP);
-		draw(w->i, Rect(r.min.x, r.max.y-Focusup, r.min.x+Focuswid, r.max.y), role[DFocus], nil, ZP);
-		draw(w->i, Rect(r.max.x-Focuslen, r.max.y-Focuswid, r.max.x, r.max.y), role[DFocus], nil, ZP);
-		draw(w->i, Rect(r.max.x-Focuswid, r.max.y-Focusup, r.max.x, r.max.y), role[DFocus], nil, ZP);
-	}
+	if(w == input && !w->sizing)
+		focusmarks(w->i, r);
 	wcomp(w);
 }
 

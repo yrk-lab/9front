@@ -323,8 +323,8 @@ enum	/* border gradients */
 
 	Nband	= 8,	/* bands in a gradient */
 	Barheight	= 28,	/* status bar */
-	Focuslen	= 16,	/* focus mark along the bottom */
-	Focusup	= 10,	/* and up the side */
+	Focuslen	= 24,	/* focus mark along the bottom: round the corner, then 16 */
+	Focusup	= 9,	/* and up the side, to the end of the corner */
 	Focuswid	= 3,
 };
 
