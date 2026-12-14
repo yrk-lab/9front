@@ -51,7 +51,6 @@ enum
 {
 	Selborder		= 4,		/* border of every window */
 	Scrollwid 		= 12,		/* width of scroll bar */
-	Thumbwid		= 7,		/* width of its thumb */
 	Scrollgap 		= 4,		/* gap right of scroll bar */
 	BIG			= 3,		/* factor by which window dimension can exceed screen */
 	TRUE		= 1,

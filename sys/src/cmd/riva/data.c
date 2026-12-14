@@ -355,6 +355,7 @@ themepublish(void)
 		if(nameimage(role[i], buf, 1) < 0)
 			fprint(2, "riva: can't name %s: %r\n", buf);
 	}
+	themeload(display);	/* riva's own, for libdraw's scroll bars */
 }
 
 static void
@@ -385,4 +386,5 @@ themeset(int th)
 	for(i=0; i<NGRAD; i++)
 		for(k=0; k<Nband; k++)
 			repaint(grad[i][k], mix(t[gradroles[i][0]], t[gradroles[i][1]], k, Nband));
+	themeload(display);
 }

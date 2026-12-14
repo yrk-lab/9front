@@ -322,15 +322,20 @@ wsetselect(Window *w, uint q0, uint q1)
 	w->p1 = p1;
 }
 
+/* the text, the tick and the scroll bar: current, other or holding */
 static void
 wsetcols(Window *w, int topped)
 {
-	if(w->holding)
+	if(w->holding){
 		w->cols[TEXT] = role[DHold];
-	else if(topped)
+		w->tickstyle = Held;
+	}else if(topped){
 		w->cols[TEXT] = role[DText];
-	else
+		w->tickstyle = Lit;
+	}else{
 		w->cols[TEXT] = role[DTextdim];
+		w->tickstyle = Dimmed;
+	}
 }
 
 void

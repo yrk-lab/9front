@@ -63,25 +63,15 @@ scrpos(Rectangle r, uint p0, uint p1, uint tot)
 	return q;
 }
 
-/* a mask of alpha a, made once */
-static Image*
-alpha(Image **m, int a)
-{
-	if(*m == nil)
-		*m = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, a*0x01010101);
-	return *m;
-}
-
 /*
- * no band: a rule at the right, and the thumb a narrow bar
- * outlined in the window's border gradient; in hold mode the rule
- * and the thumb are tinted with the hold colour too
+ * libdraw's scroll bar: no band, a rule at the right, and the
+ * thumb a narrow bar outlined in the window's border gradient; in
+ * hold mode the rule and the thumb are tinted with the hold colour
  */
 void
 wscrdraw(Window *w)
 {
-	static Image *rule, *thumb;
-	Rectangle r, r1, r2, t;
+	Rectangle r, r1, r2;
 	Image *b;
 
 	b = scrtemps();
@@ -97,18 +87,7 @@ wscrdraw(Window *w)
 		/* move r1, r2 to (0,0) to avoid clipping */
 		r2 = rectsubpt(r2, r1.min);
 		r1 = rectsubpt(r1, r1.min);
-		draw(b, r1, role[DBack], nil, ZP);
-		t = Rect(r1.max.x-1, r1.min.y, r1.max.x, r1.max.y);
-		draw(b, t, role[DBorder], nil, ZP);
-		if(w->holding)
-			draw(b, t, role[DHold], alpha(&rule, 0x99), ZP);
-		t = Rect(r1.min.x+2, r2.min.y, r1.min.x+2+Thumbwid, r2.max.y);
-		gradfill(b, t, wgrad(w), t);
-		if(Dy(t) > 2){
-			draw(b, insetrect(t, 1), role[DBackalt], nil, ZP);
-			if(w->holding)
-				draw(b, insetrect(t, 1), role[DHold], alpha(&thumb, 0x40), ZP);
-		}
+		drawscroll(b, r1, r2, role[DBack], w->tickstyle);
 		draw(w->i, r, b, nil, Pt(0, r1.min.y));
 	}
 }
