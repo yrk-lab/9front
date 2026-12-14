@@ -52,7 +52,8 @@ void	glance(void);
 void	labeledit(Rectangle);
 int	barclick(Mouse*);
 void	themeswitch(void);
-void	themeload(int);
+void	themeset(int);
+void	themepublish(void);
 void	runcmd(int);
 
 #define	runemalloc(n)		malloc((n)*sizeof(Rune))

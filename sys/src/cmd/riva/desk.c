@@ -175,6 +175,7 @@ wfullscreen(Window *w)
 	w->fullscreen = !w->fullscreen;
 	incref(w);
 	wcurrent(w);
+	wtopme(w);
 	wsendctlmesg(w, Reshaped, r, i);
 	wclose(w);
 }
@@ -191,7 +192,7 @@ themeswitch(void)
 	Image *im;
 	int i, n;
 
-	themeload(!theme);
+	themeset(!theme);
 	draw(view, view->r, background, nil, ZP);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)

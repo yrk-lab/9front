@@ -108,6 +108,17 @@ Return, Escape or a click elsewhere ends the edit and keeps it.
 Button 1 on the sun and moon switches between the dark and light
 theme while running.
 .PP
+.I Riva
+serves its theme to programs as named images
+.BR theme.back ,
+.BR theme.text ,
+and so on, which
+.I libdraw
+copies into each program's display (see
+.IR theme (2)).
+On a switch it paints them again and sends every window a resize,
+so programs that take their colours from the theme follow it.
+.PP
 .I Wctl
 also takes
 .B glance

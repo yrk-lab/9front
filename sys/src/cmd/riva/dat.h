@@ -302,22 +302,9 @@ Cursor	query;
 Cursor	*corners[9];
 Cursor	skull;
 
-enum	/* colour roles */
+enum	/* colour roles: the theme's (draw.h), then riva's own */
 {
-	DDesk,
-	DDeskmark,
-	DBack,
-	DBackalt,
-	DText,
-	DTextdim,
-	DSelect,
-	DHold,
-	DBorder,
-	DOutlinelo,
-	DOutline,
-	DOutlinehi,
-	DFocus,
-	DBar,
+	DBar	= Nthemerole,
 	NROLE,
 };
 

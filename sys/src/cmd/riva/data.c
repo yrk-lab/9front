@@ -199,12 +199,21 @@ static ulong roles[][NROLE] = {
 	[DText]		0xE8E8E6FF,
 	[DTextdim]	0x9A9AA0FF,
 	[DSelect]	0x3E5C82FF,
+	[DSelect2]	0xE06C6CFF,
+	[DSelect3]	0x6CC070FF,
 	[DHold]		0x5A7FAEFF,
 	[DBorder]	0x111113FF,
 	[DOutlinelo]	0x46464CFF,
 	[DOutline]	0x6C6C72FF,
 	[DOutlinehi]	0xA4A4ABFF,
 	[DFocus]	0xFFCC00FF,
+	[DAlert]	0xE5534BFF,
+	[DGood]		0x57AB5AFF,
+	[DLink]		0x6CB6FFFF,
+	[DShadow]	0x00000066,
+	[DBlend]	0x999999FF,
+	[DTint]		0x141414FF,
+	[DHint]		0x303030FF,
 	[DBar]		0x18181BFF,
 	},
 	{	/* light */
@@ -215,12 +224,21 @@ static ulong roles[][NROLE] = {
 	[DText]		0x000000FF,
 	[DTextdim]	0x6A6A70FF,
 	[DSelect]	0x9EEEEEFF,
+	[DSelect2]	0xAA0000FF,
+	[DSelect3]	0x006600FF,
 	[DHold]		0x005DBBFF,
 	[DBorder]	0x3A3A40FF,
 	[DOutlinelo]	0x9ECACAFF,
 	[DOutline]	0xBEE6E6FF,
 	[DOutlinehi]	0x55AAAAFF,
 	[DFocus]	0xFF8A00FF,
+	[DAlert]	0xCC2222FF,
+	[DGood]		0x228B22FF,
+	[DLink]		0x0055CCFF,
+	[DShadow]	0x00000038,
+	[DBlend]	0xFFFFFFFF,
+	[DTint]		0xFFFFFFFF,
+	[DHint]		0x303030FF,
 	[DBar]		0xECECE8FF,
 	},
 };
@@ -233,14 +251,29 @@ static int gradroles[NGRAD][2] = {
 };
 
 static Image*
-paint(ulong c)
+paint(ulong chan, ulong c)
 {
 	Image *i;
 
-	i = allocimage(display, Rect(0,0,1,1), screen->chan, 1, c);
+	i = allocimage(display, Rect(0,0,1,1), chan, 1, c);
 	if(i == nil)
 		error("can't allocate colours");
 	return i;
+}
+
+/* the shadow has alpha; blend, tint and hint are masks */
+static ulong
+rolechan(int r)
+{
+	switch(r){
+	case DShadow:
+		return RGBA32;
+	case DBlend:
+	case DTint:
+	case DHint:
+		return GREY8;
+	}
+	return screen->chan;
 }
 
 /* step k of n from colour a to colour b */
@@ -267,10 +300,11 @@ iconinit(void)
 
 	t = roles[theme];
 	for(i=0; i<NROLE; i++)
-		role[i] = paint(t[i]);
+		role[i] = paint(rolechan(i), t[i]);
 	for(i=0; i<NGRAD; i++)
 		for(k=0; k<Nband; k++)
-			grad[i][k] = paint(mix(t[gradroles[i][0]], t[gradroles[i][1]], k, Nband));
+			grad[i][k] = paint(screen->chan, mix(t[gradroles[i][0]], t[gradroles[i][1]], k, Nband));
+	themepublish();
 	background = role[DDesk];
 	cols[BACK] = role[DBack];
 	cols[HIGH] = role[DSelect];
@@ -280,22 +314,40 @@ iconinit(void)
 	sizecol = role[DFocus];
 }
 
+/*
+ * serve the theme's roles as named images, theme.back and so on,
+ * for libdraw to copy into each program's display->theme
+ */
+void
+themepublish(void)
+{
+	char buf[32];
+	int i;
+
+	for(i=0; i<Nthemerole; i++){
+		snprint(buf, sizeof buf, "theme.%s", themename[i]);
+		if(nameimage(role[i], buf, 1) < 0)
+			fprint(2, "riva: can't name %s: %r\n", buf);
+	}
+}
+
 static void
 repaint(Image *i, ulong c)
 {
 	Image *t;
 
-	t = paint(c);
-	draw(i, i->r, t, nil, ZP);
+	t = paint(i->chan, c);
+	drawop(i, i->r, t, nil, ZP, S);
 	freeimage(t);
 }
 
 /*
  * change to theme th in place: the images keep their names, so
- * everything that holds one (the screen's fill, frames) follows
+ * everything that holds one (the screen's fill, frames, programs
+ * at their next getwindow) follows
  */
 void
-themeload(int th)
+themeset(int th)
 {
 	ulong *t;
 	int i, k;
