@@ -799,6 +799,10 @@ dstflush(int dstid, Memimage *dst, Rectangle r)
 	Memlayer *l;
 	Comp *c;
 
+	/* drawing under a composed screen's windows: compose them over it again */
+	for(c=comps; c!=nil; c=c->next)
+		if(dst != nil && dst == c->ds->screen->image)
+			compdamage(c, r);
 	if(dstid == 0){
 		combinerect(&flushrect, r);
 		return;
