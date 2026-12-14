@@ -108,6 +108,7 @@ struct Frame
 	Image	*tick;	/* typing tick */
 	Image	*tickback;	/* saved image under tick */
 	int	ticked;	/* flag: is tick onscreen? */
+	Image	*tickcol;	/* tick colour, if not cols[TEXT] */
 };
 .EE
 .PP
@@ -333,7 +334,14 @@ draws (if
 is non-zero) or removes (if
 .I up
 is zero) the tick at the screen position indicated by
-.IR pt .
+.IR pt ,
+in
+.B tickcol
+if it is set and in the text colour otherwise;
+.I frinit
+leaves
+.B tickcol
+as it is.
 .I Frdrawsel
 repaints a section of the frame, delimited by character positions
 .I p0

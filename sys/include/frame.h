@@ -49,6 +49,7 @@ struct Frame
 	Image		*tick;	/* typing tick */
 	Image		*tickback;	/* saved image under tick */
 	int			ticked;	/* flag: is tick onscreen? */
+	Image		*tickcol;	/* tick colour, if not cols[TEXT] */
 };
 
 ulong	frcharofpt(Frame*, Point);
