@@ -78,6 +78,42 @@ wborder(Window *w)
 }
 
 /*
+ * the backdrop, under all windows: the desk's colour with the mark,
+ * Glenda and the word Plan 9 (/lib/riva/logo, made by mklogo), in
+ * the desk mark's colour at the bottom right
+ */
+static Image	*logo;
+
+void
+backdrop(void)
+{
+	Rectangle r;
+	int fd;
+
+	if(logo == nil && (fd = open("/lib/riva/logo", OREAD)) >= 0){
+		logo = readimage(display, fd, 0);
+		close(fd);
+	}
+	if(logo == nil || Dy(logo->r) > Dy(screen->r)/2 || Dx(logo->r) > Dx(screen->r)/2){
+		background = role[DDesk];
+		return;
+	}
+	if(background == nil || background == role[DDesk] || !eqrect(background->r, screen->r)){
+		if(background != nil && background != role[DDesk])
+			freeimage(background);
+		background = allocimage(display, screen->r, screen->chan, 0, DNofill);
+		if(background == nil){
+			background = role[DDesk];
+			return;
+		}
+	}
+	draw(background, background->r, role[DDesk], nil, ZP);
+	r = rectaddpt(logo->r, subpt(screen->r.max, logo->r.max));
+	r = rectaddpt(r, Pt(-Dy(logo->r)/4, -Dy(logo->r)/4));
+	draw(background, r, role[DDeskmark], logo, logo->r.min);
+}
+
+/*
  * the status bar
  */
 static char *days[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };

@@ -28,3 +28,10 @@ $O.out:	/$objtype/lib/libdraw.a /$objtype/lib/libframe.a \
 syms:V:
 	$CC -a $CFLAGS riva.c	> syms
 	$CC -aa $CFLAGS *.c 	>>syms
+
+# the backdrop's mark
+$O.mklogo:	mklogo.$O
+	$LD $LDFLAGS -o $target $prereq
+logo:V:	$O.mklogo
+	mkdir -p /lib/riva
+	$O.mklogo >/lib/riva/logo

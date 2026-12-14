@@ -55,6 +55,7 @@ int	barclick(Mouse*);
 void	themeswitch(void);
 void	themeset(int);
 ulong	themeshadow(void);
+void	backdrop(void);
 void	compinit(void);
 void	compshadows(void);
 void	compmark(Image*, int);

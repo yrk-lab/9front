@@ -194,6 +194,7 @@ themeswitch(void)
 
 	themeset(!theme);
 	compshadows();
+	backdrop();
 	draw(view, view->r, background, nil, ZP);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)

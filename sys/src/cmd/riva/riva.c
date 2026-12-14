@@ -187,6 +187,7 @@ threadmain(int argc, char *argv[])
 		exits("display open");
 	}
 	iconinit();
+	backdrop();
 	ndesk = 2;
 	cmdc = chancreate(sizeof(ulong), 8);
 
@@ -763,6 +764,7 @@ resized(void)
 	freeimage(bar);
 	bar = nil;
 	freescreen(wscreen);
+	backdrop();
 	wscreen = allocscreen(screen, background, 0);
 	if(wscreen == nil)
 		error("can't re-allocate screen");
