@@ -9,8 +9,16 @@ bind /root /mnt/broot
 unmount /root
 
 # bind in devices
-for(i in ¤ ¶ P S f æ t b m)
+for(i in ¤ ¶ P S f æ t b m v)
 	bind -qa '#'^$i /dev
+
+# the screen in its mode as early as can be, for the boot screen
+if(~ $#monitor 1 && ~ $#vgasize 1 && ! ~ $vgasize text && test -x /bin/aux/vga) @{
+	rfork n
+	if(~ $monitor vesa)
+		aux/realemu
+	aux/vga -l $vgasize
+}
 
 # bind in an ip interface
 for(i in I l^(0 1 2 3))
@@ -178,7 +186,7 @@ if(test -x /bin/aux/kbdfs){
 	a=$console(1)
 	if(! ~ $#a 0)
 		a=/dev/eia^$a
-	aux/kbdfs -q -s cons $a
+	aux/kbdfs -b -q -s cons $a
 
 	if(! ~$#kbmap 0){
 		if(test -f /sys/lib/kbmap/$kbmap){
