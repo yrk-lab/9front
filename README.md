@@ -194,3 +194,16 @@ Kernel: the branch's pc64. Fonts: the Go TTFs in the tree's /lib/font/ttf, throu
 | riva10-bar-dark/-light.png | the bar's layout contour and theme capsule, 3x |
 | riva10-amilo-desk.png | amilo on the riva-colobot kernel: riva, dpi 125 from the panel's EDID |
 | riva10-amilo-after.png | amilo's desktop 1 in use |
+
+## phase 11
+
+| shot | what |
+|---|---|
+| riva11-bar.png | the theme switch at 44x18, the moon in its knob, 3x |
+| riva11-barshadow-z.png | the bar's shadow on the backdrop, not over the windows under it, 3x |
+| riva11-slide-b.png | a desktop slide mid-way (the screen dump caught a frame being drawn) |
+| riva11-glance-1/-2.png | At Glance on one desktop, then on the next by Super-Right |
+| riva11-live-move.png | a window moved live, mid-drag |
+| riva11-live-resize/-resized.png | a window resized live, mid-drag and after |
+| riva11-float.png | the bar floating over a fullscreen window after pushing at the top |
+| riva11-float-gone.png | gone again a second after the mouse left it |
