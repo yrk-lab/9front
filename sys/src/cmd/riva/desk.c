@@ -9,6 +9,7 @@
 #include <fcall.h>
 #include "dat.h"
 #include "fns.h"
+#include <ctype.h>
 
 /*
  * desktops, fullscreen and the window list.
@@ -518,6 +519,141 @@ deskspaces(void)
 		deskremove(d);
 	}
 	barchanged();
+}
+
+/* w to desktop d, which stays or goes as shown */
+char*
+deskmove(Window *w, int d)
+{
+	if(d < 0 || d >= ndesk)
+		return "no such desktop";
+	if(w->fullscreen || deskfrom[w->desk] != 0)
+		return "window is fullscreen";
+	if(deskfrom[d] != 0)
+		return "desktop is a fullscreen space";
+	if(w->desk == d)
+		return nil;
+	if(deskcur[w->desk] == w)
+		deskcur[w->desk] = nil;
+	if(w->desk == curdesk && Dx(w->screenr) > 0){
+		w->deskaway = 1;
+		whide(w);
+	}
+	w->desk = d;
+	if(d == curdesk && w->deskaway){
+		w->deskaway = 0;
+		wback(w, 1);
+	}
+	barchanged();
+	return nil;
+}
+
+/*
+ * desktop d goes: its fullscreen windows come out first, the rest
+ * go to the desktop on its left, desktop 1's to the next one
+ */
+void
+deskdelete(int d)
+{
+	Window *v[Maxwin];
+	int i, n, t;
+
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++)
+		if(!window[i]->deleted && window[i]->fullscreen && deskfrom[window[i]->desk] == d+1)
+			v[n++] = window[i];
+	for(i=0; i<n; i++)
+		if(iswindow(v[i]) && v[i]->fullscreen){
+			if(v[i]->desk != curdesk)
+				deskswitch(v[i]->desk, 0);
+			wfullscreen(v[i]);
+		}
+	if(d < 0 || d >= ndesk || deskfrom[d] != 0)
+		return;
+	for(t=d-1; t>=0 && deskfrom[t]!=0; t--)
+		;
+	if(t < 0)
+		for(t=d+1; t<ndesk && deskfrom[t]!=0; t++)
+			;
+	if(t >= ndesk)
+		return;
+	if(curdesk == d)
+		deskswitch(t, 1);
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++)
+		if(!window[i]->deleted && window[i]->desk == d)
+			v[n++] = window[i];
+	for(i=0; i<n; i++){
+		v[i]->desk = t;
+		if(t == curdesk && v[i]->deskaway){
+			v[i]->deskaway = 0;
+			wback(v[i], 0);
+		}
+	}
+	if(deskcur[t] == nil)
+		deskcur[t] = deskcur[d];
+	deskremove(d);
+	barchanged();
+}
+
+/* wsys/dctl: the desktop shown and how many, from 1 */
+char*
+dctlread(void)
+{
+	return smprint("%d %d\n", curdesk+1, ndesk);
+}
+
+char*
+dctlwrite(char *s)
+{
+	char *f[3];
+	int i, n, nf;
+
+	nf = tokenize(s, f, nelem(f));
+	if(nf < 1)
+		return "empty dctl message";
+	if(strcmp(f[0], "new") == 0 && nf == 1){
+		if(ndesk >= Maxdesk)
+			return "too many desktops";
+		nbsendul(cmdc, Cnewdesk);
+		return nil;
+	}
+	if(strcmp(f[0], "overview") == 0 && nf == 1){
+		if(!overviewing)
+			nbsendul(cmdc, Coverview);
+		return nil;
+	}
+	if(strcmp(f[0], "nooverview") == 0 && nf == 1){
+		if(overviewing && kbdgrab != nil)
+			nbsendp(kbdgrab, smprint("c%C", Kesc));
+		return nil;
+	}
+	if(strcmp(f[0], "delete") == 0 && nf <= 2){
+		n = curdesk;
+		if(nf == 2){
+			n = atoi(f[1])-1;
+			if(!isdigit(f[1][0]) || n < 0 || n >= ndesk)
+				return "no such desktop";
+		}
+		if(deskfrom[n] != 0)
+			return "desktop is a fullscreen space";
+		nf = 0;
+		for(i=0; i<ndesk; i++)
+			if(deskfrom[i] == 0)
+				nf++;
+		if(nf <= 1)
+			return "the last desktop stays";
+		nbsendul(cmdc, Cdeldesk+n);
+		return nil;
+	}
+	if(nf == 1 && isdigit(f[0][0])){
+		n = atoi(f[0]);
+		if(n < 1 || n > ndesk)
+			return "no such desktop";
+		nbsendul(cmdc, Cdesk+n-1);
+		return nil;
+	}
+	return "bad dctl message";
 }
 
 enum

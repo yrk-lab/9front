@@ -622,6 +622,13 @@ xfidwrite(Xfid *x)
 		}
 		break;
 
+	case Qdctl:
+		if((p = dctlwrite(x->data)) != nil){
+			filsysrespond(x->fs, x, &fc, p);
+			return;
+		}
+		break;
+
 	case Qtap:
 		if(cnt < 2){
 			filsysrespond(x->fs, x, &fc, "malformed key");
@@ -900,6 +907,11 @@ xfidread(Xfid *x)
 
 	case Qbarctl:
 		t = itemread(WIN(x->f->qid));
+		n = strlen(t);
+		goto Text;
+
+	case Qdctl:
+		t = dctlread();
 		n = strlen(t);
 		goto Text;
 

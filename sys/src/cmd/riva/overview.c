@@ -360,6 +360,7 @@ overview(void)
 
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
+	overviewing = 1;
 	while(mouse->buttons)
 		readmouse(mousectl);
 	alts[0].c = mousectl->c;
@@ -456,6 +457,7 @@ overview(void)
 	}
 Out:
 	kbdgrab = nil;
+	overviewing = 0;
 	while(nbrecv(k, &s) > 0)
 		free(s);
 	chanfree(k);

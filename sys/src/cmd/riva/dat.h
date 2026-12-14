@@ -10,6 +10,7 @@ enum
 	Qbar,		/* wsys/bar: the bar's items */
 	Qbaritem,		/* an item's directory; its number in the qid */
 	Qbarctl,		/* its ctl file */
+	Qdctl,		/* wsys/dctl: the desktops */
 
 	Qcons,
 	Qconsctl,
@@ -370,6 +371,7 @@ enum
 	Cspaces,	/* drop fullscreen spaces left empty */
 	Cbarsink,	/* the floating bar may go up */
 	Cdesk	= 16,	/* + n: go to desktop n */
+	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
 
 int	ndesk;		/* desktops */
@@ -417,6 +419,7 @@ Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
 int		barheight;	/* the status bar's, from the font */
+int		overviewing;	/* the overview up */
 int		barheld;	/* the bar not drawn: the theme changing */
 int		clockshort;	/* the bar's clock the time only */
 int		chipht;	/* its items', the font's and 4, even */

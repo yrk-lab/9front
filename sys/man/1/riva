@@ -324,19 +324,50 @@ With a draw device that does not compose,
 says so once and its windows stay square.
 .PP
 .I Wctl
-also takes
-.B overview
-(Overview),
-.B desktop
-.I n
-(go to desktop
-.IR n ,
-from 1),
-.B desktop new
-and, for its window,
+acts on its window as in
+.IR rio (4)
+and also takes
 .B fullscreen
 and
-.BR nofullscreen .
+.BR nofullscreen ,
+and
+.B desktop
+.IR n ,
+which moves the window to desktop
+.IR n ,
+counted from 1.
+.B Current
+on a window of another desktop shows that desktop.
+.B New
+takes
+.BI -desktop " n"
+to start the window on desktop
+.IR n ,
+made if there are fewer, without going there;
+.IR window (1)
+passes it on.
+.PP
+The desktops are
+.BR /dev/wsys/dctl .
+Reading it gives the desktop shown and how many there are, fullscreen
+spaces counted, from 1.
+Writing
+.I n
+shows desktop or space
+.IR n ;
+.B new
+adds a desktop after the last and shows it;
+.B delete
+.RI [ n ]
+takes away desktop
+.IR n ,
+or the one shown, its windows going to the desktop on its left, desktop
+1's to the next, and its fullscreen windows leaving fullscreen first;
+the last desktop stays.
+.B Overview
+and
+.B nooverview
+show the overview and take it away.
 .PP
 The bar's items are files too: each is a directory in
 .BR /dev/wsys/bar ,
