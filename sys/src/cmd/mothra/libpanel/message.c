@@ -29,7 +29,7 @@ void pl_textmsg(Image *b, Rectangle r, Font *f, char *s){
 			end=s;
 		c=*end;
 		*end='\0';
-		string(b, where, display->black, ZP, f, start);
+		string(b, where, pl_text, ZP, f, start);
 		*end=c;
 		where.y+=font->height;
 		s=end;

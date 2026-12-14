@@ -41,7 +41,7 @@ enum{
 	SCROLLABSX,
 };
 
-extern Image *pl_blue, *pl_white, *pl_black;
+extern Image *pl_blue, *pl_white, *pl_black, *pl_text;
 
 /*
  * Scrollbar, slider orientations

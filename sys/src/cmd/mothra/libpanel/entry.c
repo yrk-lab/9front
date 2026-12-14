@@ -87,7 +87,7 @@ static void drawentry(Panel *p, Rectangle r, Rune *s){
 	if(!rectclip(&r, save))
 		return;
 	replclipr(b, b->repl, r);
-	runestring(b, ep->text, pl_black, ZP, font, s);
+	runestring(b, ep->text, pl_text, ZP, font, s);
 	if(plkbfocus == p){
 		r.min = tick;
 		if(ep->a != ep->b){

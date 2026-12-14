@@ -91,6 +91,7 @@ void freepix(void *p);
 void dupfds(int fd, ...);
 int pipeline(int fd, char *fmt, ...);
 void getfonts(void);
+void paintmarks(void);
 void *emalloc(int);
 void nstrcpy(char *to, char *from, int len);
 void freeform(void *p);

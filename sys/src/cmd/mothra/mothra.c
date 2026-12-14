@@ -341,14 +341,11 @@ void main(int argc, char *argv[]){
 	if(debug) notify(dienow);
 	getfonts();
 	hrule=allocimage(display, Rect(0, 0, 1, 5), screen->chan, 1, DWhite);
-	if(hrule==0)
-		sysfatal("can't allocimage!");
-	draw(hrule, Rect(0,1,1,3), display->black, 0, ZP);
 	linespace=allocimage(display, Rect(0, 0, 1, 5), screen->chan, 1, DWhite);
-	if(linespace==0)
-		sysfatal("can't allocimage!");
 	bullet=allocimage(display, Rect(0,0,25, 8), screen->chan, 0, DWhite);
-	fillellipse(bullet, Pt(4,4), 3, 3, display->black, ZP);
+	if(hrule==0 || linespace==0 || bullet==0)
+		sysfatal("can't allocimage!");
+	paintmarks();
 	mkpanels();
 	eresized(0);
 
@@ -481,6 +478,14 @@ void htmlerror(char *name, int line, char *m, ...){
 		fprint(2, "%s\n", buf);
 	}
 }
+/* the rule, space and bullet in the page's colours, again after a theme switch */
+void paintmarks(void){
+	draw(hrule, hrule->r, display->theme[DBack], 0, ZP);
+	draw(hrule, Rect(0,1,1,3), display->theme[DText], 0, ZP);
+	draw(linespace, linespace->r, display->theme[DBack], 0, ZP);
+	draw(bullet, bullet->r, display->theme[DBack], 0, ZP);
+	fillellipse(bullet, Pt(4,4), 3, 3, display->theme[DText], ZP);
+}
 void eresized(int new){
 	Rectangle r;
 
@@ -488,6 +493,7 @@ void eresized(int new){
 		fprint(2, "getwindow: %r\n");
 		exits("getwindow");
 	}
+	paintmarks();
 	r=screen->r;
 	plpack(root, r);
 	plpack(alt, r);
