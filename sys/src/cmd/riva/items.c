@@ -494,7 +494,7 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 	static int faintof = -1;
 	char name[16], *e;
 	uvlong max, v;
-	int i, h, n, x;
+	int i, h, n, x, ph, y0, y1;
 
 	draw(b, r, role[DTextdim], role[DHint], ZP);
 	/* its name under the samples, faint, as a watermark */
@@ -519,6 +519,7 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 	n = Dx(r);
 	if(n > Nhist)
 		n = Nhist;
+	ph = -1;
 	for(i=0; i<n; i++){
 		v = g->v[Nhist-n+i];
 		h = v * Dy(r) / max;
@@ -526,13 +527,21 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 			h = 1;
 		if(h > Dy(r))
 			h = Dy(r);
-		if(h <= 0)
-			continue;
-		/* a column to its value, its top pixel the line */
+		if(ph < 0)
+			ph = h;
+		/* as stats: a line from the last value to this one, a fill under it */
 		x = r.max.x-n+i;
-		if(fade[col] != nil)
-			draw(b, Rect(x, r.max.y-h, x+1, r.max.y), fade[col], nil, Pt(0, r.max.y-h-r.min.y));
-		draw(b, Rect(x, r.max.y-h, x+1, r.max.y-h+1), hint[col] != nil? hint[col] : role[DTextdim], nil, ZP);
+		y0 = r.max.y - (h > ph? h : ph) - 1;
+		y1 = r.max.y - (h < ph? h : ph);
+		if(y0 < r.min.y)
+			y0 = r.min.y;
+		if(y1 > r.max.y)
+			y1 = r.max.y;
+		if(fade[col] != nil && y1 < r.max.y)
+			draw(b, Rect(x, y1, x+1, r.max.y), fade[col], nil, Pt(0, y1-r.min.y));
+		if(y0 < y1)
+			draw(b, Rect(x, y0, x+1, y1), hint[col] != nil? hint[col] : role[DTextdim], nil, ZP);
+		ph = h;
 	}
 }
 

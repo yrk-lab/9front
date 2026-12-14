@@ -23,6 +23,11 @@ struct Graph
 	int		overflow;
 	Image		*overtmp;
 	uvlong		hiwater;
+	Rectangle	well;		/* its frame round r, or r */
+	Rectangle	lab;		/* its name and value left of it, or empty */
+	Image		*fade;		/* the fill, a column of r's height */
+	int		mark;		/* its name a watermark in r */
+	uvlong		last, lastmax;	/* the newest value, for its label */
 };
 
 enum
@@ -102,6 +107,30 @@ enum
 	Lablen		= 16,	/* max length of label */
 	Lx		= 4,	/* label tick length */
 };
+
+/*
+ * the look: each graph in a well, a frame round as the window
+ * system's chips; smaller, the frame thinner and squarer, then gone
+ * for a line between graphs.  decor[l] is a look's gap round a well,
+ * its corners' radius and its frame's width.
+ */
+enum
+{
+	Lwell,		/* frame, outline, wide gaps */
+	Lthin,		/* a line round it, narrow gaps */
+	Lplain,		/* a line under it */
+	Nlook,
+};
+int	decor[Nlook][3] = {
+	[Lwell]	{ 6, 5, 2 },
+	[Lthin]	{ 2, 2, 1 },
+	[Lplain]	{ 0, 0, 0 },
+};
+int	look;
+int	dark;
+int	labx;	/* the graphs' left, right of the label column */
+Image	*wellbg, *grid, *outline, *hueline[6], *faint;
+ulong	hue[6][2];	/* each colour's fill: dark, light */
 
 enum Menu2
 {
@@ -277,6 +306,10 @@ mkcol(int i, int c0, int c1, int c2)
 	cols[i][0] = thememix(display, pale(c0), DBack, DTint);
 	cols[i][1] = thememix(display, c1, DBack, DBlend);
 	cols[i][2] = thememix(display, c2, DBack, DBlend);
+	hue[i][0] = c1;
+	hue[i][1] = pale(c0);
+	hueline[i] = nil;	/* made by looks() from c1 and c2 */
+	hue[i][0] |= 0xFF;
 }
 
 void
@@ -296,6 +329,159 @@ colinit(void)
 	cols[5][0] = thememix(display, 0xEEEEEEFF, DBack, DTint);
 	cols[5][1] = thememix(display, 0xCCCCCCFF, DBack, DBlend);
 	cols[5][2] = thememix(display, 0x888888FF, DBack, DBlend);
+	hue[5][0] = 0xCCCCCCFF;
+	hue[5][1] = 0xEEEEEEFF;
+}
+
+/* a role's colour, RGBA, from its image */
+ulong
+themecol(int r)
+{
+	uchar b[4];
+	Image *i;
+
+	i = display->theme[r];
+	if(unloadimage(i, Rect(i->r.min.x, i->r.min.y, i->r.min.x+1, i->r.min.y+1), b, sizeof b) < 0)
+		return 0x000000FF;
+	if(i->chan == GREY8)
+		return b[0]<<24 | b[0]<<16 | b[0]<<8 | 0xFF;
+	return b[2]<<24 | b[1]<<16 | b[0]<<8 | 0xFF;
+}
+
+/* k/255 of the way from a to b */
+ulong
+mixc(ulong a, ulong b, int k)
+{
+	ulong c;
+	int s, x, y;
+
+	c = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = a>>s & 0xFF;
+		y = b>>s & 0xFF;
+		c |= (ulong)(x + (y-x)*k/255) << s;
+	}
+	return c;
+}
+
+/* colour c at alpha a, premultiplied, as one pixel */
+Image*
+alphacol(ulong c, int a)
+{
+	return allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1,
+		((c>>24)*a/255)<<24 | ((c>>16 & 0xFF)*a/255)<<16 | ((c>>8 & 0xFF)*a/255)<<8 | a);
+}
+
+/* the theme's images for the looks: wells, grid, lines */
+void
+looks(void)
+{
+	ulong back, c;
+	int i, k;
+	static ulong dk[6] = { 0xBB5D5DFF, DPurpleblue, DYellowgreen, DDarkgreen, 0x0088CCFF, 0x888888FF };
+
+	back = themecol(DBack);
+	dark = (back>>24) + (back>>16 & 0xFF) + (back>>8 & 0xFF) < 3*0x80;
+	freeimage(wellbg);
+	freeimage(grid);
+	freeimage(outline);
+	freeimage(faint);
+	if(dark){
+		wellbg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixc(back, 0x000000FF, 0x40));
+		grid = alphacol(themecol(DOutlinelo), 0x38);
+	}else{
+		wellbg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixc(back, themecol(DBackalt), 0x50));
+		grid = alphacol(themecol(DBorder), 0x12);
+	}
+	faint = alphacol(themecol(DTextdim), 0x60);
+	/* the frame's outline, top DOutline to bottom DOutlinelo, made per height in wellframe */
+	outline = nil;
+	k = themecol(DBlend)>>24;
+	for(i=0; i<6; i++){
+		freeimage(hueline[i]);
+		if(dark)
+			c = mixc(themecol(DText), hue[i][0], k);
+		else
+			c = mixc(back, dk[i], k);
+		hueline[i] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, c);
+	}
+}
+
+/* a column ht high of colour c fading from alpha a0 at the top to a1 */
+Image*
+mkfade(ulong c, int ht, int a0, int a1)
+{
+	uchar *buf;
+	Image *i;
+	int y, a;
+
+	if(ht <= 0)
+		return nil;
+	i = allocimage(display, Rect(0, 0, 1, ht), RGBA32, 0, DTransparent);
+	if(i == nil)
+		return nil;
+	buf = emalloc(4*ht);
+	for(y=0; y<ht; y++){
+		a = a0 + (a1-a0)*y/(ht>1? ht-1 : 1);
+		buf[4*y] = a;	/* RGBA32: a, b, g, r */
+		buf[4*y+1] = (c>>8 & 0xFF)*a/255;
+		buf[4*y+2] = (c>>16 & 0xFF)*a/255;
+		buf[4*y+3] = (c>>24)*a/255;
+	}
+	loadimage(i, i->r, buf, 4*ht);
+	free(buf);
+	return i;
+}
+
+/* r filled with src, its corners round by rad */
+void
+rfill(Image *dst, Rectangle r, int rad, Image *src, Point sp)
+{
+	if(rad <= 0 || Dx(r) < 2*rad+1 || Dy(r) < 2*rad+1){
+		draw(dst, r, src, nil, sp);
+		return;
+	}
+	draw(dst, Rect(r.min.x+rad, r.min.y, r.max.x-rad, r.max.y), src, nil, addpt(sp, Pt(rad, 0)));
+	draw(dst, Rect(r.min.x, r.min.y+rad, r.max.x, r.max.y-rad), src, nil, addpt(sp, Pt(0, rad)));
+	fillellipse(dst, Pt(r.min.x+rad, r.min.y+rad), rad, rad, src, addpt(sp, Pt(rad, rad)));
+	fillellipse(dst, Pt(r.max.x-1-rad, r.min.y+rad), rad, rad, src, addpt(sp, Pt(Dx(r)-1-rad, rad)));
+	fillellipse(dst, Pt(r.min.x+rad, r.max.y-1-rad), rad, rad, src, addpt(sp, Pt(rad, Dy(r)-1-rad)));
+	fillellipse(dst, Pt(r.max.x-1-rad, r.max.y-1-rad), rad, rad, src, addpt(sp, Pt(Dx(r)-1-rad, Dy(r)-1-rad)));
+}
+
+/* g's well: the frame in its look, the inside the well's colour */
+void
+wellframe(Graph *g)
+{
+	Rectangle w;
+	Image *o, *f;
+	int rad;
+
+	w = g->well;
+	rad = decor[look][1];
+	switch(look){
+	case Lwell:
+		rfill(screen, w, rad, display->theme[DBorder], ZP);
+		w = insetrect(w, 1);
+		/* the outline from DOutline at the top to DOutlinelo */
+		o = allocimage(display, Rect(0, 0, 1, Dy(w)), screen->chan, 1, themecol(DOutlinelo));
+		f = mkfade(themecol(DOutline), Dy(w), 0xFF, 0);
+		if(o != nil && f != nil)
+			draw(o, o->r, f, nil, ZP);
+		freeimage(f);
+		rfill(screen, w, rad-1, o != nil? o : display->theme[DOutline], ZP);
+		freeimage(o);
+		rfill(screen, insetrect(w, 1), rad-2, wellbg, ZP);
+		break;
+	case Lthin:
+		rfill(screen, w, rad, display->theme[DBorder], ZP);
+		rfill(screen, insetrect(w, 1), rad-1, wellbg, ZP);
+		break;
+	case Lplain:
+		draw(screen, w, wellbg, nil, ZP);
+		draw(screen, Rect(w.min.x, w.max.y, w.max.x, w.max.y+1), display->theme[DBorder], nil, ZP);
+		break;
+	}
 }
 
 void
@@ -407,25 +593,63 @@ datapoint(Graph *g, int x, uvlong v, uvlong vmax)
 	return p;
 }
 
+/*
+ * a sample's column at x: the well, the quarter lines, the fill
+ * from the bottom up to the value fading down, its top the line
+ */
 void
 drawdatum(Graph *g, int x, uvlong prev, uvlong v, uvlong vmax)
 {
-	int c;
+	int c, i, y, y0, y1;
 	Point p, q;
 
 	c = g->colindex;
 	p = datapoint(g, x, v, vmax);
 	q = datapoint(g, x, prev, vmax);
-	if(p.y < q.y){
-		draw(screen, Rect(p.x, g->r.min.y, p.x+1, p.y), cols[c][0], nil, paritypt(p.x));
-		draw(screen, Rect(p.x, p.y, p.x+1, q.y+Dot), cols[c][2], nil, ZP);
-		draw(screen, Rect(p.x, q.y+Dot, p.x+1, g->r.max.y), cols[c][1], nil, ZP);
-	}else{
-		draw(screen, Rect(p.x, g->r.min.y, p.x+1, q.y), cols[c][0], nil, paritypt(p.x));
-		draw(screen, Rect(p.x, q.y, p.x+1, p.y+Dot), cols[c][2], nil, ZP);
-		draw(screen, Rect(p.x, p.y+Dot, p.x+1, g->r.max.y), cols[c][1], nil, ZP);
-	}
+	draw(screen, Rect(x, g->r.min.y, x+1, g->r.max.y), wellbg, nil, ZP);
+	if(Dy(g->r) >= 16)
+		for(i=1; i<4; i++){
+			y = g->r.max.y - Dy(g->r)*i/4;
+			draw(screen, Rect(x, y, x+1, y+1), grid, nil, ZP);
+		}
+	/* stats' line, the last value to this one, the fill under it */
+	y0 = p.y < q.y? p.y : q.y;
+	y1 = (p.y < q.y? q.y : p.y) + Dot;
+	if(g->fade != nil && y1 < g->r.max.y)
+		draw(screen, Rect(x, y1, x+1, g->r.max.y), g->fade, nil, Pt(0, y1-g->r.min.y));
+	draw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], nil, ZP);
+}
 
+/* g's name in the label column, its value under it, or the name in the well */
+void
+drawlab(Graph *g)
+{
+	char buf[32], name[32], *e;
+	Rectangle r;
+	Point p;
+
+	snprint(name, sizeof name, "%s", g->label);
+	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
+		e[-1] = 0;
+	if(g->mark){
+		p.x = (g->r.min.x+g->r.max.x-stringwidth(font, name))/2;
+		p.y = (g->r.min.y+g->r.max.y-font->height)/2;
+		string(screen, p, faint, ZP, font, name);
+		return;
+	}
+	r = g->lab;
+	if(Dx(r) <= 0)
+		return;
+	draw(screen, r, display->theme[DBack], nil, ZP);
+	p = Pt(r.min.x+Labspace, r.min.y);
+	string(screen, p, display->theme[DText], ZP, font, name);
+	if(Dy(r) < 2*font->height)
+		return;
+	if(g->lastmax > 0)
+		snprint(buf, sizeof buf, "%llud%%", g->last*100/g->lastmax);
+	else
+		snprint(buf, sizeof buf, "%llud", g->last);
+	string(screen, Pt(p.x, p.y+font->height), display->theme[DTextdim], ZP, font, buf);
 }
 
 /* round vmax such that ylabel's have at most 3 non-zero digits */
@@ -539,11 +763,12 @@ redraw(Graph *g, uvlong vmax)
 	int i, c;
 
 	c = g->colindex;
-	draw(screen, g->r, cols[c][0], nil, paritypt(g->r.min.x));
+	USED(c);
 	for(i=1; i<Dx(g->r); i++)
 		drawdatum(g, g->r.max.x-i, g->data[i-1], g->data[i], vmax);
 	drawdatum(g, g->r.min.x, g->data[i], g->data[i], vmax);
 	g->overflow = 0;
+	drawlab(g);
 }
 
 void
@@ -567,11 +792,19 @@ update1(Graph *g, uvlong v, uvlong vmax)
 		vmax = g->hiwater;
 	if(g->overflow && g->overtmp!=nil)
 		draw(screen, g->overtmp->r, g->overtmp, nil, g->overtmp->r.min);
-	draw(screen, g->r, screen, nil, Pt(g->r.min.x+1, g->r.min.y));
-	drawdatum(g, g->r.max.x-1, g->data[0], v, vmax);
 	memmove(g->data+1, g->data, (g->ndata-1)*sizeof(g->data[0]));
 	g->data[0] = v;
+	g->last = v;
+	g->lastmax = vmax;
+	if(g->mark){
+		/* the name stays put: the whole graph again */
+		redraw(g, vmax);
+		return;
+	}
+	draw(screen, g->r, screen, nil, Pt(g->r.min.x+1, g->r.min.y));
+	drawdatum(g, g->r.max.x-1, g->data[1], v, vmax);
 	g->overflow = 0;
+	drawlab(g);
 	if(overflow && g->overtmp!=nil){
 		g->overflow = 1;
 		draw(g->overtmp, g->overtmp->r, screen, nil, g->overtmp->r.min);
@@ -1219,7 +1452,7 @@ drawtitle(Machine *m)
 	int j, n, l, x, y, dx;
 	char buf[128];
 
-	x = screen->r.min.x+Labspace+stringwidth(font, "0")+Labspace+1;
+	x = labx;
 	y = screen->r.min.y+Labspace+font->height+Labspace;
 	dx = (screen->r.max.x-x)/nmach;
 	x += (m-mach)*dx;
@@ -1240,71 +1473,112 @@ drawtitle(Machine *m)
 	return x;
 }
 
+/* a graph's name without its padding: its width */
+int
+labwidth(char *l)
+{
+	char name[32], *e;
+
+	snprint(name, sizeof name, "%s", l);
+	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
+		e[-1] = 0;
+	return stringwidth(font, name);
+}
+
 void
 resize(void)
 {
-	int i, j, startx, starty, x, y, dx, dy, ondata, maxx;
+	int i, j, x, y, dx, dy, ondata, maxx, lw, w, gap, rad, fw;
 	Graph *g;
-	Rectangle machr, r;
+	Rectangle area, machr, slot, r;
 	uvlong v, vmax;
 
+	looks();
 	draw(screen, screen->r, display->theme[DBack], nil, ZP);
 
-	/* label left edge */
+	/* the label column: each name and its value, if the graphs keep 3/4 */
 	x = screen->r.min.x;
 	y = screen->r.min.y + Labspace+font->height+Labspace;
 	dy = (screen->r.max.y - y)/ngraph;
-	dx = Labspace+stringwidth(font, "0")+Labspace;
-	startx = x+dx+1;
-	starty = y;
-	for(i=0; i<ngraph; i++,y+=dy){
-		draw(screen, Rect(x, y-1, screen->r.max.x, y), display->theme[DText], nil, ZP);
-		draw(screen, Rect(x, y, x+dx, screen->r.max.y), cols[graph[i].colindex][0], nil, paritypt(x));
-		label(Pt(x, y), dy, graph[i].label);
-		draw(screen, Rect(x+dx, y, x+dx+1, screen->r.max.y), cols[graph[i].colindex][2], nil, ZP);
-	}
-
-	/* label top edge */
-	dx = screen->r.max.x - startx;
-	startx = x = drawtitle(mach);
-	for(i=1; i<nmach; i++){
-		dx = drawtitle(mach+i) - x;
-		x += dx;
-		draw(screen, Rect(x-1, starty-1, x, screen->r.max.y), display->theme[DText], nil, ZP);
-	}
+	lw = 0;
+	for(i=0; i<ngraph; i++)
+		if((w = labwidth(graph[i].label)) > lw)
+			lw = w;
+	lw += 2*Labspace+2;
+	if(4*lw > Dx(screen->r) || dy < font->height+2)
+		lw = 0;
+	labx = x+lw;
 
 	maxx = screen->r.max.x;
 	if(ylabels)
 		maxx = drawlabels(maxx);
 
-	/* create graphs */
+	/* the look the graphs' size allows: frames no more than a quarter */
+	dx = (maxx - labx)/nmach;
+	for(look=Lwell; look<Lplain; look++){
+		gap = decor[look][0];
+		rad = decor[look][1];
+		fw = decor[look][2];
+		if(4*(gap+2*rad) <= dx && 4*(gap+2*fw) <= dy)
+			break;
+	}
+	gap = decor[look][0];
+	rad = decor[look][1];
+	fw = decor[look][2];
+
+	/* machines' names over their graphs */
+	for(i=0; i<nmach; i++)
+		drawtitle(mach+i);
+
+	area = Rect(labx, y, maxx, screen->r.max.y);
+	area = insetrect(area, gap/2);
+	dx = Dx(area)/nmach;
+	dy = Dy(area)/ngraph;
 	for(i=0; i<nmach; i++){
-		machr = Rect(startx+i*dx, starty, startx+(i+1)*dx - 1, screen->r.max.y);
+		machr = Rect(area.min.x+i*dx, area.min.y, area.min.x+(i+1)*dx, area.max.y);
 		if(i == nmach-1)
-			machr.max.x = maxx;
-		y = starty;
-		for(j=0; j<ngraph; j++, y+=dy){
+			machr.max.x = area.max.x;
+		if(look == Lplain && i > 0)
+			draw(screen, Rect(machr.min.x-1, machr.min.y, machr.min.x, machr.max.y), display->theme[DBorder], nil, ZP);
+		for(j=0; j<ngraph; j++){
 			g = &graph[i*ngraph+j];
+			slot = Rect(machr.min.x, area.min.y+j*dy, machr.max.x, area.min.y+(j+1)*dy);
+			if(j == ngraph-1)
+				slot.max.y = area.max.y;
+			if(look == Lplain){
+				g->well = slot;
+				if(j < ngraph-1)
+					g->well.max.y--;
+				g->r = g->well;
+			}else{
+				g->well = insetrect(slot, gap/2);
+				g->r = Rect(g->well.min.x+rad, g->well.min.y+fw, g->well.max.x-rad, g->well.max.y-fw);
+			}
+			if(look == Lplain && i == nmach-1)
+				g->r.max.x = maxx;
 			/* allocate data */
 			ondata = g->ndata;
-			g->ndata = Dx(machr)+1;	/* may be too many if label will be drawn here; so what? */
+			g->ndata = Dx(g->r)+1;
 			g->data = erealloc(g->data, g->ndata*sizeof(ulong));
 			if(g->ndata > ondata)
 				memset(g->data+ondata, 0, (g->ndata-ondata)*sizeof(ulong));
-			/* set geometry */
-			g->r = machr;
-			g->r.min.y = y;
-			g->r.max.y = y+dy - 1;
-			if(j == ngraph-1)
-				g->r.max.y = screen->r.max.y;
-			draw(screen, g->r, cols[g->colindex][0], nil, paritypt(g->r.min.x));
+			g->lab = ZR;
+			if(lw > 0 && i == 0)
+				g->lab = Rect(x, g->well.min.y, labx-1, g->well.max.y);
+			g->mark = lw == 0 && Dy(g->r) >= font->height+2 && Dx(g->r) >= labwidth(g->label)+4;
+			freeimage(g->fade);
+			if(dark)
+				g->fade = mkfade(hue[g->colindex][0], Dy(g->r), 0xBF, 0x0F);
+			else
+				g->fade = mkfade(hue[g->colindex][1], Dy(g->r), 0xF2, 0x40);
+			wellframe(g);
 			g->overflow = 0;
 			r = g->r;
 			r.max.y = r.min.y+font->height;
 			r.max.x = r.min.x+stringwidth(font, "999999999999");
 			freeimage(g->overtmp);
 			g->overtmp = nil;
-			if(r.max.x <= g->r.max.x)
+			if(r.max.x <= g->r.max.x && r.max.y <= g->r.max.y)
 				g->overtmp = allocimage(display, r, screen->chan, 0, -1);
 			g->newvalue(g->mach, &v, &vmax, 0);
 			if(vmax == 0)
