@@ -328,6 +328,8 @@ Image		*tagcols[NCOL];
 Image		*textcols[NCOL];
 Image		*but2col;
 Image		*but3col;
+Image		*paper;	/* behind columns and rows */
+Image		*ink;	/* the lines between them */
 Image		*button;
 Image		*colbutton;
 Font			*passfont;
