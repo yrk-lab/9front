@@ -49,7 +49,9 @@ struct Frame
 	Image		*tick;	/* typing tick */
 	Image		*tickback;	/* saved image under tick */
 	int			ticked;	/* flag: is tick onscreen? */
-	Image		*tickcol;	/* tick colour, if not cols[TEXT] */
+	int			tickstyle;	/* Lit, Dimmed or Held (draw.h) */
+	Image		*tickhalo;	/* the tick's outline, in cols[BACK] */
+	Image		*tickgrad;	/* its colours, top to bottom */
 };
 
 ulong	frcharofpt(Frame*, Point);

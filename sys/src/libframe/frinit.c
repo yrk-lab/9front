@@ -39,29 +39,41 @@ frinittick(Frame *f)
 {
 	Image *b;
 	Font *ft;
+	Rectangle r;
 
 	b = f->display->screenimage;
 	ft = f->font;
-	if(f->tick != nil)
+	freeimage(f->tick);
+	freeimage(f->tickback);
+	freeimage(f->tickhalo);
+	freeimage(f->tickgrad);
+	/*
+	 * the tick: a 1 px stem with ends 3 px wide and 2 tall, in a
+	 * 1 px halo of the background; the masks and images are
+	 * FRTICKW+2 wide, the halo's column on each side
+	 */
+	r = Rect(0, 0, FRTICKW+2, ft->height);
+	f->tick = allocimage(f->display, r, GREY1, 0, DBlack);
+	f->tickhalo = allocimage(f->display, r, GREY1, 0, DBlack);
+	f->tickback = allocimage(f->display, r, b->chan, 0, DNofill);
+	f->tickgrad = allocimage(f->display, r, b->chan, 0, DNofill);
+	if(f->tick==nil || f->tickhalo==nil || f->tickback==nil || f->tickgrad==nil){
 		freeimage(f->tick);
-	f->tick = allocimage(f->display, Rect(0, 0, FRTICKW, ft->height), b->chan, 0, DWhite);
-	if(f->tick == nil)
-		return;
-	if(f->tickback)
+		freeimage(f->tickhalo);
 		freeimage(f->tickback);
-	f->tickback = allocimage(f->display, f->tick->r, b->chan, 0, DWhite);
-	if(f->tickback == nil){
-		freeimage(f->tick);
+		freeimage(f->tickgrad);
 		f->tick = nil;
+		f->tickhalo = nil;
+		f->tickback = nil;
+		f->tickgrad = nil;
 		return;
 	}
-	/* background color */
-	draw(f->tick, f->tick->r, display->black, nil, ZP);
-	/* vertical line */
-	draw(f->tick, Rect(FRTICKW/2, 0, FRTICKW/2+1, ft->height), display->white, nil, ZP);
-	/* a bar on each end */
-	draw(f->tick, Rect(0, 0, FRTICKW, 2), display->white, nil, ZP);
-	draw(f->tick, Rect(0, ft->height-2, FRTICKW, ft->height), display->white, nil, ZP);
+	draw(f->tick, Rect(2, 0, 3, ft->height), display->white, nil, ZP);
+	draw(f->tick, Rect(1, 0, 4, 2), display->white, nil, ZP);
+	draw(f->tick, Rect(1, ft->height-2, 4, ft->height), display->white, nil, ZP);
+	draw(f->tickhalo, Rect(1, 0, 4, ft->height), display->white, nil, ZP);
+	draw(f->tickhalo, Rect(0, 0, 5, 3), display->white, nil, ZP);
+	draw(f->tickhalo, Rect(0, ft->height-3, 5, ft->height), display->white, nil, ZP);
 }
 
 void
@@ -84,8 +96,12 @@ frclear(Frame *f, int freeall)
 	if(freeall){
 		freeimage(f->tick);
 		freeimage(f->tickback);
+		freeimage(f->tickhalo);
+		freeimage(f->tickgrad);
 		f->tick = nil;
 		f->tickback = nil;
+		f->tickhalo = nil;
+		f->tickgrad = nil;
 	}
 	f->box = nil;
 	f->ticked = 0;

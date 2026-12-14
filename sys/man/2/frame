@@ -108,7 +108,9 @@ struct Frame
 	Image	*tick;	/* typing tick */
 	Image	*tickback;	/* saved image under tick */
 	int	ticked;	/* flag: is tick onscreen? */
-	Image	*tickcol;	/* tick colour, if not cols[TEXT] */
+	int	tickstyle;	/* Lit, Dimmed or Held */
+	Image	*tickhalo;	/* the tick's outline */
+	Image	*tickgrad;	/* the tick's colours */
 };
 .EE
 .PP
@@ -335,12 +337,25 @@ is non-zero) or removes (if
 .I up
 is zero) the tick at the screen position indicated by
 .IR pt ,
+a 1 pixel stem with ends 3 wide, outlined by a pixel of the
+background and graded from top to bottom in the colours of
+.BR tickstyle ,
+as
+.I drawscroll
 in
-.B tickcol
-if it is set and in the text colour otherwise;
+.IR theme (2)
+grades its scroll bar:
+.B Lit
+(zero) where typing goes,
+.B Dimmed
+elsewhere and
+.B Held
+in hold mode, from
+.B display->theme
+each time it is drawn;
 .I frinit
 leaves
-.B tickcol
+.B tickstyle
 as it is.
 .I Frdrawsel
 repaints a section of the frame, delimited by character positions
