@@ -247,6 +247,25 @@ word(char *file, char *s)
 	return g;
 }
 
+/* the widest run of blank columns in g: the space between words */
+int
+blankrun(Gray g)
+{
+	int x, y, n, best;
+
+	n = best = 0;
+	for(x=0; x<g.w; x++){
+		for(y=0; y<g.h; y++)
+			if(g.p[y*g.w + x] >= 64)
+				break;
+		if(y < g.h)
+			n = 0;
+		else if(++n > best)
+			best = n;
+	}
+	return best;
+}
+
 /* g at (x, y), between its pixels, 0 outside */
 double
 at(Gray g, double x, double y)
@@ -300,7 +319,7 @@ main(int argc, char *argv[])
 	char *bunny, *font;
 	Gray g, t, d;
 	Memimage *m;
-	int gh, gw, th, tw, tx, half;
+	int gh, gw, th, tw, tx, gap, half;
 
 	bunny = "/lib/bunny.bit";
 	font = "/lib/font/bit/lucidasans/lsr.24";
@@ -321,14 +340,17 @@ main(int argc, char *argv[])
 	/*
 	 * as the design has it: the word under Glenda, its capitals
 	 * 0.19 of her height, its centre 0.12 of it to the right of
-	 * hers, tucked 0.013 of it up under her feet; the image is
-	 * centred on Glenda, so whoever centres it centres her
+	 * hers; between her feet and the word as much space as between
+	 * Plan and 9; the image is centred on Glenda, so whoever
+	 * centres it centres her
 	 */
 	g = silhouette(bunny);
 	t = word(font, "Plan 9");
-	gh = height * 1000 / 1177;
-	gw = g.w * gh / g.h;
+	th = height * 19/119;
+	gap = (blankrun(t) * th + t.h-1) / t.h;
+	gh = (height - gap) * 100/119;
 	th = gh * 19/100;
+	gw = g.w * gh / g.h;
 	tw = t.w * th / t.h;
 	tx = gh * 12/100 - tw/2;	/* from Glenda's centre */
 	half = gw/2;
@@ -336,9 +358,9 @@ main(int argc, char *argv[])
 		half = tx+tw;
 	if(-tx > half)
 		half = -tx;
-	d = grayalloc(2*half, gh + th - gh*13/1000);
+	d = grayalloc(2*half, gh + gap + th);
 	place(d, g, half - gw/2, 0, gh);
-	place(d, t, half + tx, gh - gh*13/1000, th);
+	place(d, t, half + tx, gh + gap, th);
 	m = allocmemimage(Rect(0, 0, d.w, d.h), GREY8);
 	if(m == nil)
 		sysfatal("allocmemimage: %r");
