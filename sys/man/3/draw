@@ -412,6 +412,7 @@ ascent
 .IR maskid [4]
 .IR shadowid [4]
 .IR topshadowid [4]
+.IR barshadowid [4]
 .br
 Compose the screen
 .IR screenid :
@@ -428,7 +429,7 @@ whatever their
 Each window marked with
 .B k
 gets rounded corners and a shadow.
-The other three ids are images of the client's, made once and kept
+The other four ids are images of the client's, made once and kept
 by the device for as long as it composes the screen;
 0 is none.
 .I Maskid
@@ -465,7 +466,14 @@ Its corners are drawn at a window's corners and its middle
 pixels) is repeated along the edges; the device allocates nothing
 to draw it.
 The first is for windows marked 1, the second for windows marked 2.
-With all three ids 0, the device stops composing the screen
+.I Barshadowid
+is the shadow of a bar along the top of the screen, for windows
+marked 3: an
+.B RGBA32
+column, replicated, whose top row is drawn under the window's bottom
+row, all along it, and the rest below; it falls on what is behind
+the window.
+With all four ids 0, the device stops composing the screen
 and its windows are drawn square, as before.
 A device that does not know
 .B K
@@ -483,7 +491,10 @@ on a composed screen is drawn:
 1, with rounded corners and the shadow
 .IR shadowid ;
 2, with rounded corners and the shadow
-.IR topshadowid .
+.IR topshadowid ;
+3, square, with the shadow
+.I barshadowid
+below it.
 .I Edgeid
 is 0 or an
 .B RGBA32

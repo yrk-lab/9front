@@ -408,8 +408,10 @@ addflush(Rectangle r)
  * marked with 'k' gets a shadow and rounded corners, sliced from
  * images the window system made once and handed over, and the
  * corners of its border drawn over it from another such image, so
- * what a program draws in its corners does not show there.  Nothing
- * is allocated here per window or per flush.
+ * what a program draws in its corners does not show there.  A bar
+ * along the top casts its own shadow, down only, from a column
+ * image replicated across.  Nothing is allocated here per window or
+ * per flush.
  */
 typedef struct Comp Comp;
 typedef struct Deco Deco;
@@ -419,6 +421,8 @@ enum
 	Plain,		/* square, no shadow */
 	Shadow,		/* rounded, the shadow of windows */
 	Topshadow,	/* rounded, the shadow of the top window */
+	Barshadow,	/* square, a shadow below it only */
+	Nshadow	= 3,
 	Ndeco	= 128,
 };
 
@@ -434,7 +438,7 @@ struct Comp
 	DScreen		*ds;
 	Memimage	*cover;
 	DImage		*mask;		/* GREY8 2r×2r: a disc; its quarters are the corners */
-	DImage		*shadow[2];	/* Shadow, Topshadow */
+	DImage		*shadow[Nshadow];	/* Shadow, Topshadow, Barshadow */
 	int		margin;		/* how far shadows reach out of a window */
 	Rectangle	damage;
 	Deco		deco[Ndeco];
@@ -503,8 +507,17 @@ edgeof(Comp *c, Memimage *l)
 static Rectangle
 extent(Comp *c, Memimage *l)
 {
-	if(howof(c, l) == Plain)
+	Rectangle r;
+
+	switch(howof(c, l)){
+	case Plain:
 		return l->layer->screenr;
+	case Barshadow:
+		r = l->layer->screenr;
+		if(c->shadow[Barshadow-Shadow] != nil)
+			r.max.y += Dy(c->shadow[Barshadow-Shadow]->image->r);
+		return r;
+	}
 	return insetrect(l->layer->screenr, -c->margin);
 }
 
@@ -643,6 +656,7 @@ compose(Comp *c, Rectangle r)
 {
 	Memscreen *s;
 	Memimage *dst, *l, *m, *sh;
+	Rectangle R;
 	int how;
 
 	s = c->ds->screen;
@@ -664,6 +678,13 @@ compose(Comp *c, Rectangle r)
 		sh = nil;
 		if(c->shadow[how-Shadow] != nil)
 			sh = c->shadow[how-Shadow]->image;
+		if(how == Barshadow){
+			R = l->layer->screenr;
+			if(sh != nil)
+				piece(dst, r, Rect(R.min.x, R.max.y, R.max.x, R.max.y+Dy(sh->r)), sh, sh->r.min, memopaque, ZP, SoverD);
+			drawlayer(dst, r, l, nil, nil);
+			continue;
+		}
 		if(sh != nil)
 			drawshadow(dst, r, l->layer->screenr, sh, m!=nil? Dx(m->r)/2 : 0);
 		drawlayer(dst, r, l, m, edgeof(c, l));
@@ -725,7 +746,7 @@ compfree(Comp *c)
 			drawfreedimage(c->deco[i].edge);
 	if(c->mask != nil)
 		drawfreedimage(c->mask);
-	for(i=0; i<2; i++)
+	for(i=0; i<Nshadow; i++)
 		if(c->shadow[i] != nil)
 			drawfreedimage(c->shadow[i]);
 	free(c);
@@ -733,19 +754,20 @@ compfree(Comp *c)
 
 /*
  * 'K': compose screen ds with corner mask and shadow images
- * (ids of the client's, 0 for none); all 0 stops it
+ * (ids of the client's, 0 for none); all 0 stops it.  The bar's
+ * shadow is a replicated column, its top under the bar's bottom.
  */
 static void
-compset(Client *client, DScreen *ds, int maskid, int shid, int topid)
+compset(Client *client, DScreen *ds, int maskid, int shid, int topid, int barid)
 {
-	DImage *mask, *sh[2], *d;
+	DImage *mask, *sh[Nshadow], *d;
 	Memscreen *s;
 	Comp *c;
 	int i, o, dy;
 
 	s = ds->screen;
 	c = compof(s);
-	if(maskid == 0 && shid == 0 && topid == 0){
+	if(maskid == 0 && shid == 0 && topid == 0 && barid == 0){
 		if(c != nil)
 			compfree(c);
 		return;
@@ -753,6 +775,9 @@ compset(Client *client, DScreen *ds, int maskid, int shid, int topid)
 	mask = compimage(client, maskid);
 	sh[0] = compimage(client, shid);
 	sh[1] = compimage(client, topid);
+	sh[2] = compimage(client, barid);
+	if(sh[2] != nil && (sh[2]->image->flags&Frepl) == 0)
+		error("bar shadow not replicated");
 	if(mask != nil && (mask->image->depth != 8 || Dx(mask->image->r) != Dy(mask->image->r)))
 		error("bad corner mask");
 	if(c == nil){
@@ -774,9 +799,11 @@ compset(Client *client, DScreen *ds, int maskid, int shid, int topid)
 		drawfreedimage(c->mask);
 	c->mask = mask;
 	c->margin = 0;
-	for(i=0; i<2; i++){
+	for(i=0; i<Nshadow; i++){
 		d = sh[i];
-		if(d != nil){
+		if(d != nil && i == Barshadow-Shadow)
+			d->ref++;
+		else if(d != nil){
 			d->ref++;
 			o = -d->image->r.min.x;
 			dy = d->image->r.min.y + o;
@@ -2443,12 +2470,12 @@ drawmesg(Client *client, void *av, int n)
 			free(lp);
 			continue;
 
-		/* compose a screen: 'K' screenid[4] maskid[4] shadowid[4] topshadowid[4] */
+		/* compose a screen: 'K' screenid[4] maskid[4] shadowid[4] topshadowid[4] barshadowid[4] */
 		case 'K':
-			printmesg(fmt="LLLL", a, 0);
-			m = drawunpack(a, n, "_llll", &scrnid, &dstid, &ci, &ni);
+			printmesg(fmt="LLLLL", a, 0);
+			m = drawunpack(a, n, "_lllll", &scrnid, &dstid, &ci, &ni, &y);
 			dscrn = drawlookupscreen(client, scrnid, &cs);
-			compset(client, dscrn, dstid, ci, ni);
+			compset(client, dscrn, dstid, ci, ni, y);
 			continue;
 
 		/* how to compose a window: 'k' id[4] how[1] edgeid[4] */
@@ -2458,7 +2485,7 @@ drawmesg(Client *client, void *av, int n)
 			dst = drawimage(client, dstid);
 			if(dst->layer == nil)
 				error("image is not a window");
-			if(c < Plain || c > Topshadow)
+			if(c < Plain || c > Barshadow)
 				error("bad window composition");
 			if((cp = compof(dst->layer->screen)) != nil)
 				compdeco(cp, dst, c, compimage(client, ni));
