@@ -139,6 +139,8 @@ typedef struct Edid {
 	int		mfryear;	/* year of manufacture, 0 = unused */
 	uchar 		dxcm;		/* horizontal image size in cm. */
 	uchar		dycm;		/* vertical image size in cm. */
+	int		dxmm;		/* horizontal image size in mm, preferred timing's; 0 = unused */
+	int		dymm;		/* vertical image size in mm, preferred timing's; 0 = unused */
 	int		gamma;		/* gamma*100 */
 	int		rrmin;		/* minimum vertical refresh rate */
 	int		rrmax;		/* maximum vertical refresh rate */
