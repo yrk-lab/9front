@@ -50,6 +50,7 @@ void	wborder(Window*);
 void	barinit(void);
 void	bartop(void);
 void	barchanged(void);
+int	ishidden(Window*);
 int	rmenuhit(int, Mousectl*, Menu*, Screen*);
 char*	shortlabel(char*);
 int	wtopcmp(void*, void*);
