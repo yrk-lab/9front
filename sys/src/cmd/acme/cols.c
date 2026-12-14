@@ -201,6 +201,8 @@ colresize(Column *c, Rectangle r)
 	r1.max.y += Border;
 	draw(screen, r1, ink, nil, ZP);
 	r1.max.y = r.max.y;
+	if(c->nw == 0)	/* the paper, in this theme's colour */
+		draw(screen, Rect(r.min.x, r1.min.y+Border, r.max.x, r.max.y), paper, nil, ZP);
 	new = Dy(r) - c->nw*(Border + font->height);
 	old = Dy(c->r) - c->nw*(Border + font->height);
 	for(i=0; i<c->nw; i++){

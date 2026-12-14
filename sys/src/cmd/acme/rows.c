@@ -107,6 +107,8 @@ rowresize(Row *row, Rectangle r)
 	r1.max.y += Border;
 	draw(screen, r1, ink, nil, ZP);
 	r.min.y = r1.max.y;
+	if(row->ncol == 0)	/* the paper, in this theme's colour */
+		draw(screen, r, paper, nil, ZP);
 	r1 = r;
 	r1.max.x = r1.min.x;
 	for(i=0; i<row->ncol; i++){
