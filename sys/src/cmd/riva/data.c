@@ -225,8 +225,8 @@ static ulong roles[][NROLE] = {
 	[DText]		0xE8E8E6FF,
 	[DTextdim]	0x9A9AA0FF,
 	[DSelect]	0x3E5C82FF,
-	[DSelect2]	0xE06C6CFF,
-	[DSelect3]	0x6CC070FF,
+	[DSelect2]	0x6C3D3FFF,
+	[DSelect3]	0x3D5F41FF,
 	[DHold]		0x5A7FAEFF,
 	[DBorder]	0x111113FF,
 	[DOutlinelo]	0x46464CFF,
@@ -242,6 +242,7 @@ static ulong roles[][NROLE] = {
 	[DHint]		0x303030FF,
 	[DThumb]	0x2A2A2EFF,
 	[DThumbedge]	0x6C6C72FF,
+	[DSelblend]	0x555555FF,
 	[DBar]		0x18181BFF,
 	},
 	{	/* light */
@@ -269,6 +270,7 @@ static ulong roles[][NROLE] = {
 	[DHint]		0x303030FF,
 	[DThumb]	0xE0E6E6FF,
 	[DThumbedge]	0x4A9696FF,
+	[DSelblend]	0xCCCCCCFF,
 	[DBar]		0xECECE8FF,
 	},
 };
@@ -301,6 +303,7 @@ rolechan(int r)
 	case DBlend:
 	case DTint:
 	case DHint:
+	case DSelblend:
 		return GREY8;
 	}
 	return screen->chan;

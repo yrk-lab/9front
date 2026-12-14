@@ -55,9 +55,10 @@ can serve a theme: one colour for each of the roles
 .BR DBlend ,
 .BR DTint ,
 .BR DHint ,
-.B DThumb
+.BR DThumb ,
+.B DThumbedge
 and
-.BR DThumbedge .
+.BR DSelblend .
 It names a 1×1 replicated image for each,
 .B theme.
 followed by the entry of
@@ -85,6 +86,12 @@ and
 are the fill of the lit scroll bar thumb and the bottom of its
 outline, which runs down from
 .BR DOutlinehi .
+.B DSelblend
+is a
+.B GREY8
+mask too, for a program's own selection colours over the
+background; a dark theme gives a small one, so selections stay
+muted.
 .PP
 .I Initdraw
 and

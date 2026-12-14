@@ -357,21 +357,21 @@ iconinit(void)
 
 	if(tagcols[BACK] == nil){
 		tagcols[BACK] = thememix(display, DPalegreen, DBackalt, DHint);
-		tagcols[HIGH] = thememix(display, DDarkgreen, DBackalt, DBlend);
+		tagcols[HIGH] = thememix(display, DDarkgreen, DBackalt, DSelblend);
 		tagcols[BORD] = thememix(display, DMedgreen, DOutline, DHint);
 		tagcols[TEXT] = display->theme[DText];
 		tagcols[HTEXT] = display->theme[DText];
 
 		textcols[BACK] = display->theme[DBack];
-		textcols[HIGH] = thememix(display, 0xCCCCCCFF, DBack, DBlend);
+		textcols[HIGH] = thememix(display, 0xCCCCCCFF, DBack, DSelblend);
 		textcols[BORD] = display->theme[DBorder];
 		textcols[TEXT] = display->theme[DText];
 		textcols[HTEXT] = display->theme[DText];
 
 		paper = display->theme[DBack];
 		ink = display->theme[DBorder];
-		but2col = thememix(display, 0xAA0000FF, DBack, DBlend);
-		but3col = thememix(display, 0x444488FF, DBack, DBlend);
+		but2col = thememix(display, 0xAA0000FF, DBack, DSelblend);
+		but3col = thememix(display, 0x444488FF, DBack, DSelblend);
 
 		passfont = openfont(display, fontnames[1]);
 		if(passfont == nil)

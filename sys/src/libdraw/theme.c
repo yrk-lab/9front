@@ -36,6 +36,7 @@ char *themename[Nthemerole] = {
 	[DHint]		"hint",
 	[DThumb]	"thumb",
 	[DThumbedge]	"thumbedge",
+	[DSelblend]	"selblend",
 };
 
 ulong themelight[Nthemerole] = {
@@ -63,6 +64,7 @@ ulong themelight[Nthemerole] = {
 	[DHint]		0x303030FF,
 	[DThumb]	0xE0E6E6FF,
 	[DThumbedge]	0x4A9696FF,
+	[DSelblend]	0xCCCCCCFF,
 };
 
 typedef struct Mix Mix;
@@ -87,6 +89,7 @@ themechan(int r)
 	case DBlend:
 	case DTint:
 	case DHint:
+	case DSelblend:
 		return GREY8;
 	}
 	return RGB24;
