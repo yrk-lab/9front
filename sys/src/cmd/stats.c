@@ -620,6 +620,37 @@ drawdatum(Graph *g, int x, uvlong prev, uvlong v, uvlong vmax)
 	draw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], nil, ZP);
 }
 
+/*
+ * the font g's watermark fits in, padding round it: the font, a
+ * smaller one, or nil, the name then left out, never cut
+ */
+Font*
+markfont(Graph *g, char *name)
+{
+	static Font *small;
+	static int tried;
+	char *s, *e, buf[128];
+
+	if(stringwidth(font, name)+8 <= Dx(g->r) && font->height+2 <= Dy(g->r))
+		return font;
+	if(!tried){
+		tried = 1;
+		/* the font's name with its size halved: .../12a/... or ...12.font */
+		snprint(buf, sizeof buf, "%s", font->name);
+		for(s = buf+strlen(buf); s > buf && !isdigit(s[-1]); s--)
+			;
+		for(e = s; s > buf && isdigit(s[-1]); s--)
+			;
+		if(s < e && atoi(s) >= 12){
+			snprint(buf+(s-buf), sizeof buf-(s-buf), "%d%s", atoi(s)*2/3, font->name+(e-buf));
+			small = openfont(display, buf);
+		}
+	}
+	if(small != nil && stringwidth(small, name)+8 <= Dx(g->r) && small->height+2 <= Dy(g->r))
+		return small;
+	return nil;
+}
+
 /* g's name in the label column, its value under it, or the name in the well */
 void
 drawlab(Graph *g)
@@ -627,14 +658,18 @@ drawlab(Graph *g)
 	char buf[32], name[32], *e;
 	Rectangle r;
 	Point p;
+	Font *f;
 
 	snprint(name, sizeof name, "%s", g->label);
 	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
 		e[-1] = 0;
 	if(g->mark){
-		p.x = (g->r.min.x+g->r.max.x-stringwidth(font, name))/2;
-		p.y = (g->r.min.y+g->r.max.y-font->height)/2;
-		string(screen, p, faint, ZP, font, name);
+		f = markfont(g, name);
+		if(f == nil)
+			return;
+		p.x = (g->r.min.x+g->r.max.x-stringwidth(f, name))/2;
+		p.y = (g->r.min.y+g->r.max.y-f->height)/2;
+		string(screen, p, faint, ZP, f, name);
 		return;
 	}
 	r = g->lab;
@@ -1565,7 +1600,7 @@ resize(void)
 			g->lab = ZR;
 			if(lw > 0 && i == 0)
 				g->lab = Rect(x, g->well.min.y, labx-1, g->well.max.y);
-			g->mark = lw == 0 && Dy(g->r) >= font->height+2 && Dx(g->r) >= labwidth(g->label)+4;
+			g->mark = lw == 0;
 			freeimage(g->fade);
 			if(dark)
 				g->fade = mkfade(hue[g->colindex][0], Dy(g->r), 0xBF, 0x0F);

@@ -42,6 +42,17 @@ file system and changing directory there before attempting to halt
 file systems,
 so this will work even on standalone machines with their roots on
 local file systems.
+Run under a window system that has
+.BR /dev/wsys/ctl ,
+such as
+.IR riva (1),
+it first writes
+.B solo
+to its window's
+.B /dev/wctl
+and
+.B nokprint
+there, so the other windows go and the kernel's prints are seen.
 .PP
 .I Reboot
 restarts the machine it is invoked on. If an optional

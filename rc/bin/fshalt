@@ -19,6 +19,12 @@ if(~ $reboot yes && ~ $#* 1){
 		bootf=`{builtin pwd}^/$bootf
 }
 
+# a window system's other windows go, its kernel prints to the screen
+if(test -e /dev/wsys/ctl){
+	echo solo >/dev/wctl >[2]/dev/null
+	echo nokprint >/dev/wsys/ctl >[2]/dev/null
+}
+
 path=(/bin)
 builtin cd /
 bind -c '#s' /srv

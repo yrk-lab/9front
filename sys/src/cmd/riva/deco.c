@@ -677,8 +677,8 @@ barclick(Mouse *m)
 		if(ptinrect(m->xy, minir[d])){
 			if(b & 1)
 				deskgo(d);
-			else if((b & 2) && d == curdesk)
-				desksolo();
+			else if((b & 2) && d == curdesk && input != nil)
+				desksolo(input, !desksoloed(input));
 			return 1;
 		}
 	if(ptinrect(m->xy, plusr)){

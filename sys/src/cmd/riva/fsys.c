@@ -46,7 +46,7 @@ Dirtab dirtab[]=
 static Dirtab	bardir = { "bar", QTDIR, Qbar, 0500|DMDIR };
 static Dirtab	itemdir[Nbaritem];
 static Dirtab	itemctl = { "ctl", QTFILE, Qbarctl, 0600 };
-static Dirtab	dctldir = { "dctl", QTFILE, Qdctl, 0600 };
+static Dirtab	wsysctldir = { "ctl", QTFILE, Qwsysctl, 0600 };
 
 static uint		getclock(void);
 static void		filsysproc(void*);
@@ -414,11 +414,11 @@ filsyswalk(Filsys *fs, Xfid *x, Fid *f)
 				continue;
 			}
 
-			if(qid.path == Qwsys && strcmp(x->wname[i], "dctl") == 0){
+			if(qid.path == Qwsys && strcmp(x->wname[i], "ctl") == 0){
 				id = 0;
-				path = Qdctl;
+				path = Qwsysctl;
 				type = QTFILE;
-				dir = &dctldir;
+				dir = &wsysctldir;
 				goto Accept;
 			}
 			if(qid.path == Qwsys && strcmp(x->wname[i], "bar") == 0){
@@ -624,7 +624,7 @@ filsysread(Filsys *fs, Xfid *x, Fid *f)
 				n = len;
 			i = len;
 		}
-		len = dostat(fs, 0, &dctldir, b+n, x->count-n, clock);
+		len = dostat(fs, 0, &wsysctldir, b+n, x->count-n, clock);
 		if(len > BIT16SZ){
 			if(i >= o)
 				n += len;

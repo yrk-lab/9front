@@ -368,23 +368,32 @@ desknew(void)
 }
 
 /*
- * hide every window of the desktop but the current one;
- * again, bring back exactly those
+ * on, hide every window of c's desktop but c;
+ * off, bring back exactly those
  */
-void
-desksolo(void)
+int
+desksoloed(Window *c)
 {
-	Window *v[Maxwin], *c;
+	Window *v[Maxwin];
+
+	return deskwins(v, Solo, c->desk) > 0;
+}
+
+char*
+desksolo(Window *c, int on)
+{
+	Window *v[Maxwin];
 	int i, n;
 
-	c = input;
+	if(c->desk != curdesk)
+		return "window's desktop not shown";
 	n = deskwins(v, Solo, curdesk);
-	if(n > 0){
+	if(!on){
 		for(i=0; i<n; i++)
 			wback(v[i], 0);
-		if(c != nil)
-			wmakecurrent(c);
-	}else{
+		if(n > 0 && input != nil)
+			wmakecurrent(input);
+	}else if(n == 0){
 		n = deskwins(v, Shown, curdesk);
 		for(i=0; i<n; i++)
 			if(v[i] != c){
@@ -393,6 +402,7 @@ desksolo(void)
 			}
 	}
 	barchanged();
+	return nil;
 }
 
 /* the window gone: forget it; a space it leaves empty goes */
@@ -404,6 +414,8 @@ deskforget(Window *w)
 	for(i=0; i<Maxdesk; i++)
 		if(deskcur[i] == w)
 			deskcur[i] = nil;
+	if(w == wkprint)
+		wkprint = nil;
 	if(deskfrom[w->desk])
 		nbsendul(cmdc, Cspaces);
 }
@@ -596,22 +608,30 @@ deskdelete(int d)
 	barchanged();
 }
 
-/* wsys/dctl: the desktop shown and how many, from 1 */
+/* wsys/ctl: the desktop shown and how many, from 1 */
 char*
-dctlread(void)
+wsysctlread(void)
 {
 	return smprint("%d %d\n", curdesk+1, ndesk);
 }
 
+static struct {
+	char	*s;
+	int	c;
+} verbs[] = {
+	"kprint",	Ckprint,
+	"nokprint",	Cnokprint,
+};
+
 char*
-dctlwrite(char *s)
+wsysctlwrite(char *s)
 {
 	char *f[3];
 	int i, n, nf;
 
 	nf = tokenize(s, f, nelem(f));
 	if(nf < 1)
-		return "empty dctl message";
+		return "empty ctl message";
 	if(strcmp(f[0], "new") == 0 && nf == 1){
 		if(ndesk >= Maxdesk)
 			return "too many desktops";
@@ -627,6 +647,13 @@ dctlwrite(char *s)
 		if(overviewing && kbdgrab != nil)
 			nbsendp(kbdgrab, smprint("c%C", Kesc));
 		return nil;
+	}
+	if(nf == 1){
+		for(i=0; i<nelem(verbs); i++)
+			if(strcmp(f[0], verbs[i].s) == 0){
+				nbsendul(cmdc, verbs[i].c);
+				return nil;
+			}
 	}
 	if(strcmp(f[0], "delete") == 0 && nf <= 2){
 		n = curdesk;
@@ -653,7 +680,7 @@ dctlwrite(char *s)
 		nbsendul(cmdc, Cdesk+n-1);
 		return nil;
 	}
-	return "bad dctl message";
+	return "bad ctl message";
 }
 
 enum
