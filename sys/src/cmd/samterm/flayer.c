@@ -22,27 +22,49 @@ void		lldelete(Flayer*);
 
 Image	*maincols[NCOL];
 Image	*cmdcols[NCOL];
+Image	*paper;	/* behind the layers */
 
 ulong	sel;
 
+/* c mixed into white as allocimagemix does it */
+static ulong
+pale(ulong c)
+{
+	ulong v;
+	int s, x;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = c>>s & 0xFF;
+		v |= (ulong)((x*0x3F + 0xFF*(0xFF-0x3F))/0xFF) << s;
+	}
+	return v;
+}
+
+/*
+ * the colours follow the theme: in the light theme they are as
+ * they always were, in a dark one tinted into its background
+ */
 void
 flstart(Rectangle r)
 {
 	lDrect = r;
 
 	/* Main text is yellowish */
-	maincols[BACK] = allocimagemix(display, DPaleyellow, DWhite);
-	maincols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DDarkyellow);
-	maincols[BORD] = allocimage(display, Rect(0,0,2,2), screen->chan, 1, DYellowgreen);
-	maincols[TEXT] = display->black;
-	maincols[HTEXT] = display->black;
+	maincols[BACK] = thememix(display, pale(DPaleyellow), DBack, DTint);
+	maincols[HIGH] = thememix(display, DDarkyellow, DBack, DBlend);
+	maincols[BORD] = thememix(display, DYellowgreen, DBack, DBlend);
+	maincols[TEXT] = display->theme[DText];
+	maincols[HTEXT] = display->theme[DText];
 
 	/* Command text is blueish */
-	cmdcols[BACK] = allocimagemix(display, DPalebluegreen, DWhite);
-	cmdcols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DPalegreygreen);
-	cmdcols[BORD] = allocimage(display, Rect(0,0,2,2), screen->chan, 1, DPurpleblue);
-	cmdcols[TEXT] = display->black;
-	cmdcols[HTEXT] = display->black;
+	cmdcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
+	cmdcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
+	cmdcols[BORD] = thememix(display, DPurpleblue, DBackalt, DBlend);
+	cmdcols[TEXT] = display->theme[DText];
+	cmdcols[HTEXT] = display->theme[DText];
+
+	paper = thememix(display, DWhite, DBack, DTint);
 }
 
 void
@@ -92,12 +114,12 @@ void
 flclose(Flayer *l)
 {
 	if(l->visible == All)
-		draw(screen, l->entire, display->white, nil, ZP);
+		draw(screen, l->entire, paper, nil, ZP);
 	else if(l->visible == Some){
 		if(l->f.b == 0)
 			l->f.b = allocimage(display, l->entire, screen->chan, 0, DNofill);
 		if(l->f.b){
-			draw(l->f.b, l->entire, display->white, nil, ZP);
+			draw(l->f.b, l->entire, paper, nil, ZP);
 			flrefresh(l, l->entire, 0);
 		}
 	}
@@ -367,7 +389,7 @@ flresize(Rectangle dr)
 	if(0 && Dx(dr)==Dx(olDrect) && Dy(dr)==Dy(olDrect))
 		move = 1;
 	else
-		draw(screen, lDrect, display->white, nil, ZP);
+		draw(screen, lDrect, paper, nil, ZP);
 	for(i=0; i<nllist; i++){
 		l = llist[i];
 		l->lastsr = ZR;
