@@ -208,6 +208,10 @@ threadmain(int argc, char *argv[])
 		startdir = estrdup(buf);
 	if(fontname == nil)
 		fontname = getenv("font");
+	if(fontname != nil && fontname[0] == 0){
+		free(fontname);
+		fontname = nil;
+	}
 	if(fontname == nil)
 		fontname = gofont();
 	s = getenv("tabstop");
