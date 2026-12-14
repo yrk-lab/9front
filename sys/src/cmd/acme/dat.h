@@ -522,6 +522,8 @@ Image		*colbutton;
 Image		*button;
 Image		*but2col;
 Image		*but3col;
+Image		*paper;	/* behind columns and rows */
+Image		*ink;	/* the lines between them */
 Cursor		boxcursor;
 Row			row;
 int			timerpid;
