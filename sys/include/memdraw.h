@@ -7,6 +7,7 @@ typedef struct	Memsubfont Memsubfont;
 typedef struct	Memlayer Memlayer;
 typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
+typedef struct	Memtriparam	Memtriparam;
 
 #pragma incomplete Memlayer
 
@@ -25,6 +26,7 @@ struct Memdata
 	int		ref;		/* number of Memimages using this data */
 	void*	imref;
 	int		allocd;	/* is this malloc'd? */
+	void*	hw;	/* a back end's copy of the pixels (memsync) */
 };
 
 enum {
@@ -34,6 +36,7 @@ enum {
 	Falpha	= 1<<3,	/* has explicit alpha */
 	Fcmap	= 1<<4,	/* has cmap channel */
 	Fbytes	= 1<<5,	/* has only 8-bit channels */
+	Fbuf	= 1<<6,	/* is a buffer (depth), refused by draw */
 };
 
 struct Memimage
@@ -133,6 +136,10 @@ extern int		drawclipnorepl(Memimage*, Rectangle*, Memimage*, Point*, Memimage*, 
 extern int		drawclip(Memimage*, Rectangle*, Memimage*, Point*, Memimage*, Point*, Rectangle*, Rectangle*);
 extern void	memfillcolor(Memimage*, ulong);
 extern int		memsetchan(Memimage*, ulong);
+extern int		membufcopy(Memimage*, Rectangle, Memimage*, Point);
+extern ulong	_imgtorgba(Memimage*, ulong);
+extern ulong	_rgbatoimg(Memimage*, ulong);
+extern ulong	_pixelbits(Memimage*, Point);
 
 /*
  * Graphics
@@ -141,9 +148,60 @@ extern void	memdraw(Memimage*, Rectangle, Memimage*, Point, Memimage*, Point, in
 extern void	memline(Memimage*, Point, Point, int, int, int, Memimage*, Point, int);
 extern void	mempoly(Memimage*, Point*, int, int, int, int, Memimage*, Point, int);
 extern void	memfillpoly(Memimage*, Point*, int, int, Memimage*, Point, int);
+extern int	_memfillfast(Memimage*, Memimage*, int);
+extern void	_memfillspan(Memimage*, int, int, int);
 extern void	_memfillpolysc(Memimage*, Point*, int, int, Memimage*, Point, int, int, int);
 extern void	memimagedraw(Memimage*, Rectangle, Memimage*, Point, Memimage*, Point, int);
 extern int	hwdraw(Memdrawparam*);
+
+/*
+ * Triangles ('T')
+ */
+struct Memtriparam
+{
+	Memimage	*dst;
+	Memimage	*zbuf;
+	Memimage	*src;
+	Point	sp;
+	Vertex	*v;
+	int	n;
+	ulong	mode;
+	int	op;
+	Rectangle	r;	/* the area being drawn */
+};
+
+extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
+extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
+extern void	memtridraw(Memtriparam*, Rectangle, Point);
+extern void	_memtridraw(Memtriparam*, Rectangle, Point);
+extern void	memtrisync(Memtriparam*, Rectangle, Point);
+extern int	hwtriangles(Memtriparam*);
+
+/*
+ * Pixels a back end keeps elsewhere (a GPU): memdraw calls memsync
+ * before it reads (Mread), reads and writes (Mwrite) or overwrites
+ * (Mover) r of an image whose Memdata has hw set; memsynchook then
+ * brings the CPU's copy up to date. memfreehook drops the back end's
+ * copy when the Memdata is freed. While memsyncall is set (the GPU
+ * may still be drawing on any image) both hooks are called for every
+ * image.
+ */
+enum
+{
+	Mread,
+	Mwrite,
+	Mover,
+};
+extern void	memsync(Memimage*, Rectangle, int);
+extern void	(*memsynchook)(Memimage*, Rectangle, int);
+extern void	(*memfreehook)(Memdata*);
+extern int	memsyncall;
+/*
+ * A back end may draw a convex fillpoly or a line's disc end itself
+ * (into an image whose Memdata has hw set): 1 if it did.
+ */
+extern int	(*memfillpolyhook)(Memimage*, Point*, int, int, Memimage*, int, int);
+extern int	(*memdischook)(Memimage*, Rectangle, Memimage*, Memimage*, int);
 extern void	memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, int);
 extern void	_memimageline(Memimage*, Point, Point, int, int, int, Memimage*, Point, Rectangle, int);
 extern Point	memimagestring(Memimage*, Point, Memimage*, Point, Memsubfont*, char*);

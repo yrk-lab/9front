@@ -1,0 +1,14 @@
+#!/bin/rc
+
+# boot method virtio9p[!n]: the root from virtio9p(3) device n
+# (default 0), a host directory served by qemu's virtio-9p-pci
+
+fn connectvirtio9p{
+	d=0
+	if(! ~ $#* 0)
+		d=$1
+	echo 0 >/srv/boot <>'#9/'^$d
+}
+
+mvirtio9p=(configlocal connectvirtio9p)
+mt=(mvirtio9p $mt)

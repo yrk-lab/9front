@@ -4,6 +4,7 @@ LIB=/$objtype/lib/libmemdraw.a
 OFILES=\
 	alloc.$O\
 	arc.$O\
+	bufcopy.$O\
 	cload.$O\
 	cmap.$O\
 	cread.$O\
@@ -12,17 +13,23 @@ OFILES=\
 	ellipse.$O\
 	fillpoly.$O\
 	hwdraw.$O\
+	hwtri.$O\
 	line.$O\
 	load.$O\
 	openmemsubfont.$O\
 	poly.$O\
 	read.$O\
 	string.$O\
+	sync.$O\
 	subfont.$O\
+	tri.$O\
+	tridraw.$O\
 	unload.$O\
 	write.$O\
 	warp.$O\
+	wide.$O\
 
 </sys/src/cmd/mksyslib
 
 alloc.$O draw.$O: /sys/include/pool.h
+tri.$O wide.$O: tri.h

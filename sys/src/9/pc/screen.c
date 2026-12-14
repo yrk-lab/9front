@@ -472,6 +472,9 @@ setcursor(Cursor* curs)
 int hwaccel = 0;
 int hwblank = 0;
 
+/* a GPU's 'd' (virgltri.c), for images it keeps */
+int (*gpudraw)(Memdrawparam*);
+
 int
 hwdraw(Memdrawparam *par)
 {
@@ -498,6 +501,8 @@ hwdraw(Memdrawparam *par)
 		if(mask && mask->data->bdata == scrd->bdata)
 			swcursoravoid(par->mr);
 	}
+	if(gpudraw != nil && src != nil && gpudraw(par))
+		return 1;
 	if(!hwaccel || scr->softscreen || scr->tilt)
 		return 0;
 	if(dst->data->bdata != scrd->bdata || src == nil || mask == nil)

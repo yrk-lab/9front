@@ -18,6 +18,7 @@ unloadmemimage(Memimage *i, Rectangle r, uchar *data, int ndata)
 		werrstr("unloadmemimage: buffer too small");
 		return -1;
 	}
+	memsync(i, r, Mread);
 	ndata = l*Dy(r);
 	q = byteaddr(i, r.min);
 	for(y=r.min.y; y<r.max.y; y++){

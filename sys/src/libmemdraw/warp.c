@@ -876,6 +876,8 @@ memaffinewarp(Memimage *d, Point dp0, Rectangle r, Memimage *s, Point sp0,
 	samp.r = s->clipr;
 	if(rectclip(&samp.r, s->r) == 0)
 		return;
+	memsync(d, r, Mwrite);
+	memsync(s, samp.r, Mread);
 
 	/* avoid sw cursor */
 	static Memdrawparam par;

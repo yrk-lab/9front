@@ -27,7 +27,9 @@ _allocimage(Image *ai, Display *d, Rectangle r, ulong chan, int repl, ulong col,
 		werrstr("allocimage: %r");
 		return nil;
 	}
-	if((depth = chantodepth(chan)) == 0){
+	if((depth = chantodepth(chan)) == 0)
+		depth = buftodepth(chan);
+	if(depth == 0){
 		werrstr("bad channel descriptor");
 		goto Error;
 	}
@@ -124,6 +126,8 @@ namedimage(Display *d, char *name)
 	i->id = id;
 	i->chan = chan;
 	i->depth = chantodepth(chan);
+	if(i->depth == 0)
+		i->depth = buftodepth(chan);
 	i->repl = atoi(buf+3*12);
 	i->r.min.x = atoi(buf+4*12);
 	i->r.min.y = atoi(buf+5*12);

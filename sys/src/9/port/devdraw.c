@@ -184,6 +184,8 @@ static	char Enoname[] =	"no image with that name";
 static	char Eoldname[] =	"named image no longer valid";
 static	char Enamed[] = 	"image already has name";
 static	char Ewrongname[] = 	"wrong name for image";
+static	char Emisbuf[] =	"misused buffer";
+static	char Ebaddepth[] =	"bad depth image";
 
 static void
 dlock(void)
@@ -836,6 +838,92 @@ drawimage(Client *client, int id)
 	return d->image;
 }
 
+/* a buffer (depth) image, which draw refuses as a colour */
+static int
+isbuf(Memimage *i)
+{
+	return i != nil && (i->flags&Fbuf) != 0;
+}
+
+static void
+nobuf(Memimage *a, Memimage *b)
+{
+	if(isbuf(a) || isbuf(b))
+		error(Emisbuf);
+}
+
+/* a mask that lets every pixel through */
+static int
+isopaque(Memimage *m)
+{
+	if(m == memopaque)
+		return 1;
+	if(!(m->flags&Frepl) || Dx(m->r) != 1 || Dy(m->r) != 1)
+		return 0;
+	return (_imgtorgba(m, _pixelbits(m, m->r.min)) & 0xFF) == 0xFF;
+}
+
+/*
+ * The vertices of 'T': each field a delta from the same field of
+ * the previous vertex, 1 to 4 bytes with 7 to 28 bits, big-endian,
+ * or 0xF0 and 4 bytes of an absolute value. Checks them, and
+ * returns a pointer past the last.
+ */
+static uchar*
+drawvertices(uchar *p, uchar *e, Vertex *v, int nv)
+{
+	/* the bytes after the first, by its top four bits (0xF_ only 0xF0) */
+	static uchar more[16] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,3,4};
+	u32int f[7], x;
+	int b, i, j, k;
+
+	memset(f, 0, sizeof f);
+	for(i=0; i<nv; i++){
+		for(j=0; j<7; j++){
+			if(p >= e)
+				error(Eshortdraw);
+			b = *p++;
+			k = more[b>>4];
+			if(e-p < k)
+				error(Eshortdraw);
+			switch(k){
+			case 0:
+				x = (int)((u32int)b<<25)>>25;
+				break;
+			case 1:
+				x = (int)((u32int)(b<<8 | p[0])<<18)>>18;
+				break;
+			case 2:
+				x = (int)((u32int)(b<<16 | p[0]<<8 | p[1])<<11)>>11;
+				break;
+			case 3:
+				x = (int)(((u32int)b<<24 | p[0]<<16 | p[1]<<8 | p[2])<<4)>>4;
+				break;
+			default:
+				if(b != 0xF0)
+					error("bad vertex");
+				x = (u32int)p[0]<<24 | p[1]<<16 | p[2]<<8 | p[3];
+				f[j] = x;
+				p += 4;
+				continue;
+			}
+			p += k;
+			f[j] += x;
+		}
+		v[i].xy.x = f[0];
+		v[i].xy.y = f[1];
+		v[i].z = f[2];
+		v[i].q = f[3];
+		v[i].uv.x = f[4];
+		v[i].uv.y = f[5];
+		v[i].c = f[6];
+		/* x and y in [-2^30, 2^30) */
+		if(f[0]+(1<<30) >= 1U<<31 || f[1]+(1<<30) >= 1U<<31 || f[3] == 0)
+			error("bad vertex");
+	}
+	return p;
+}
+
 Point
 drawchar(Memimage *dst, Memimage *rdst, Point p, Memimage *src, Point *sp, DImage *font, int index, int op)
 {
@@ -1464,6 +1552,176 @@ printmesg(char *fmt, uchar *a, int plsprnt)
 	iprint("%.*s", (int)(q-buf), buf);
 }
 
+/*
+ * Triangles ('T') in bands of rows shared out among kprocs, one for
+ * each processor but this one. Bands touch disjoint pixels of dst and
+ * the depth buffer, so the result is that of one _memtridraw. The
+ * caller holds drawlock, so there is one job at a time.
+ *
+ * The caller draws bands until none is left unclaimed, and then waits
+ * only for bands a helper has begun: a helper slow to run, its
+ * processor busy, finds nothing left and costs the caller nothing.
+ * A message is often less work than an idle processor takes to notice
+ * a woken kproc, so helpers stay awake, yielding to other processes,
+ * until the client's flush ('v') ends the frame, or for Spin ticks
+ * without a band.
+ */
+enum
+{
+	Minband	= 16,	/* rows */
+	Minarea	= 64*64,	/* pixels: smaller areas are not split */
+	Maxhelp	= 15,
+	Spin	= 2,	/* ticks */
+};
+
+typedef struct Tjob Tjob;
+typedef struct Thelp Thelp;
+
+struct Tjob
+{
+	Lock;
+	Memtriparam	*par;
+	Rectangle	r;
+	Point	zoff;
+	int	h;	/* rows per band */
+	int	nband;
+	int	next;	/* the next band to claim */
+	int	busy;	/* bands helpers are drawing */
+	Rendez	done;
+};
+
+struct Thelp
+{
+	Rendez;
+	int	go;
+};
+
+static Tjob	tjob;
+static Thelp	thelp[Maxhelp];
+static int	nthelp;
+static int	tframe;	/* bands drawn since the last flush */
+
+/* claim and draw bands until none is left; a helper counts its own */
+static void
+tbands(int helper)
+{
+	Tjob *j;
+	Rectangle r;
+	int b, idle;
+
+	j = &tjob;
+	for(;;){
+		lock(j);
+		if(j->next >= j->nband){
+			unlock(j);
+			return;
+		}
+		b = j->next++;
+		j->busy += helper;
+		r = j->r;
+		r.min.y += b*j->h;
+		if(r.min.y + j->h < r.max.y)
+			r.max.y = r.min.y + j->h;
+		unlock(j);
+		_memtridraw(j->par, r, j->zoff);
+		if(helper){
+			lock(j);
+			idle = --j->busy == 0;
+			unlock(j);
+			if(idle)
+				wakeup(&j->done);
+		}
+	}
+}
+
+static int
+tgo(void *a)
+{
+	return ((Thelp*)a)->go;
+}
+
+static int
+tidle(void*)
+{
+	return tjob.busy == 0;
+}
+
+static void
+thelper(void *a)
+{
+	Thelp *h;
+	ulong t;
+
+	h = a;
+	for(;;){
+		t = m->ticks;
+		while(!h->go && tframe && m->ticks - t < Spin){
+			if(tjob.next < tjob.nband){
+				tbands(1);
+				t = m->ticks;
+			}
+			yield();
+			coherence();
+		}
+		while(waserror())
+			;
+		sleep(h, tgo, h);
+		poperror();
+		h->go = 0;
+		tbands(1);
+	}
+}
+
+/* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
+int (*gputri)(Memtriparam*, Rectangle, Point);
+
+void
+memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	static int started;
+	Tjob *j;
+	int i, n;
+
+	if(gputri != nil && gputri(par, clipr, zoff))
+		return;
+	memtrisync(par, clipr, zoff);
+	if(!started){
+		started = 1;
+		nthelp = conf.nmach-1;
+		if(nthelp > Maxhelp)
+			nthelp = Maxhelp;
+		for(i=0; i<nthelp; i++)
+			kproc("drawtri", thelper, &thelp[i]);
+	}
+	n = Dy(clipr)/Minband;
+	if(nthelp == 0 || n < 2 || Dx(clipr)*Dy(clipr) < Minarea){
+		_memtridraw(par, clipr, zoff);
+		return;
+	}
+	if(n > 4*(nthelp+1))
+		n = 4*(nthelp+1);
+	j = &tjob;
+	lock(j);
+	j->par = par;
+	j->r = clipr;
+	j->zoff = zoff;
+	j->h = (Dy(clipr)+n-1)/n;
+	j->nband = (Dy(clipr)+j->h-1)/j->h;
+	j->next = 0;
+	unlock(j);
+	tframe = 1;
+	for(i=0; i<nthelp && i<j->nband-1; i++){
+		thelp[i].go = 1;
+		wakeup(&thelp[i]);
+	}
+	tbands(0);
+	while(waserror())
+		;
+	while(!tidle(nil))
+		sleep(&j->done, tidle, nil);
+	poperror();
+}
+
 void
 drawmesg(Client *client, void *av, int n)
 {
@@ -1471,10 +1729,11 @@ drawmesg(Client *client, void *av, int n)
 	int refresh, repl;
 	uchar *u, *a;
 	char *fmt;
-	ulong value, chan;
+	ulong value, chan, mode;
 	Rectangle r, clipr;
 	Point p, q, *pp, sp;
-	Memimage *i, *bg, *dst, *src, *mask;
+	Memimage *i, *bg, *dst, *src, *mask, *zb;
+	Vertex *vp;
 	Memimage *l, **lp;
 	Memscreen *scrn;
 	DImage *font, *ll, *di, *ddst, *dsrc;
@@ -1509,7 +1768,7 @@ drawmesg(Client *client, void *av, int n)
 			if(scrnid){
 				dscrn = drawlookupscreen(client, scrnid, &cs);
 				scrn = dscrn->screen;
-				if(repl || chan!=scrn->image->chan)
+				if(repl || chan!=scrn->image->chan || isbufchan(chan))
 					error("image parameters incompatible with screen");
 				reffn = nil;
 				switch(refresh){
@@ -1586,6 +1845,7 @@ drawmesg(Client *client, void *av, int n)
 			dsrc = drawlookup(client, ni, 1);
 			if(ddst==0 || dsrc==0)
 				error(Enodrawimage);
+			nobuf(ddst->image, dsrc->image);
 			if(drawinstallscreen(client, 0, dstid, ddst, dsrc, value) == 0)
 				error(Edrawmem);
 			continue;
@@ -1613,6 +1873,13 @@ drawmesg(Client *client, void *av, int n)
 			src = drawimage(client, ci);
 			mask = drawimage(client, ni);
 			op = drawclientop(client);
+			if(isbuf(dst) || isbuf(src) || isbuf(mask)){
+				/* only a raw copy (§2.1) */
+				if(dst->chan != src->chan || op != S || isbuf(mask) || !isopaque(mask))
+					error(Emisbuf);
+				membufcopy(dst, r, src, p);
+				continue;
+			}
 			memdraw(dst, r, src, p, mask, q, op);
 			dstflush(dstid, dst, r);
 			continue;
@@ -1630,6 +1897,7 @@ drawmesg(Client *client, void *av, int n)
 			m = drawunpack(a, n, "_llPlllPll", &dstid, &ci, &p, &e0, &e1, &j, &sp, &ox, &oy);
 			dst = drawimage(client, dstid);
 			src = drawimage(client, ci);
+			nobuf(dst, src);
 			if(e0<0 || e1<0)
 				error("invalid ellipse semidiameter");
 			if(j < 0)
@@ -1677,6 +1945,7 @@ drawmesg(Client *client, void *av, int n)
 				error(Enodrawimage);
 			if(font->image->layer)
 				error("cannot use window as font");
+			nobuf(font->image, nil);
 			if(ni<=0 || ni>4096)
 				error("bad font size (4096 chars max)");
 			free(font->fchar);	/* should we complain if non-zero? */
@@ -1698,6 +1967,7 @@ drawmesg(Client *client, void *av, int n)
 			if(font->nfchar == 0)
 				error(Enotfont);
 			src = drawimage(client, ni);
+			nobuf(src, nil);
 			if(ci >= font->nfchar)
 				error(Eindex);
 			memdraw(font->image, r, src, p, memopaque, p, S);
@@ -1718,6 +1988,7 @@ drawmesg(Client *client, void *av, int n)
 			if(j < 0)
 				error("negative line width");
 			src = drawimage(client, ci);
+			nobuf(dst, src);
 			op = drawclientop(client);
 			memline(dst, p, q, e0, e1, j, src, sp, op);
 			/* avoid memlinebbox if possible */
@@ -1822,6 +2093,7 @@ drawmesg(Client *client, void *av, int n)
 			if(*a == 'p' && (j = c) < 0)
 				error("negative polygon line width");
 			src = drawimage(client, ci);
+			nobuf(dst, src);
 			ni++;
 			pp = malloc(ni*sizeof(Point));
 			if(pp == nil)
@@ -1880,6 +2152,44 @@ drawmesg(Client *client, void *av, int n)
 			m = u-a;
 			continue;
 
+		/* triangles: 'T' dstid[4] zid[4] srcid[4] sp[2*4] mode[4] n[2] n*vertex */
+		case 'T':
+			printmesg(fmt="LLLPLs", a, 0);
+			m = drawunpack(a, n, "_lllPls", &dstid, &j, &ci, &sp, &mode, &ni);
+			dst = drawimage(client, dstid);
+			zb = nil;
+			if(j != 0)
+				zb = drawimage(client, j);
+			src = drawimage(client, ci);
+			if(ni%3 != 0)
+				error("bad vertex count");
+			if((mode&~Tmodemask) != 0 || (mode&Cullmask) == Cullmask)
+				error("bad triangle mode");
+			nobuf(dst, src);
+			if(zb != nil && (!isbuf(zb) || zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != ZAUTO))
+				error(Ebaddepth);
+			/* decode and check it all before drawing */
+			vp = malloc((ni ? ni : 1)*sizeof(Vertex));
+			if(vp == nil)
+				error(Enomem);
+			if(waserror()){
+				free(vp);
+				nexterror();
+			}
+			u = drawvertices(a+m, a+n, vp, ni);
+			op = drawclientop(client);
+			if(memtriarea(dst, vp, ni, &r)){
+				/* the depth buffer is anchored at dst->r.min */
+				if(zb != nil && !rectinrect(rectaddpt(r, subpt(zb->r.min, dst->r.min)), zb->r))
+					error(Ebaddepth);
+				memltriangles(dst, zb, src, sp, vp, ni, mode, op);
+				dstflush(dstid, dst, r);
+			}
+			poperror();
+			free(vp);
+			m = u-a;
+			continue;
+
 		/* read: 'r' id[4] R[4*4] */
 		case 'r':
 			printmesg(fmt="LR", a, 0);
@@ -1924,6 +2234,7 @@ drawmesg(Client *client, void *av, int n)
 				error(Enodrawimage);
 			if(font->nfchar == 0)
 				error(Enotfont);
+			nobuf(dst, src);
 			clipr = dst->clipr;
 			dst->clipr = r;
 			if(waserror()){
@@ -1935,6 +2246,7 @@ drawmesg(Client *client, void *av, int n)
 			if(*a == 'x'){
 				/* paint background */
 				bg = drawimage(client, j);
+				nobuf(bg, nil);
 				r.min.x = p.x;
 				r.min.y = p.y-font->ascent;
 				r.max.x = p.x;
@@ -2022,6 +2334,7 @@ drawmesg(Client *client, void *av, int n)
 			printmesg(fmt="", a, 0);
 			m = 1;
 			drawflush();
+			tframe = 0;
 			continue;
 
 		/* apply affine transform: 'w' dstid[4] P[2*4] R[4*4] srcid[4] P[2*4] mskid[4] P[2*4] M[3*3*4] flags[1] */
@@ -2031,6 +2344,8 @@ drawmesg(Client *client, void *av, int n)
 			dst = drawimage(client, dstid);
 			src = drawimage(client, ci);
 			mask = drawimage(client, ni);
+			nobuf(dst, src);
+			nobuf(mask, nil);
 			w.flags = value >> 1;
 			op = drawclientop(client);
 			memlaffinewarp(dst, p, r, src, sp, mask, q, &w, value&1, op);

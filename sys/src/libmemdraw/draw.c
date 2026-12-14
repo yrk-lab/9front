@@ -97,6 +97,25 @@ static ulong imgtorgba(Memimage*, ulong);
 static ulong rgbatoimg(Memimage*, ulong);
 static ulong pixelbits(Memimage*, Point);
 
+/* the conversions, for tri.c */
+ulong
+_imgtorgba(Memimage *i, ulong v)
+{
+	return imgtorgba(i, v);
+}
+
+ulong
+_rgbatoimg(Memimage *i, ulong v)
+{
+	return rgbatoimg(i, v);
+}
+
+ulong
+_pixelbits(Memimage *i, Point p)
+{
+	return pixelbits(i, p);
+}
+
 void
 memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask, Point p1, int op)
 {
@@ -159,6 +178,9 @@ memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask
 	 */
 	if(hwdraw(&par))
 		return;
+	memsync(dst, r, Mwrite);
+	memsync(src, par.sr, Mread);
+	memsync(mask, par.mr, Mread);
 
 	/*
 	 * Optimizations using memmove and memset.
@@ -263,6 +285,9 @@ _drawclipnorepl(Rectangle *dr, Rectangle *dclipr, Rectangle *r,
 int
 drawclipnorepl(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, Point *p1, Rectangle *sr, Rectangle *mr)
 {
+	/* buffers are not colours; membufcopy copies them */
+	if((dst->flags|src->flags)&Fbuf || (mask != nil && mask->flags&Fbuf))
+		return 0;
 	return _drawclipnorepl(&dst->r, &dst->clipr, r, src, p0, mask, p1, sr, mr);
 }
 
@@ -856,7 +881,8 @@ alphacalc2810(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 				bsrc.rgba++;
 				bdst.rgba++;
 				bmask.alpha += bmask.delta;
-				bdst.alpha += bdst.delta;
+				if(bdst.alpha != &ones)
+					bdst.alpha += bdst.delta;
 				continue;
 			}
 			*bdst.red = CALC11(fs, *bsrc.red, t);
@@ -915,7 +941,8 @@ alphacalc3679(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 				bdst.rgba++;
 				bsrc.alpha += sadelta;
 				bmask.alpha += bmask.delta;
-				bdst.alpha += bdst.delta;
+				if(bdst.alpha != &ones)
+					bdst.alpha += bdst.delta;
 				continue;
 			}
 			*bdst.red = CALC12(fs, *bsrc.red, fd, *bdst.red, t);
@@ -1825,6 +1852,7 @@ pixelbits(Memimage *i, Point pt)
 	ulong val;
 	int off, bpp, npack;
 
+	memsync(i, Rect(pt.x, pt.y, pt.x+1, pt.y+1), Mread);
 	val = 0;
 	p = byteaddr(i, pt);
 	switch(bpp=i->depth){
@@ -2376,8 +2404,15 @@ memfillcolor(Memimage *i, ulong val)
 
 	if(val == DNofill)
 		return;
+	memsync(i, i->r, Mover);
 
-	bits = rgbatoimg(i, val);
+	if(i->flags&Fbuf){
+		/* stored raw: the low depth bits, replicated */
+		bits = val;
+		if(i->depth < 32)
+			bits &= (1<<i->depth)-1;
+	}else
+		bits = rgbatoimg(i, val);
 	switch(i->depth){
 	case 24:	/* 24-bit images suck */
 		for(y=i->r.min.y; y<i->r.max.y; y++)

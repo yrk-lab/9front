@@ -1635,6 +1635,33 @@ disablepipe(Igfx *igfx, int x)
 		csr(igfx, igfx->dpllsel[0].a, 8<<(x*4), 0);
 }
 
+static u32int
+blitring(Mode *m)
+{
+	u32int pitch;
+
+	/* blitter's ring buffer: the page after the framebuffer. */
+	pitch = (m->x * (m->z / 8) + 63) & ~63;
+	return (pitch * m->y + 4095) & ~4095;
+}
+
+static void
+loadblitring(Igfx *igfx, Mode *m)
+{
+	int i;
+
+	/* keep the GT awake (out of RC6) */
+	wr(igfx, 0xA18C, 1);		/* FORCEWAKE */
+	for(i = 0; i < 100 && (rr(igfx, 0x130090) & 1) == 0; i++)	/* FORCEWAKE_ACK */
+		sleep(1);
+
+	wr(igfx, 0x2203C, 0);		/* BCS_RINGBUF ctl: off */
+	wr(igfx, 0x22034, 0);		/* head */
+	wr(igfx, 0x22030, 0);		/* tail */
+	wr(igfx, 0x22038, blitring(m));	/* start */
+	wr(igfx, 0x2203C, 1);		/* one page, on */
+}
+
 void
 checkgtt(Igfx *igfx, Mode *m)
 {
@@ -1652,7 +1679,7 @@ checkgtt(Igfx *igfx, Mode *m)
 			break;
 	if(i == 1)
 		return;
-	n = m->x * m->y * m->z / 8;
+	n = blitring(m) + 4096;		/* framebuffer and blitter ring */
 	trace("checkgtt x=%d y=%d z=%d mem=%ud\n",
 		m->x, m->y, m->z, i<<12);
 	if(i<<12 >= n)
@@ -1756,6 +1783,10 @@ load(Vga* vga, Ctlr* ctlr)
 
 	/* check if enough memory has been mapped for requested mode */
 	checkgtt(igfx, vga->mode);
+
+	/* the kernel uses the blitter when its ring is on */
+	if(igfx->type == TypeSNB)
+		loadblitring(igfx, vga->mode);
 
 	if(igfx->type == TypeG45){
 		/* toggle dsp a on and off (from enable sequence) */

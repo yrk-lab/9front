@@ -45,6 +45,7 @@ OFILES=\
 	newwindow.$O\
 	openfont.$O\
 	poly.$O\
+	triangles.$O\
 	loadimage.$O\
 	readcolmap.$O\
 	readimage.$O\
