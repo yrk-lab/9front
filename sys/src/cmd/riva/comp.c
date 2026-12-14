@@ -14,10 +14,11 @@
  * Rounded corners and shadows, drawn by devdraw from images riva
  * makes once: a corner mask, a disc whose quarters are the four
  * corners; two shadows, one for windows and a heavier one for the
- * current window; and the corners of the border, one image for each
+ * current window; the bar's, a column that fades going down; and
+ * the corners of the border, one image for each
  * look of it, which devdraw draws over each window's corners so
  * what the program paints there does not cover them.  'K' hands
- * over the first three for the screen; 'k' says how to draw each
+ * over the first four for the screen; 'k' says how to draw each
  * window and with which corners.  An old devdraw refuses 'K', and
  * riva stays square.
  */
@@ -27,6 +28,7 @@ enum
 	Radius	= 8,		/* of the corners */
 	Tile	= 32,		/* a shadow's edges are drawn this much at a time */
 	Model	= 2*Radius+Tile,	/* the window a shadow image is the shadow of */
+	Barshadow	= 12,	/* how far the bar's shadow reaches */
 };
 
 static struct
@@ -51,6 +53,7 @@ enum	/* looks of the border */
 
 static Image	*cmask;
 static Image	*shadow[2];
+static Image	*barshadow;
 static Image	*edge[Nedge];
 
 /* a disc of radius Radius in a 2Radius square, 4×4 samples a pixel */
@@ -163,11 +166,32 @@ paintedge(Image *e, int g, int focus, int lit)
 	paintcorner(e, Pt(Radius, Radius), Pt(-1, -1), bot, botmid);
 }
 
+/* the bar's shadow: black from alpha a down to none */
+static void
+loadbarshadow(Image *s, int a)
+{
+	uchar buf[4*Barshadow];
+	int y;
+	double f;
+
+	for(y=0; y<Barshadow; y++){
+		f = 1 - (y+0.5)/Barshadow;
+		buf[4*y] = a*f*f;	/* RGBA32: a, b, g, r */
+		buf[4*y+1] = 0;
+		buf[4*y+2] = 0;
+		buf[4*y+3] = 0;
+	}
+	loadimage(s, s->r, buf, sizeof buf);
+}
+
 /* the shadows and corners in the theme's colours */
 void
 compshadows(void)
 {
 	int i, a;
+
+	if(barshadow != nil)
+		loadbarshadow(barshadow, theme == 0? 0x73 : 0x40);
 
 	for(i=0; i<2; i++){
 		if(shadow[i] == nil)
@@ -202,12 +226,13 @@ compinit(void)
 			dy = shadows[i].dy;
 			shadow[i] = allocimage(display, Rect(-o, -o+dy, Model+o, Model+o+dy), RGBA32, 0, DTransparent);
 		}
+		barshadow = allocimage(display, Rect(0, 0, 1, Barshadow), RGBA32, 1, DTransparent);
 		for(i=0; i<Nedge; i++)
 			edge[i] = allocimage(display, Rect(0, 0, 2*Radius, 2*Radius), RGBA32, 0, DTransparent);
 		compshadows();
 	}
 	composing = 0;
-	if(cmask == nil || shadow[0] == nil || shadow[1] == nil)
+	if(cmask == nil || shadow[0] == nil || shadow[1] == nil || barshadow == nil)
 		return;
 	for(i=0; i<Nedge; i++)
 		if(edge[i] == nil)
@@ -215,7 +240,7 @@ compinit(void)
 	if(flushimage(display, 0) < 0)
 		return;
 	_lockdisplay(display);
-	rc = drawcmd(display, "bllll", 'K', wscreen->id, cmask->id, shadow[0]->id, shadow[1]->id);
+	rc = drawcmd(display, "blllll", 'K', wscreen->id, cmask->id, shadow[0]->id, shadow[1]->id, barshadow->id);
 	_unlockdisplay(display);
 	if(rc < 0 || flushimage(display, 0) < 0){
 		fprint(2, "riva: no compositing: %r\n");
@@ -224,7 +249,7 @@ compinit(void)
 	composing = 1;
 }
 
-/* how devdraw is to draw window image i: Kplain, Kshadow or Ktop, with corners e */
+/* how devdraw is to draw window image i: Kplain, Kshadow, Ktop or Kbar, with corners e */
 static void
 mark(Image *i, int how, Image *e)
 {

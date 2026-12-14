@@ -574,6 +574,7 @@ barinit(void)
 	bar = allocwindow(wscreen, barrect(), Refbackup, DNofill);
 	if(bar == nil)
 		error("can't allocate status bar");
+	compmark(bar, Kbar);
 	if(barc == nil){
 		dimmask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x666666FF);
 		barc = chancreate(sizeof(ulong), 1);

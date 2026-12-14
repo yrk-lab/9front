@@ -367,6 +367,7 @@ enum	/* how devdraw composes a window ('k') */
 	Kplain,		/* square, no shadow */
 	Kshadow,	/* rounded, with a shadow */
 	Ktop,		/* rounded, with the current window's shadow */
+	Kbar,		/* square, a short shadow below it: the bar */
 };
 int	composing;	/* devdraw took 'K' */
 

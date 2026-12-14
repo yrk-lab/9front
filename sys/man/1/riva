@@ -184,10 +184,11 @@ which traces Glenda from
 and sets the words in Lucida Sans, scaled up from its biggest bitmap.
 .PP
 Windows have rounded corners and soft shadows, the current
-window a deeper one.
+window a deeper one; the bar casts a short shadow down onto what
+is below it.
 .I Riva
-does not draw them itself: it makes, once, a corner mask and the two
-shadows, and asks the draw device to compose its screen with them
+does not draw them itself: it makes, once, a corner mask and the
+three shadows, and asks the draw device to compose its screen with them
 (the
 .B K
 and
@@ -195,7 +196,7 @@ and
 messages of
 .IR draw (3)),
 saying for each window which shadow it gets; fullscreen windows get
-none and stay square.
+none, stay square and cover the bar and its shadow.
 The corners of the border, round to follow the cut, are images of
 riva's too, which the draw device draws over each window's corners,
 so a program painting its corners does not cover them.
