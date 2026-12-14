@@ -265,6 +265,7 @@ static struct {
 	ulong	ngtt;	/* entries */
 	ulong	fb;	/* the fixed part's graphics address */
 	u32int	offseq;	/* the last number sent when the engine seemed hung */
+	int	reon;	/* on again after that: i915go puts the mappings right */
 	uchar	*fixed;	/* its kernel memory, at Gbase */
 	uchar	*hwsmem;	/* the status page's */
 	u32int	*hws;	/* the status page */
@@ -500,6 +501,25 @@ i915busy(void)
 static int	i915fill(VGAscr*, Rectangle, ulong);
 static int	i915scroll(VGAscr*, Rectangle, Rectangle);
 
+/*
+ * After i915tick has turned the engine on again: the call it stalled
+ * in stopped before it marked its mappings with its last batch, so
+ * they still say the batch after, which gevict takes for the call
+ * being made, and no mapping could be made again.
+ */
+static void
+onagain(void)
+{
+	Gmap *m;
+
+	if(!ig.reon)
+		return;
+	ig.reon = 0;
+	for(m = ig.ghead; m != nil; m = m->next)
+		if((int)(m->seq - ig.seq) > 0)
+			m->seq = ig.seq;
+}
+
 static void
 i915tick(void)
 {
@@ -511,6 +531,7 @@ i915tick(void)
 		print("i915: the engine finished after all; on again\n");
 		ig.offseq = 0;
 		ig.running = 0;
+		ig.reon = 1;
 		ig.init = 1;
 		ig.scr->fill = i915fill;
 		ig.scr->scroll = i915scroll;
@@ -1191,6 +1212,8 @@ i915draw(Memdrawparam *par)
 	uchar *a;
 	int y, m;
 
+	if(ig.init > 0)
+		onagain();
 	dst = par->dst;
 	z = zof(dst->data);
 	h = dst->data->hw;
@@ -2071,6 +2094,7 @@ i915go(Memtriparam *p, Rectangle r, Point zoff)
 		on();
 	if(ig.init < 0)
 		return othertri != nil ? othertri(p, r, zoff) : 0;
+	onagain();
 	return i915tri(p, r, zoff);
 }
 
