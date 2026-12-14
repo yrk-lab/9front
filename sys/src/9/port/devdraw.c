@@ -571,41 +571,48 @@ piece(Memimage *dst, Rectangle clip, Rectangle d, Memimage *src, Point sp, Memim
 }
 
 /*
- * The shadow image is that of a model window [0,n)×[0,n) with
- * corners of radius rc: its rectangle is the model's, out by o on
- * every side and down by dy.  Corners come from its corners, edges
- * from its middle, a tile at a time; the middle is under the window.
+ * The shadow image is that of a model window [0,n)×[0,n): its
+ * rectangle is the model's, out by o on every side and down by dy.
+ * Its corners, k a side inside the model, with k the larger of o
+ * and the corner radius rc, are drawn at a window's corners (less,
+ * where the window is too small), and the middle repeated along the
+ * edges a tile at a time; the middle is under the window.
  */
 static void
 drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
 {
-	int o, n, dy, t, x, y, w, top, bot;
+	int o, n, dy, k, t, x, y, w, l, r, u, b, top, bot;
 
 	o = -s->r.min.x;
 	n = s->r.max.x - o;
 	dy = s->r.min.y + o;
-	t = n - 2*rc;
-	if(t <= 0 || Dx(R) < 2*rc || Dy(R) < 2*rc)
+	k = o > rc? o : rc;
+	t = n - 2*k;
+	if(t <= 0 || Dx(R) <= 0 || Dy(R) <= 0)
 		return;
+	l = k < Dx(R)/2? k : Dx(R)/2;
+	r = k < Dx(R)-l? k : Dx(R)-l;
+	u = k < Dy(R)/2? k : Dy(R)/2;
+	b = k < Dy(R)-u? k : Dy(R)-u;
 	top = R.min.y - o + dy;
 	bot = R.max.y + o + dy;
-	piece(dst, clip, Rect(R.min.x-o, top, R.min.x+rc, R.min.y+rc+dy), s, Pt(-o, -o+dy), memopaque, ZP, SoverD);
-	piece(dst, clip, Rect(R.max.x-rc, top, R.max.x+o, R.min.y+rc+dy), s, Pt(n-rc, -o+dy), memopaque, ZP, SoverD);
-	piece(dst, clip, Rect(R.min.x-o, R.max.y-rc+dy, R.min.x+rc, bot), s, Pt(-o, n-rc+dy), memopaque, ZP, SoverD);
-	piece(dst, clip, Rect(R.max.x-rc, R.max.y-rc+dy, R.max.x+o, bot), s, Pt(n-rc, n-rc+dy), memopaque, ZP, SoverD);
-	for(x=R.min.x+rc; x<R.max.x-rc; x+=t){
-		w = R.max.x-rc - x;
+	piece(dst, clip, Rect(R.min.x-o, top, R.min.x+l, R.min.y+u+dy), s, Pt(-o, -o+dy), memopaque, ZP, SoverD);
+	piece(dst, clip, Rect(R.max.x-r, top, R.max.x+o, R.min.y+u+dy), s, Pt(n-r, -o+dy), memopaque, ZP, SoverD);
+	piece(dst, clip, Rect(R.min.x-o, R.max.y-b+dy, R.min.x+l, bot), s, Pt(-o, n-b+dy), memopaque, ZP, SoverD);
+	piece(dst, clip, Rect(R.max.x-r, R.max.y-b+dy, R.max.x+o, bot), s, Pt(n-r, n-b+dy), memopaque, ZP, SoverD);
+	for(x=R.min.x+l; x<R.max.x-r; x+=t){
+		w = R.max.x-r - x;
 		if(w > t)
 			w = t;
-		piece(dst, clip, Rect(x, top, x+w, R.min.y+rc+dy), s, Pt(rc, -o+dy), memopaque, ZP, SoverD);
-		piece(dst, clip, Rect(x, R.max.y-rc+dy, x+w, bot), s, Pt(rc, n-rc+dy), memopaque, ZP, SoverD);
+		piece(dst, clip, Rect(x, top, x+w, R.min.y+u+dy), s, Pt(k, -o+dy), memopaque, ZP, SoverD);
+		piece(dst, clip, Rect(x, R.max.y-b+dy, x+w, bot), s, Pt(k, n-b+dy), memopaque, ZP, SoverD);
 	}
-	for(y=R.min.y+rc+dy; y<R.max.y-rc+dy; y+=t){
-		w = R.max.y-rc+dy - y;
+	for(y=R.min.y+u+dy; y<R.max.y-b+dy; y+=t){
+		w = R.max.y-b+dy - y;
 		if(w > t)
 			w = t;
-		piece(dst, clip, Rect(R.min.x-o, y, R.min.x+rc, y+w), s, Pt(-o, rc+dy), memopaque, ZP, SoverD);
-		piece(dst, clip, Rect(R.max.x-rc, y, R.max.x+o, y+w), s, Pt(n-rc, rc+dy), memopaque, ZP, SoverD);
+		piece(dst, clip, Rect(R.min.x-o, y, R.min.x+l, y+w), s, Pt(-o, k+dy), memopaque, ZP, SoverD);
+		piece(dst, clip, Rect(R.max.x-r, y, R.max.x+o, y+w), s, Pt(n-r, k+dy), memopaque, ZP, SoverD);
 	}
 }
 

@@ -461,8 +461,17 @@ that is
 to
 .RI ( n+o ,
 .IR n+o+dy ).
-Its corners are drawn at a window's corners and its middle
-.RI ( n −2 r
+Its corners, reaching
+.I k
+into the model, where
+.I k
+is the larger of
+.I o
+and
+.IR r ,
+are drawn at a window's corners (cut to half the window where it is
+smaller) and its middle
+.RI ( n −2 k
 pixels) is repeated along the edges; the device allocates nothing
 to draw it.
 The first is for windows marked 1, the second for windows marked 2.
