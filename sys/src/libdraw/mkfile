@@ -61,6 +61,8 @@ OFILES=\
 	subfont.$O\
 	subfontcache.$O\
 	subfontname.$O\
+	theme.$O\
+	scrollbar.$O\
 	unloadimage.$O\
 	window.$O\
 	writecolmap.$O\

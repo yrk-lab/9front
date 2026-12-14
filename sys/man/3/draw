@@ -55,9 +55,14 @@ and the
 and
 .B max.y 
 of the clipping rectangle. 
-The channel format string is described in 
+The channel format string is described in
 .IR image (6),
 and the other fields are decimal numbers.
+A reader with room for 13 strings gets a thirteenth, the screen's
+resolution in dots per inch, or 0 if it is not known (see
+.B dpi
+in
+.IR vga (3)).
 .PP
 The client can then open the directory
 .BI /dev/draw/ n /
@@ -406,6 +411,115 @@ as a font cache of
 character cells, each with
 ascent
 .IR ascent .
+.HP
+.B K
+.IR screenid [4]
+.IR maskid [4]
+.IR shadowid [4]
+.IR topshadowid [4]
+.IR barshadowid [4]
+.br
+Compose the screen
+.IR screenid :
+from now on the device draws the screen's windows itself,
+back to front over the screen's fill,
+within the parts of it that changed,
+when the client flushes
+.RB ( v ).
+Drawing in a window goes to its backing store,
+so new windows on a composed screen have
+.B Refbackup
+whatever their
+.IR refresh .
+Each window marked with
+.B k
+gets rounded corners and a shadow.
+The other four ids are images of the client's, made once and kept
+by the device for as long as it composes the screen;
+0 is none.
+.I Maskid
+is a square
+.B GREY8
+image
+.RI 2 r
+by
+.RI 2 r ,
+an antialiased disc whose four quarters cut the four corners
+of a window, of radius
+.IR r .
+.I Shadowid
+and
+.I topshadowid
+are
+.B RGBA32
+images of the shadow of a model square window
+.RI [0, n )×[0, n ),
+with corners of radius
+.IR r :
+the image's rectangle is the model's, out by
+.I o
+on every side and moved down by
+.IR dy ,
+that is
+.RI ( −o ,
+.IR −o+dy )
+to
+.RI ( n+o ,
+.IR n+o+dy ).
+Its corners, reaching
+.I k
+into the model, where
+.I k
+is the larger of
+.I o
+and
+.IR r ,
+are drawn at a window's corners (cut to half the window where it is
+smaller) and its middle
+.RI ( n −2 k
+pixels) is repeated along the edges; the device allocates nothing
+to draw it.
+The first is for windows marked 1, the second for windows marked 2.
+.I Barshadowid
+is the shadow of a bar along the top of the screen, for windows
+marked 3: an
+.B RGBA32
+column, replicated, whose top row is drawn under the window's bottom
+row, all along it, and the rest below; it falls on what is behind
+the window.
+With all four ids 0, the device stops composing the screen
+and its windows are drawn square, as before.
+A device that does not know
+.B K
+fails the write; the client can carry on without it.
+.HP
+.B k
+.IR id [4]
+.IR how [1]
+.IR edgeid [4]
+.br
+Say how the window
+.I id
+on a composed screen is drawn:
+0, square and without a shadow;
+1, with rounded corners and the shadow
+.IR shadowid ;
+2, with rounded corners and the shadow
+.IR topshadowid ;
+3, square, with the shadow
+.I barshadowid
+below it.
+.I Edgeid
+is 0 or an
+.B RGBA32
+image of the client's the size of the corner mask, whose quarters
+are drawn over the window's corners, cut by the mask like them:
+the corners of a border, say, clear where the window should show.
+What the window's program draws there then does not cover them.
+The device keeps the image while the window uses it;
+a change to its pixels shows where the screen is next composed.
+Windows start at 0.
+On a screen that is not composed it does nothing.
 .HP
 .B l
 .IR cacheid [4]

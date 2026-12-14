@@ -139,6 +139,8 @@ frredraw(Frame *f)
 	pt = frdrawsel0(f, pt, f->p1, f->nchars, f->cols[BACK], f->cols[TEXT]);
 }
 
+static void tickcolours(Frame*);
+
 void
 frtick(Frame *f, Point pt, int ticked)
 {
@@ -146,17 +148,42 @@ frtick(Frame *f, Point pt, int ticked)
 
 	if(f->ticked==ticked || f->tick==nil || !ptinrect(pt, f->r))
 		return;
-	pt.x--;	/* looks best just left of where requested */
-	r = Rect(pt.x, pt.y, pt.x+FRTICKW, pt.y+f->font->height);
+	pt.x -= 2;	/* looks best just left of where requested, and the halo */
+	r = Rect(pt.x, pt.y, pt.x+FRTICKW+2, pt.y+f->font->height);
 	/* can go into left border but not right */
 	if(r.max.x > f->r.max.x)
 		r.max.x = f->r.max.x;
 	if(ticked){
 		draw(f->tickback, f->tickback->r, f->b, nil, pt);
-		draw(f->b, r, f->cols[TEXT], f->tick, ZP);
+		tickcolours(f);
+		draw(f->b, r, f->cols[BACK], f->tickhalo, ZP);
+		draw(f->b, r, f->tickgrad, f->tick, ZP);
 	}else
 		draw(f->b, r, f->tickback, nil, ZP);
 	f->ticked = ticked;
+}
+
+/*
+ * the tick's colours, graded down it as the window border is:
+ * lit where typing goes, dimmed elsewhere, the hold colours in
+ * hold mode; from the theme each time, so a switch needs nothing
+ */
+static void
+tickcolours(Frame *f)
+{
+	Image **t;
+
+	t = f->display->theme;
+	switch(f->tickstyle){
+	case Dimmed:
+		drawgrad(f->tickgrad, f->tickgrad->r, t[DOutline], t[DOutlinelo]);
+		break;
+	case Held:
+		drawgrad(f->tickgrad, f->tickgrad->r, t[DHold], t[DSelect]);
+		break;
+	default:
+		drawgrad(f->tickgrad, f->tickgrad->r, t[DText], t[DOutlinehi]);
+	}
 }
 
 Point

@@ -1,0 +1,1618 @@
+#include <u.h>
+#include <libc.h>
+#include <draw.h>
+#include <thread.h>
+#include <cursor.h>
+#include <mouse.h>
+#include <keyboard.h>
+#include <frame.h>
+#include <fcall.h>
+#include <plumb.h>
+#include "dat.h"
+#include "fns.h"
+
+/*
+ * riva: rio, with colour themes and a status bar
+ */
+
+void		resize(void);
+void		move(void);
+void		delete(void);
+void		hide(void);
+void		unhide(int);
+void		newtile(int);
+void		confirmexit(void);
+Image*	sweep(Window*, Point*);
+void	backdropdrag(void);
+Image*	bandsize(Window*);
+Image*	drag(Window*);
+void		resized(void);
+Channel	*exitchan;	/* chan(int) */
+Channel	*winclosechan; /* chan(Window*); */
+Channel	*kbdchan;	/* chan(char*); */
+Rectangle	viewr;
+int		threadrforkflag = 0;	/* should be RFENVG but that hides rio from plumber */
+
+void	mousethread(void*);
+void	keyboardtap(void*);
+void	winclosethread(void*);
+void	initcmd(void*);
+Channel* initkbd(void);
+
+char		*fontname;
+
+enum
+{
+	New,
+	Reshape,
+	Move,
+	Delete,
+	Hide,
+	Full,
+	Glance,
+	Exit,
+};
+
+enum
+{
+	Cut,
+	Paste,
+	Snarf,
+	Plumb,
+	Look,
+	Send,
+	Scroll,
+};
+
+char		*menu2str[] = {
+ [Cut]		"cut",
+ [Paste]		"paste",
+ [Snarf]		"snarf",
+ [Plumb]		"plumb",
+ [Look]		"look",
+ [Send]		"send",
+ [Scroll]		"scroll",
+			nil
+};
+
+Menu menu2 =
+{
+	menu2str
+};
+
+int	Hidden = Exit+1;
+
+char		*menu3str[100] = {
+ [New]		"New",
+ [Reshape]	"Resize",
+ [Move]		"Move",
+ [Delete]		"Delete",
+ [Hide]		"Hide",
+ [Full]		"Fullscreen",
+ [Glance]		"At Glance",
+ [Exit]		"Exit",
+			nil
+};
+
+Menu menu3 =
+{
+	menu3str
+};
+
+char *rcargv[] = { "rc", "-i", nil };
+char *kbdargv[] = { "rc", "-c", nil, nil };
+
+int errorshouldabort = 0;
+
+void
+derror(Display*, char *errorstr)
+{
+	error(errorstr);
+}
+
+void
+usage(void)
+{
+	fprint(2, "usage: riva [-f font] [-i initcmd] [-k kbdcmd] [-s] [-t dark|light]\n");
+	exits("usage");
+}
+
+/*
+ * Antialiased text: Go Regular from fontsrv(4) on /mnt/font.  If
+ * nothing is there (or what was there has gone), riva starts
+ * fontsrv, which mounts itself there.  Nil if it can't be had.
+ */
+static char*
+gofont(void)
+{
+	static char go[] = "/mnt/font/GoRegular/13a/font";
+	Dir *d;
+	int fd, n;
+
+	n = -1;
+	if((fd = open("/mnt/font", OREAD)) >= 0){
+		n = dirreadall(fd, &d);
+		if(n > 0)
+			free(d);
+		close(fd);
+	}
+	if(n <= 0 && access("/bin/fontsrv", AEXEC) == 0){
+		unmount(nil, "/mnt/font");
+		switch(fork()){
+		case -1:
+			return nil;
+		case 0:
+			execl("/bin/fontsrv", "fontsrv", nil);
+			_exits("exec");
+		}
+		waitpid();
+	}
+	if(access(go, AREAD) < 0)
+		return nil;
+	return go;
+}
+
+void
+threadmain(int argc, char *argv[])
+{
+	char *initstr, *kbdin, *s;
+	char buf[256];
+	Image *i;
+	Rectangle r;
+
+	initstr = nil;
+	kbdin = nil;
+	maxtab = 0;
+	ARGBEGIN{
+	case 't':
+		s = EARGF(usage());
+		for(theme=0; themes[theme]!=nil; theme++)
+			if(strcmp(s, themes[theme]) == 0)
+				break;
+		if(themes[theme] == nil)
+			usage();
+		break;
+	case 'f':
+		fontname = EARGF(usage());
+		break;
+	case 'i':
+		initstr = EARGF(usage());
+		break;
+	case 'k':
+		if(kbdin != nil)
+			usage();
+		kbdin = EARGF(usage());
+		break;
+	case 's':
+		scrolling = TRUE;
+		break;
+	case 'D':
+		debug++;
+		break;
+	default:
+		usage();
+	}ARGEND
+
+	if(getwd(buf, sizeof buf) == nil)
+		startdir = estrdup(".");
+	else
+		startdir = estrdup(buf);
+	if(fontname == nil)
+		fontname = getenv("font");
+	if(fontname == nil)
+		fontname = gofont();
+	s = getenv("tabstop");
+	if(s != nil)
+		maxtab = strtol(s, nil, 0);
+	if(maxtab == 0)
+		maxtab = 4;
+	free(s);
+
+	if(fontname){
+		/* check font before barging ahead */
+		if(access(fontname, 0) < 0){
+			fprint(2, "riva: can't access %s: %r\n", fontname);
+			exits("font open");
+		}
+		putenv("font", fontname);
+	}
+
+	snarffd = open("/dev/snarf", OREAD|OCEXEC);
+	gotscreen = access("/dev/screen", AEXIST)==0;
+
+	if(geninitdraw(nil, derror, nil, "riva", nil, Refnone) < 0){
+		fprint(2, "riva: can't open display: %r\n");
+		exits("display open");
+	}
+	iconinit();
+	backdrop();
+	ndesk = 2;
+	cmdc = chancreate(sizeof(ulong), 8);
+
+	exitchan = chancreate(sizeof(int), 0);
+	winclosechan = chancreate(sizeof(Window*), 0);
+
+	view = screen;
+	viewr = view->r;
+	mousectl = initmouse(nil, screen);
+	if(mousectl == nil)
+		error("can't find mouse");
+	mouse = mousectl;
+	kbdchan = initkbd();
+	if(kbdchan == nil)
+		error("can't find keyboard");
+	opentap = chancreate(sizeof(Channel*), 0);
+	closetap = chancreate(sizeof(Channel*), 0);
+	threadcreate(keyboardtap, nil, STACK);
+
+	wscreen = allocscreen(screen, background, 0);
+	if(wscreen == nil)
+		error("can't allocate screen");
+	compinit();
+	draw(view, viewr, background, nil, ZP);
+	barinit();
+
+	timerinit();
+	litinit();
+	threadcreate(mousethread, nil, STACK);
+	threadcreate(winclosethread, nil, STACK);
+	filsys = filsysinit(xfidinit());
+
+	if(filsys == nil)
+		fprint(2, "riva: can't create file system server: %r\n");
+	else{
+		errorshouldabort = 1;	/* suicide if there's trouble after this */
+		if(initstr)
+			proccreate(initcmd, initstr, STACK);
+		if(kbdin){
+			kbdargv[2] = kbdin;
+			r = deskr;
+			r.min.y = r.max.y-Dy(r)/3;
+			i = allocwindow(wscreen, r, Refbackup, DNofill);
+			wkeyboard = new(i, FALSE, scrolling, 0, nil, "/bin/rc", kbdargv);
+			if(wkeyboard == nil)
+				error("can't create keyboard window");
+		}
+		threadnotify(shutdown, 1);
+		recv(exitchan, nil);
+	}
+	killprocs();
+	closedisplay(display);
+	threadexitsall(nil);
+}
+
+/*
+ * /dev/snarf updates when the file is closed, so we must open our own
+ * fd here rather than use snarffd
+ */
+void
+putsnarf(void)
+{
+	int fd, i, n;
+
+	if(snarffd<0 || nsnarf==0)
+		return;
+	fd = open("/dev/snarf", OWRITE|OCEXEC);
+	if(fd < 0)
+		return;
+	/* snarf buffer could be huge, so fprint will truncate; do it in blocks */
+	for(i=0; i<nsnarf; i+=n){
+		n = nsnarf-i;
+		if(n >= 256)
+			n = 256;
+		if(fprint(fd, "%.*S", n, snarf+i) < 0)
+			break;
+	}
+	close(fd);
+}
+
+void
+getsnarf(void)
+{
+	int i, n, nb, nulls;
+	char *s, *sn;
+
+	if(snarffd < 0)
+		return;
+	sn = nil;
+	i = 0;
+	seek(snarffd, 0, 0);
+	for(;;){
+		if(i > MAXSNARF)
+			break;
+		if((s = realloc(sn, i+1024+1)) == nil)
+			break;
+		sn = s;
+		if((n = read(snarffd, sn+i, 1024)) <= 0)
+			break;
+		i += n;
+	}
+	if(i == 0)
+		return;
+	sn[i] = 0;
+	if((snarf = runerealloc(snarf, i+1)) != nil)
+		cvttorunes(sn, i, snarf, &nb, &nsnarf, &nulls);
+	free(sn);
+}
+
+void
+initcmd(void *arg)
+{
+	char *cmd;
+	char *wsys;
+	int fd;
+
+	cmd = arg;
+	rfork(RFENVG|RFFDG|RFNOTEG|RFNAMEG);
+	wsys = getenv("wsys");
+	fd = open(wsys, ORDWR);
+	if(fd < 0)
+		fprint(2, "riva: failed to open wsys: %r\n");
+	if(mount(fd, -1, "/mnt/wsys", MREPL, "none") < 0)
+		fprint(2, "riva: failed to mount wsys: %r\n");
+	if(bind("/mnt/wsys", "/dev/", MBEFORE) < 0)
+		fprint(2, "riva: failed to bind wsys: %r\n");
+	free(wsys);
+	close(fd);
+	procexecl(nil, "/bin/rc", "rc", "-c", cmd, nil);
+	fprint(2, "riva: exec failed: %r\n");
+	exits("exec");
+}
+
+char *oknotes[] =
+{
+	"delete",
+	"hangup",
+	"kill",
+	"exit",
+	nil
+};
+
+int
+shutdown(void *, char *msg)
+{
+	int i;
+	static Lock shutdownlk;
+	
+	killprocs();
+	for(i=0; oknotes[i]; i++)
+		if(strncmp(oknotes[i], msg, strlen(oknotes[i])) == 0){
+			lock(&shutdownlk);	/* only one can threadexitsall */
+			threadexitsall(msg);
+		}
+	fprint(2, "riva %d: abort: %s\n", getpid(), msg);
+	abort();
+}
+
+void
+killprocs(void)
+{
+	int i;
+
+	for(i=0; i<nwindow; i++)
+		if(window[i]->notefd >= 0)
+			write(window[i]->notefd, "hangup", 6); 
+}
+
+/*
+ * Super with a key is riva's: Left and Right go to the
+ * previous and next desktop, 1 to 4 to that one, N makes a new
+ * one, Up is At Glance, F is fullscreen and back
+ */
+static int
+superkey(char *s)
+{
+	Rune r;
+
+	if(!superdown)
+		return 0;
+	chartorune(&r, s);
+	switch(r){
+	case Kleft:
+		nbsendul(cmdc, Cprev);
+		return 1;
+	case Kright:
+		nbsendul(cmdc, Cnext);
+		return 1;
+	case 'n':
+	case 'N':
+		nbsendul(cmdc, Cnewdesk);
+		return 1;
+	case Kup:
+		nbsendul(cmdc, Cglance);
+		return 1;
+	case 'f':
+	case 'F':
+		nbsendul(cmdc, Cfull);
+		return 1;
+	case '\t':
+		nbsendul(cmdc, shiftdown? Ccycleback : Ccycle);
+		return 1;
+	}
+	if(r >= '1' && r < '1'+Maxdesk){
+		nbsendul(cmdc, Cdesk+r-'1');
+		return 1;
+	}
+	return 0;
+}
+
+void
+runcmd(int c)
+{
+	switch(c){
+	case Cglance:
+		glance();
+		break;
+	case Cprev:
+		deskgo(curdesk-1);
+		break;
+	case Cnext:
+		deskgo(curdesk+1);
+		break;
+	case Cnewdesk:
+		desknew();
+		break;
+	case Cfull:
+		wfullscreen(input);
+		break;
+	case Ccycle:
+	case Ccycleback:
+		cycle(c == Ccycleback);
+		break;
+	default:
+		if(c >= Cdesk)
+			deskgo(c-Cdesk);
+		break;
+	}
+}
+
+void
+keyboardtap(void*)
+{
+	Window *cur = nil;
+	Channel *c;
+	char *s, *t;
+
+	enum { Akbd, Aopen, Aclose, Awrite, NALT };
+	Alt alts[NALT+1] = {
+		[Akbd]	{.c = kbdchan, .v = &s, .op = CHANRCV},
+		[Aopen] {.c = opentap, .v = &c, .op = CHANRCV},
+		[Aclose]{.c = closetap, .v = &c, .op = CHANRCV},
+		[Awrite]{.c = nil, .v = &s, .op = CHANNOP},
+		[NALT]	{.op = CHANEND},
+	};
+
+	threadsetname("keyboardtap");
+
+	for(;;){
+		switch(alt(alts)){
+		case Akbd:
+			if(*s == 'k' || *s == 'K'){
+				shiftdown = utfrune(s+1, Kshift) != nil;
+				superdown = utfrune(s+1, Kmod4) != nil;
+			}
+			if(kbdgrab != nil){
+				if(nbsendp(kbdgrab, s) != 1)
+					free(s);
+				break;
+			}
+			if(*s == 'c' && superkey(s+1)){
+				free(s);
+				break;
+			}
+			if(totap == nil)
+				goto Bypass;
+			if(input != nil && input != cur){	/* context change */
+				char *z = smprint("z%d", input->id);
+				if(nbsendp(totap, z) != 1){
+					free(z);
+					goto Bypass;
+				}
+			}
+			cur = input;
+			if(nbsendp(totap, s) != 1)
+				goto Bypass;
+			break;
+		case Aopen:
+			if(c == fromtap){
+				alts[Awrite].c = c;
+				alts[Awrite].op = CHANRCV;
+			}
+			break;
+		case Aclose:
+			if(c == fromtap){
+				fromtap = nil;
+				alts[Awrite].c = nil;
+				alts[Awrite].op = CHANNOP;
+			}
+			if(c == totap)
+				totap = nil;
+			while(nbrecv(c, &t))
+				free(t);
+			chanfree(c);
+			break;
+		case Awrite:
+			if(input != cur){
+				free(s);
+				break;
+			}
+		Bypass:
+			cur = input;
+			if(cur == nil){
+				free(s);
+				break;
+			}
+			sendp(cur->ck, s);
+			break;
+		}
+	}
+}
+
+int
+inborder(Rectangle r, Point xy)
+{
+	return ptinrect(xy, r) && !ptinrect(xy, insetrect(r, Selborder));
+}
+
+Rectangle
+whichrect(Rectangle r, Point p, int which)
+{
+	switch(which){
+	case 0:	/* top left */
+		r = Rect(p.x, p.y, r.max.x, r.max.y);
+		break;
+	case 2:	/* top right */
+		r = Rect(r.min.x, p.y, p.x+1, r.max.y);
+		break;
+	case 6:	/* bottom left */
+		r = Rect(p.x, r.min.y, r.max.x, p.y+1);
+		break;
+	case 8:	/* bottom right */
+		r = Rect(r.min.x, r.min.y, p.x+1, p.y+1);
+		break;
+	case 1:	/* top edge */
+		r = Rect(r.min.x, p.y, r.max.x, r.max.y);
+		break;
+	case 5:	/* right edge */
+		r = Rect(r.min.x, r.min.y, p.x+1, r.max.y);
+		break;
+	case 7:	/* bottom edge */
+		r = Rect(r.min.x, r.min.y, r.max.x, p.y+1);
+		break;
+	case 3:	/* left edge */
+		r = Rect(p.x, r.min.y, r.max.x, r.max.y);
+		break;
+	}
+	return canonrect(r);
+}
+
+int
+portion(int x, int lo, int hi)
+{
+	x -= lo;
+	hi -= lo;
+	if(x < hi/2){
+		if(x < 20)
+			return 0;
+	} else {
+		if(x > hi-20)
+			return 2;
+	}
+	return 1;
+}
+
+int
+whichcorner(Rectangle r, Point p)
+{
+	int i, j;
+	
+	i = portion(p.x, r.min.x, r.max.x);
+	j = portion(p.y, r.min.y, r.max.y);
+	return 3*j+i;
+}
+
+/* thread to allow fsysproc to synchronize window closing with main proc */
+void
+winclosethread(void*)
+{
+	Window *w;
+
+	threadsetname("winclosethread");
+	for(;;){
+		w = recvp(winclosechan);
+		wclose(w);
+	}
+}
+
+/*
+ * Button 6 - keyboard toggle - has been pressed.
+ * Send event to keyboard, wait for button up, send that.
+ * Note: there is no coordinate translation done here; this
+ * is just about getting button 6 to the keyboard simulator.
+ */
+void
+keyboardhide(void)
+{
+	send(wkeyboard->mc.c, mouse);
+	do
+		readmouse(mousectl);
+	while(mouse->buttons & (1<<5));
+	send(wkeyboard->mc.c, mouse);
+}
+
+void
+mousethread(void*)
+{
+	int sending, inside, scrolling, moving;
+	Window *w, *winput;
+	Image *i;
+	Point xy;
+	Mouse tmp;
+	enum {
+		MReshape,
+		MMouse,
+		MCmd,
+		NALT
+	};
+	static Alt alts[NALT+1];
+	ulong cmd;
+
+	threadsetname("mousethread");
+	sending = FALSE;
+	scrolling = FALSE;
+
+	alts[MReshape].c = mousectl->resizec;
+	alts[MReshape].v = nil;
+	alts[MReshape].op = CHANRCV;
+	alts[MMouse].c = mousectl->c;
+	alts[MMouse].v = &mousectl->Mouse;
+	alts[MMouse].op = CHANRCV;
+	alts[MCmd].c = cmdc;
+	alts[MCmd].v = &cmd;
+	alts[MCmd].op = CHANRCV;
+	alts[NALT].op = CHANEND;
+
+	for(;;)
+	    switch(alt(alts)){
+		case MReshape:
+			resized();
+			break;
+		case MCmd:
+			runcmd(cmd);
+			break;
+		case MMouse:
+			if(wkeyboard!=nil && (mouse->buttons & (1<<5))){
+				keyboardhide();
+				break;
+			}
+		Again:
+			moving = FALSE;
+			winput = input;
+			/* override everything for the keyboard window */
+			if(wkeyboard!=nil && ptinrect(mouse->xy, wkeyboard->screenr)){
+				/* make sure it's on top; this call is free if it is */
+				wtopme(wkeyboard);
+				winput = wkeyboard;
+			}
+			if(winput!=nil && !winput->deleted && winput->i!=nil){
+				/* convert to logical coordinates */
+				xy.x = mouse->xy.x + (winput->i->r.min.x-winput->screenr.min.x);
+				xy.y = mouse->xy.y + (winput->i->r.min.y-winput->screenr.min.y);
+
+				/* the up and down scroll buttons are not subject to the usual rules */
+				if((mouse->buttons&(8|16)) && !winput->mouseopen)
+					goto Sending;
+
+				inside = ptinrect(mouse->xy, insetrect(winput->screenr, Selborder));
+				if(winput->mouseopen)
+					scrolling = FALSE;
+				else if(scrolling)
+					scrolling = mouse->buttons;
+				else
+					scrolling = mouse->buttons && ptinrect(xy, winput->scrollr);
+				/* topped will be zero or less if window has been bottomed */
+				if(sending == FALSE && !scrolling && inborder(winput->screenr, mouse->xy) && winput->topped>0)
+					moving = TRUE;
+				else if(inside && (scrolling || winput->mouseopen || (mouse->buttons&1)))
+					sending = TRUE;
+			}else
+				sending = FALSE;
+			if(sending){
+			Sending:
+				wsetcursor(winput, FALSE);
+				if(mouse->buttons == 0)
+					sending = FALSE;
+				tmp = mousectl->Mouse;
+				tmp.xy = xy;
+				send(winput->mc.c, &tmp);
+				continue;
+			}
+			if(moving && mouse->buttons == 2){
+				/* button 2 on the border: fullscreen and back */
+				wfullscreen(winput);
+				goto Drain;
+			}
+			if(moving && (mouse->buttons&7)){
+				incref(winput);
+				sweeping = TRUE;
+				if(mouse->buttons & 3)
+					i = bandsize(winput);
+				else
+					i = drag(winput);
+				sweeping = FALSE;
+				if(i != nil){
+					wcurrent(winput);
+					wsendctlmesg(winput, Reshaped, i->r, i);
+				}
+				wclose(winput);
+				continue;
+			}
+			w = wpointto(mouse->xy);
+			if(w == nil && mouse->buttons && barclick(mouse))
+				goto Drain;
+			if(w!=nil && inborder(w->screenr, mouse->xy))
+				riosetcursor(corners[whichcorner(w->screenr, mouse->xy)]);
+			else
+				wsetcursor(w, FALSE);
+			/* we're not sending the event, but if button is down maybe we should */
+			if(mouse->buttons){
+				/* w->topped will be zero or less if window has been bottomed */
+				if(w==nil || (w==winput && w->topped>0)){
+					if(mouse->buttons & 1){
+						if(w == nil)
+							backdropdrag();
+					}else if(mouse->buttons & 2){
+						if(winput && !winput->deleted && !winput->mouseopen){
+							incref(winput);
+							button2menu(winput);
+							wclose(winput);
+						}
+					}else if(mouse->buttons & 4)
+						button3menu();
+				}else{
+					/* if button 1 event in the window, top the window and wait for button up. */
+					/* otherwise, top the window and pass the event on */
+					if(wtop(mouse->xy) && (mouse->buttons!=1 || inborder(w->screenr, mouse->xy)))
+						goto Again;
+					goto Drain;
+				}
+			}
+			break;
+
+		Drain:
+			do
+				readmouse(mousectl);
+			while(mousectl->buttons);
+			goto Again;	/* recalculate mouse position, cursor */
+		}
+}
+
+int
+wtopcmp(void *a, void *b)
+{
+	return (*(Window**)a)->topped - (*(Window**)b)->topped;
+}
+
+void
+resized(void)
+{
+	Image *im;
+	int i, j;
+	Rectangle r;
+	Point o, n;
+	Window *w;
+
+	if(getwindow(display, Refnone) < 0)
+		error("failed to re-attach window");
+	freescrtemps();
+	view = screen;
+	freeimage(bar);
+	bar = nil;
+	freescreen(wscreen);
+	backdrop();
+	wscreen = allocscreen(screen, background, 0);
+	if(wscreen == nil)
+		error("can't re-allocate screen");
+	compinit();
+	draw(view, view->r, background, nil, ZP);
+	barinit();
+	o = subpt(viewr.max, viewr.min);
+	n = subpt(view->clipr.max, view->clipr.min);
+	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
+	for(i=0; i<nwindow; i++){
+		w = window[i];
+		r = rectsubpt(w->i->r, viewr.min);
+		r.min.x = (r.min.x*n.x)/o.x;
+		r.min.y = (r.min.y*n.y)/o.y;
+		r.max.x = (r.max.x*n.x)/o.x;
+		r.max.y = (r.max.y*n.y)/o.y;
+		r = rectonscreen(rectaddpt(r, view->clipr.min));
+		if(!goodrect(r))
+			r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
+		for(j=0; j<nhidden; j++)
+			if(w == hidden[j])
+				break;
+		incref(w);
+		if(j < nhidden){
+			im = allocimage(display, r, screen->chan, 0, DNofill);
+			r = ZR;
+		} else {
+			im = allocwindow(wscreen, r, Refbackup, DNofill);
+		}
+		if(im!=nil)
+			wsendctlmesg(w, Reshaped, r, im);
+		wclose(w);
+	}
+	viewr = view->r;
+	flushimage(display, 1);
+}
+
+int
+obscured(Window *w, Rectangle r, int i)
+{
+	Window *t;
+
+	if(Dx(r) < font->height || Dy(r) < font->height)
+		return 1;
+	if(!rectclip(&r, screen->r))
+		return 1;
+	for(; i<nwindow; i++){
+		t = window[i];
+		if(t == w || t->topped <= w->topped)
+			continue;
+		if(Dx(t->screenr) == 0 || Dy(t->screenr) == 0 || rectXrect(r, t->screenr) == 0)
+			continue;
+		if(r.min.y < t->screenr.min.y)
+			if(!obscured(w, Rect(r.min.x, r.min.y, r.max.x, t->screenr.min.y), i))
+				return 0;
+		if(r.min.x < t->screenr.min.x)
+			if(!obscured(w, Rect(r.min.x, r.min.y, t->screenr.min.x, r.max.y), i))
+				return 0;
+		if(r.max.y > t->screenr.max.y)
+			if(!obscured(w, Rect(r.min.x, t->screenr.max.y, r.max.x, r.max.y), i))
+				return 0;
+		if(r.max.x > t->screenr.max.x)
+			if(!obscured(w, Rect(t->screenr.max.x, r.min.y, r.max.x, r.max.y), i))
+				return 0;
+		return 1;
+	}
+	return 0;
+}
+
+char*
+shortlabel(char *s)
+{
+	enum { NBUF=60 };
+	static char buf[NBUF*UTFmax];
+	int i, k, l;
+	Rune r;
+
+	l = utflen(s);
+	if(l < NBUF-2)
+		return estrdup(s);
+	k = i = 0;
+	while(i < NBUF/2){
+		k += chartorune(&r, s+k);
+		i++;
+	}
+	strncpy(buf, s, k);
+	strcpy(buf+k, "...");
+	while((l-i) >= NBUF/2-4){
+		k += chartorune(&r, s+k);
+		i++;
+	}
+	strcat(buf, s+k);
+	return estrdup(buf);
+}
+
+/* the windows the button 3 menu lists: hidden ones of this desktop, then covered ones */
+static Window	*menuw[Maxwin];
+static int	nmenuhidden;
+
+void
+button3menu(void)
+{
+	int i, n;
+	Window *w;
+
+	n = 0;
+	for(i=0; i<nhidden && n<nelem(menuw); i++)
+		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway)
+			menuw[n++] = hidden[i];
+	nmenuhidden = n;
+	for(i=0; i<nwindow && n<nelem(menuw); i++){
+		w = window[i];
+		if(Dx(w->screenr) > 0 && obscured(w, w->screenr, 0))
+			menuw[n++] = w;
+	}
+	if(n >= nelem(menu3str)-Hidden)
+		n = nelem(menu3str)-Hidden-1;
+	for(i=0; i<n; i++){
+		free(menu3str[i+Hidden]);
+		menu3str[i+Hidden] = shortlabel(menuw[i]->label);
+	}
+	if(input != nil && input->fullscreen)
+		menu3str[Full] = "Window";
+	else
+		menu3str[Full] = "Fullscreen";
+	for(i+=Hidden; menu3str[i]; i++){
+		free(menu3str[i]);
+		menu3str[i] = nil;
+	}
+	sweeping = TRUE;
+	switch(i = rmenuhit(3, mousectl, &menu3, wscreen)){
+	case -1:
+		break;
+	case New:
+		new(sweep(nil, nil), FALSE, scrolling, 0, nil, "/bin/rc", nil);
+		break;
+	case Reshape:
+		resize();
+		break;
+	case Move:
+		move();
+		break;
+	case Delete:
+		delete();
+		break;
+	case Hide:
+		hide();
+		break;
+	case Full:
+		if(input != nil && input->fullscreen)
+			wfullscreen(input);
+		else
+			wfullscreen(pointto(TRUE));
+		break;
+	case Glance:
+		sweeping = FALSE;
+		glance();
+		break;
+	case Exit:
+		confirmexit();
+		break;
+	default:
+		unhide(i);
+		break;
+	}
+	sweeping = FALSE;
+}
+
+void
+button2menu(Window *w)
+{
+	if(w->scrolling)
+		menu2str[Scroll] = "noscroll";
+	else
+		menu2str[Scroll] = "scroll";
+	switch(rmenuhit(2, mousectl, &menu2, wscreen)){
+	case Cut:
+		wsnarf(w);
+		wcut(w);
+		wscrdraw(w);
+		break;
+
+	case Snarf:
+		wsnarf(w);
+		break;
+
+	case Paste:
+		getsnarf();
+		wpaste(w);
+		wscrdraw(w);
+		break;
+
+	case Plumb:
+		wplumb(w);
+		break;
+
+	case Look:
+		wlook(w);
+		break;
+
+	case Send:
+		wsend(w);
+		break;
+
+	case Scroll:
+		if(w->scrolling ^= 1)
+			wshow(w, w->nr);
+		break;
+	}
+	flushimage(display, 1);
+	wsendctlmesg(w, Wakeup, ZR, nil);
+}
+
+/* windows go below the status bar */
+Point
+onscreen(Point p)
+{
+	p.x = max(deskr.min.x, p.x);
+	p.x = min(deskr.max.x-1, p.x);
+	p.y = max(deskr.min.y, p.y);
+	p.y = min(deskr.max.y-1, p.y);
+	return p;
+}
+
+/*
+ * button 1 on the bare backdrop: a click is the backdrop's (it has
+ * no program yet); dragged past a few pixels, it sweeps a new window
+ */
+void
+backdropdrag(void)
+{
+	Point p0;
+	Image *i;
+
+	p0 = mouse->xy;
+	while(mouse->buttons == 1 && abs(mouse->xy.x-p0.x)+abs(mouse->xy.y-p0.y) < 4)
+		readmouse(mousectl);
+	if(mouse->buttons == 1){
+		i = sweep(nil, &p0);
+		if(i != nil)
+			new(i, FALSE, scrolling, 0, nil, "/bin/rc", nil);
+	}
+	while(mouse->buttons)
+		readmouse(mousectl);
+}
+
+enum
+{
+	Bandwid	= 2,	/* the rubber band */
+	Bracket	= 14,	/* Resize's corner brackets: length */
+	Bracketwid	= 4,	/* and width */
+};
+
+/*
+ * the rubber band of a sweep, made of thin windows over the rest:
+ * New's is filled faintly with the band's colour (a window of what
+ * is under it, tinted); Resize's is hollow, with corner brackets
+ */
+static void
+band(Rectangle r, int resize)
+{
+	static Image *e[4+8], *fill, *faint;
+	Rectangle b[4+8];
+	Point c[4];
+	int i, n;
+
+	for(i=0; i<nelem(e); i++){
+		freeimage(e[i]);
+		e[i] = nil;
+	}
+	freeimage(fill);
+	fill = nil;
+	if(Dx(r) <= 2*Bracket || Dy(r) <= 2*Bracket){
+		flushimage(display, 1);
+		return;
+	}
+	if(!resize){
+		/* what is under it, so the band goes first */
+		flushimage(display, 1);
+		if(faint == nil)
+			faint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x26262626);
+		fill = allocwindow(wscreen, r, Refbackup, DNofill);
+		if(fill != nil){
+			draw(fill, r, screen, nil, r.min);
+			draw(fill, r, role[DOutlinehi], faint, ZP);
+		}
+	}
+	b[0] = Rect(r.min.x, r.min.y, r.max.x, r.min.y+Bandwid);
+	b[1] = Rect(r.min.x, r.max.y-Bandwid, r.max.x, r.max.y);
+	b[2] = Rect(r.min.x, r.min.y+Bandwid, r.min.x+Bandwid, r.max.y-Bandwid);
+	b[3] = Rect(r.max.x-Bandwid, r.min.y+Bandwid, r.max.x, r.max.y-Bandwid);
+	n = 4;
+	if(resize){
+		c[0] = r.min;
+		c[1] = Pt(r.max.x-Bracket, r.min.y);
+		c[2] = Pt(r.min.x, r.max.y-Bracket);
+		c[3] = Pt(r.max.x-Bracket, r.max.y-Bracket);
+		for(i=0; i<4; i++){
+			b[n++] = Rect(c[i].x, (i<2? r.min.y : r.max.y-Bracketwid), c[i].x+Bracket, (i<2? r.min.y+Bracketwid : r.max.y));
+			b[n++] = Rect((i&1? r.max.x-Bracketwid : r.min.x), c[i].y, (i&1? r.max.x : r.min.x+Bracketwid), c[i].y+Bracket);
+		}
+	}
+	for(i=0; i<n; i++){
+		e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
+		if(e[i] != nil)
+			draw(e[i], b[i], role[DOutlinehi], nil, ZP);
+	}
+	flushimage(display, 1);
+}
+
+/*
+ * sweep a rectangle with button 3, or, from *start, button 1 (it
+ * is down already); a new window's or, if w is not nil, w's new size
+ */
+Image*
+sweep(Window *w, Point *start)
+{
+	Image *i;
+	Rectangle r;
+	Point p0, p;
+	int but;
+
+	menuing = TRUE;
+	riosetcursor(w!=nil? &sizecursor : &newcursor);
+	if(w != nil){
+		w->sizing = TRUE;
+		wsendctlmesg(w, Repaint, ZR, nil);
+	}
+	if(start != nil){
+		p0 = onscreen(*start);
+		but = 1;
+	}else{
+		while(mouse->buttons == 0)
+			readmouse(mousectl);
+		p0 = onscreen(mouse->xy);
+		but = 4;
+	}
+	p = p0;
+	r = Rpt(p0, p0);
+	while(mouse->buttons == but){
+		if(!eqpt(mouse->xy, p)){
+			p = onscreen(mouse->xy);
+			r = canonrect(Rpt(p0, p));
+			band(r, w != nil);
+		}
+		readmouse(mousectl);
+	}
+	band(ZR, 0);
+	if(mouse->buttons != 0 || !goodrect(r))
+		goto Rescue;
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(i == nil)
+		goto Rescue;
+	riosetcursor(corners[whichcorner(i->r, mouse->xy)]);
+	goto Return;
+
+ Rescue:
+	riosetcursor(nil);
+	i = nil;
+	flushimage(display, 1);
+	while(mouse->buttons)
+		readmouse(mousectl);
+
+ Return:
+	if(w != nil){
+		w->sizing = FALSE;
+		if(i == nil)
+			wsendctlmesg(w, Repaint, ZR, nil);
+	}
+	menuing = FALSE;
+	return i;
+}
+
+void
+drawedge(Image **bp, Image *col, Rectangle r)
+{
+	Image *b = *bp;
+	if(b != nil && Dx(b->r) == Dx(r) && Dy(b->r) == Dy(r))
+		originwindow(b, r.min, r.min);
+	else{
+		freeimage(b);
+		b = allocwindow(wscreen, r, Refbackup, DNofill);
+		if(b != nil) draw(b, r, col, nil, ZP);
+		*bp = b;
+	}
+}
+
+void
+drawborder(Rectangle r, Image *col)
+{
+	static Image *b[4], *lastcol;
+
+	if(col != lastcol){
+		freeimage(b[0]), b[0] = nil;
+		freeimage(b[1]), b[1] = nil;
+		freeimage(b[2]), b[2] = nil;
+		freeimage(b[3]), b[3] = nil;
+	}
+	if(col != nil){
+		r = canonrect(r);
+		drawedge(&b[0], col, Rect(r.min.x, r.min.y, r.min.x+Borderwidth, r.max.y));
+		drawedge(&b[1], col, Rect(r.min.x+Borderwidth, r.min.y, r.max.x-Borderwidth, r.min.y+Borderwidth));
+		drawedge(&b[2], col, Rect(r.max.x-Borderwidth, r.min.y, r.max.x, r.max.y));
+		drawedge(&b[3], col, Rect(r.min.x+Borderwidth, r.max.y-Borderwidth, r.max.x-Borderwidth, r.max.y));
+	}
+	lastcol = col;
+}
+
+Image*
+drag(Window *w)
+{
+	Point p, op, d, dm, om;
+	Rectangle r;
+
+	menuing = TRUE;
+	riosetcursor(&boxcursor);
+	om = mouse->xy;
+	dm = subpt(om, w->screenr.min);
+	d = subpt(w->screenr.max, w->screenr.min);
+	op = subpt(om, dm);
+	drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
+	while(mouse->buttons==4){
+		p = subpt(mouse->xy, dm);
+		if(p.y < deskr.min.y)
+			p.y = deskr.min.y;
+		if(!eqpt(p, op)){
+			drawborder(Rect(p.x, p.y, p.x+d.x, p.y+d.y), sizecol);
+			op = p;
+		}
+		readmouse(mousectl);
+	}
+	r = Rect(op.x, op.y, op.x+d.x, op.y+d.y);
+	drawborder(r, nil);
+	p = mouse->xy;
+	riosetcursor(inborder(r, p) ? corners[whichcorner(r, p)] : nil);
+	menuing = FALSE;
+	if(mouse->buttons!=0 || !goodrect(r) || eqrect(r, w->screenr)){
+		flushimage(display, 1);
+		while(mouse->buttons)
+			readmouse(mousectl);
+		return nil;
+	}
+	return allocwindow(wscreen, r, Refbackup, DNofill);
+}
+
+Image*
+bandsize(Window *w)
+{
+	Rectangle r, or;
+	Point p, startp;
+	int which, owhich, but;
+
+	owhich = -1;
+	or = w->screenr;
+	but = mouse->buttons;
+	startp = onscreen(mouse->xy);
+	drawborder(or, sizecol);
+	while(mouse->buttons == but) {
+		p = onscreen(mouse->xy);
+		which = whichcorner(or, p);
+		if(which != owhich && which != 4 && (owhich|~which) & 1){
+			owhich = which;
+			riosetcursor(corners[which]);
+		}
+		r = whichrect(or, p, owhich);
+		if(!eqrect(r, or) && goodrect(r)){
+			drawborder(r, sizecol);
+			or = r;
+		}
+		readmouse(mousectl);
+	}
+	drawborder(or, nil);
+	if(!goodrect(or))
+		riosetcursor(nil);
+	if(mouse->buttons!=0 || !goodrect(or) || eqrect(or, w->screenr)
+	|| abs(p.x-startp.x)+abs(p.y-startp.y) <= 1){
+		flushimage(display, 1);
+		while(mouse->buttons)
+			readmouse(mousectl);
+		return nil;
+	}
+	return allocwindow(wscreen, or, Refbackup, DNofill);
+}
+
+Window*
+pointto(int wait)
+{
+	Window *w;
+
+	menuing = TRUE;
+	riosetcursor(&sightcursor);
+	while(mouse->buttons == 0)
+		readmouse(mousectl);
+	if(mouse->buttons == 4)
+		w = wpointto(mouse->xy);
+	else
+		w = nil;
+	if(wait){
+		while(mouse->buttons){
+			if(mouse->buttons!=4 && w !=nil){	/* cancel */
+				riosetcursor(nil);
+				w = nil;
+			}
+			readmouse(mousectl);
+		}
+		if(w != nil && wpointto(mouse->xy) != w)
+			w = nil;
+	}
+	riosetcursor(nil);
+	menuing = FALSE;
+	return w;
+}
+
+void
+delete(void)
+{
+	Window *w;
+
+	w = pointto(TRUE);
+	if(w!=nil)
+		wsendctlmesg(w, Deleted, ZR, nil);
+}
+
+void
+confirmexit(void)
+{
+	menuing = TRUE;
+	riosetcursor(&skull);
+	while(mouse->buttons == 0)
+		readmouse(mousectl);
+	if(mouse->buttons != 4)
+		goto Nope;
+	while(mouse->buttons){
+		if(mouse->buttons != 4)
+			goto Nope;
+		readmouse(mousectl);
+	}
+	send(exitchan, nil);
+Nope:
+	riosetcursor(nil);
+	menuing = FALSE;
+}
+
+void
+resize(void)
+{
+	Window *w;
+	Image *i;
+
+	w = pointto(TRUE);
+	if(w == nil)
+		return;
+	incref(w);
+	i = sweep(w, nil);
+	if(i!=nil){
+		w->fullscreen = 0;
+		wcurrent(w);
+		wsendctlmesg(w, Reshaped, i->r, i);
+	}
+	wclose(w);
+}
+
+void
+move(void)
+{
+	Window *w;
+	Image *i;
+
+	w = pointto(FALSE);
+	if(w == nil)
+		return;
+	incref(w);
+	i = drag(w);
+	if(i!=nil){
+		wcurrent(w);
+		wsendctlmesg(w, Reshaped, i->r, i);
+	}
+	wclose(w);
+}
+
+int
+whide(Window *w)
+{
+	Image *i;
+	int j;
+
+	for(j=0; j<nhidden; j++)
+		if(hidden[j] == w)	/* already hidden */
+			return -1;
+	if(nhidden >= nelem(hidden))
+		return 0;
+	incref(w);
+	wuncurrent(w);
+	i = allocimage(display, w->screenr, w->i->chan, 0, DNofill);
+	if(i!=nil){
+		hidden[nhidden++] = w;
+		wsendctlmesg(w, Reshaped, ZR, i);
+	}
+	wclose(w);
+	return i!=0;
+}
+
+int
+wunhide(Window *w)
+{
+	int j;
+	Image *i;
+
+	for(j=0; j<nhidden; j++)
+		if(hidden[j] == w)
+			break;
+	if(j == nhidden)
+		return -1;	/* not hidden */
+	w->soloed = 0;
+	w->desk = curdesk;
+	incref(w);
+	wcurrent(w);
+	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
+	if(i!=nil){
+		--nhidden;
+		memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
+		wsendctlmesg(w, Reshaped, w->i->r, i);
+	}
+	wclose(w);
+	return i!=0;
+}
+
+void
+hide(void)
+{
+	Window *w;
+
+	w = pointto(TRUE);
+	if(w)
+		whide(w);
+}
+
+void
+unhide(int j)
+{
+	Window *w;
+
+	if(j < Hidden)
+		return;
+	j -= Hidden;
+	w = menuw[j];
+	if(w == nil)
+		return;
+	if(j < nmenuhidden){
+		wunhide(w);
+		return;
+	}
+	/* uncover obscured window */
+	for(j=0; j<nwindow; j++)
+		if(window[j] == w){
+			incref(w);
+			wcurrent(w);
+			wtopme(w);
+			wsendctlmesg(w, Topped, ZR, nil);
+			wclose(w);
+			return;
+		}
+}
+
+Window*
+new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **argv)
+{
+	Window *w;
+	Mousectl *mc;
+	Channel *cm, *ck, *cctl, *cpid;
+	void **arg;
+
+	if(i == nil)
+		return nil;
+	if(hideit && nhidden >= nelem(hidden)){
+		freeimage(i);
+		return nil;
+	}
+	cm = chancreate(sizeof(Mouse), 0);
+	ck = chancreate(sizeof(char*), 0);
+	cctl = chancreate(sizeof(Wctlmesg), 4);
+	cpid = chancreate(sizeof(int), 0);
+	if(cm==nil || ck==nil || cctl==nil)
+		error("new: channel alloc failed");
+	mc = emalloc(sizeof(Mousectl));
+	*mc = *mousectl;
+	mc->image = i;
+	mc->c = cm;
+	w = wmk(i, mc, ck, cctl, scrollit);
+	w->desk = curdesk;
+	free(mc);	/* wmk copies *mc */
+	window = erealloc(window, ++nwindow*sizeof(Window*));
+	window[nwindow-1] = w;
+	if(hideit){
+		hidden[nhidden++] = w;
+		w->screenr = ZR;
+	}
+	threadcreate(winctl, w, STACK);
+	if(!hideit)
+		wcurrent(w);
+	if(pid == 0){
+		arg = emalloc(5*sizeof(void*));
+		arg[0] = w;
+		arg[1] = cpid;
+		arg[2] = cmd;
+		if(argv == nil)
+			arg[3] = rcargv;
+		else
+			arg[3] = argv;
+		arg[4] = dir;
+		proccreate(winshell, arg, STACK);
+		pid = recvul(cpid);
+		free(arg);
+	}
+	if(pid == 0){
+		/* window creation failed */
+		wsendctlmesg(w, Deleted, ZR, nil);
+		chanfree(cpid);
+		return nil;
+	}
+	wsetpid(w, pid, 1);
+	wsetname(w);
+	if(dir){
+		free(w->dir);
+		w->dir = estrdup(dir);
+	}
+	chanfree(cpid);
+	barchanged();
+	return w;
+}
+
+static void
+kbdproc(void *arg)
+{
+	Channel *c = arg;
+	char buf[1024], *p, *e;
+	int fd, cfd, kfd, n;
+
+	threadsetname("kbdproc");
+
+	if((fd = open("/dev/cons", OREAD)) < 0){
+		chanprint(c, "%r");
+		return;
+	}
+	if((cfd = open("/dev/consctl", OWRITE)) < 0){
+		chanprint(c, "%r");
+		return;
+	}
+	fprint(cfd, "rawon");
+
+	if(sendp(c, nil) <= 0)
+		return;
+
+	if((kfd = open("/dev/kbd", OREAD)) >= 0){
+		close(fd);
+
+		/* only serve a kbd file per window when we got one */
+		servekbd = 1;
+
+		/* read kbd state */
+		while((n = read(kfd, buf, sizeof(buf)-1)) > 0){
+			e = buf+n;
+			e[-1] = 0;
+			e[0] = 0;
+			for(p = buf; p < e; p += strlen(p)+1)
+				chanprint(c, "%s", p);
+		}
+	} else {
+		/* read single characters */
+		p = buf;
+		for(;;){
+			Rune r;
+
+			e = buf + sizeof(buf);
+			if((n = read(fd, p, e-p)) <= 0)
+				break;
+			e = p + n;
+			while(p < e && fullrune(p, e - p)){
+				p += chartorune(&r, p);
+				if(r)
+					chanprint(c, "c%C", r);
+			}
+			n = e - p;
+			memmove(buf, p, n);
+			p = buf + n;
+		}
+	}
+	send(exitchan, nil);
+}
+
+Channel*
+initkbd(void)
+{
+	Channel *c;
+	char *e;
+
+	c = chancreate(sizeof(char*), 16);
+	procrfork(kbdproc, c, STACK, RFCFDG);
+	if(e = recvp(c)){
+		chanfree(c);
+		c = nil;
+		werrstr("%s", e);
+		free(e);
+	}
+	return c;
+}

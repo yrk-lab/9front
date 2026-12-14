@@ -12,7 +12,7 @@ struct Scrollbar{
 	Rectangle interior;
 	Point minsize;
 };
-#define	SBWID	8	/* should come from draw.c? */
+#define	SBWID	12	/* should come from draw.c? */
 void pl_drawscrollbar(Panel *p){
 	Scrollbar *sp;
 	sp=p->data;

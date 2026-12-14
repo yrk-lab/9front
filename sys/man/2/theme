@@ -1,0 +1,193 @@
+.TH THEME 2
+.SH NAME
+themeload, thememix, themename, themelight, drawgrad, drawscroll, drawthumb \- colours of the window system's theme
+.SH SYNOPSIS
+.B #include <u.h>
+.br
+.B #include <libc.h>
+.br
+.B #include <draw.h>
+.PP
+.ta \w'\fLImage* 'u
+.B
+int	themeload(Display *d)
+.PP
+.B
+Image*	thememix(Display *d, ulong col, int base, int alpha)
+.PP
+.B
+char*	themename[Nthemerole];
+.PP
+.B
+ulong	themelight[Nthemerole];
+.PP
+.B
+void	drawgrad(Image *dst, Rectangle r, Image *top, Image *bot)
+.PP
+.B
+void	drawscroll(Image *b, Rectangle r, Rectangle thumb, Image *bg, int style)
+.PP
+.B
+void	drawthumb(Image *b, Rectangle thumb, Image *bg, int style)
+.SH DESCRIPTION
+A window system such as
+.IR riva (1)
+can serve a theme: one colour for each of the roles
+.BR DDesk ,
+.BR DDeskmark ,
+.BR DBack ,
+.BR DBackalt ,
+.BR DText ,
+.BR DTextdim ,
+.BR DSelect ,
+.BR DSelect2 ,
+.BR DSelect3 ,
+.BR DHold ,
+.BR DBorder ,
+.BR DOutlinelo ,
+.BR DOutline ,
+.BR DOutlinehi ,
+.BR DFocus ,
+.BR DAlert ,
+.BR DGood ,
+.BR DLink ,
+.BR DShadow ,
+.BR DBlend ,
+.B DTint
+and
+.BR DHint .
+It names a 1×1 replicated image for each,
+.B theme.
+followed by the entry of
+.I themename
+(\c
+.BR theme.back ,
+.BR theme.outlinehi ,
+\&...), with
+.I nameimage
+(see
+.IR allocimage (2)).
+.B DShadow
+is a colour with alpha;
+.BR DBlend ,
+.B DTint
+and
+.B DHint
+are
+.B GREY8
+masks saying how much of a program's own colour to lay over a role:
+much, a little and a trace.
+.PP
+.I Initdraw
+and
+.I getwindow
+(see
+.IR graphics (2))
+call
+.IR themeload ,
+which keeps in
+.BI d ->theme
+the program's own copy of each role, read from the named images.
+The copies are painted again in place at each call, so images
+taken from
+.BI d ->theme
+stay good and follow the theme when the window system changes it
+and sends the windows a resize.
+Roles that are not served keep their last colour, first that of
+.IR themelight ,
+the light theme, which is the usual look of Plan 9.
+.I Themeload
+returns the number of roles served, or \-1 if it cannot allocate them.
+.PP
+.I Thememix
+returns an image of colour
+.I col
+laid over role
+.I base
+through the mask of role
+.IR alpha ,
+as
+.I allocimagemix
+does for two fixed colours.
+It is painted again with the roles, so it follows the theme too.
+A program with fixed colours of its own can take them from
+.IR thememix ,
+at
+.B DTint
+over
+.B DBack
+for large areas and
+.B DBlend
+for lines and marks, and look as before in the light theme.
+The image belongs to the library and must not be freed.
+.PP
+.IR Menuhit ,
+.I enter
+(see
+.IR mouse (2))
+and frames made by
+.I frinit
+(see
+.IR frame (2))
+with no colours use the theme's.
+.PP
+.I Drawgrad
+fills
+.I r
+of
+.I dst
+with
+.I top
+at its top fading to
+.I bot
+at its bottom.
+.I Drawscroll
+draws a scroll bar as
+.IR riva 's
+windows have it, in column
+.I r
+of
+.IR b :
+the column in
+.IR bg ,
+the background of the text beside it, a 1 pixel
+.B DBorder
+rule at its right, and at the height of
+.I thumb
+a 7 pixel rounded bar in
+.B DBackalt
+whose outline is graded down it.
+.I Style
+is
+.B Lit
+where typing goes, with the outline from
+.B DOutlinehi
+to
+.BR DOutline ;
+.B Dimmed
+elsewhere,
+.B DOutline
+to
+.BR DOutlinelo ;
+and
+.B Held
+in hold mode,
+.B DHold
+to
+.BR DSelect ,
+with the rule and the bar tinted
+.BR DHold .
+.I Drawthumb
+draws the bar alone, filling
+.IR thumb ,
+for controls such as sliders.
+Frames draw their tick in the same styles.
+.SH SOURCE
+.B /sys/src/libdraw/theme.c
+.br
+.B /sys/src/libdraw/scrollbar.c
+.SH SEE ALSO
+.IR riva (1),
+.IR allocimage (2),
+.IR frame (2),
+.IR graphics (2)

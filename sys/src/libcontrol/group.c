@@ -54,8 +54,8 @@ static void		stackresize(Group*, Rectangle);
 static void
 groupinit(Group *g)
 {
-	g->bordercolor = _getctlimage("black");
-	g->image = _getctlimage("white");
+	g->bordercolor = _getctlimage("border");
+	g->image = _getctlimage("backalt");
 	g->border = 0;
 	g->mansize = 0;
 	g->separation = 0;
@@ -177,7 +177,7 @@ groupctl(Control *c, CParse *cp)
 		}
 		_ctlargcount(g, cp, 1);
 		if (debug) fprint(2, "reveal %s: border %R/%d\n", g->name, g->rect, g->border);
-		border(g->screen, g->rect, g->border, g->bordercolor->image, g->bordercolor->image->r.min);
+		_ctlframe(g->screen, g->rect, g->border, g->bordercolor, g->image->image, 0);
 		r = insetrect(g->rect, g->border);
 		if (debug) fprint(2, "reveal %s: draw %R\n", g->name, r);
 		draw(g->screen, r, g->image->image, nil, g->image->image->r.min);
@@ -191,7 +191,7 @@ groupctl(Control *c, CParse *cp)
 			break;
 		// pass it on to the kiddies
 		if (debug) fprint(2, "show %s: border %R/%d\n", g->name, g->rect, g->border);
-		border(g->screen, g->rect, g->border, g->bordercolor->image, g->bordercolor->image->r.min);
+		_ctlframe(g->screen, g->rect, g->border, g->bordercolor, g->image->image, 0);
 		r = insetrect(g->rect, g->border);
 		if (debug) fprint(2, "show %s: draw %R\n", g->name, r);
 		draw(g->screen, r, g->image->image, nil, g->image->image->r.min);

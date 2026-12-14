@@ -255,12 +255,28 @@ estrdup(char *s)
 	return s;
 }
 
+/* a quarter of c over white, as allocimagemix(c, DWhite) */
+ulong
+pale(ulong c)
+{
+	ulong v;
+	int s, x;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = c>>s & 0xFF;
+		v |= (ulong)((x*0x3F + 0xFF*(0xFF-0x3F))/0xFF) << s;
+	}
+	return v;
+}
+
+/* the colours follow the theme: fills tinted into its background, lines blended */
 void
 mkcol(int i, int c0, int c1, int c2)
 {
-	cols[i][0] = allocimagemix(display, c0, DWhite);
-	cols[i][1] = allocimage(display, Rect(0,0,1,1), CMAP8, 1, c1);
-	cols[i][2] = allocimage(display, Rect(0,0,1,1), CMAP8, 1, c2);
+	cols[i][0] = thememix(display, pale(c0), DBack, DTint);
+	cols[i][1] = thememix(display, c1, DBack, DBlend);
+	cols[i][2] = thememix(display, c2, DBack, DBlend);
 }
 
 void
@@ -277,9 +293,9 @@ colinit(void)
 	/* Blue */
 	mkcol(4, 0x00AAFFFF, 0x00AAFFFF, 0x0088CCFF);
 	/* Grey */
-	cols[5][0] = allocimage(display, Rect(0,0,1,1), CMAP8, 1, 0xEEEEEEFF);
-	cols[5][1] = allocimage(display, Rect(0,0,1,1), CMAP8, 1, 0xCCCCCCFF);
-	cols[5][2] = allocimage(display, Rect(0,0,1,1), CMAP8, 1, 0x888888FF);
+	cols[5][0] = thememix(display, 0xEEEEEEFF, DBack, DTint);
+	cols[5][1] = thememix(display, 0xCCCCCCFF, DBack, DBlend);
+	cols[5][2] = thememix(display, 0x888888FF, DBack, DBlend);
 }
 
 void
@@ -346,7 +362,7 @@ label(Point p, int dy, char *text)
 		w = runestringwidth(font, r);
 		if(w > maxw)
 			maxw = w;
-		runestring(screen, p, display->black, ZP, font, r);
+		runestring(screen, p, display->theme[DText], ZP, font, r);
 		p.y += font->height-Ysqueeze;
 	}
 }
@@ -496,7 +512,7 @@ drawlabels(int maxx)
 		return maxx;
 
 	maxx -= 1+Lx+wid;
-	draw(screen, Rect(maxx, starty, maxx+1, screen->r.max.y), display->black, nil, ZP);
+	draw(screen, Rect(maxx, starty, maxx+1, screen->r.max.y), display->theme[DText], nil, ZP);
 	y = starty;
 	for(j=0; j<ngraph; j++, y+=dy){
 		/* choose value for rightmost graph */
@@ -508,9 +524,9 @@ drawlabels(int maxx)
 		draw(screen, r, cols[g->colindex][0], nil, paritypt(r.min.x));
 		for(k=0; k<nlab; k++){
 			ly = y + (dy*(nlab-k)/(nlab+1));
-			draw(screen, Rect(maxx+1, ly, maxx+1+Lx, ly+1), display->black, nil, ZP);
+			draw(screen, Rect(maxx+1, ly, maxx+1+Lx, ly+1), display->theme[DText], nil, ZP);
 			ly -= font->height/2;
-			string(screen, Pt(maxx+1+Lx, ly), display->black, ZP, font, labs[k]);
+			string(screen, Pt(maxx+1+Lx, ly), display->theme[DText], ZP, font, labs[k]);
 		}
 	}
 	return maxx;
@@ -560,7 +576,7 @@ update1(Graph *g, uvlong v, uvlong vmax)
 		g->overflow = 1;
 		draw(g->overtmp, g->overtmp->r, screen, nil, g->overtmp->r.min);
 		sprint(buf, "%llud", v);
-		string(screen, g->overtmp->r.min, display->black, ZP, font, buf);
+		string(screen, g->overtmp->r.min, display->theme[DText], ZP, font, buf);
 	}
 }
 
@@ -1198,7 +1214,7 @@ drawtitle(Machine *m)
 	y = screen->r.min.y+Labspace+font->height+Labspace;
 	dx = (screen->r.max.x-x)/nmach;
 	x += (m-mach)*dx;
-	draw(screen, Rect(x, screen->r.min.y, x+dx, y-1), display->white, nil, ZP);
+	draw(screen, Rect(x, screen->r.min.y, x+dx, y-1), display->theme[DBack], nil, ZP);
 	j = dx/stringwidth(font, "0");
 	n = m->nproc;
 	if(n>1 && j>=1+3+(l = ilog10(n))){	/* first char of name + (n) */
@@ -1211,7 +1227,7 @@ drawtitle(Machine *m)
 	}else{
 		snprint(buf, sizeof buf, "%.*s ⌛", j, m->shortname);
 	}
-	string(screen, Pt(x+Labspace, screen->r.min.y + Labspace), display->black, ZP, font, buf);
+	string(screen, Pt(x+Labspace, screen->r.min.y + Labspace), display->theme[DText], ZP, font, buf);
 	return x;
 }
 
@@ -1223,7 +1239,7 @@ resize(void)
 	Rectangle machr, r;
 	uvlong v, vmax;
 
-	draw(screen, screen->r, display->white, nil, ZP);
+	draw(screen, screen->r, display->theme[DBack], nil, ZP);
 
 	/* label left edge */
 	x = screen->r.min.x;
@@ -1233,7 +1249,7 @@ resize(void)
 	startx = x+dx+1;
 	starty = y;
 	for(i=0; i<ngraph; i++,y+=dy){
-		draw(screen, Rect(x, y-1, screen->r.max.x, y), display->black, nil, ZP);
+		draw(screen, Rect(x, y-1, screen->r.max.x, y), display->theme[DText], nil, ZP);
 		draw(screen, Rect(x, y, x+dx, screen->r.max.y), cols[graph[i].colindex][0], nil, paritypt(x));
 		label(Pt(x, y), dy, graph[i].label);
 		draw(screen, Rect(x+dx, y, x+dx+1, screen->r.max.y), cols[graph[i].colindex][2], nil, ZP);
@@ -1245,7 +1261,7 @@ resize(void)
 	for(i=1; i<nmach; i++){
 		dx = drawtitle(mach+i) - x;
 		x += dx;
-		draw(screen, Rect(x-1, starty-1, x, screen->r.max.y), display->black, nil, ZP);
+		draw(screen, Rect(x-1, starty-1, x, screen->r.max.y), display->theme[DText], nil, ZP);
 	}
 
 	maxx = screen->r.max.x;

@@ -3,6 +3,7 @@ void		accounttime(void);
 Timer*		addclock0link(void (*)(void), int);
 Physseg*	addphysseg(Physseg*);
 void		addbootfile(char*, uchar*, ulong);
+uchar*		bootfile(char*, ulong*);
 void		addwatchdog(Watchdog*);
 Block*		adjustblock(Block*, int);
 void		alarmkproc(void*);

@@ -102,7 +102,7 @@ menushow(Menu0 *m)
 	f = m->font->font;
 	draw(m->window, m->rect, m->image->image, nil, m->image->image->r.min);
 	if(m->border > 0)
-		border(m->window, m->rect, m->border, m->bordercolor->image, ZP);
+		_ctlframe(m->window, m->rect, m->border, m->bordercolor, m->image->image, 0);
 	/* text goes here */
 	dx = 0;
 	for(i=0; i<m->nline; i++){
@@ -347,11 +347,11 @@ createmenu(Controlset *cs, char *name)
 
 	m = (Menu0*)_createctl(cs, "menu", sizeof(Menu0), name);
 	m->font = _getctlfont("font");
-	m->image = _getctlimage("white");
-	m->textcolor = _getctlimage("black");
-	m->selectcolor = _getctlimage("yellow");
-	m->selecttextcolor = _getctlimage("black");
-	m->bordercolor = _getctlimage("black");
+	m->image = _getctlimage("back");
+	m->textcolor = _getctlimage("text");
+	m->selectcolor = _getctlimage("select");
+	m->selecttextcolor = _getctlimage("text");
+	m->bordercolor = _getctlimage("border");
 	m->format = ctlstrdup("%q: value %d");
 	m->border = 0;
 	m->align = Aupperleft;

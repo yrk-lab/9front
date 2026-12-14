@@ -1,0 +1,328 @@
+.TH RIVA 1
+.SH NAME
+riva \- window system, rio with themes and a status bar
+.SH SYNOPSIS
+.B riva
+[
+.BI "-i '"cmd '
+]
+[
+.BI "-k '"kbdcmd '
+]
+[
+.B -s
+]
+[
+.B -f
+.I font
+]
+[
+.B -t
+.B dark
+|
+.B light
+]
+.SH DESCRIPTION
+.I Riva
+is
+.IR rio (1)
+with a new look.
+Its windows, menus, mouse and keyboard work as in
+.IR rio ,
+and it serves the same files, so
+.IR window ,
+.IR label ,
+.I wctl
+and
+.B /dev/wsys
+are used as they are.
+The options are
+.IR rio 's,
+but
+.B -b
+is gone:
+.B -t
+picks the colour theme,
+.B dark
+(the default) or
+.BR light .
+Without
+.B -f
+or
+.BR $font ,
+riva uses Go Regular, antialiased, from
+.IR fontsrv (4)
+on
+.BR /mnt/font ,
+starting
+.B /bin/fontsrv
+if nothing is mounted there, and sets
+.B $font
+to it for the programs in its windows.
+.PP
+Colours come from a small table of roles (desktop, window back
+and text, dimmed text, selection, hold, border, outline, focus),
+one set per theme.
+Each window has a 4 pixel border: a dark line, a band
+shading from top to bottom, a dark line.
+The current window's band is lit and it has focus marks at its
+two bottom corners; in hold mode the band and all the text take
+the hold colour.
+A window that becomes current, a new one too, first lights its
+whole border in the focus colour for about half a second; the light
+then drains down the sides and opens at the bottom into the two
+marks.
+If the screen is too slow for that, it goes straight to the marks.
+Text in other windows is dimmed.
+The scroll bar is a narrow thumb outlined like the border.
+.PP
+A status bar along the top of the screen shows an eye, a
+miniature of each desktop and the current window's label, and,
+from the right, a sun and moon switch, the date and time, the
+battery
+.RB ( /mnt/acpi/battery
+or
+.BR /dev/battery ,
+if there is one), the wifi network (if there is one), the keyboard
+layout and small load graphs.
+Button 1 on the date drops a month calendar under it; a click
+elsewhere or Escape takes it away.
+Button 1 on the layout goes to the next of
+.B us
+and
+.B ru
+(or the layouts written to its file, below),
+writing its
+.B /sys/lib/kbmap
+file to
+.BR /dev/kbmap .
+The graphs start as
+.B load
+and
+.BR mem ;
+button 3 on them is the menu of
+.IR stats (8),
+which adds and drops graphs.
+Windows are not placed, swept, moved or resized over it.
+.PP
+There are two desktops to start with and up to four.
+A desktop is a set of windows; going to another hides this set
+and shows that one, as
+.B Hide
+does.
+New windows go on the desktop shown.
+Button 1 on a miniature goes to its desktop; button 1 on the
+.B +
+after them adds one.
+Button 2 on the current desktop's miniature hides all its windows
+but the current one, and again brings back just those.
+The keys Super-Left and Super-Right go to the desktop before and
+after, Super-1 to Super-4 to that desktop, Super-N adds one,
+Super-Up is
+.B "At Glance"
+and Super-F makes the current window fullscreen and back;
+other windows do not see them.
+Going fullscreen, the window grows to the screen in a quarter of a
+second while the desktop slides away left, its old picture kept and
+the rest filled with the back colour; coming back, the reverse.
+Super-Tab, with Super held, puts a focus coloured frame over the
+next window down the stack, and again over the next; Super-Shift-Tab
+goes up.
+Nothing else changes until Super is let go, when the framed window
+becomes current and comes to the top; Escape first leaves things as
+they were.
+.PP
+Button 1 on the eye shows the desktop
+.BR "At Glance" :
+its windows, made small, in a grid with their labels under them,
+each gliding from its place to its tile, and back on leaving.
+Button 1 on one makes it current; Escape or the eye again leaves.
+The keys work there too: a ring marks the current window's tile,
+Tab and Shift-Tab move it down and up the stack (with Super held,
+letting go picks), the arrows move it across the grid, and Return
+picks.
+Button 2 on the eye is a menu of the desktop's windows, top first,
+then the hidden ones; like the button 3 menu it opens at the mouse
+with the last item chosen under it, and the window chosen on release
+comes to the top.
+Button 3 on the eye is the button 3 menu.
+.PP
+The button 3 menu has two items after
+.BR Hide :
+.B Fullscreen
+picks a window, like
+.BR Move ,
+and makes it cover the screen, bar and all; while the current
+window is fullscreen the item reads
+.B Window
+and puts it back.
+Button 2 on a window's border does the same.
+.B At Glance
+is as above.
+.PP
+Button 1 dragged a few pixels on the bare backdrop sweeps a new
+window, as
+.B New
+does with button 3; a button 1 click on the backdrop does nothing
+yet.
+The rubber band of
+.B New
+is faintly filled with its own colour and its cursor has a plus;
+that of
+.B Resize
+is hollow with corner brackets, its cursor has a corner, and the
+window being resized stays put, without its marks, until the button
+is let go.
+.PP
+Button 1 on the label in the bar edits it in place.
+Return, Escape or a click elsewhere ends the edit and keeps it.
+Button 1 on the sun and moon switches between the dark and light
+theme while running.
+.PP
+.I Riva
+serves its theme to programs as named images
+.BR theme.back ,
+.BR theme.text ,
+and so on, which
+.I libdraw
+copies into each program's display (see
+.IR theme (2)).
+On a switch it paints them again and sends every window a resize,
+so programs that take their colours from the theme follow it.
+.PP
+Under the windows the backdrop carries a mark at its bottom right,
+Glenda and the words Plan 9, from the alpha mask
+.BR /lib/riva/logo ,
+in the theme's desk mark colour.
+.B Mk logo
+in the source directory makes that file with
+.BR mklogo ,
+which traces Glenda from
+.B /lib/bunny.bit
+and sets the words in Lucida Sans, scaled up from its biggest bitmap.
+.PP
+Windows have rounded corners and soft shadows, the current
+window a deeper one; the bar casts a short shadow down onto what
+is below it.
+.I Riva
+does not draw them itself: it makes, once, a corner mask and the
+three shadows, and asks the draw device to compose its screen with them
+(the
+.B K
+and
+.B k
+messages of
+.IR draw (3)),
+saying for each window which shadow it gets; fullscreen windows get
+none, stay square and cover the bar and its shadow.
+The corners of the border, round to follow the cut, are images of
+riva's too, which the draw device draws over each window's corners,
+so a program painting its corners does not cover them.
+With a draw device that does not compose,
+.I riva
+says so once and its windows stay square.
+.PP
+.I Wctl
+also takes
+.B glance
+(At Glance),
+.B desktop
+.I n
+(go to desktop
+.IR n ,
+from 1),
+.B desktop new
+and, for its window,
+.B fullscreen
+and
+.BR nofullscreen .
+.PP
+The bar's items are files too: each is a directory in
+.BR /dev/wsys/bar ,
+.BR battery ,
+.BR clock ,
+.BR layout ,
+.BR load ,
+.B theme
+and
+.BR wifi ,
+holding a
+.B ctl
+file.
+Reading it gives the item's state: the battery's percentage, the
+date as
+.IR date (1)
+prints it, the layouts and the current one, the graphs shown, the
+theme's name and the wifi network; the battery and wifi read empty
+when there is none.
+Writing changes the three that can change, and the bar follows:
+.TP
+.BI layouts " name ..."
+to
+.BR layout/ctl :
+the layouts to cycle, each a file in
+.BR /sys/lib/kbmap ,
+going to the first;
+.B next
+goes to the next.
+.TP
+.BI add " name\fR, " drop " name"
+to
+.BR load/ctl :
+show or take away a graph, by its name in the menu of
+.IR stats (8).
+.TP
+.BR dark ", " light ", " toggle
+to
+.BR theme/ctl .
+.PP
+A window's files are
+.IR rio (4)'s.
+Its
+.B consctl
+also takes
+.BR kbdon :
+while
+.B consctl
+stays open,
+.B cons
+reads as
+.B kbd
+does, key up and down messages instead of typed text, until
+.B kbdoff
+or the close; as for
+.IR kbdfs (8)
+on the console.
+.SH EXAMPLES
+To run
+.I riva
+instead of
+.IR rio ,
+change the
+.B rio
+line in
+.B $home/lib/profile
+to
+.IP
+.EX
+riva -i riostart
+.EE
+.PP
+In the script that
+.B -i
+runs:
+.IP
+.EX
+echo layouts us de >/dev/wsys/bar/layout/ctl
+echo add temp >/dev/wsys/bar/load/ctl
+.EE
+.SH SOURCE
+.B /sys/src/cmd/riva
+.SH SEE ALSO
+.IR rio (1),
+.IR draw (3)
+.SH BUGS
+A prototype.
+The edited label is riva's; a program that writes
+.B /dev/label
+later wins.

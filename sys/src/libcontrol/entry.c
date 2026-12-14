@@ -103,7 +103,7 @@ entryshow(Entry *e)
 	r = e->rect;
 	draw(e->screen, r, e->image->image, nil, e->image->image->r.min);
 	if(e->border > 0){
-		border(e->screen, r, e->border, e->bordercolor->image, e->bordercolor->image->r.min);
+		_ctlframe(e->screen, r, e->border, e->bordercolor, e->image->image, e->hasfocus? 2 : 0);
 		dr = insetrect(r, e->border);
 	}else
 		dr = r;
@@ -363,9 +363,9 @@ createentry(Controlset *cs, char *name)
 	e = (Entry*) _createctl(cs, "entry", sizeof(Entry), name);
 	e->text = ctlmalloc(sizeof(Rune));
 	e->ntext = 0;
-	e->image = _getctlimage("white");
-	e->textcolor = _getctlimage("black");
-	e->bordercolor = _getctlimage("black");
+	e->image = _getctlimage("back");
+	e->textcolor = _getctlimage("text");
+	e->bordercolor = _getctlimage("border");
 	e->font = _getctlfont("font");
 	e->format = ctlstrdup("%q: value %q");
 	e->border = 0;

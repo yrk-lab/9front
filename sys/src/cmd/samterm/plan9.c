@@ -47,7 +47,7 @@ getscreen(int argc, char **argv)
 	if(t != nil && (tlen = strtoul(t, nil, 0)) > 0)
 		maxtab = tlen;
 	free(t);
-	draw(screen, screen->clipr, display->white, nil, ZP);
+	draw(screen, screen->clipr, display->theme[DBack], nil, ZP);
 }
 
 int

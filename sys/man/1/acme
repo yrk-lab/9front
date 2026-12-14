@@ -139,6 +139,8 @@ it records that the file is `dirty':
 .I acme
 believes it is modified from its original
 contents.
+The typing tick is lit only in the window under the mouse, where
+typing goes; elsewhere it is dimmed.
 .PP
 Tags exist at the top of each column and across the whole display.
 .I Acme

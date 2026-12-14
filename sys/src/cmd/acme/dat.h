@@ -522,6 +522,8 @@ Image		*colbutton;
 Image		*button;
 Image		*but2col;
 Image		*but3col;
+Image		*paper;	/* behind columns and rows */
+Image		*ink;	/* the lines between them */
 Cursor		boxcursor;
 Row			row;
 int			timerpid;
@@ -529,6 +531,7 @@ Disk			*disk;
 Text			*seltext;
 Text			*argtext;
 Text			*mousetext;	/* global because Text.close needs to clear it */
+Text			*focustext;	/* where typing goes, as last shown */
 Text			*typetext;		/* global because Text.close needs to clear it */
 Text			*barttext;		/* shared between mousetask and keyboardthread */
 int			bartflag;

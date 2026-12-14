@@ -4,7 +4,7 @@ kbdfs, console \- keyboard and console filesystem
 .SH SYNOPSIS
 .B aux/kbdfs
 [
-.B -Dd
+.B -bDd
 ] [
 .B -s
 .I srv
@@ -65,6 +65,20 @@ messages and
 prevents 
 .IR kbdfs
 from making its memory private.
+.PP
+With
+.BR -b ,
+for the boot screen (see
+.IR vga (3)),
+.I kbdfs
+writes
+.B bootcons legend
+to
+.B #v/vgactl
+when it starts and, as long as nobody has
+.B kbd
+open, takes Escape to write
+.BR "bootcons toggle" .
 .PP
 The
 .B -s
@@ -161,7 +175,25 @@ is written to
 .BR consctl
 or this file is closed.
 .PP
-A write (see 
+If
+.B kbdon
+has been written to
+.B consctl
+and the file is still open,
+.B cons
+reads as
+.B kbd
+does, giving the key messages described above, and
+.B kbd
+is in use; ordinary reads come back with
+.B kbdoff
+or when
+.B consctl
+is closed.
+A program that wants keys up and down then needs only
+.BR cons .
+.PP
+A write (see
 .IR read (2))
 to
 .BR cons

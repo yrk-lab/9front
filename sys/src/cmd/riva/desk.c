@@ -1,0 +1,451 @@
+#include <u.h>
+#include <libc.h>
+#include <draw.h>
+#include <thread.h>
+#include <cursor.h>
+#include <mouse.h>
+#include <keyboard.h>
+#include <frame.h>
+#include <fcall.h>
+#include "dat.h"
+#include "fns.h"
+
+/*
+ * desktops, fullscreen and the window list.
+ * a desktop is a set of windows: switching hides one set and
+ * unhides the other, with rio's hide and unhide
+ */
+
+enum
+{
+	Shown,	/* on the screen */
+	Away,		/* hidden with its desktop */
+	Solo,		/* hidden by solo */
+};
+
+static int
+wants(Window *w, int what, int d)
+{
+	if(w->deleted || w == wkeyboard || w->desk != d)
+		return 0;
+	switch(what){
+	case Shown:
+		return Dx(w->screenr) > 0;
+	case Away:
+		return w->deskaway;
+	case Solo:
+		return w->soloed;
+	}
+	return 0;
+}
+
+/* the windows of desktop d that are what, bottom first */
+static int
+deskwins(Window **v, int what, int d)
+{
+	int i, n;
+
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++)
+		if(wants(window[i], what, d))
+			v[n++] = window[i];
+	qsort(v, n, sizeof v[0], wtopcmp);
+	return n;
+}
+
+static int
+iswindow(Window *w)
+{
+	int i;
+
+	for(i=0; i<nwindow; i++)
+		if(window[i] == w)
+			return 1;
+	return 0;
+}
+
+void
+wmakecurrent(Window *w)
+{
+	if(w == nil || w->deleted || Dx(w->screenr) <= 0)
+		return;
+	incref(w);
+	wcurrent(w);
+	wtopme(w);
+	wsendctlmesg(w, Topped, ZR, nil);
+	wclose(w);
+}
+
+/*
+ * a frame of thin windows over r's edge, width wid, its corners
+ * rounded like the windows'; a nil col takes it away
+ */
+static void
+frame(Rectangle r, int wid, Image *col)
+{
+	static Image *e[8];
+	Rectangle b[8];
+	int i, n, rc, k;
+
+	for(i=0; i<nelem(e); i++){
+		freeimage(e[i]);
+		e[i] = nil;
+	}
+	flushimage(display, 1);
+	if(col == nil)
+		return;
+	rc = cornerradius();
+	k = rc > wid? rc : wid;
+	b[0] = Rect(r.min.x+rc, r.min.y, r.max.x-rc, r.min.y+wid);
+	b[1] = Rect(r.min.x+rc, r.max.y-wid, r.max.x-rc, r.max.y);
+	b[2] = Rect(r.min.x, r.min.y+k, r.min.x+wid, r.max.y-k);
+	b[3] = Rect(r.max.x-wid, r.min.y+k, r.max.x, r.max.y-k);
+	n = 4;
+	if(rc > 0){
+		b[n++] = Rect(r.min.x, r.min.y, r.min.x+rc, r.min.y+rc);
+		b[n++] = Rect(r.max.x-rc, r.min.y, r.max.x, r.min.y+rc);
+		b[n++] = Rect(r.min.x, r.max.y-rc, r.min.x+rc, r.max.y);
+		b[n++] = Rect(r.max.x-rc, r.max.y-rc, r.max.x, r.max.y);
+	}
+	for(i=0; i<n; i++){
+		e[i] = allocwindow(wscreen, b[i], Refbackup, DNofill);
+		if(e[i] == nil)
+			continue;
+		if(i < 4)
+			draw(e[i], b[i], col, nil, ZP);
+		else
+			ringcorner(e[i], i-4, col, wid);
+	}
+	flushimage(display, 1);
+}
+
+/*
+ * Super-Tab, Super-Shift-Tab: while Super is held, Tab moves a
+ * focus coloured frame over the windows shown, down the stack from
+ * the current one, Shift-Tab up; nothing changes until Super is
+ * let go, when the framed window is made current.  Escape cancels.
+ */
+void
+cycle(int back)
+{
+	Window *v[Maxwin], *t;
+	Channel *k;
+	char *s;
+	Rune c;
+	int i, n, done;
+
+	n = deskwins(v, Shown, curdesk);
+	if(n == 0)
+		return;
+	/* top first */
+	for(i=0; i<n/2; i++){
+		t = v[i];
+		v[i] = v[n-1-i];
+		v[n-1-i] = t;
+	}
+	i = 0;
+	while(i < n && v[i] != input)
+		i++;
+	if(i == n)
+		i = 0;
+	i = (i + (back? n-1 : 1)) % n;
+	frame(v[i]->screenr, Selborder, role[DFocus]);
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	done = 0;
+	if(!superdown)	/* let go already */
+		done = 1;
+	while(done == 0){
+		s = recvp(k);
+		switch(*s){
+		case 'c':
+			chartorune(&c, s+1);
+			if(c == '\t'){
+				i = (i + (shiftdown? n-1 : 1)) % n;
+				frame(v[i]->screenr, Selborder, role[DFocus]);
+			}else if(c == Kesc)
+				done = -1;
+			break;
+		case 'k':
+		case 'K':
+			if(utfrune(s+1, Kmod4) == nil)
+				done = 1;
+			break;
+		}
+		free(s);
+	}
+	kbdgrab = nil;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
+	frame(ZR, 0, nil);
+	if(done > 0 && iswindow(v[i]))
+		wmakecurrent(v[i]);
+}
+
+void
+deskgo(int d)
+{
+	Window *v[Maxwin], *c;
+	int i, n;
+
+	if(d < 0 || d >= ndesk || d == curdesk)
+		return;
+	deskcur[curdesk] = input;
+	n = deskwins(v, Shown, curdesk);
+	for(i=0; i<n; i++){
+		v[i]->deskaway = 1;
+		whide(v[i]);
+	}
+	curdesk = d;
+	c = deskcur[d];
+	n = deskwins(v, Away, d);
+	for(i=0; i<n; i++){
+		v[i]->deskaway = 0;
+		wunhide(v[i]);
+	}
+	if(c != nil && iswindow(c))
+		wmakecurrent(c);
+	barchanged();
+}
+
+void
+desknew(void)
+{
+	if(ndesk >= Maxdesk)
+		return;
+	ndesk++;
+	deskgo(ndesk-1);
+	barchanged();
+}
+
+/*
+ * hide every window of the desktop but the current one;
+ * again, bring back exactly those
+ */
+void
+desksolo(void)
+{
+	Window *v[Maxwin], *c;
+	int i, n;
+
+	c = input;
+	n = deskwins(v, Solo, curdesk);
+	if(n > 0){
+		for(i=0; i<n; i++)
+			wunhide(v[i]);
+		if(c != nil)
+			wmakecurrent(c);
+	}else{
+		n = deskwins(v, Shown, curdesk);
+		for(i=0; i<n; i++)
+			if(v[i] != c){
+				v[i]->soloed = 1;
+				whide(v[i]);
+			}
+	}
+	barchanged();
+}
+
+/* the window gone: forget it */
+void
+deskforget(Window *w)
+{
+	int i;
+
+	for(i=0; i<Maxdesk; i++)
+		if(deskcur[i] == w)
+			deskcur[i] = nil;
+}
+
+enum
+{
+	Fulltime	= 250,	/* ms, going fullscreen or back */
+	Fullstep	= 16,
+};
+
+static Image	*deskshot;	/* the desktop before going fullscreen */
+
+/*
+ * Going fullscreen, the window grows from where it is to the screen
+ * while the desktop slides away left; coming back, the reverse.  As
+ * in a resize, the window keeps its old picture, and what it grows
+ * into is filled with the back colour.  It is all drawn in a window
+ * over everything, from pictures taken off the screen first; the
+ * frames go by the clock, so a slow screen gets fewer of them.  The
+ * caller frees the window once the real one is in place.
+ */
+static Image*
+fullanim(Rectangle from, Rectangle to, int in)
+{
+	Image *a, *pic;
+	Rectangle s, r;
+	Timer *tm;
+	int t, t0, dx;
+	double p;
+
+	s = screen->r;
+	pic = allocimage(display, from, screen->chan, 0, DNofill);
+	if(pic == nil)
+		return nil;
+	draw(pic, from, screen, nil, from.min);
+	if(in){
+		freeimage(deskshot);
+		deskshot = allocimage(display, s, screen->chan, 0, DNofill);
+		if(deskshot != nil)
+			draw(deskshot, s, screen, nil, s.min);
+	}
+	a = allocwindow(wscreen, s, Refbackup, DNofill);
+	if(a == nil){
+		freeimage(pic);
+		return nil;
+	}
+	t0 = nsec()/1000000;
+	for(;;){
+		t = nsec()/1000000 - t0;
+		if(t > Fulltime)
+			t = Fulltime;
+		p = (double)t/Fulltime;
+		p = p*p*(3-2*p);
+		dx = (in? p : 1-p) * Dx(s);
+		draw(a, s, role[DDesk], nil, ZP);
+		if(deskshot != nil)
+			draw(a, Rect(s.min.x, s.min.y, s.max.x-dx, s.max.y), deskshot, nil, Pt(s.min.x+dx, s.min.y));
+		r.min.x = from.min.x + p*(to.min.x-from.min.x);
+		r.min.y = from.min.y + p*(to.min.y-from.min.y);
+		r.max.x = from.max.x + p*(to.max.x-from.max.x);
+		r.max.y = from.max.y + p*(to.max.y-from.max.y);
+		draw(a, r, role[DBack], nil, ZP);
+		draw(a, r, pic, nil, pic->r.min);
+		border(a, r, 1, role[DBorder], ZP);
+		flushimage(display, 1);
+		if(t >= Fulltime)
+			break;
+		tm = timerstart(Fullstep);
+		recv(tm->c, nil);
+		timerstop(tm);
+	}
+	freeimage(pic);
+	return a;
+}
+
+/*
+ * fullscreen: the window's content fills the screen, its border just
+ * outside it, over the bar; again, back where it was
+ */
+void
+wfullscreen(Window *w)
+{
+	Image *i, *a;
+	Rectangle r;
+	Timer *tm;
+
+	if(w == nil || w->deleted || Dx(w->screenr) <= 0)
+		return;
+	if(w->fullscreen)
+		r = w->normr;
+	else{
+		w->normr = w->screenr;
+		r = insetrect(screen->r, -Selborder);
+	}
+	a = fullanim(w->screenr, r, !w->fullscreen);
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(i == nil){
+		freeimage(a);
+		return;
+	}
+	w->fullscreen = !w->fullscreen;
+	incref(w);
+	wcurrent(w);
+	wtopme(w);
+	wsendctlmesg(w, Reshaped, r, i);
+	wclose(w);
+	if(a != nil){
+		/* let the window and its program draw before it shows */
+		tm = timerstart(4*Fullstep);
+		recv(tm->c, nil);
+		timerstop(tm);
+		freeimage(a);
+		flushimage(display, 1);
+	}
+	if(!w->fullscreen){
+		freeimage(deskshot);
+		deskshot = nil;
+	}
+}
+
+/*
+ * dark to light and back: the colours change in place, then
+ * every window shown gets a new image, as after a resize, so it
+ * repaints and its program redraws
+ */
+void
+themeswitch(void)
+{
+	Window *v[Maxwin];
+	Image *im;
+	int i, n;
+
+	themeset(!theme);
+	compshadows();
+	backdrop();
+	draw(view, view->r, background, nil, ZP);
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++)
+		if(!window[i]->deleted && Dx(window[i]->screenr) > 0)
+			v[n++] = window[i];
+	qsort(v, n, sizeof v[0], wtopcmp);
+	for(i=0; i<n; i++){
+		im = allocwindow(wscreen, v[i]->screenr, Refbackup, DNofill);
+		if(im == nil)
+			continue;
+		incref(v[i]);
+		wsendctlmesg(v[i], Reshaped, v[i]->screenr, im);
+		wclose(v[i]);
+	}
+	bartop();
+	barchanged();
+	flushimage(display, 1);
+}
+
+/*
+ * the eye's button 2 menu, a menu like button 3's: the desktop's
+ * windows, top first, then the hidden ones; it opens at the mouse
+ * with the last one chosen under it
+ */
+static char	*liststr[Maxwin+1];
+static Window	*listw[Maxwin+1];
+static Menu	listmenu = { liststr };
+
+void
+windowlist(Mousectl *mc)
+{
+	Window *v[Maxwin];
+	int i, n, k;
+
+	for(i=0; liststr[i]; i++){
+		free(liststr[i]);
+		liststr[i] = nil;
+	}
+	k = 0;
+	n = deskwins(v, Shown, curdesk);
+	for(i=n-1; i>=0; i--){
+		listw[k] = v[i];
+		liststr[k++] = shortlabel(v[i]->label);
+	}
+	for(i=0; i<nhidden && k<Maxwin; i++)
+		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway && hidden[i] != wkeyboard){
+			listw[k] = hidden[i];
+			liststr[k++] = shortlabel(hidden[i]->label);
+		}
+	liststr[k] = nil;
+	if(k == 0)
+		return;
+	i = rmenuhit(2, mc, &listmenu, wscreen);
+	if(i < 0 || !iswindow(listw[i]))
+		return;
+	if(Dx(listw[i]->screenr) <= 0)
+		wunhide(listw[i]);
+	else
+		wmakecurrent(listw[i]);
+}

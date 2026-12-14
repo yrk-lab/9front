@@ -22,27 +22,49 @@ void		lldelete(Flayer*);
 
 Image	*maincols[NCOL];
 Image	*cmdcols[NCOL];
+Image	*paper;	/* behind the layers */
 
 ulong	sel;
 
+/* c mixed into white as allocimagemix does it */
+static ulong
+pale(ulong c)
+{
+	ulong v;
+	int s, x;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = c>>s & 0xFF;
+		v |= (ulong)((x*0x3F + 0xFF*(0xFF-0x3F))/0xFF) << s;
+	}
+	return v;
+}
+
+/*
+ * the colours follow the theme: in the light theme they are as
+ * they always were, in a dark one tinted into its background
+ */
 void
 flstart(Rectangle r)
 {
 	lDrect = r;
 
 	/* Main text is yellowish */
-	maincols[BACK] = allocimagemix(display, DPaleyellow, DWhite);
-	maincols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DDarkyellow);
-	maincols[BORD] = allocimage(display, Rect(0,0,2,2), screen->chan, 1, DYellowgreen);
-	maincols[TEXT] = display->black;
-	maincols[HTEXT] = display->black;
+	maincols[BACK] = thememix(display, pale(DPaleyellow), DBack, DTint);
+	maincols[HIGH] = thememix(display, DDarkyellow, DBack, DBlend);
+	maincols[BORD] = thememix(display, DYellowgreen, DBack, DBlend);
+	maincols[TEXT] = display->theme[DText];
+	maincols[HTEXT] = display->theme[DText];
 
 	/* Command text is blueish */
-	cmdcols[BACK] = allocimagemix(display, DPalebluegreen, DWhite);
-	cmdcols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DPalegreygreen);
-	cmdcols[BORD] = allocimage(display, Rect(0,0,2,2), screen->chan, 1, DPurpleblue);
-	cmdcols[TEXT] = display->black;
-	cmdcols[HTEXT] = display->black;
+	cmdcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
+	cmdcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
+	cmdcols[BORD] = thememix(display, DPurpleblue, DBackalt, DBlend);
+	cmdcols[TEXT] = display->theme[DText];
+	cmdcols[HTEXT] = display->theme[DText];
+
+	paper = thememix(display, DWhite, DBack, DTint);
 }
 
 void
@@ -92,12 +114,12 @@ void
 flclose(Flayer *l)
 {
 	if(l->visible == All)
-		draw(screen, l->entire, display->white, nil, ZP);
+		draw(screen, l->entire, paper, nil, ZP);
 	else if(l->visible == Some){
 		if(l->f.b == 0)
 			l->f.b = allocimage(display, l->entire, screen->chan, 0, DNofill);
 		if(l->f.b){
-			draw(l->f.b, l->entire, display->white, nil, ZP);
+			draw(l->f.b, l->entire, paper, nil, ZP);
 			flrefresh(l, l->entire, 0);
 		}
 	}
@@ -109,12 +131,60 @@ flclose(Flayer *l)
 	newvisibilities(1);
 }
 
+enum
+{
+	Markwid	= 24,	/* the focus marks along the bottom */
+	Markht	= 8,	/* and up the sides */
+	Markthick	= 3,
+};
+
+/*
+ * A layer's frame, as riva's windows have theirs: the margin in
+ * the layer's background with a 1 px outline graded down it, lit
+ * on the current layer, which has the focus marks at its bottom
+ * corners; its tick and scroll bar follow.
+ */
+static void
+flframe(Flayer *l, int cur)
+{
+	Image *b, **t, *top, *bot;
+	Rectangle r;
+
+	b = l->f.b;
+	r = l->entire;
+	t = display->theme;
+	border(b, r, FLMARGIN, l->f.cols[BACK], ZP);
+	top = cur? t[DOutlinehi] : t[DOutline];
+	bot = cur? t[DOutline] : t[DOutlinelo];
+	draw(b, Rect(r.min.x, r.min.y, r.max.x, r.min.y+1), top, nil, ZP);
+	draw(b, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), bot, nil, ZP);
+	drawgrad(b, Rect(r.min.x, r.min.y, r.min.x+1, r.max.y), top, bot);
+	drawgrad(b, Rect(r.max.x-1, r.min.y, r.max.x, r.max.y), top, bot);
+	if(cur){
+		draw(b, Rect(r.min.x, r.max.y-Markthick, r.min.x+Markwid, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.min.x, r.max.y-Markht, r.min.x+Markthick, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.max.x-Markwid, r.max.y-Markthick, r.max.x, r.max.y), t[DFocus], nil, ZP);
+		draw(b, Rect(r.max.x-Markthick, r.max.y-Markht, r.max.x, r.max.y), t[DFocus], nil, ZP);
+	}
+	l->f.tickstyle = cur? Lit : Dimmed;
+}
+
 void
 flborder(Flayer *l, int wide)
 {
+	Point p;
+	int tk;
+
 	if(flprepare(l)){
-		border(l->f.b, l->entire, FLMARGIN, l->f.cols[BACK], ZP);
-		border(l->f.b, l->entire, wide? FLMARGIN : 1, l->f.cols[BORD], ZP);
+		tk = l->f.ticked;
+		p = frptofchar(&l->f, l->f.p0);
+		if(tk)
+			frtick(&l->f, p, 0);
+		flframe(l, wide);
+		if(tk)
+			frtick(&l->f, p, 1);
+		l->lastsr = ZR;
+		scrdraw(l, scrtotal(l));
 		if(l->visible==Some)
 			flrefresh(l, l->entire, 0);
 	}
@@ -367,7 +437,7 @@ flresize(Rectangle dr)
 	if(0 && Dx(dr)==Dx(olDrect) && Dy(dr)==Dy(olDrect))
 		move = 1;
 	else
-		draw(screen, lDrect, display->white, nil, ZP);
+		draw(screen, lDrect, paper, nil, ZP);
 	for(i=0; i<nllist; i++){
 		l = llist[i];
 		l->lastsr = ZR;
@@ -421,7 +491,7 @@ flprepare(Flayer *l)
 		else if((f->b = allocimage(display, l->entire, screen->chan, 0, 0))==0)
 			return 0;
 		draw(f->b, l->entire, f->cols[BACK], nil, ZP);
-		border(f->b, l->entire, l==llist[0]? FLMARGIN : 1, f->cols[BORD], ZP);
+		flframe(l, l==llist[0]);
 		n = f->nchars;
 		frinit(f, f->entire, f->font, f->b, 0);
 		f->maxtab = maxtab*stringwidth(f->font, "0");

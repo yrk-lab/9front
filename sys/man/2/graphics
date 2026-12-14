@@ -1,6 +1,6 @@
 .TH GRAPHICS 2
 .SH NAME
-Display, Point, Rectangle, Cursor, initdraw, geninitdraw, newwindow, drawerror, initdisplay, closedisplay, getdefont, getwindow, gengetwindow, flushimage, lockdisplay, unlockdisplay, openfont, buildfont, freefont, Pfmt, Rfmt, strtochan, chantostr, chantodepth \- interactive graphics
+Display, Point, Rectangle, Cursor, initdraw, geninitdraw, newwindow, drawerror, initdisplay, closedisplay, getdefont, getwindow, gengetwindow, flushimage, lockdisplay, unlockdisplay, openfont, scalesize, buildfont, freefont, Pfmt, Rfmt, strtochan, chantostr, chantodepth \- interactive graphics
 .SH SYNOPSIS
 .nf
 .ft L
@@ -67,6 +67,9 @@ int	gengetwindow(Display *d, char *winname,
 Font*	openfont(Display *d, char *name)
 .PP
 .B
+int	scalesize(Display *d, int n)
+.PP
+.B
 Font*	buildfont(Display *d, char *desc, char *name)
 .PP
 .B
@@ -124,8 +127,21 @@ struct Display
 	Font		*defaultfont;
 	Subfont	*defaultsubfont;
 	...
+	int	dpi;
 };
 .EE
+.PP
+.B Dpi
+is the screen's resolution in dots per inch as the draw device
+gives it, or
+.B DefaultDPI
+(133) when it gives none.
+.I Scalesize
+scales a size in pixels meant for
+.B DefaultDPI
+to the display's dpi; on a screen of
+.B DefaultDPI
+or less it is unchanged.
 .PP
 A
 .B Point
@@ -222,6 +238,18 @@ to draw characters from the font.
 .I Openfont
 does the same, but reads the description
 from the named file.
+It follows the display's dpi as
+.I scalesize
+does: a name such as
+.B /mnt/font/GoRegular/13a/font
+from
+.IR fontsrv (4)
+gives its size at
+.B DefaultDPI
+and is opened at the scaled size, and of a pair of names separated
+by a comma the second is opened at twice
+.B DefaultDPI
+or more, the first otherwise.
 .I Freefont
 frees a font.
 The convention for naming font files is:

@@ -14,22 +14,28 @@
 #define	CKINSET	1	/* space around check mark frame */
 #define	CKBORDER 2	/* space around X inside frame */
 static Image *pl_light, *pl_dark, *pl_scrl, *pl_tick, *pl_hilit;
-Image *pl_blue, *pl_white, *pl_black;
+Image *pl_blue, *pl_white, *pl_black, *pl_text;
+/*
+ * the colours are the theme's roles, so they follow it; under a
+ * window system without themes they are the light theme's, as
+ * they always were but for the greys
+ */
 int pl_drawinit(void){
-	pl_white=allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0xFFFFFFFF);
-	pl_light=allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0xFFFFFFFF);
-	pl_dark=allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0x777777FF);
-	pl_scrl=allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0x999999FF);
-	pl_black=allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0x000000FF);
+	pl_white=display->theme[DBack];
+	pl_light=display->theme[DBackalt];
+	pl_dark=display->theme[DOutlinelo];
+	pl_scrl=display->theme[DOutline];
+	pl_black=display->theme[DBorder];
+	pl_text=display->theme[DText];
+	pl_blue=display->theme[DLink];
 	pl_hilit=allocimage(display, Rect(0,0,1,1), CHAN1(CAlpha,8), 1, 0x80);
-	pl_blue=allocimage(display, Rect(0,0,1,1), RGB24, 1, 0x0000FFFF);
-	if((pl_tick = allocimage(display, Rect(0, 0, TICKW, font->height), screen->chan, 0, DNofill)) != nil){
-		draw(pl_tick, pl_tick->r, pl_white, nil, ZP);
-		draw(pl_tick, Rect(TICKW/2, 0, TICKW/2+1, font->height), pl_black, nil, ZP);
-		draw(pl_tick, Rect(0, 0, TICKW, TICKW), pl_black, nil, ZP);
-		draw(pl_tick, Rect(0, font->height-TICKW, TICKW, font->height), pl_black, nil, ZP);
+	/* the tick is a mask, drawn in the text colour */
+	if((pl_tick = allocimage(display, Rect(0, 0, TICKW, font->height), GREY8, 0, DBlack)) != nil){
+		draw(pl_tick, Rect(TICKW/2, 0, TICKW/2+1, font->height), display->white, nil, ZP);
+		draw(pl_tick, Rect(0, 0, TICKW, TICKW), display->white, nil, ZP);
+		draw(pl_tick, Rect(0, font->height-TICKW, TICKW, font->height), display->white, nil, ZP);
 	}
-	if(pl_white==0 || pl_light==0 || pl_black==0 || pl_dark==0 || pl_scrl==0 || pl_blue==0 || pl_tick==0) sysfatal("allocimage: %r");
+	if(pl_hilit==0 || pl_tick==0) sysfatal("allocimage: %r");
 	return 1;
 }
 Rectangle pl_boxoutline(Image *b, Rectangle r, int style, int fill){
@@ -139,7 +145,7 @@ void pl_drawicon(Image *b, Rectangle r, int stick, int flags, Icon *s){
 		return;
 	replclipr(b, b->repl, r);
 	if(flags&BITMAP) draw(b, Rpt(ul, addpt(ul, pl_iconsize(flags, s))), s, 0, ZP);
-	else string(b, ul, pl_black, ZP, font, s);
+	else string(b, ul, pl_text, ZP, font, s);
 	replclipr(b, b->repl, save);
 }
 /*
@@ -155,7 +161,7 @@ Rectangle pl_radio(Image *b, Rectangle r, int val){
 	border(b, r, CKWID, pl_white, ZP);
 	r=insetrect(r, CKWID);
 	draw(b, r, pl_light, 0, ZP);
-	if(val) draw(b, insetrect(r, CKSPACE), pl_black, 0, ZP);
+	if(val) draw(b, insetrect(r, CKSPACE), pl_text, 0, ZP);
 	return remainder;
 }
 Rectangle pl_check(Image *b, Rectangle r, int val){
@@ -169,12 +175,12 @@ Rectangle pl_check(Image *b, Rectangle r, int val){
 	draw(b, r, pl_light, 0, ZP);
 	r=insetrect(r, CKBORDER);
 	if(val){
-		line(b, Pt(r.min.x,   r.min.y+1), Pt(r.max.x-1, r.max.y  ), Endsquare, Endsquare, 0, pl_black, ZP);
-		line(b, Pt(r.min.x,   r.min.y  ), Pt(r.max.x,   r.max.y  ), Endsquare, Endsquare, 0, pl_black, ZP);
-		line(b, Pt(r.min.x+1, r.min.y  ), Pt(r.max.x,   r.max.y-1), Endsquare, Endsquare, 0, pl_black, ZP);
-		line(b, Pt(r.min.x  , r.max.y-2), Pt(r.max.x-1, r.min.y-1), Endsquare, Endsquare, 0, pl_black, ZP);
-		line(b, Pt(r.min.x,   r.max.y-1), Pt(r.max.x,   r.min.y-1), Endsquare, Endsquare, 0, pl_black, ZP);
-		line(b, Pt(r.min.x+1, r.max.y-1), Pt(r.max.x,   r.min.y  ), Endsquare, Endsquare, 0, pl_black, ZP);
+		line(b, Pt(r.min.x,   r.min.y+1), Pt(r.max.x-1, r.max.y  ), Endsquare, Endsquare, 0, pl_text, ZP);
+		line(b, Pt(r.min.x,   r.min.y  ), Pt(r.max.x,   r.max.y  ), Endsquare, Endsquare, 0, pl_text, ZP);
+		line(b, Pt(r.min.x+1, r.min.y  ), Pt(r.max.x,   r.max.y-1), Endsquare, Endsquare, 0, pl_text, ZP);
+		line(b, Pt(r.min.x  , r.max.y-2), Pt(r.max.x-1, r.min.y-1), Endsquare, Endsquare, 0, pl_text, ZP);
+		line(b, Pt(r.min.x,   r.max.y-1), Pt(r.max.x,   r.min.y-1), Endsquare, Endsquare, 0, pl_text, ZP);
+		line(b, Pt(r.min.x+1, r.max.y-1), Pt(r.max.x,   r.min.y  ), Endsquare, Endsquare, 0, pl_text, ZP);
 	}
 	return remainder;
 }
@@ -217,6 +223,10 @@ void pl_scrollupd(Image *b, Rectangle r, int lo, int hi)
 	sr.max.x-=1;
 	sr.max.y=sr.min.y+hi;
 	if(sr.max.y>r.max.y) sr.max.y=r.max.y;
+	if(Dy(r)>Dx(r)){	/* the shared scroll bar, see theme(2) */
+		drawscroll(b, r, sr, pl_white, Dimmed);
+		return;
+	}
 	draw(b, r, pl_scrl, 0, ZP);
 	draw(b, sr, pl_light, 0, ZP);
 }
@@ -248,10 +258,10 @@ void pl_highlight(Image *b, Rectangle r){
 	draw(b, r, pl_dark, pl_hilit, ZP);
 }
 void pl_drawtick(Image *b, Rectangle r){
-	draw(b, r, pl_tick, nil, ZP);
+	draw(b, r, pl_text, pl_tick, ZP);
 }
 void pl_clr(Image *b, Rectangle r){
-	draw(b, r, display->white, 0, ZP);
+	draw(b, r, pl_white, 0, ZP);
 }
 void pl_fill(Image *b, Rectangle r){
 	draw(b, r, pl_light, 0, ZP);

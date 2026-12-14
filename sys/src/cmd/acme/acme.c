@@ -415,6 +415,7 @@ keyboardthread(void *)
 			}
 			if(nbrecv(keyboardctl->c, &r) > 0)
 				goto casekeyboard;
+			showfocus(nil);
 			flushimage(display, 1);
 			break;
 		}
@@ -460,6 +461,7 @@ mousethread(void *)
 		case MResize:
 			if(getwindow(display, Refnone) < 0)
 				error("attach to window");
+			iconinit();
 			scrlresize();
 			rowresize(&row, screen->clipr);
 			break;
@@ -497,6 +499,7 @@ mousethread(void *)
 				winunlock(mousetext->w);
 			}
 			mousetext = t;
+			showfocus(t);
 			if(t == nil)
 				goto Continue;
 			w = t->w;
@@ -575,6 +578,7 @@ mousethread(void *)
 				goto Continue;
 			}
     Continue:
+			showfocus(nil);
 			qunlock(&row);
 			break;
 		}
@@ -865,25 +869,43 @@ Cursor boxcursor = {
 	 0x7F, 0xFE, 0x7F, 0xFE, 0x7F, 0xFE, 0x00, 0x00}
 };
 
+/* a quarter of c over white, as allocimagemix(c, DWhite) */
+static ulong
+pale(ulong c)
+{
+	ulong v;
+	int s, x;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = c>>s & 0xFF;
+		v |= (ulong)((x*0x3F + 0xFF*(0xFF-0x3F))/0xFF) << s;
+	}
+	return v;
+}
+
+/*
+ * the colours follow the theme: in the light theme they are as
+ * they always were, in a dark one tinted into its background
+ */
 void
 iconinit(void)
 {
 	Rectangle r;
-	Image *tmp;
 
 	/* Blue */
-	tagcols[BACK] = allocimagemix(display, DPalebluegreen, DWhite);
-	tagcols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DPalegreygreen);
-	tagcols[BORD] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DPurpleblue);
-	tagcols[TEXT] = display->black;
-	tagcols[HTEXT] = display->black;
+	tagcols[BACK] = thememix(display, pale(DPalebluegreen), DBackalt, DTint);
+	tagcols[HIGH] = thememix(display, DPalegreygreen, DBackalt, DBlend);
+	tagcols[BORD] = thememix(display, DPurpleblue, DBackalt, DBlend);
+	tagcols[TEXT] = display->theme[DText];
+	tagcols[HTEXT] = display->theme[DText];
 
 	/* Yellow */
-	textcols[BACK] = allocimagemix(display, DPaleyellow, DWhite);
-	textcols[HIGH] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DDarkyellow);
-	textcols[BORD] = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DYellowgreen);
-	textcols[TEXT] = display->black;
-	textcols[HTEXT] = display->black;
+	textcols[BACK] = thememix(display, pale(DPaleyellow), DBack, DTint);
+	textcols[HIGH] = thememix(display, DDarkyellow, DBack, DBlend);
+	textcols[BORD] = thememix(display, DYellowgreen, DBack, DBlend);
+	textcols[TEXT] = display->theme[DText];
+	textcols[HTEXT] = display->theme[DText];
 
 	if(button){
 		freeimage(button);
@@ -901,15 +923,68 @@ iconinit(void)
 	draw(modbutton, r, tagcols[BACK], nil, r.min);
 	border(modbutton, r, 2, tagcols[BORD], ZP);
 	r = insetrect(r, 2);
-	tmp = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DMedblue);
-	draw(modbutton, r, tmp, nil, ZP);
-	freeimage(tmp);
+	draw(modbutton, r, thememix(display, DMedblue, DBackalt, DBlend), nil, ZP);
 
 	r = button->r;
-	colbutton = allocimage(display, r, screen->chan, 0, DPurpleblue);
+	colbutton = allocimage(display, r, screen->chan, 0, DNofill);
+	draw(colbutton, r, tagcols[BORD], nil, ZP);
 
-	but2col = allocimage(display, r, screen->chan, 1, 0xAA0000FF);
-	but3col = allocimage(display, r, screen->chan, 1, 0x006600FF);
+	but2col = display->theme[DSelect2];
+	but3col = display->theme[DSelect3];
+	paper = thememix(display, DWhite, DBack, DTint);
+	ink = thememix(display, DBlack, DBorder, DTint);
+}
+
+static void
+settick(Text *t, int style)
+{
+	Point p;
+
+	if(t->tickstyle == style)
+		return;
+	if(t->ticked){
+		p = frptofchar(t, t->p0);
+		frtick(t, p, 0);
+		t->tickstyle = style;
+		frtick(t, p, 1);
+	}else
+		t->tickstyle = style;
+}
+
+/* a window's tag, body and scroll bar light or dim together */
+static void
+lighttext(Text *t, int on)
+{
+	int s;
+
+	s = on? Lit : Dimmed;
+	if(t->w != nil){
+		settick(&t->w->tag, s);
+		settick(&t->w->body, s);
+		t->w->body.lastsr = nullrect;
+		textscrdraw(&t->w->body);
+	}else
+		settick(t, s);
+}
+
+/*
+ * Typing goes to the text under the mouse: its ticks are lit,
+ * all others dimmed.
+ */
+void
+showfocus(Text *t)
+{
+	Text *old;
+
+	old = focustext;
+	if(t == nil)
+		return;
+	focustext = t;
+	if(t != old && (old == nil || t->w == nil || old->w != t->w)){
+		if(old != nil)
+			lighttext(old, 0);
+		lighttext(t, 1);
+	}
 }
 
 /*

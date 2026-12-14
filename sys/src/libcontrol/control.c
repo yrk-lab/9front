@@ -716,6 +716,31 @@ static struct
 	nil,	0
 };
 
+/*
+ * The theme's roles by their names, lower case without the D:
+ * the controls' defaults.  They are libdraw's copies, which
+ * getwindow repaints when the theme changes, so a program follows
+ * a switch by redrawing on resize.  The colours above keep their
+ * values for programs that ask for them by name.
+ */
+static struct
+{
+	char	*name;
+	int	role;
+}roletab[] = {
+	"back",		DBack,
+	"backalt",		DBackalt,
+	"text",		DText,
+	"textdim",		DTextdim,
+	"border",		DBorder,
+	"outline",		DOutline,
+	"select",		DSelect,
+	"focus",		DFocus,
+	"hold",		DHold,
+	"alert",		DAlert,
+	nil,	0
+};
+
 void
 initcontrols(void)
 {
@@ -731,6 +756,10 @@ initcontrols(void)
 		im = allocimage(display, Rect(0,0,1,1), RGB24, 1, coltab[i].color);
 		namectlimage(im, coltab[i].name);
 	}
+	for(i=0; roletab[i].name!=nil; i++)
+		namectlimage(display->theme[roletab[i].role], roletab[i].name);
+	/* the light theme's selection, hinted into the background */
+	namectlimage(thememix(display, 0x9EEEEEFF, DBack, DHint), "selecting");
 	namectlfont(font, "font");
 	_ctlsnarffd = open("/dev/snarf", OREAD);
 }
@@ -803,4 +832,59 @@ closecontrolset(Controlset *cs)
     Found:
 	while(cs->controls != nil)
 		closecontrol(cs->controls);
+}
+
+/*
+ * A control's frame.  In the border role's colour, the default, it
+ * is drawn as riva draws its windows': a 1 px outline graded down
+ * it, lit while the control is on or pressed (lit 1), in the focus
+ * colour while it holds the keyboard (lit 2), its corners cut round
+ * to the control's background bg; the rest of a wider frame in the
+ * border colour.  A frame in any other colour is as border(2) draws it.
+ */
+void
+_ctlframe(Image *dst, Rectangle r, int width, CImage *c, Image *bg, int lit)
+{
+	Image **t, *top, *bot;
+	int i;
+	Point p[4];
+
+	if(width <= 0)
+		return;
+	if(strcmp(c->name, "border") != 0){
+		border(dst, r, width, c->image, ZP);
+		return;
+	}
+	t = display->theme;
+	if(width > 1)
+		border(dst, insetrect(r, 1), width-1, c->image, ZP);
+	switch(lit){
+	case 2:
+		top = bot = t[DFocus];
+		break;
+	case 1:
+		top = t[DOutlinehi];
+		bot = t[DOutline];
+		break;
+	default:
+		top = t[DOutline];
+		bot = t[DOutlinelo];
+	}
+	draw(dst, Rect(r.min.x, r.min.y, r.max.x, r.min.y+1), top, nil, ZP);
+	draw(dst, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), bot, nil, ZP);
+	drawgrad(dst, Rect(r.min.x, r.min.y, r.min.x+1, r.max.y), top, bot);
+	drawgrad(dst, Rect(r.max.x-1, r.min.y, r.max.x, r.max.y), top, bot);
+	if(Dx(r) < 8 || Dy(r) < 8)
+		return;
+	/* radius 3: the corner pixel and its two neighbours go, one in goes in */
+	p[0] = r.min;
+	p[1] = Pt(r.max.x-1, r.min.y);
+	p[2] = Pt(r.min.x, r.max.y-1);
+	p[3] = subpt(r.max, Pt(1, 1));
+	for(i=0; i<4; i++){
+		draw(dst, Rect(p[i].x, p[i].y, p[i].x+1, p[i].y+1), bg, nil, ZP);
+		draw(dst, rectaddpt(Rect(0, 0, 1, 1), Pt(p[i].x + (i&1? -1 : 1), p[i].y)), bg, nil, ZP);
+		draw(dst, rectaddpt(Rect(0, 0, 1, 1), Pt(p[i].x, p[i].y + (i&2? -1 : 1))), bg, nil, ZP);
+		draw(dst, rectaddpt(Rect(0, 0, 1, 1), Pt(p[i].x + (i&1? -1 : 1), p[i].y + (i&2? -1 : 1))), i&2? bot : top, nil, ZP);
+	}
 }

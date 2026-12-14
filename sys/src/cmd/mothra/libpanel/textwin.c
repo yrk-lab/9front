@@ -155,7 +155,7 @@ void tw_draw(Textwin *t, int first, int last){
 		default:
 			buf[runetochar(buf, r)]='\0';
 	/***/		pl_clr(t->b, Rpt(*lp, addpt(*lp, stringsize(t->font, buf))));
-			ur=string(t->b, *lp, display->black, ZP, t->font, buf);
+			ur=string(t->b, *lp, pl_text, ZP, t->font, buf);
 			break;
 		}
 		if(lp[1].y!=lp[0].y)

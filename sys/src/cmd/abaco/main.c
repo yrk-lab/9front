@@ -290,6 +290,7 @@ mousethread(void *)
 		case MResize:
 			if(getwindow(display, Refnone) < 0)
 				error("resized");
+			iconinit();
 			scrlresize();
 			tmpresize();
 			rowresize(&row, screen->clipr);
@@ -343,26 +344,41 @@ Cursor boxcursor = {
 	 0x7F, 0xFE, 0x7F, 0xFE, 0x7F, 0xFE, 0x00, 0x00}
 };
 
+/*
+ * The colours follow the theme.  Green is abaco's mark, so its
+ * tags keep a hint of their pale green in either theme; the rest
+ * are acme's treatment.  The buttons are made again on resize,
+ * after a theme switch.
+ */
 void
 iconinit(void)
 {
 	Rectangle r;
 
-	/* Green */
-	tagcols[BACK] = allocimagemix(display, DPalegreen, DWhite);
-	if(tagcols[BACK] == nil)
-		error("allocimagemix");
-	tagcols[HIGH] = eallocimage(display, Rect(0,0,1,1), screen->chan, 1, DDarkgreen);
-	tagcols[BORD] = eallocimage(display, Rect(0,0,1,1), screen->chan, 1, DMedgreen);
-	tagcols[TEXT] = display->black;
-	tagcols[HTEXT] = display->black;
+	if(tagcols[BACK] == nil){
+		tagcols[BACK] = thememix(display, DPalegreen, DBackalt, DHint);
+		tagcols[HIGH] = thememix(display, DDarkgreen, DBackalt, DBlend);
+		tagcols[BORD] = thememix(display, DMedgreen, DOutline, DHint);
+		tagcols[TEXT] = display->theme[DText];
+		tagcols[HTEXT] = display->theme[DText];
 
-	/* Grey */
-	textcols[BACK] = display->white;
-	textcols[HIGH] = eallocimage(display, Rect(0,0,1,1), CMAP8,1, 0xCCCCCCFF);
-	textcols[BORD] = display->black;
-	textcols[TEXT] = display->black;
-	textcols[HTEXT] = display->black;
+		textcols[BACK] = display->theme[DBack];
+		textcols[HIGH] = thememix(display, 0xCCCCCCFF, DBack, DBlend);
+		textcols[BORD] = display->theme[DBorder];
+		textcols[TEXT] = display->theme[DText];
+		textcols[HTEXT] = display->theme[DText];
+
+		paper = display->theme[DBack];
+		ink = display->theme[DBorder];
+		but2col = thememix(display, 0xAA0000FF, DBack, DBlend);
+		but3col = thememix(display, 0x444488FF, DBack, DBlend);
+
+		passfont = openfont(display, fontnames[1]);
+		if(passfont == nil)
+			error("openfont");
+	}
+	freeimage(button);
+	freeimage(colbutton);
 
 	r = Rect(0, 0, Scrollsize+2, font->height+1);
 	button = eallocimage(display, r, screen->chan, 0, DNofill);
@@ -371,14 +387,8 @@ iconinit(void)
 	border(button, r, 2, tagcols[BORD], ZP);
 
 	r = button->r;
-	colbutton = eallocimage(display, r, screen->chan, 0, 0x00994CFF);
-
-	but2col = eallocimage(display, Rect(0,0,1,2), screen->chan, 1, 0xAA0000FF);
-	but3col = eallocimage(display, Rect(0,0,1,2), screen->chan, 1, 0x444488FF);
-
-	passfont = openfont(display, fontnames[1]);
-	if(passfont == nil)
-		error("openfont");
+	colbutton = eallocimage(display, r, screen->chan, 0, DNofill);
+	draw(colbutton, r, thememix(display, 0x00994CFF, DBackalt, DBlend), nil, ZP);
 }
 
 /*

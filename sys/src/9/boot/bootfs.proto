@@ -5,6 +5,8 @@ $objtype
 			secstore
 		aux
 			kbdfs
+			realemu
+			vga
 			wpa
 		bind
 		cat
@@ -48,3 +50,4 @@ sys
 			+
 lib
 	firmware
+	vgadb

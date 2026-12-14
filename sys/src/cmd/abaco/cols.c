@@ -18,7 +18,7 @@ colinit(Column *c, Rectangle r)
 	Rectangle r1;
 	Text *t;
 
-	draw(screen, r, display->white, nil, ZP);
+	draw(screen, r, paper, nil, ZP);
 	c->r = r;
 	c->w = nil;
 	c->nw = 0;
@@ -31,7 +31,7 @@ colinit(Column *c, Rectangle r)
 	t->what = Columntag;
 	r1.min.y = r1.max.y;
 	r1.max.y += Border;
-	draw(screen, r1, display->black, nil, ZP);
+	draw(screen, r1, ink, nil, ZP);
 	textinsert(t, 0, L"New Cut Paste Snarf Sort Delcol ", 32);
 	textsetselect(t, t->rs.nr, t->rs.nr);
 	draw(screen, t->scrollr, colbutton, nil, colbutton->r.min);
@@ -79,7 +79,7 @@ coladd(Column *c, Window *w, Window *clone, int y)
 		r1.max.y = min(y, v->page.all.min.y+Dy(v->page.all));
 		r1.min.y = winresize(v, r1, FALSE);
 		r1.max.y = r1.min.y+Border;
-		draw(screen, r1, display->black, nil, ZP);
+		draw(screen, r1, ink, nil, ZP);
 		r.min.y = r1.max.y;
 	}
 	if(w == nil){
@@ -135,7 +135,7 @@ colclose(Column *c, Window *w, int dofree)
 	c->nw--;
 	c->w = realloc(c->w, c->nw*sizeof(Window*));
 	if(c->nw == 0){
-		draw(screen, r, display->white, nil, ZP);
+		draw(screen, r, paper, nil, ZP);
 		return;
 	}
 	if(i == c->nw){		/* extend last window down */
@@ -195,7 +195,7 @@ colresize(Column *c, Rectangle r)
 	draw(screen, c->tag.scrollr, colbutton, nil, colbutton->r.min);
 	r1.min.y = r1.max.y;
 	r1.max.y += Border;
-	draw(screen, r1, display->black, nil, ZP);
+	draw(screen, r1, ink, nil, ZP);
 	r1.max.y = r.max.y;
 	for(i=0; i<c->nw; i++){
 		w = c->w[i];
@@ -205,7 +205,7 @@ colresize(Column *c, Rectangle r)
 			r1.max.y = r1.min.y+(Dy(w->r)+Border)*Dy(r)/Dy(c->r);
 		r2 = r1;
 		r2.max.y = r2.min.y+Border;
-		draw(screen, r2, display->black, nil, ZP);
+		draw(screen, r2, ink, nil, ZP);
 		r1.min.y = r2.max.y;
 		r1.min.y = winresize(w, r1, FALSE);
 	}
@@ -259,7 +259,7 @@ colsort(Column *c)
 			r.max.y = r.min.y+Dy(w->r)+Border;
 		r1 = r;
 		r1.max.y = r1.min.y+Border;
-		draw(screen, r1, display->black, nil, ZP);
+		draw(screen, r1, ink, nil, ZP);
 		r.min.y = r1.max.y;
 		y = winresize(w, r, FALSE);
 	}
@@ -360,7 +360,7 @@ colgrow(Column *c, Window *w, int but)
 
 		r.min.y = v->r.max.y;
 		r.max.y += Border;
-		draw(screen, r, display->black, nil, ZP);
+		draw(screen, r, ink, nil, ZP);
 		y1 = r.max.y;
 	}
 	/* scan to see new size of everyone below */
@@ -395,7 +395,7 @@ colgrow(Column *c, Window *w, int but)
 	if(i < c->nw-1){
 		r.min.y = r.max.y;
 		r.max.y += Border;
-		draw(screen, r, display->black, nil, ZP);
+		draw(screen, r, ink, nil, ZP);
 		for(j=i+1; j<c->nw; j++)
 			ny[j] -= (y2-r.max.y);
 	}
@@ -417,7 +417,7 @@ colgrow(Column *c, Window *w, int but)
 		if(j < c->nw-1){	/* no border on last window */
 			r.min.y = v->r.max.y;
 			r.max.y += Border;
-			draw(screen, r, display->black, nil, ZP);
+			draw(screen, r, ink, nil, ZP);
 		}
 		y1 = r.max.y;
 	}
@@ -499,7 +499,7 @@ coldragwin(Column *c, Window *w, int but)
 		winresize(v, r, c->safe);
 	r.min.y = v->r.max.y;
 	r.max.y = r.min.y+Border;
-	draw(screen, r, display->black, nil, ZP);
+	draw(screen, r, ink, nil, ZP);
 	r.min.y = r.max.y;
 	if(i == c->nw-1)
 		r.max.y = c->r.max.y;

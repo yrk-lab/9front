@@ -69,11 +69,7 @@ scrdraw(Flayer *l, long tot)
 	r2 = scrpos(r1, l->origin, l->origin+l->f.nchars, tot);
 	if(!eqrect(r2, l->lastsr)){
 		l->lastsr = r2;
-		draw(b, r1, l->f.cols[BORD], nil, ZP);
-		draw(b, r2, l->f.cols[BACK], nil, r2.min);
-		r2 = r1;
-		r2.min.x = r2.max.x-1;
-		draw(b, r2, l->f.cols[BORD], nil, ZP);
+		drawscroll(b, r1, r2, l->f.cols[BACK], l->f.tickstyle);
 		if(b!=l->f.b)
 			draw(l->f.b, r, b, nil, r1.min);
 	}

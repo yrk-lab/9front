@@ -112,7 +112,9 @@ int notefd = -1;
 int killfd = -1;
 
 int kbdopen;
+int bootcons;
 int consctlopen;
+int conskbd;	/* kbdon: cons reads as kbd until kbdoff or consctl closes */
 int quiet = 0;
 char *sname = nil;
 char *mntpt = "/dev";
@@ -1059,8 +1061,8 @@ reqproc(void *aux)
 				if(s == p){
 				More:
 					e = s + strlen(s);
-					if(r->fid->qid.path == Qkbd)
-						e++; /* send terminating \0 if its kbd file */
+					if(a[AREQ].c == kbdreqchan)
+						e++; /* send terminating \0 if its kbd file, or cons as kbd */
 				}
 				n = e - p;
 				m = r->ifcall.count - r->ofcall.count;
@@ -1086,6 +1088,20 @@ reqproc(void *aux)
 			}
 		}
 	}
+}
+
+/*
+ * The boot screen's console (see vga(3)): Esc shows it in full and back.
+ */
+void
+bootconsctl(char *how)
+{
+	int fd;
+
+	if((fd = open("#v/vgactl", OWRITE)) < 0)
+		return;
+	fprint(fd, "bootcons %s", how);
+	close(fd);
 }
 
 /*
@@ -1154,6 +1170,10 @@ ctlproc(void *)
 			}
 			break;
 		case ARUNE:
+			if(bootcons && !kbdopen && r == Kesc){
+				bootconsctl("toggle");
+				break;
+			}
 			if(kbdopen){
 				s = emalloc9p(UTFmax+2);
 				s[0] = 'c';
@@ -1458,13 +1478,22 @@ fsread(Req *r)
 		sendp(kbdreqchan, r);
 		return;
 	case Qcons:
-		sendp(consreqchan, r);
+		sendp(conskbd? kbdreqchan : consreqchan, r);
 		return;
 	case Qkbmap:
 		kbmapread(r);
 		return;
 	}
 	respond(r, nil);
+}
+
+static void
+kbdoff(void)
+{
+	if(conskbd){
+		conskbd = 0;
+		kbdopen--;
+	}
 }
 
 static void
@@ -1494,6 +1523,17 @@ fswrite(Req *r)
 			sendul(ctlchan, Rawon);
 		else if(n >= 6 && memcmp(p, "rawoff", 6) == 0)
 			sendul(ctlchan, Rawoff);
+		else if(n >= 5 && memcmp(p, "kbdon", 5) == 0){
+			if(kbdopen && !conskbd){
+				respond(r, Einuse);
+				return;
+			}
+			if(!conskbd){
+				conskbd = 1;
+				kbdopen++;
+			}
+		}else if(n >= 6 && memcmp(p, "kbdoff", 6) == 0)
+			kbdoff();
 		else {
 			respond(r, Ebadarg);
 			return;
@@ -1531,7 +1571,7 @@ fsflush(Req *r)
 		sendp(kbdreqchan, r);
 		return;
 	case Qcons:
-		sendp(consreqchan, r);
+		sendp(conskbd? kbdreqchan : consreqchan, r);
 		return;
 	}
 	respond(r, nil);
@@ -1556,8 +1596,10 @@ fsdestroyfid(Fid *f)
 			kbdopen--;
 			break;
 		case Qconsctl:
-			if(--consctlopen == 0)
+			if(--consctlopen == 0){
 				sendul(ctlchan, Rawoff);
+				kbdoff();
+			}
 			break;
 		}
 }
@@ -1631,7 +1673,7 @@ Srv fs = {
 void
 usage(void)
 {
-	fprint(2, "usage: %s [ -qdD ] [ -s sname ] [ -m mntpnt ] [ file ]\n", argv0);
+	fprint(2, "usage: %s [ -bqdD ] [ -s sname ] [ -m mntpnt ] [ file ]\n", argv0);
 	exits("usage");
 }
 
@@ -1653,6 +1695,9 @@ threadmain(int argc, char** argv)
 		break;
 	case 'q':
 		quiet++;
+		break;
+	case 'b':
+		bootcons++;
 		break;
 	default:
 		usage();
@@ -1685,5 +1730,7 @@ threadmain(int argc, char** argv)
 
 	user = getuser();
 	threadpostmountsrv(&fs, sname, mntpt, MBEFORE);
+	if(bootcons)
+		bootconsctl("legend");
 	threadexits(0);
 }

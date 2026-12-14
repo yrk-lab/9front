@@ -1,0 +1,421 @@
+enum
+{
+	Qdir,			/* /dev for this window */
+	Qscreen,
+	Qsnarf,
+	Qwctl,
+	Qtap,
+	Qwsys,		/* directory of window directories */
+	Qwsysdir,		/* window directory, child of wsys */
+	Qbar,		/* wsys/bar: the bar's items */
+	Qbaritem,		/* an item's directory; its number in the qid */
+	Qbarctl,		/* its ctl file */
+
+	Qcons,
+	Qconsctl,
+	Qcursor,
+	Qwdir,
+	Qwinid,
+	Qwinname,
+	Qlabel,
+	Qkbd,
+	Qmouse,
+	Qtext,
+	Qwindow,
+
+	QMAX,
+	Qglobal = Qcons,	/* anything >= must have non nil window */
+};
+
+#define	STACK	8192
+#define	MAXSNARF	100*1024
+
+typedef	struct	Consreadmesg Consreadmesg;
+typedef	struct	Conswritemesg Conswritemesg;
+typedef struct	Kbdreadmesg Kbdreadmesg;
+typedef	struct	Stringpair Stringpair;
+typedef	struct	Dirtab Dirtab;
+typedef	struct	Fid Fid;
+typedef	struct	Filsys Filsys;
+typedef	struct	Mouseinfo	Mouseinfo;
+typedef	struct	Mousereadmesg Mousereadmesg;
+typedef	struct	Mousestate	Mousestate;
+typedef	struct	Ref Ref;
+typedef	struct	Timer Timer;
+typedef	struct	Wctlmesg Wctlmesg;
+typedef	struct	Window Window;
+typedef	struct	Xfid Xfid;
+typedef struct	Tapmesg Tapmesg;
+
+enum
+{
+	Selborder		= 4,		/* border of every window */
+	Scrollwid 		= 12,		/* width of scroll bar */
+	Scrollgap 		= 4,		/* gap right of scroll bar */
+	BIG			= 3,		/* factor by which window dimension can exceed screen */
+	TRUE		= 1,
+	FALSE		= 0,
+};
+
+#define	QID(w,q)	((w<<8)|(q))
+#define	WIN(q)	((((ulong)(q).path)>>8) & 0xFFFFFF)
+#define	FILE(q)	(((ulong)(q).path) & 0xFF)
+
+enum	/* control messages */
+{
+	Wakeup,
+	Reshaped,
+	Topped,
+	Repaint,
+	Refresh,
+	Movemouse,
+	Rawon,
+	Rawoff,
+	Holdon,
+	Holdoff,
+	Truncate,
+	Deleted,
+	Exited,
+	Relit,		/* draw the border again: the focus animation */
+};
+
+struct Wctlmesg
+{
+	int		type;
+	Rectangle	r;
+	void		*p;
+};
+
+struct Conswritemesg
+{
+	Channel	*cw;		/* chan(Stringpair) */
+};
+
+struct Consreadmesg
+{
+	Channel	*c1;		/* chan(tuple(char*, int) == Stringpair) */
+	Channel	*c2;		/* chan(tuple(char*, int) == Stringpair) */
+};
+
+struct Mousereadmesg
+{
+	Channel	*cm;		/* chan(Mouse) */
+};
+
+struct Stringpair	/* rune and nrune or byte and nbyte */
+{
+	void		*s;
+	int		ns;
+};
+
+struct Mousestate
+{
+	Mouse;
+	ulong	counter;	/* serial no. of mouse event */
+};
+
+struct Mouseinfo
+{
+	Mousestate	queue[16];
+	int	ri;	/* read index into queue */
+	int	wi;	/* write index */
+	ulong	counter;	/* serial no. of last mouse event we received */
+	ulong	lastcounter;	/* serial no. of last mouse event sent to client */
+	int	lastb;	/* last button state we received */
+	uchar	qfull;	/* filled the queue; no more recording until client comes back */	
+};
+
+struct Window
+{
+	Ref;
+	QLock;
+	Frame;
+	Image		*i;		/* window image, nil when deleted */
+	Mousectl	mc;
+	Mouseinfo	mouse;
+	Channel		*ck;		/* chan(char*) */
+	Channel		*cctl;		/* chan(Wctlmesg)[4] */
+	Channel		*conswrite;	/* chan(Conswritemesg) */
+	Channel		*consread;	/* chan(Consreadmesg) */
+	Channel		*mouseread;	/* chan(Mousereadmesg) */
+	Channel		*wctlread;	/* chan(Consreadmesg) */
+	Channel		*kbdread;	/* chan(Consreadmesg) */
+	Channel		*complete;	/* chan(Completion*) */
+	Channel		*gone;		/* chan(char*) */
+	uint			nr;			/* number of runes in window */
+	uint			maxr;		/* number of runes allocated in r */
+	Rune			*r;
+	uint			nraw;
+	Rune			*raw;
+	uint			org;
+	uint			q0;
+	uint			q1;
+	uint			qh;
+	int			id;
+	char			name[32];
+	uint			namecount;
+	Rectangle		scrollr;
+	/*
+	 * Rio once used originwindow, so screenr could be different from i->r.
+	 * Now they're always the same but the code doesn't assume so.
+	*/
+	Rectangle		screenr;	/* screen coordinates of window */
+	int			resized;
+	int			wctlready;
+	Rectangle		lastsr;
+	int			topped;
+	int			notefd;
+	uchar		scrolling;
+	Cursor		cursor;
+	Cursor		*cursorp;
+	uchar		holding;
+	uchar		rawing;
+	uchar		ctlopen;
+	uchar		wctlopen;
+	uchar		deleted;
+	uchar		mouseopen;
+	uchar		kbdopen;
+	uchar		conskbd;	/* kbdon: cons reads as kbd */
+	uchar		keyup;
+	uchar		winnameread;
+	char			*label;
+	char			*dir;
+	int			desk;		/* the desktop it is on */
+	uchar		deskaway;	/* hidden because its desktop is not shown */
+	uchar		soloed;		/* hidden to leave the current window alone */
+	uchar		fullscreen;
+	Rectangle		normr;		/* where it was before fullscreen */
+	int			lit;		/* focus animation: frame, 0 when none */
+	int			litt;		/* when it was lit, ms */
+	uchar		sizing;		/* being resized: dimmed, no marks */
+};
+
+void		winctl(void*);
+void		winshell(void*);
+Window*	wlookid(int);
+Window*	wmk(Image*, Mousectl*, Channel*, Channel*, int);
+Window*	wpointto(Point);
+Window*	wtop(Point);
+void		wtopme(Window*);
+void		wbottomme(Window*);
+char*	wcontents(Window*, int*);
+int		wclose(Window*);
+uint		wbacknl(Window*, uint, uint);
+void		wcurrent(Window*);
+void		wuncurrent(Window*);
+void		wcut(Window*);
+void		wpaste(Window*);
+void		wplumb(Window*);
+void		wlook(Window*);
+void		wscrdraw(Window*);
+void		wscroll(Window*, int);
+void		wsend(Window*);
+void		wsendctlmesg(Window*, int, Rectangle, void*);
+void		wsetcursor(Window*, int);
+void		wsetname(Window*);
+void		wsetorigin(Window*, uint, int);
+void		wsetpid(Window*, int, int);
+void		wshow(Window*, uint);
+void		wsnarf(Window*);
+void 		wscrsleep(Window*, uint);
+
+struct Dirtab
+{
+	char		*name;
+	uchar	type;
+	uint		qid;
+	uint		perm;
+};
+
+struct Fid
+{
+	int		fid;
+	int		busy;
+	int		open;
+	int		mode;
+	Qid		qid;
+	Window	*w;
+	Dirtab	*dir;
+	Fid		*next;
+	int		nrpart;
+	uchar	rpart[UTFmax];
+};
+
+struct Xfid
+{
+		Ref;
+		Xfid		*next;
+		Xfid		*free;
+		Fcall;
+		Channel	*c;	/* chan(void(*)(Xfid*)) */
+		Fid		*f;
+		uchar	*buf;
+		Filsys	*fs;
+		int		flushtag;	/* our tag, so flush can find us */
+		Channel	*flushc;	/* channel(int) to notify us we're being flushed */
+};
+
+Channel*	xfidinit(void);
+void		xfidctl(void*);
+void		xfidflush(Xfid*);
+void		xfidattach(Xfid*);
+void		xfidopen(Xfid*);
+void		xfidclose(Xfid*);
+void		xfidread(Xfid*);
+void		xfidwrite(Xfid*);
+
+enum
+{
+	Nhash	= 16,
+};
+
+struct Filsys
+{
+		int		cfd;
+		int		sfd;
+		int		pid;
+		char		*user;
+		Channel	*cxfidalloc;	/* chan(Xfid*) */
+		Channel	*csyncflush;	/* chan(int) */
+		Fid		*fids[Nhash];
+};
+
+Filsys*	filsysinit(Channel*);
+int		filsysmount(Filsys*, int);
+Xfid*		filsysrespond(Filsys*, Xfid*, Fcall*, char*);
+void		filsyscancel(Xfid*);
+
+void		deletetimeoutproc(void*);
+
+struct Timer
+{
+	int		dt;
+	int		cancel;
+	Channel	*c;	/* chan(int) */
+	Timer	*next;
+};
+
+Font		*font;
+Mousectl	*mousectl;
+Mouse	*mouse;
+Display	*display;
+Image	*view;
+Screen	*wscreen;
+Cursor	boxcursor;
+Cursor	crosscursor;
+Cursor	newcursor;
+Cursor	sizecursor;
+Cursor	sightcursor;
+Cursor	whitearrow;
+Cursor	query;
+Cursor	*corners[9];
+Cursor	skull;
+
+enum	/* colour roles: the theme's (draw.h), then riva's own */
+{
+	DBar	= Nthemerole,
+	NROLE,
+};
+
+enum	/* border gradients */
+{
+	Gcur,		/* the current window */
+	Gother,		/* the others */
+	Ghold,		/* hold mode */
+	NGRAD,
+
+	Nband	= 8,	/* bands in a gradient */
+	Barheight	= 28,	/* status bar */
+	Focuslen	= 24,	/* focus mark along the bottom: round the corner, then 16 */
+	Focusup	= 9,	/* and up the side, to the end of the corner */
+	Focuswid	= 3,
+};
+
+Image	*background;
+Image	*cols[NCOL];
+Image	*role[NROLE];
+Image	*grad[NGRAD][Nband];
+Image	*sizecol;
+int	theme;
+char	*themes[];
+
+enum	/* the bar's items as files */
+{
+	Bbattery,
+	Bclock,
+	Blayout,
+	Bload,
+	Btheme,
+	Bwifi,
+	Nbaritem,
+};
+char	*baritems[];
+
+Rectangle	deskr;	/* the screen less the status bar: where windows go */
+Image	*bar;		/* the status bar, a window kept on top */
+Rectangle	eyer;		/* the eye on the bar */
+
+enum
+{
+	Maxdesk	= 4,
+	Maxwin	= 100,	/* as hidden[] */
+
+	/* commands for the mouse thread, on cmdc */
+	Cglance	= 1,
+	Cprev,
+	Cnext,
+	Cnewdesk,
+	Cfull,
+	Ccycle,		/* Super-Tab */
+	Ccycleback,	/* Super-Shift-Tab */
+	Cdesk	= 16,	/* + n: go to desktop n */
+};
+
+int	ndesk;		/* desktops */
+int	curdesk;	/* the one shown */
+Window	*deskcur[Maxdesk];	/* each one's current window, while not shown */
+Channel	*cmdc;		/* chan(ulong) */
+Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
+
+enum	/* how devdraw composes a window ('k') */
+{
+	Kplain,		/* square, no shadow */
+	Kshadow,	/* rounded, with a shadow */
+	Ktop,		/* rounded, with the current window's shadow */
+	Kbar,		/* square, a short shadow below it: the bar */
+};
+int	composing;	/* devdraw took 'K' */
+
+Window	**window;
+Window	*wkeyboard;	/* window of simulated keyboard */
+int		nwindow;
+int		snarffd;
+int		gotscreen;
+int		servekbd;
+
+Channel *opentap;	/* open fromtap or totap */
+Channel *closetap;	/* close fromtap or totap */
+Channel	*fromtap;	/* keyboard output from the tap program */
+Channel *totap;		/* our keyboard input to tap program */
+
+Window	*input;
+QLock	all;			/* BUG */
+Filsys	*filsys;
+Window	*hidden[100];
+int		nhidden;
+int		nsnarf;
+Rune*	snarf;
+int		scrolling;
+int		maxtab;
+Channel*	winclosechan;
+char		*startdir;
+int		sweeping;
+char		srvpipe[];
+char		srvwctl[];
+int		errorshouldabort;
+int		menuing;		/* menu action is pending; waiting for window to be indicated */
+int		snarfversion;	/* updated each time it is written */
+int		messagesize;		/* negotiated in 9P version setup */
+int		shiftdown;
+int		superdown;
+int		debug;

@@ -12,106 +12,255 @@
 #include <cursor.h>
 #include "screen.h"
 
-static Memimage *conscol;
-static Memimage *back;
+/*
+ * The boot screen, always in the dark theme's colours whatever the
+ * desktop's: the logo centred, a little above the middle, when the
+ * kernel carries one (/lib/riva/logo as the boot file rivalogo), and
+ * under it the console as a strip of its last four lines, each
+ * centred and each older one fainter.
+ * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
+ * the console in full instead: every line that fits under the logo,
+ * in the text colour on the window background; *bootcons=full starts
+ * that way.  "bootcons legend" shows the key that does it.
+ */
+enum
+{
+	Desk	= 0x58585CFF,
+	Text	= 0xE8E8E6FF,
+	Back	= 0x1E1E21FF,
 
-static Point curpos;
-static Rectangle window;
-static int *xp;
-static int xbuf[256];
+	Nline	= 64,		/* lines kept */
+	Linelen	= 160,
+	Nstrip	= 4,
+	Margin	= 40,
+};
+
+static char	conl[Nline][Linelen];	/* the last is being written */
+static int	full;
+static int	legend;
+static Memimage	*logo;
+static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
+static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
 Lock vgascreenlock;
 
 void
 vgaimageinit(ulong)
 {
-	conscol = memblack;
-	back = memwhite;
+}
+
+static ulong
+mix(ulong a, ulong b, int p)
+{
+	ulong v;
+	int s, x, y;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = a>>s & 0xFF;
+		y = b>>s & 0xFF;
+		v |= (ulong)((x*p + y*(100-p))/100) << s;
+	}
+	return v;
+}
+
+static Memimage*
+mkcolor(Memimage *screen, ulong color)
+{
+	Memimage *i;
+
+	if(i = allocmemimage(Rect(0,0,1,1), screen->chan)){
+		i->flags |= Frepl;
+		i->clipr = Rect(-0x3FFFFFF, -0x3FFFFFF, 0x3FFFFFF, 0x3FFFFFF);
+		memfillcolor(i, color);
+	}
+	return i;
+}
+
+static int
+mkcolors(Memimage *screen)
+{
+	int i;
+
+	for(i=0; i<nelem(col); i++){
+		freememimage(col[i]);
+		col[i] = nil;
+	}
+	for(i=0; i<Nstrip; i++)
+		col[i] = mkcolor(screen, mix(Text, Desk, stripmix[i]));
+	col[Nstrip] = mkcolor(screen, Desk);
+	col[Nstrip+1] = mkcolor(screen, Back);
+	col[Nstrip+2] = mkcolor(screen, Text);
+	for(i=0; i<nelem(col); i++)
+		if(col[i] == nil)
+			return -1;
+	return 0;
+}
+
+/* the logo, a compressed k8 image(6) file, once the boot files are there */
+static void
+loadlogo(void)
+{
+	uchar *p, *e;
+	ulong n;
+	int miny, maxy, m;
+	Rectangle r;
+
+	if(logo != nil || (p = bootfile("rivalogo", &n)) == nil)
+		return;
+	e = p+n;
+	if(n < 11+5*12 || memcmp(p, "compressed\n", 11) != 0 || memcmp(p+11, "         k8 ", 12) != 0)
+		return;
+	p += 11;
+	r.min.x = strtol((char*)p+1*12, nil, 10);
+	r.min.y = strtol((char*)p+2*12, nil, 10);
+	r.max.x = strtol((char*)p+3*12, nil, 10);
+	r.max.y = strtol((char*)p+4*12, nil, 10);
+	p += 5*12;
+	if(badrect(r) || (logo = allocmemimage(r, GREY8)) == nil)
+		return;
+	miny = r.min.y;
+	while(miny < r.max.y){
+		if(p+2*12 > e)
+			goto Bad;
+		maxy = strtol((char*)p, nil, 10);
+		m = strtol((char*)p+12, nil, 10);
+		p += 2*12;
+		if(maxy <= miny || maxy > r.max.y || m <= 0 || p+m > e)
+			goto Bad;
+		if(cloadmemimage(logo, Rect(r.min.x, miny, r.max.x, maxy), p, m) < 0)
+			goto Bad;
+		p += m;
+		miny = maxy;
+	}
+	return;
+Bad:
+	freememimage(logo);
+	logo = nil;
+}
+
+static Rectangle
+logor(Rectangle s)
+{
+	Point c;
+
+	if(logo == nil)
+		return Rect(s.min.x, s.min.y, s.max.x, s.min.y+Margin);
+	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
+	return rectaddpt(rectsubpt(logo->r, logo->r.min), subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2)));
+}
+
+/*
+ * where the console's lines go: a box two thirds of the screen
+ * wide, centred, at the bottom for the strip and from under the
+ * logo for the full console; lines wrap at its width
+ */
+static Rectangle
+consr(VGAscr *scr)
+{
+	Rectangle s, r;
+	int h;
+
+	s = scr->gscreen->clipr;
+	h = scr->memdefont->height;
+	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
+	if(full)
+		r.min.y = logor(s).max.y + h;
+	else
+		r.min.y = r.max.y - Nstrip*h;
+	if(r.min.y > r.max.y - h)
+		r.min.y = r.max.y - h;
+	return r;
 }
 
 static void
-vgascroll(VGAscr* scr)
+drawcons(VGAscr *scr)
 {
-	int h, o;
-	Point p;
 	Rectangle r;
+	Memimage *c;
+	Point p;
+	int h, i, n, o;
+	char *s;
 
+	r = consr(scr);
 	h = scr->memdefont->height;
-	o = 8*h;
-	r = Rpt(window.min, Pt(window.max.x, window.max.y-o));
-	p = Pt(window.min.x, window.min.y+o);
-	memimagedraw(scr->gscreen, r, scr->gscreen, p, nil, p, S);
-	r = Rpt(Pt(window.min.x, window.max.y-o), window.max);
-	memimagedraw(scr->gscreen, r, back, ZP, nil, ZP, S);
-
-	curpos.y -= o;
+	memimagedraw(scr->gscreen, r, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	o = conl[Nline-1][0] == 0;	/* an empty line being written takes no room */
+	n = Dy(r)/h;
+	if(!full && n > Nstrip)
+		n = Nstrip;
+	if(n > Nline-o)
+		n = Nline-o;
+	p = Pt(r.min.x, r.max.y);
+	for(i=0; i<n; i++){
+		p.y -= h;
+		s = conl[Nline-1-o-i];
+		c = col[Nstrip+2];
+		if(!full){
+			c = col[i];
+			p.x = (r.min.x+r.max.x - memsubfontwidth(scr->memdefont, s).x)/2;
+		}
+		memimagestring(scr->gscreen, p, c, ZP, scr->memdefont, s);
+	}
+	if(legend){
+		s = full? "Esc  back" : "Esc  console";
+		p = memsubfontwidth(scr->memdefont, s);
+		p = Pt(scr->gscreen->clipr.max.x-Margin-p.x, r.max.y-h);
+		memimagestring(scr->gscreen, p, col[Nstrip-1], ZP, scr->memdefont, s);
+	}
 }
 
 static void
-vgascreenputc(VGAscr* scr, char* buf, Rectangle *flushr)
+drawboot(VGAscr *scr)
 {
-	Point p;
-	int h, w, pos;
-	Rectangle r;
+	Rectangle s;
 
-	if(xp < xbuf || xp >= &xbuf[nelem(xbuf)])
-		xp = xbuf;
+	s = scr->gscreen->clipr;
+	memimagedraw(scr->gscreen, s, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	if(logo != nil)
+		memimagedraw(scr->gscreen, logor(s), col[Nstrip+2], ZP, logo, logo->r.min, SoverD);
+	drawcons(scr);
+}
 
-	h = scr->memdefont->height;
+static void
+newline(void)
+{
+	memmove(conl[0], conl[1], (Nline-1)*Linelen);
+	conl[Nline-1][0] = 0;
+}
+
+static void
+vgascreenputc(VGAscr *scr, char *buf, int wid)
+{
+	char *l;
+	int n, m;
+
+	l = conl[Nline-1];
+	n = strlen(l);
 	switch(buf[0]){
 	case '\n':
-		if(curpos.y+h >= window.max.y){
-			vgascroll(scr);
-			*flushr = window;
-		}
-		curpos.y += h;
-		vgascreenputc(scr, "\r", flushr);
+		newline();
 		break;
-
 	case '\r':
-		xp = xbuf;
-		curpos.x = window.min.x;
-		break;
-
-	case '\t':
-		p = memsubfontwidth(scr->memdefont, " ");
-		w = p.x;
-		if(curpos.x >= window.max.x-4*w)
-			vgascreenputc(scr, "\n", flushr);
-
-		pos = (curpos.x-window.min.x)/w;
-		pos = 4-(pos%4);
-		*xp++ = curpos.x;
-		r = Rect(curpos.x, curpos.y, curpos.x+pos*w, curpos.y + h);
-		memimagedraw(scr->gscreen, r, back, ZP, nil, ZP, S);
-		curpos.x += pos*w;
-		break;
-
-	case '\b':
-		if(xp <= xbuf)
-			break;
-		xp--;
-		r = Rect(*xp, curpos.y, curpos.x, curpos.y+h);
-		memimagedraw(scr->gscreen, r, back, r.min, nil, ZP, S);
-		combinerect(flushr, r);
-		curpos.x = *xp;
-		break;
-
 	case '\0':
 		break;
-
+	case '\b':
+		while(n > 0 && (l[--n]&0xC0) == 0x80)
+			;
+		l[n] = 0;
+		break;
+	case '\t':
+		do
+			l[n++] = ' ';
+		while(n%8 && n < Linelen-1);
+		l[n] = 0;
+		break;
 	default:
-		p = memsubfontwidth(scr->memdefont, buf);
-		w = p.x;
-
-		if(curpos.x >= window.max.x-w)
-			vgascreenputc(scr, "\n", flushr);
-
-		*xp++ = curpos.x;
-		r = Rect(curpos.x, curpos.y, curpos.x+w, curpos.y+h);
-		memimagedraw(scr->gscreen, r, back, r.min, nil, ZP, S);
-		memimagestring(scr->gscreen, curpos, conscol, ZP, scr->memdefont, buf);
-		combinerect(flushr, r);
-		curpos.x += w;
+		m = strlen(buf);
+		if(n+m >= Linelen || memsubfontwidth(scr->memdefont, l).x + memsubfontwidth(scr->memdefont, buf).x > wid){
+			newline();
+			n = 0;
+		}
+		memmove(l+n, buf, m+1);
 	}
 }
 
@@ -121,9 +270,9 @@ vgascreenputs(char* s, int n)
 	static char rb[UTFmax+1];
 	static int nrb;
 	char *e;
-	int gotdraw;
+	int gotdraw, wid;
 	VGAscr *scr;
-	Rectangle flushr;
+	Rectangle r;
 
 	scr = &vgascreen[0];
 
@@ -146,77 +295,77 @@ vgascreenputs(char* s, int n)
 	 */
 	gotdraw = canqlock(&drawlock);
 
-	flushr = Rect(10000, 10000, -10000, -10000);
-
+	r = consr(scr);
+	wid = Dx(r);
 	e = s + n;
 	while(s < e){
 		rb[nrb++] = *s++;
 		if(nrb >= UTFmax || fullrune(rb, nrb)){
 			rb[nrb] = 0;
-			vgascreenputc(scr, rb, &flushr);
+			vgascreenputc(scr, rb, wid);
 			nrb = 0;
 		}
 	}
-	flushmemscreen(flushr);
+	if(logo == nil){
+		loadlogo();
+		if(logo != nil){
+			drawboot(scr);
+			r = scr->gscreen->clipr;
+		}
+	}
+	drawcons(scr);
+	flushmemscreen(r);
 
 	if(gotdraw)
 		qunlock(&drawlock);
 	unlock(&vgascreenlock);
 }
 
-static Memimage*
-mkcolor(Memimage *screen, ulong color)
-{
-	Memimage *i;
-
-	if(i = allocmemimage(Rect(0,0,1,1), screen->chan)){
-		i->flags |= Frepl;
-		i->clipr = screen->r;
-		memfillcolor(i, color);
-	}
-	return i;
-}
-
 void
 vgascreenwin(VGAscr* scr)
 {
-	Memimage *i;
-	Rectangle r;
-	Point p;
-	int h;
+	char *p;
+	int n;
 
-	h = scr->memdefont->height;
-	r = scr->gscreen->r;
-
-	if(i = mkcolor(scr->gscreen, 0x0D686BFF)){
-		memimagedraw(scr->gscreen, r, i, ZP, nil, ZP, S);
-		freememimage(i);
-	}
-
-	r = scr->gscreen->clipr;
-	window = insetrect(r, 20);
-	memimagedraw(scr->gscreen, window, conscol, ZP, memopaque, ZP, S);
-	window = insetrect(window, 4);
-	memimagedraw(scr->gscreen, window, back, ZP, memopaque, ZP, S);
-
-	if(i = mkcolor(scr->gscreen, 0xAAAAAAFF)){
-		memimagedraw(scr->gscreen, Rect(window.min.x, window.min.y,
-			window.max.x, window.min.y+h+5+6), i, ZP, nil, ZP, S);
-		freememimage(i);
-
-		window = insetrect(window, 5);
-		p = addpt(window.min, Pt(10, 0));
-		memimagestring(scr->gscreen, p, memblack, ZP, scr->memdefont, " Plan 9 Console ");
-		window.min.y += h+6;
-	} else
-		window = insetrect(window, 5);
-
-	window.max.y = window.min.y+(Dy(window)/h)*h;
-	curpos = window.min;
-
-	flushmemscreen(r);
+	lock(&vgascreenlock);
+	n = mkcolors(scr->gscreen);
+	unlock(&vgascreenlock);
+	if(n < 0)
+		return;
+	if(screenputs != vgascreenputs && (p = getconf("*bootcons")) != nil && strcmp(p, "full") == 0)
+		full = 1;
+	if((p = getconf("*dpi")) != nil)
+		drawdpi = atoi(p);
+	loadlogo();
+	lock(&vgascreenlock);
+	memset(conl, 0, sizeof conl);
+	drawboot(scr);
+	flushmemscreen(scr->gscreen->clipr);
+	unlock(&vgascreenlock);
 	vgascreenputs(kmesg.buf, kmesg.n);
 	screenputs = vgascreenputs;
+}
+
+/* called with drawlock held, from vgactl */
+void
+vgabootcons(VGAscr *scr, char *how)
+{
+	if(scr->gscreen == nil || screenputs != vgascreenputs)
+		error("no boot screen");
+	if(strcmp(how, "toggle") == 0)
+		full = !full;
+	else if(strcmp(how, "full") == 0)
+		full = 1;
+	else if(strcmp(how, "strip") == 0)
+		full = 0;
+	else if(strcmp(how, "legend") == 0)
+		legend = 1;
+	else
+		error(Ebadarg);
+	lock(&vgascreenlock);
+	drawboot(scr);
+	flushmemscreen(scr->gscreen->clipr);
+	unlock(&vgascreenlock);
 }
 
 /*

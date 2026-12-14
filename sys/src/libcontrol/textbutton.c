@@ -151,8 +151,11 @@ textbuttonshow(Textbutton *t)
 		return;
 	f = t->font->font;
 	draw(t->screen, t->rect, t->image->image, nil, t->image->image->r.min);
+	/* on: the light under the text, not over it */
+	if(t->off || t->pressed)
+		draw(t->screen, t->rect, t->light->image, t->mask->image, t->mask->image->r.min);
 	if(t->border > 0)
-		border(t->screen, t->rect, t->border, t->bordercolor->image, ZP);
+		_ctlframe(t->screen, t->rect, t->border, t->bordercolor, t->image->image, t->off || t->pressed);
 	/* text goes here */
 	dx = 0;
 	for(i=0; i<t->nline; i++){
@@ -178,8 +181,6 @@ textbuttonshow(Textbutton *t)
 			clipr, nil, ZP, SoverD);
 		p.y += f->height;
 	}
-	if(t->off || t->pressed)
-		draw(t->screen, t->rect, t->light->image, t->mask->image, t->mask->image->r.min);
 	t->lastshow = t->pressed;
 	t->showoff = t->off;
 	flushimage(display, 1);
@@ -324,13 +325,13 @@ createtextbutton(Controlset *cs, char *name)
 	t = (Textbutton *)_createctl(cs, "textbutton", sizeof(Textbutton), name);
 	t->line = ctlmalloc(sizeof(char*));
 	t->nline = 0;
-	t->image = _getctlimage("white");
-	t->light = _getctlimage("yellow");
+	t->image = _getctlimage("back");
+	t->light = _getctlimage("select");
 	t->mask = _getctlimage("opaque");
-	t->bordercolor = _getctlimage("black");
-	t->textcolor = _getctlimage("black");
-	t->pressedtextcolor = _getctlimage("black");
-	t->paletextcolor = _getctlimage("paleyellow");
+	t->bordercolor = _getctlimage("border");
+	t->textcolor = _getctlimage("text");
+	t->pressedtextcolor = _getctlimage("text");
+	t->paletextcolor = _getctlimage("textdim");
 	t->font = _getctlfont("font");
 	t->format = ctlstrdup("%q: value %d");
 	t->lastshow = -1;

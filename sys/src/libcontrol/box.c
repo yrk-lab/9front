@@ -79,7 +79,7 @@ boxshow(Box *b)
 	if(b->hidden)
 		return;
 	if(b->border > 0){
-		border(b->screen, b->rect, b->border, b->bordercolor->image, ZP);
+		_ctlframe(b->screen, b->rect, b->border, b->bordercolor, b->image->image, 0);
 		r = insetrect(b->rect, b->border);
 	}else
 		r = b->rect;
@@ -170,8 +170,8 @@ createbox(Controlset *cs, char *name)
 	Box *b;
 
 	b = (Box *)_createctl(cs, "box", sizeof(Box), name);
-	b->image = _getctlimage("white");
-	b->bordercolor = _getctlimage("black");
+	b->image = _getctlimage("back");
+	b->bordercolor = _getctlimage("border");
 	b->align = Aupperleft;
 	b->key = boxkey;
 	b->mouse = boxmouse;
