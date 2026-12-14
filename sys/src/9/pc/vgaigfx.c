@@ -436,11 +436,21 @@ VGAdev vgaigfxdev = {
 	igfxdrawinit,
 };
 
+enum {
+	CURCTL = 0,
+	CURBASE,
+	CURPOS,
+
+	NPIPE = 4,
+};
+
+static u32int*	igfxcurregs(VGAscr*, int);
+
 static void
 igfxcurload(VGAscr* scr, Cursor* curs)
 {
 	uchar set, clr;
-	u32int *p;
+	u32int *p, *r;
 	int i, j;
 
 	if(scr->storage == 0)
@@ -462,18 +472,14 @@ igfxcurload(VGAscr* scr, Cursor* curs)
 		if(i & 1)
 			p += 64-16;
 	}
-	if(isgen3(scr->pci))
-		wbinvd();	/* the display reads memory, not the CPU's cache */
 	scr->offset = curs->offset;
+	if(isgen3(scr->pci)){
+		wbinvd();	/* the display reads memory, not the CPU's cache */
+		for(i=0; i<NPIPE; i++)	/* and takes the image when the base is written */
+			if((r = igfxcurregs(scr, i)) != nil && (r[CURCTL] & 7) != 0)
+				r[CURBASE] = scr->storage;
+	}
 }
-
-enum {
-	CURCTL = 0,
-	CURBASE,
-	CURPOS,
-
-	NPIPE = 4,
-};
 
 static u32int*
 igfxcurregs(VGAscr* scr, int pipe)
@@ -533,6 +539,9 @@ igfxcurmove(VGAscr* scr, Point p)
 			y = p.y + scr->offset.y;
 			if(y < 0) y = -y | 0x8000;
 			r[CURPOS] = (y << 16) | x;
+			/* Gen3 takes a new position when the base is written */
+			if(isgen3(scr->pci) && (r[CURCTL] & 7) != 0)
+				r[CURBASE] = scr->storage;
 		}
 	}
 	return 0;
@@ -550,7 +559,10 @@ igfxcurenable(VGAscr* scr)
 
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
-			r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
+			if(isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
+				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
+			else
+				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
 			r[CURBASE] = scr->storage;
 		}
 	}
