@@ -114,6 +114,7 @@ int killfd = -1;
 int kbdopen;
 int bootcons;
 int consctlopen;
+int conskbd;	/* kbdon: cons reads as kbd until kbdoff or consctl closes */
 int quiet = 0;
 char *sname = nil;
 char *mntpt = "/dev";
@@ -1060,8 +1061,8 @@ reqproc(void *aux)
 				if(s == p){
 				More:
 					e = s + strlen(s);
-					if(r->fid->qid.path == Qkbd)
-						e++; /* send terminating \0 if its kbd file */
+					if(a[AREQ].c == kbdreqchan)
+						e++; /* send terminating \0 if its kbd file, or cons as kbd */
 				}
 				n = e - p;
 				m = r->ifcall.count - r->ofcall.count;
@@ -1477,13 +1478,22 @@ fsread(Req *r)
 		sendp(kbdreqchan, r);
 		return;
 	case Qcons:
-		sendp(consreqchan, r);
+		sendp(conskbd? kbdreqchan : consreqchan, r);
 		return;
 	case Qkbmap:
 		kbmapread(r);
 		return;
 	}
 	respond(r, nil);
+}
+
+static void
+kbdoff(void)
+{
+	if(conskbd){
+		conskbd = 0;
+		kbdopen--;
+	}
 }
 
 static void
@@ -1513,6 +1523,17 @@ fswrite(Req *r)
 			sendul(ctlchan, Rawon);
 		else if(n >= 6 && memcmp(p, "rawoff", 6) == 0)
 			sendul(ctlchan, Rawoff);
+		else if(n >= 5 && memcmp(p, "kbdon", 5) == 0){
+			if(kbdopen && !conskbd){
+				respond(r, Einuse);
+				return;
+			}
+			if(!conskbd){
+				conskbd = 1;
+				kbdopen++;
+			}
+		}else if(n >= 6 && memcmp(p, "kbdoff", 6) == 0)
+			kbdoff();
 		else {
 			respond(r, Ebadarg);
 			return;
@@ -1550,7 +1571,7 @@ fsflush(Req *r)
 		sendp(kbdreqchan, r);
 		return;
 	case Qcons:
-		sendp(consreqchan, r);
+		sendp(conskbd? kbdreqchan : consreqchan, r);
 		return;
 	}
 	respond(r, nil);
@@ -1575,8 +1596,10 @@ fsdestroyfid(Fid *f)
 			kbdopen--;
 			break;
 		case Qconsctl:
-			if(--consctlopen == 0)
+			if(--consctlopen == 0){
 				sendul(ctlchan, Rawoff);
+				kbdoff();
+			}
 			break;
 		}
 }

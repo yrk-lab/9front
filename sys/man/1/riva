@@ -134,7 +134,8 @@ they were.
 .PP
 Button 1 on the eye shows the desktop
 .BR "At Glance" :
-its windows, made small, in a grid with their labels under them.
+its windows, made small, in a grid with their labels under them,
+each gliding from its place to its tile, and back on leaving.
 Button 1 on one makes it current; Escape or the eye again leaves.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
@@ -274,6 +275,24 @@ show or take away a graph, by its name in the menu of
 .BR dark ", " light ", " toggle
 to
 .BR theme/ctl .
+.PP
+A window's files are
+.IR rio (4)'s.
+Its
+.B consctl
+also takes
+.BR kbdon :
+while
+.B consctl
+stays open,
+.B cons
+reads as
+.B kbd
+does, key up and down messages instead of typed text, until
+.B kbdoff
+or the close; as for
+.IR kbdfs (8)
+on the console.
 .SH EXAMPLES
 To run
 .I riva

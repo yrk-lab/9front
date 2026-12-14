@@ -355,6 +355,10 @@ xfidclose(Xfid *x)
 			w->holding = FALSE;
 			wsendctlmesg(w, Holdoff, ZR, nil);
 		}
+		if(w->conskbd){
+			w->conskbd = FALSE;
+			w->kbdopen = FALSE;
+		}
 		w->ctlopen = FALSE;
 		break;
 	case Qcursor:
@@ -498,6 +502,23 @@ xfidwrite(Xfid *x)
 		if(strncmp(x->data, "rawoff", 6)==0 && w->rawing){
 			if(--w->rawing == 0)
 				wsendctlmesg(w, Rawoff, ZR, nil);
+			break;
+		}
+		/* kbdon: cons reads as kbd does until kbdoff or consctl closes */
+		if(strncmp(x->data, "kbdon", 5)==0){
+			if(w->kbdopen && !w->conskbd){
+				filsysrespond(x->fs, x, &fc, Einuse);
+				return;
+			}
+			w->kbdopen = TRUE;
+			w->conskbd = TRUE;
+			break;
+		}
+		if(strncmp(x->data, "kbdoff", 6)==0){
+			if(w->conskbd){
+				w->conskbd = FALSE;
+				w->kbdopen = FALSE;
+			}
 			break;
 		}
 		filsysrespond(x->fs, x, &fc, "unknown control message");
@@ -710,7 +731,7 @@ xfidread(Xfid *x)
 		goto Consmesg;
 
 	case Qcons:
-		alts[Adata].c = w->consread;
+		alts[Adata].c = w->conskbd? w->kbdread : w->consread;
 
 	Consmesg:
 		alts[Adata].v = &crm;

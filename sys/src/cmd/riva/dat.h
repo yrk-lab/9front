@@ -175,6 +175,7 @@ struct Window
 	uchar		deleted;
 	uchar		mouseopen;
 	uchar		kbdopen;
+	uchar		conskbd;	/* kbdon: cons reads as kbd */
 	uchar		keyup;
 	uchar		winnameread;
 	char			*label;
