@@ -223,6 +223,10 @@ void pl_scrollupd(Image *b, Rectangle r, int lo, int hi)
 	sr.max.x-=1;
 	sr.max.y=sr.min.y+hi;
 	if(sr.max.y>r.max.y) sr.max.y=r.max.y;
+	if(Dy(r)>Dx(r)){	/* the shared scroll bar, see theme(2) */
+		drawscroll(b, r, sr, pl_white, Dimmed);
+		return;
+	}
 	draw(b, r, pl_scrl, 0, ZP);
 	draw(b, sr, pl_light, 0, ZP);
 }
