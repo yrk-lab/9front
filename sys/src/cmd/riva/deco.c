@@ -333,31 +333,138 @@ drawmini(Image *b, Rectangle m, int d)
 	}
 }
 
-/* sun and moon: a pill with the current theme in its knob */
+/*
+ * antialiased discs of radius rad, 2rad square, as masks: the
+ * coverage of each pixel, from 4×4 samples
+ */
+static Image*
+aadisc(int rad)
+{
+	static Image *disc[32];
+	uchar *buf;
+	int x, y, i, j, n, d;
+	double px, py;
+
+	if(rad <= 0 || rad >= nelem(disc))
+		return nil;
+	if(disc[rad] != nil)
+		return disc[rad];
+	d = 2*rad;
+	buf = emalloc(d*d);
+	for(y=0; y<d; y++)
+		for(x=0; x<d; x++){
+			n = 0;
+			for(j=0; j<4; j++)
+				for(i=0; i<4; i++){
+					px = x + (i+0.5)/4 - rad;
+					py = y + (j+0.5)/4 - rad;
+					if(px*px + py*py <= rad*rad)
+						n++;
+				}
+			buf[y*d+x] = n*255/16;
+		}
+	disc[rad] = allocimage(display, Rect(0, 0, d, d), GREY8, 0, DBlack);
+	if(disc[rad] != nil)
+		loadimage(disc[rad], disc[rad]->r, buf, d*d);
+	free(buf);
+	return disc[rad];
+}
+
+/* a mask of r with its corners rounded to rad; the caller frees it */
+static Image*
+roundmask(Rectangle r, int rad)
+{
+	Image *m, *d;
+	Rectangle c;
+	int i;
+
+	m = allocimage(display, r, GREY8, 0, DWhite);
+	if(m == nil)
+		return nil;
+	if(rad > Dx(r)/2)
+		rad = Dx(r)/2;
+	if(rad > Dy(r)/2)
+		rad = Dy(r)/2;
+	d = aadisc(rad);
+	if(d == nil)
+		return m;
+	for(i=0; i<4; i++){
+		c.min.x = i&1? r.max.x-rad : r.min.x;
+		c.min.y = i&2? r.max.y-rad : r.min.y;
+		c.max = addpt(c.min, Pt(rad, rad));
+		draw(m, c, display->black, nil, ZP);
+		gendraw(m, c, display->white, ZP, d, Pt(i&1? rad : 0, i&2? rad : 0));
+	}
+	return m;
+}
+
+/* draw src over r of dst through a mask rounding its corners to rad */
+static void
+roundfill(Image *dst, Rectangle r, int rad, Image *src, Point sp)
+{
+	Image *m;
+
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		return;
+	m = roundmask(r, rad);
+	gendraw(dst, r, src, sp, m, r.min);
+	freeimage(m);
+}
+
+/*
+ * the contour of a thin inactive window round r, corners rounded to
+ * rad: a line of the border's colour, inside it a line of the
+ * inactive outline's gradient, and inside that col
+ */
+void
+contour(Image *dst, Rectangle r, int rad, Image *col)
+{
+	Image *g;
+	Rectangle r1;
+
+	roundfill(dst, r, rad, role[DBorder], ZP);
+	r1 = insetrect(r, 1);
+	g = allocimage(display, r1, screen->chan, 0, DNofill);
+	if(g != nil){
+		gradfill(g, r1, Gother, r1);
+		roundfill(dst, r1, rad-1, g, r1.min);
+		freeimage(g);
+	}
+	roundfill(dst, insetrect(r, 2), rad-2, col, ZP);
+}
+
+/*
+ * sun and moon: a capsule with both, the current theme's in a round
+ * knob, the other dim
+ */
 static void
 drawpill(Image *b, Rectangle p)
 {
 	Rectangle k;
-	Point c;
+	Point c, o;
 
-	draw(b, p, role[DBackalt], nil, ZP);
-	border(b, p, 1, role[DTextdim], ZP);
+	contour(b, p, Dy(p)/2, role[DBar]);
 	k = insetrect(p, 2);
 	if(theme == 0)
-		k.max.x = k.min.x+Dy(p);
+		k.max.x = k.min.x+Dy(k);
 	else
-		k.min.x = k.max.x-Dy(p);
-	draw(b, k, role[DBar], nil, ZP);
-	border(b, k, 1, role[DOutline], ZP);
+		k.min.x = k.max.x-Dy(k);
+	roundfill(b, k, Dy(k)/2, role[DOutline], ZP);
+	roundfill(b, insetrect(k, 1), Dy(k)/2-1, role[DBackalt], ZP);
 	c = divpt(addpt(k.min, k.max), 2);
+	o = Pt((p.min.x+p.max.x) - c.x, c.y);	/* the other half's middle */
 	if(theme == 0){
-		/* a moon */
+		/* a moon in the knob, a dim sun */
 		fillellipse(b, c, 4, 4, role[DText], ZP);
-		fillellipse(b, Pt(c.x+2, c.y-2), 3, 3, role[DBar], ZP);
+		fillellipse(b, Pt(c.x+2, c.y-2), 3, 3, role[DBackalt], ZP);
+		fillellipse(b, o, 1, 1, role[DTextdim], ZP);
+		ellipse(b, o, 3, 3, 0, role[DTextdim], ZP);
 	}else{
-		/* a sun */
+		/* a sun in the knob, a dim moon */
 		fillellipse(b, c, 2, 2, role[DText], ZP);
 		ellipse(b, c, 4, 4, 0, role[DText], ZP);
+		fillellipse(b, o, 3, 3, role[DTextdim], ZP);
+		fillellipse(b, Pt(o.x+2, o.y-2), 2, 2, role[DBar], ZP);
 	}
 }
 

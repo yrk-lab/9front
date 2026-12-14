@@ -294,11 +294,11 @@ layoutname(void)
 	char *p;
 
 	if(strcmp(layouts[layout], "us") == 0 || strcmp(layouts[layout], "uk") == 0)
-		return "EN";
+		return "en";
 	snprint(buf, sizeof buf, "%.2s", layouts[layout]);
 	for(p=buf; *p; p++)
-		if(*p >= 'a' && *p <= 'z')
-			*p += 'A'-'a';
+		if(*p >= 'A' && *p <= 'Z')
+			*p += 'a'-'A';
 	return buf;
 }
 
@@ -336,9 +336,12 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 	}
 	s = layoutname();
 	n = stringwidth(font, s);
-	layoutr = Rect(x-n-8, cy-h/2, x, cy-h/2+h);
-	border(b, layoutr, 1, role[DTextdim], ZP);
-	string(b, Pt(layoutr.min.x+4, cy-font->height/2), role[DTextdim], ZP, font, s);
+	if(n < 28-10)
+		n = 28-10;
+	/* a thin inactive window round it, 17 high at 13a */
+	layoutr = Rect(x-n-10, cy-8, x, cy+9);
+	contour(b, layoutr, 4, role[DBar]);
+	string(b, Pt((layoutr.min.x+layoutr.max.x-stringwidth(font, s))/2, cy-font->height/2), role[DTextdim], ZP, font, s);
 	x = layoutr.min.x - 14;
 	for(i=Ngraph-1; i>=0; i--){
 		if(!graph[i].on)

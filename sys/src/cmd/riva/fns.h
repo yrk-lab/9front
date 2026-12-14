@@ -31,6 +31,7 @@ void	timerinit(void);
 int	goodrect(Rectangle);
 Rectangle	rectonscreen(Rectangle);
 int	inborder(Rectangle, Point);
+void	contour(Image*, Rectangle, int, Image*);
 void	gradfill(Image*, Rectangle, int, Rectangle);
 int	wgrad(Window*);
 void	wborder(Window*);
