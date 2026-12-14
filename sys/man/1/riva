@@ -55,13 +55,40 @@ shading from top to bottom, a dark line.
 The current window's band is lit and it has focus marks at its
 two bottom corners; in hold mode the band and all the text take
 the hold colour.
+A window that becomes current, a new one too, first lights its
+whole border in the focus colour for about half a second; the light
+then drains down the sides and opens at the bottom into the two
+marks.
+If the screen is too slow for that, it goes straight to the marks.
 Text in other windows is dimmed.
 The scroll bar is a narrow thumb outlined like the border.
 .PP
 A status bar along the top of the screen shows an eye, a
-miniature of each desktop, the current window's label, a
-sun and moon switch, and at the right the date and time,
-updated every 30 seconds.
+miniature of each desktop and the current window's label, and,
+from the right, a sun and moon switch, the date and time, the
+battery
+.RB ( /mnt/acpi/battery
+or
+.BR /dev/battery ,
+if there is one), the wifi network (if there is one), the keyboard
+layout and small load graphs.
+Button 1 on the date drops a month calendar under it; a click
+elsewhere or Escape takes it away.
+Button 1 on the layout goes to the next of
+.B us
+and
+.BR ru ,
+writing its
+.B /lib/kbmap
+file to
+.BR /dev/kbmap .
+The graphs start as
+.B load
+and
+.BR mem ;
+button 3 on them is the menu of
+.IR stats (8),
+which adds and drops graphs.
 Windows are not placed, swept, moved or resized over it.
 .PP
 There are two desktops to start with and up to four.
@@ -81,11 +108,21 @@ Super-Up is
 .B "At Glance"
 and Super-F makes the current window fullscreen and back;
 other windows do not see them.
+Super-Tab, with Super held, puts a focus coloured frame over the
+next window down the stack, and again over the next; Super-Shift-Tab
+goes up.
+Nothing else changes until Super is let go, when the framed window
+becomes current and comes to the top; Escape first leaves things as
+they were.
 .PP
 Button 1 on the eye shows the desktop
 .BR "At Glance" :
 its windows, made small, in a grid with their labels under them.
 Button 1 on one makes it current; Escape or the eye again leaves.
+The keys work there too: a ring marks the current window's tile,
+Tab and Shift-Tab move it down and up the stack (with Super held,
+letting go picks), the arrows move it across the grid, and Return
+picks.
 Button 2 on the eye is a menu of the desktop's windows, top first,
 then the hidden ones; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release
@@ -104,6 +141,20 @@ and puts it back.
 Button 2 on a window's border does the same.
 .B At Glance
 is as above.
+.PP
+Button 1 dragged a few pixels on the bare backdrop sweeps a new
+window, as
+.B New
+does with button 3; a button 1 click on the backdrop does nothing
+yet.
+The rubber band of
+.B New
+is faintly filled with the window colour and its cursor has a plus;
+that of
+.B Resize
+is hollow with corner brackets, its cursor has a corner, and the
+window being resized stays put, without its marks, until the button
+is let go.
 .PP
 Button 1 on the label in the bar edits it in place.
 Return, Escape or a click elsewhere ends the edit and keeps it.
@@ -187,6 +238,9 @@ riva -i riostart
 .IR draw (3)
 .SH BUGS
 A prototype.
+The bar's items are riva's own, not files of
+.BR /dev/wsys .
+The layouts are fixed.
 The edited label is riva's; a program that writes
 .B /dev/label
 later wins.
