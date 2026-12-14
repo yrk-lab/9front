@@ -347,8 +347,9 @@ made if there are fewer, without going there;
 .IR window (1)
 passes it on.
 .PP
-The desktops are
-.BR /dev/wsys/dctl .
+Riva's own control file is
+.BR /dev/wsys/ctl ,
+beside the windows' directories.
 Reading it gives the desktop shown and how many there are, fullscreen
 spaces counted, from 1.
 Writing
@@ -368,6 +369,20 @@ the last desktop stays.
 and
 .B nooverview
 show the overview and take it away.
+.B Nokprint
+lets the kernel's prints go to the screen, and
+.B kprint
+takes them into the hidden
+.B kprint
+window again, as at the start.
+.IR Fshalt (8)
+writes
+.B nokprint
+there and
+.B solo
+to its window's
+.BR wctl ,
+so its last prints are seen.
 .PP
 The bar's items are files too: each is a directory in
 .BR /dev/wsys/bar ,

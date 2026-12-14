@@ -622,8 +622,8 @@ xfidwrite(Xfid *x)
 		}
 		break;
 
-	case Qdctl:
-		if((p = dctlwrite(x->data)) != nil){
+	case Qwsysctl:
+		if((p = wsysctlwrite(x->data)) != nil){
 			filsysrespond(x->fs, x, &fc, p);
 			return;
 		}
@@ -910,8 +910,8 @@ xfidread(Xfid *x)
 		n = strlen(t);
 		goto Text;
 
-	case Qdctl:
-		t = dctlread();
+	case Qwsysctl:
+		t = wsysctlread();
 		n = strlen(t);
 		goto Text;
 

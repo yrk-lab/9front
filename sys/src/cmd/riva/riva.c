@@ -24,7 +24,6 @@ void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
 void	backdropdrag(void);
-static void	kprintinit(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -478,6 +477,13 @@ runcmd(int c)
 		break;
 	case Cbarsink:
 		barsink();
+		break;
+	case Ckprint:
+		if(wkprint == nil)
+			kprintinit();
+		break;
+	case Cnokprint:
+		kprintstop();
 		break;
 	case Ccycle:
 	case Ccycleback:
@@ -1704,7 +1710,7 @@ ishidden(Window *w)
  * cat, labelled kprint; the tiles on the bar has a dot while it has
  * news.  riva holds the file only until the cat has it.
  */
-static void
+void
 kprintinit(void)
 {
 	static char cmd[32];
@@ -1729,6 +1735,14 @@ kprintinit(void)
 		free(wkprint->label);
 		wkprint->label = estrdup("kprint");
 	}
+}
+
+/* the kprint window's cat let go: the kernel prints to the screen */
+void
+kprintstop(void)
+{
+	if(wkprint != nil && wkprint->notefd >= 0)
+		write(wkprint->notefd, "hangup", 6);
 }
 
 int

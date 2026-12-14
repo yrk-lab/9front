@@ -33,6 +33,8 @@ enum
 	Desktop,
 	Fullscreen,
 	Nofullscreen,
+	Solo,
+	Nosolo,
 };
 
 static char *cmds[] = {
@@ -51,6 +53,8 @@ static char *cmds[] = {
 	[Desktop]	= "desktop",
 	[Fullscreen]	= "fullscreen",
 	[Nofullscreen]	= "nofullscreen",
+	[Solo]	= "solo",
+	[Nosolo]	= "nosolo",
 	nil
 };
 
@@ -548,6 +552,13 @@ writewctl(Xfid *x, char *err)
 	case Set:
 		if(pid > 0)
 			wsetpid(w, pid, 0);
+		return 1;
+	case Solo:
+	case Nosolo:
+		if((arg = desksolo(w, cmd == Solo)) != nil){
+			strcpy(err, arg);
+			return -1;
+		}
 		return 1;
 	}
 

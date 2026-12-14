@@ -10,7 +10,7 @@ enum
 	Qbar,		/* wsys/bar: the bar's items */
 	Qbaritem,		/* an item's directory; its number in the qid */
 	Qbarctl,		/* its ctl file */
-	Qdctl,		/* wsys/dctl: the desktops */
+	Qwsysctl,		/* wsys/ctl: riva's own: desktops, kernel prints */
 
 	Qcons,
 	Qconsctl,
@@ -371,6 +371,8 @@ enum
 	Ccycleback,	/* Super-Shift-Tab */
 	Cspaces,	/* drop fullscreen spaces left empty */
 	Cbarsink,	/* the floating bar may go up */
+	Ckprint,	/* the kernel's prints into the kprint window */
+	Cnokprint,	/* the kernel's prints to the screen */
 	Cdesk	= 16,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
