@@ -325,7 +325,6 @@ enum	/* border gradients */
 	NGRAD,
 
 	Nband	= 8,	/* bands in a gradient */
-	Barheight	= 28,	/* status bar */
 	Focuslen	= 24,	/* focus mark along the bottom: round the corner, then 16 */
 	Focusup	= 9,	/* and up the side, to the end of the corner */
 	Focuswid	= 3,
@@ -417,6 +416,8 @@ QLock	all;			/* BUG */
 Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
+int		barheight;	/* the status bar's, from the font */
+int		chipht;	/* its items', the font's and 4, even */
 int		nsnarf;
 Rune*	snarf;
 int		scrolling;
