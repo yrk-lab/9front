@@ -1428,6 +1428,7 @@ drag(Window *w)
 	Point p, op, d, dm, om;
 	Rectangle r;
 	Pace pace;
+	Image *i;
 	vlong t0;
 	int live, moved;
 
@@ -1474,7 +1475,9 @@ drag(Window *w)
 			readmouse(mousectl);
 		return nil;
 	}
-	return allocwindow(wscreen, r, Refbackup, DNofill);
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	wcompimage(w, i);
+	return i;
 }
 
 /*
@@ -1489,6 +1492,7 @@ liveimage(Window *w, Rectangle r)
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i == nil)
 		return nil;
+	wcompimage(w, i);
 	draw(i, r, role[DBack], nil, ZP);
 	draw(i, r, w->i, nil, w->i->r.min);
 	return i;
@@ -1592,7 +1596,9 @@ bandsize(Window *w)
 	}
 	if(live)
 		return liveimage(w, or);
-	return allocwindow(wscreen, or, Refbackup, DNofill);
+	i = allocwindow(wscreen, or, Refbackup, DNofill);
+	wcompimage(w, i);
+	return i;
 }
 
 Window*

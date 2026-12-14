@@ -365,12 +365,23 @@ compmark(Image *i, int how)
 void
 wcomp(Window *w)
 {
+	if(w != nil)
+		wcompimage(w, w->i);
+}
+
+/*
+ * image i drawn by devdraw as w's: before w has it, a new image
+ * shows round from its first frame
+ */
+void
+wcompimage(Window *w, Image *i)
+{
 	int e;
 
-	if(w == nil || w->deleted || w->i == nil)
+	if(w == nil || w->deleted || i == nil)
 		return;
 	if(w->fullscreen){
-		mark(w->i, Kplain, nil);
+		mark(i, Kplain, nil);
 		return;
 	}
 	switch(wgrad(w)){
@@ -387,5 +398,5 @@ wcomp(Window *w)
 		e = Elit;
 	else if(w->lit > 1)
 		e = Ecur;
-	mark(w->i, w==input? Ktop : Kshadow, edge[e]);
+	mark(i, w==input? Ktop : Kshadow, edge[e]);
 }
