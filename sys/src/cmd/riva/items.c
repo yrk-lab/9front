@@ -534,6 +534,10 @@ itemclick(Mouse *m)
 	if(ptinrect(m->xy, clockr)){
 		if(m->buttons & 1)
 			calendar();
+		else if(m->buttons & 2){
+			clockshort = !clockshort;
+			barchanged();
+		}
 		return 1;
 	}
 	if(ptinrect(m->xy, layoutr)){
@@ -599,7 +603,7 @@ itemread(int i)
 			fmtprint(&f, "%d\n", battery);
 		break;
 	case Bclock:
-		fmtprint(&f, "%s", ctime(time(0)));
+		fmtprint(&f, "%s%s\n", ctime(time(0)), clockshort? "short" : "long");
 		break;
 	case Blayout:
 		fmtprint(&f, "layouts");
@@ -640,6 +644,11 @@ itemwrite(int i, char *s)
 	switch(i){
 	default:
 		return "read only";
+	case Bclock:
+		if(nf != 1 || strcmp(f[0], "long") != 0 && strcmp(f[0], "short") != 0)
+			return "bad clock control";
+		clockshort = f[0][0] == 's';
+		break;
 	case Blayout:
 		if(strcmp(f[0], "next") == 0 && nf == 1){
 			nextlayout();

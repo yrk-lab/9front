@@ -417,6 +417,7 @@ Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
 int		barheight;	/* the status bar's, from the font */
+int		clockshort;	/* the bar's clock the time only */
 int		chipht;	/* its items', the font's and 4, even */
 int		nsnarf;
 Rune*	snarf;

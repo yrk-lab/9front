@@ -154,6 +154,7 @@ file, below), the keyboard layout and small load graphs, each with
 its name faint behind it.
 Button 1 on the date drops a month calendar under it; a click
 elsewhere or Escape takes it away.
+Button 2 on it shows the time alone, or the date again.
 Button 1 on the layout goes to the next of
 .B us
 and
@@ -352,10 +353,19 @@ file.
 Reading it gives the item's state: the battery's percentage, the
 date as
 .IR date (1)
-prints it, the layouts and the current one, the graphs shown, the
+prints it and under it
+.B long
+or
+.BR short ,
+the layouts and the current one, the graphs shown, the
 theme's name and the wifi network; the battery and wifi read empty
 when there is none.
-Writing changes the three that can change, and the bar follows:
+Writing changes the four that can change, and the bar follows:
+.TP
+.BR long ", " short
+to
+.BR clock/ctl :
+the date and time, as at start, or the time alone.
 .TP
 .BI layouts " name ..."
 to
@@ -375,6 +385,18 @@ show or take away a graph, by its name in the menu of
 .BR dark ", " light ", " toggle
 to
 .BR theme/ctl .
+.PP
+These are not kept from one run to the next; a
+.I riostart
+that
+.B -i
+runs can set them, as in
+.IP
+.EX
+echo short >/dev/wsys/bar/clock/ctl
+echo drop mem >/dev/wsys/bar/load/ctl
+echo add etherin >/dev/wsys/bar/load/ctl
+.EE
 .PP
 A window's files are
 .IR rio (4)'s.
