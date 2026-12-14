@@ -258,6 +258,77 @@ deskforget(Window *w)
 			deskcur[i] = nil;
 }
 
+enum
+{
+	Fulltime	= 250,	/* ms, going fullscreen or back */
+	Fullstep	= 16,
+};
+
+static Image	*deskshot;	/* the desktop before going fullscreen */
+
+/*
+ * Going fullscreen, the window grows from where it is to the screen
+ * while the desktop slides away left; coming back, the reverse.  As
+ * in a resize, the window keeps its old picture, and what it grows
+ * into is filled with the back colour.  It is all drawn in a window
+ * over everything, from pictures taken off the screen first; the
+ * frames go by the clock, so a slow screen gets fewer of them.  The
+ * caller frees the window once the real one is in place.
+ */
+static Image*
+fullanim(Rectangle from, Rectangle to, int in)
+{
+	Image *a, *pic;
+	Rectangle s, r;
+	Timer *tm;
+	int t, t0, dx;
+	double p;
+
+	s = screen->r;
+	pic = allocimage(display, from, screen->chan, 0, DNofill);
+	if(pic == nil)
+		return nil;
+	draw(pic, from, screen, nil, from.min);
+	if(in){
+		freeimage(deskshot);
+		deskshot = allocimage(display, s, screen->chan, 0, DNofill);
+		if(deskshot != nil)
+			draw(deskshot, s, screen, nil, s.min);
+	}
+	a = allocwindow(wscreen, s, Refbackup, DNofill);
+	if(a == nil){
+		freeimage(pic);
+		return nil;
+	}
+	t0 = nsec()/1000000;
+	for(;;){
+		t = nsec()/1000000 - t0;
+		if(t > Fulltime)
+			t = Fulltime;
+		p = (double)t/Fulltime;
+		p = p*p*(3-2*p);
+		dx = (in? p : 1-p) * Dx(s);
+		draw(a, s, role[DDesk], nil, ZP);
+		if(deskshot != nil)
+			draw(a, Rect(s.min.x, s.min.y, s.max.x-dx, s.max.y), deskshot, nil, Pt(s.min.x+dx, s.min.y));
+		r.min.x = from.min.x + p*(to.min.x-from.min.x);
+		r.min.y = from.min.y + p*(to.min.y-from.min.y);
+		r.max.x = from.max.x + p*(to.max.x-from.max.x);
+		r.max.y = from.max.y + p*(to.max.y-from.max.y);
+		draw(a, r, role[DBack], nil, ZP);
+		draw(a, r, pic, nil, pic->r.min);
+		border(a, r, 1, role[DBorder], ZP);
+		flushimage(display, 1);
+		if(t >= Fulltime)
+			break;
+		tm = timerstart(Fullstep);
+		recv(tm->c, nil);
+		timerstop(tm);
+	}
+	freeimage(pic);
+	return a;
+}
+
 /*
  * fullscreen: the window's content fills the screen, its border just
  * outside it, over the bar; again, back where it was
@@ -265,8 +336,9 @@ deskforget(Window *w)
 void
 wfullscreen(Window *w)
 {
-	Image *i;
+	Image *i, *a;
 	Rectangle r;
+	Timer *tm;
 
 	if(w == nil || w->deleted || Dx(w->screenr) <= 0)
 		return;
@@ -276,15 +348,30 @@ wfullscreen(Window *w)
 		w->normr = w->screenr;
 		r = insetrect(screen->r, -Selborder);
 	}
+	a = fullanim(w->screenr, r, !w->fullscreen);
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
-	if(i == nil)
+	if(i == nil){
+		freeimage(a);
 		return;
+	}
 	w->fullscreen = !w->fullscreen;
 	incref(w);
 	wcurrent(w);
 	wtopme(w);
 	wsendctlmesg(w, Reshaped, r, i);
 	wclose(w);
+	if(a != nil){
+		/* let the window and its program draw before it shows */
+		tm = timerstart(4*Fullstep);
+		recv(tm->c, nil);
+		timerstop(tm);
+		freeimage(a);
+		flushimage(display, 1);
+	}
+	if(!w->fullscreen){
+		freeimage(deskshot);
+		deskshot = nil;
+	}
 }
 
 /*

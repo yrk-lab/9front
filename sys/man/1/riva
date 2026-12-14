@@ -122,6 +122,9 @@ Super-Up is
 .B "At Glance"
 and Super-F makes the current window fullscreen and back;
 other windows do not see them.
+Going fullscreen, the window grows to the screen in a quarter of a
+second while the desktop slides away left, its old picture kept and
+the rest filled with the back colour; coming back, the reverse.
 Super-Tab, with Super held, puts a focus coloured frame over the
 next window down the stack, and again over the next; Super-Shift-Tab
 goes up.
