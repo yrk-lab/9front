@@ -407,6 +407,17 @@ extern Image*	namedimage(Display*, char*);
 extern int	nameimage(Image*, char*, int);
 extern int	themeload(Display*);
 extern Image*	thememix(Display*, ulong, int, int);
+
+/* how a tick or scroll bar is drawn */
+enum
+{
+	Lit,		/* where typing goes */
+	Dimmed,		/* elsewhere */
+	Held,		/* in hold mode */
+};
+extern void	drawgrad(Image*, Rectangle, Image*, Image*);
+extern void	drawscroll(Image*, Rectangle, Rectangle, Image*, int);
+extern void	drawthumb(Image*, Rectangle, Image*, int);
 extern Image*	allocimagemix(Display*, ulong, ulong);
 
 /*
