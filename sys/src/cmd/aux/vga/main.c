@@ -315,24 +315,40 @@ listdisplays(Vga *vga)
 }
 
 /*
- * Take the display selector, the ",#N" or ",#name" field,
- * off a mode; nil if it has none.
+ * Take the display selector off a mode: the first field after
+ * a comma that is a number with a # in front ("#1", "#1+2", as
+ * vesa has it) or a name without ("lvds", "vga+lvds"); nil if
+ * it has none.
  */
 static char*
 cutdisplay(char **size)
 {
-	char *s, *p, *q, *sel;
+	char *s, *p, *q, *f, *sel;
 	int n;
 
-	if(strstr(*size, ",#") == nil)
-		return nil;
 	s = alloc(strlen(*size)+1);
 	strcpy(s, *size);
-	p = strstr(s, ",#");
-	q = strchr(p+2, ',');
-	n = q != nil ? q-(p+2) : strlen(p+2);
+	for(p = strchr(s, ','); p != nil; p = q){
+		f = p+1;
+		q = strchr(f, ',');
+		n = q != nil ? q-f : strlen(f);
+		if(n > 0 && *f == '#'){
+			if(f[1] < '0' || f[1] > '9')
+				error("main: display names take no #: %s\n", f);
+			f++;
+			n--;
+			break;
+		}
+		/* a bare number is no selector: displays by number take # */
+		if(n > 0 && strncmp(f, "scale", 5) != 0 && (*f < '0' || *f > '9'))
+			break;
+	}
+	if(p == nil){
+		free(s);
+		return nil;
+	}
 	sel = alloc(n+1);
-	memmove(sel, p+2, n);
+	memmove(sel, f, n);
 	if(q != nil)
 		memmove(p, q, strlen(q)+1);
 	else
