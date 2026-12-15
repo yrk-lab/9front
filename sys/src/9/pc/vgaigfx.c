@@ -339,6 +339,43 @@ igfxcurregs(VGAscr* scr, int pipe)
 	return (u32int*)((uchar*)scr->mmio + (0x70080 + o));
 }
 
+/*
+ * Where pipe's plane starts scanning the screen: the origin of its
+ * part in an extended screen (aux/vga sets planes at offsets in one
+ * framebuffer at GTT 0), ZP for a whole or mirrored screen.
+ */
+static Point curorg[NPIPE];
+
+static Point
+igfxplaneorg(VGAscr* scr, int pipe)
+{
+	u32int o, stride, off;
+
+	if(scr->mmio == nil || pipe > 2)
+		return ZP;
+	o = pipe*0x1000;
+	stride = scr->mmio[(0x70188 | o)/4];
+	switch(scr->pci->did){
+	case 0x2592:	/* GM915: DSPxBASE */
+		off = scr->mmio[(0x70184 | o)/4];
+		break;
+	case 0x2a42:	/* gen4 and later linear: DSPxSURF + DSPxLINOFF */
+	case 0x29a2:
+	case 0x2a02:
+	case 0x0102:
+	case 0x0126:
+	case 0x0166:
+	case 0x0152:
+		off = scr->mmio[(0x7019c | o)/4] + scr->mmio[(0x70184 | o)/4];
+		break;
+	default:
+		return ZP;
+	}
+	if(stride == 0 || off >= stride*scr->height)
+		return ZP;
+	return Pt(off%stride / 4, off/stride);
+}
+
 static int
 igfxcurmove(VGAscr* scr, Point p)
 {
@@ -347,9 +384,9 @@ igfxcurmove(VGAscr* scr, Point p)
 
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
-			x = p.x + scr->offset.x;
+			x = p.x + scr->offset.x - curorg[i].x;
 			if(x < 0) x = -x | 0x8000;
-			y = p.y + scr->offset.y;
+			y = p.y + scr->offset.y - curorg[i].y;
 			if(y < 0) y = -y | 0x8000;
 			r[CURPOS] = (y << 16) | x;
 		}
@@ -365,6 +402,8 @@ igfxcurenable(VGAscr* scr)
 
 	igfxenable(scr);
 	igfxcurload(scr, &cursor);
+	for(i=0; i<NPIPE; i++)
+		curorg[i] = igfxplaneorg(scr, i);
 	igfxcurmove(scr, ZP);
 
 	for(i=0; i<NPIPE; i++){

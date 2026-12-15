@@ -92,6 +92,7 @@ enum {
 	CMtilt,
 	CMbootcons,
 	CMdpi,
+	CMdisplay,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -110,6 +111,7 @@ static Cmdtab vgactlmsg[] = {
 	CMtilt,		"tilt",		2,
 	CMbootcons,	"bootcons",	2,
 	CMdpi,		"dpi",		2,
+	CMdisplay,	"display",	0,
 };
 
 static void
@@ -184,6 +186,7 @@ vgaread(Chan* c, void* a, long n, vlong off)
 	char *p, *s, *e;
 	VGAscr *scr;
 	ulong offset = off;
+	int i;
 	char chbuf[30];
 
 	switch((ulong)c->qid.path){
@@ -217,6 +220,10 @@ vgaread(Chan* c, void* a, long n, vlong off)
 			if(drawdpi > 0)
 				p = seprint(p, e, "dpi %d\n", drawdpi);
 			p = seprint(p, e, "tilt %s\n", tiltstr[scr->tilt]);
+			for(i=0; i<scr->ndisp; i++)
+				p = seprint(p, e, "display %d %d %d %d\n",
+					scr->disp[i].min.x, scr->disp[i].min.y,
+					scr->disp[i].max.x, scr->disp[i].max.y);
 		}
 		p = seprint(p, e, "hwgc %s\n",
 			scr->cur != nil ? scr->cur->name : "off");
@@ -349,8 +356,36 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		qlock(&drawlock);
 		deletescreenimage();
 		setscreensize(scr, r.max.x, r.max.y, z, chan, scr->tilt);
+		scr->ndisp = 0;
 		sizeset = 1;	/* drawinit draws the screen anew */
 		qunlock(&drawlock);
+		return;
+
+	case CMdisplay:
+		/*
+		 * the monitors' rectangles in an extended screen, four
+		 * numbers each (minx miny maxx maxy); none: one monitor
+		 */
+		if((cb->nf-1) % 4 != 0 || (cb->nf-1)/4 > nelem(scr->disp))
+			error(Ebadarg);
+		if(scr->gscreen == nil)
+			error(Enoscreen);
+		for(i=0; i<(cb->nf-1)/4; i++){
+			r.min.x = strtol(cb->f[1+4*i], nil, 0);
+			r.min.y = strtol(cb->f[2+4*i], nil, 0);
+			r.max.x = strtol(cb->f[3+4*i], nil, 0);
+			r.max.y = strtol(cb->f[4+4*i], nil, 0);
+			if(badrect(r) || r.min.x < 0 || r.min.y < 0
+			|| r.max.x > scr->width || r.max.y > scr->height)
+				error(Ebadarg);
+		}
+		for(i=0; i<(cb->nf-1)/4; i++){
+			scr->disp[i].min.x = strtol(cb->f[1+4*i], nil, 0);
+			scr->disp[i].min.y = strtol(cb->f[2+4*i], nil, 0);
+			scr->disp[i].max.x = strtol(cb->f[3+4*i], nil, 0);
+			scr->disp[i].max.y = strtol(cb->f[4+4*i], nil, 0);
+		}
+		scr->ndisp = (cb->nf-1)/4;
 		return;
 
 	case CMactualsize:
