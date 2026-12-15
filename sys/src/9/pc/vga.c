@@ -289,6 +289,25 @@ vgascreenputs(char* s, int n)
 	unlock(&vgascreenlock);
 }
 
+/*
+ * called with drawlock held, from devdraw, when the window system
+ * on the screen is gone: the whole screen the console's again
+ */
+static void
+vgascreengone(void)
+{
+	VGAscr *scr;
+
+	scr = &vgascreen[0];
+	if(scr->gscreen == nil || screenputs != vgascreenputs)
+		return;
+	full = 1;
+	lock(&vgascreenlock);
+	drawboot(scr);
+	flushmemscreen(scr->gscreen->clipr);
+	unlock(&vgascreenlock);
+}
+
 void
 vgascreenwin(VGAscr* scr)
 {
@@ -312,6 +331,7 @@ vgascreenwin(VGAscr* scr)
 	unlock(&vgascreenlock);
 	vgascreenputs(kmesg.buf, kmesg.n);
 	screenputs = vgascreenputs;
+	drawscreengone = vgascreengone;
 }
 
 /*
