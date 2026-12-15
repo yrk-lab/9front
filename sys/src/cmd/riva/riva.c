@@ -1507,7 +1507,7 @@ liveimage(Window *w, Rectangle r)
 	Image *i;
 	int dx, dy;
 
-	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	i = allocwindow(wscreen, r, Refbackup, rolecol(DBack));
 	if(i == nil)
 		return nil;
 	wcompimage(w, i);

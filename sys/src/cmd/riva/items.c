@@ -444,40 +444,54 @@ iteminit(void)
 }
 
 /*
- * stats(8)'s hues, a graph the one stats gives the graph in its
- * place; on the bar only a hint of it, DHint of the way from the
- * dim text, a line on each column and under it a fill fading down
+ * stats(8)'s colours, a graph the pair stats gives the graph in its
+ * place, pale and deep; on the bar a line on each column and under
+ * it a fill fading down, each a colour mixed from the dim text. In
+ * the dark theme the line is pale and the fill deep, faint; in the
+ * light one the line is deep and the fill pale, stronger, as the
+ * light back takes more to show
  */
 static ulong	hue[] = {
 	0xFFAAAAFF, DPalegreygreen, DDarkyellow, DMedgreen, 0x00AAFFFF, 0xCCCCCCFF,
 };
+static ulong	deep[] = {
+	0xBB5D5DFF, DPurpleblue, DYellowgreen, DDarkgreen, 0x0088CCFF, 0x888888FF,
+};
 static Image	*hint[nelem(hue)], *fade[nelem(hue)];
 static int	hintof = -1, fadeht;
 
-enum { Hintmix = 0x70 };
+/* the mix from the dim text and the fade's alpha, top and bottom, in % */
+static int	look[2][4] = {
+	/* line, fill, top, bottom */
+	{ 0x70, 0x70, 85, 8 },	/* dark */
+	{ 0xC0, 0xA0, 100, 35 },	/* light */
+};
 
 static void
 hintcols(int ht)
 {
 	uchar *buf;
-	ulong c;
-	int i, y, a;
+	ulong c, line, fill;
+	int i, y, a, *k;
 
 	if(hintof == theme && fadeht == ht)
 		return;
+	k = look[theme != 0];
 	buf = emalloc(4*ht);
 	for(i=0; i<nelem(hue); i++){
-		/* stats' hue Hintmix/255 over the dim text: coloured, still near grey */
-		c = mixcol(rolecol(DTextdim), hue[i], Hintmix, 0xFF);
+		line = theme == 0? hue[i] : deep[i];
+		fill = theme == 0? deep[i] : hue[i];
+		c = mixcol(rolecol(DTextdim), line, k[0], 0xFF);
 		freeimage(hint[i]);
 		hint[i] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, c);
 		freeimage(fade[i]);
 		fade[i] = allocimage(display, Rect(0, 0, 1, ht), RGBA32, 0, DTransparent);
 		if(fade[i] == nil)
 			continue;
-		/* 85% at the top to 8% at the bottom, premultiplied */
+		/* from top to bottom alpha, premultiplied */
+		c = mixcol(rolecol(DTextdim), fill, k[1], 0xFF);
 		for(y=0; y<ht; y++){
-			a = 0xFF*(85 - 77*y/(ht>1? ht-1 : 1))/100;
+			a = 0xFF*(k[2] - (k[2]-k[3])*y/(ht>1? ht-1 : 1))/100;
 			buf[4*y] = a;	/* RGBA32: a, b, g, r */
 			buf[4*y+1] = (c>>8 & 0xFF)*a/0xFF;
 			buf[4*y+2] = (c>>16 & 0xFF)*a/0xFF;
