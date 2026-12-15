@@ -305,6 +305,17 @@ comphold(int on)
 	_unlockdisplay(display);
 }
 
+/* the screen held until the program of window i has drawn and flushed */
+void
+compholdfor(Image *i)
+{
+	if(composing < 2)
+		return;
+	_lockdisplay(display);
+	drawcmd(display, "blllb", 'J', 0, wscreen->id, i->id, 2|8);
+	_unlockdisplay(display);
+}
+
 /* the bar's shadow over dst, along the top of the desktop */
 void
 barshade(Image *dst)

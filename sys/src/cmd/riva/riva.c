@@ -1355,7 +1355,7 @@ enum
 	Slowlink	= 8,	/* ms, a flush slower than this is far away */
 	Slowframe	= 33,	/* ms, live frames slower than this on average */
 	Liveevery	= 50,	/* ms at least between a live resize's new images */
-	Liveheld	= 20,	/* ms the screen waits for a program to draw its new size */
+	Liveheld	= 20,	/* ms at most the screen waits for a program to draw its new size */
 };
 
 static int	farscreen;	/* the screen is over a slow link */
@@ -1561,6 +1561,7 @@ bandsize(Window *w)
 			i = liveimage(w, or);
 			if(i != nil){
 				flushimage(display, 1);
+				compholdfor(i);
 				wsendctlmesg(w, Reshaped, or, i);
 				tm = timerstart(Liveheld);
 				recv(tm->c, nil);

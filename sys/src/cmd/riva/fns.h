@@ -39,6 +39,7 @@ ulong	mixcol(ulong, ulong, int, int);
 void	roundfill(Image*, Rectangle, int, Image*, Point);
 int	composeto(Image*, Image*, int);
 void	comphold(int);
+void	compholdfor(Image*);
 void	barshade(Image*);
 void	slide(Image*, Rectangle, Image*, Image*, int, int);
 void	deskswitch(int, int);
