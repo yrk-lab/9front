@@ -406,6 +406,42 @@ static Edid* snarfdpedid(Igfx*, Dp *dp, int addr);
 
 static int enabledp(Igfx*, Dp*);
 
+/*
+ * Name each connector the chip has, and note the ones lit now,
+ * for aux/vga -D and the #name display selector.
+ */
+static void
+dspinfo(Vga *vga, Igfx *igfx)
+{
+	static char *dpname[] = { "edp", "dp-b", "dp-c", "dp-d" };
+	static char *hdminame[] = { "edp", "hdmi-b", "hdmi-c", "hdmi-d" };
+	int x, d;
+	Dp *dp;
+
+	if(igfx->adpa.a != 0 && igfx->type != TypeHSW){
+		vga->dspname[PortVGA] = "vga";
+		if(igfx->adpa.v & 1<<31)
+			vga->dspon |= 1<<PortVGA;
+	}
+	if(igfx->lvds.a != 0){
+		vga->dspname[PortLCD] = "lvds";
+		if(igfx->lvds.v & 1<<31)
+			vga->dspon |= 1<<PortLCD;
+	}
+	for(x=PortDPA; x<=PortDPD; x++){
+		d = x - PortDPA;
+		dp = &igfx->dp[d];
+		if(dp->auxctl.a == 0 && vga->edid[x] == nil)
+			continue;
+		vga->dspname[x] = dp->hdmi ? hdminame[d] : dpname[d];
+		if(igfx->type == TypeHSW){
+			if(dp->bufctl.v & 1<<31)
+				vga->dspon |= 1<<x;
+		}else if((dp->ctl.v & 1<<31) != 0 || d > 0 && (igfx->hdmi[d].ctl.v & 1<<31) != 0)
+			vga->dspon |= 1<<x;
+	}
+}
+
 static void
 snarf(Vga* vga, Ctlr* ctlr)
 {
@@ -634,6 +670,7 @@ snarf(Vga* vga, Ctlr* ctlr)
 		for(l = vga->edid[x]->modelist; l != nil; l = l->next)
 			l->attr = mkattr(l->attr, "display", "%d", x+1);
 	}
+	dspinfo(vga, igfx);
 
 	ctlr->flag |= Fsnarf;
 }
