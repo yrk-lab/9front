@@ -19,9 +19,11 @@
  * under it the console as a strip of its last four lines, from the
  * left of a centred box, each older one fainter.
  * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
- * the console in full instead: every line that fits under the logo,
- * in the text colour on the window background; *bootcons=full starts
- * that way.  "bootcons legend" shows the key that does it.
+ * the console in full instead: its last 24 lines, ending where the
+ * strip does, in the text colour on the window background, with the
+ * logo moved up and, if it must, made smaller to stay clear of them;
+ * *bootcons=full starts that way.  "bootcons legend" shows the key
+ * that does it.
  */
 enum
 {
@@ -32,13 +34,16 @@ enum
 	Nline	= 64,		/* lines kept */
 	Linelen	= 160,
 	Nstrip	= 4,
+	Nfull	= 24,
 	Margin	= 40,
+	Logodpi	= 125,	/* what memlogo takes a dpi of 0 for */
 };
 
 static char	conl[Nline][Linelen];	/* the last is being written */
 static int	full;
 static int	legend;
 static Memimage	*logo;
+static Memimage	*small;	/* the logo made smaller for the full console */
 static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
 static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
 Lock vgascreenlock;
@@ -120,12 +125,13 @@ logor(Rectangle s)
 }
 
 /*
- * where the console's lines go: a box two thirds of the screen
- * wide, centred, at the bottom for the strip and from under the
- * logo for the full console; lines wrap at its width
+ * where the console's lines go, in full (f) or as the strip: a box
+ * two thirds of the screen wide, centred, its bottom Margin above the
+ * screen's, Nfull or Nstrip lines high, fewer if the screen is too
+ * small; lines wrap at its width
  */
 static Rectangle
-consr(VGAscr *scr)
+consr(VGAscr *scr, int f)
 {
 	Rectangle s, r;
 	int h;
@@ -133,13 +139,84 @@ consr(VGAscr *scr)
 	s = scr->gscreen->clipr;
 	h = scr->memdefont->height;
 	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
-	if(full)
-		r.min.y = logor(s).max.y + h;
-	else
-		r.min.y = r.max.y - Nstrip*h;
+	r.min.y = r.max.y - (f? Nfull : Nstrip)*h;
+	if(r.min.y < s.min.y+Margin)
+		r.min.y = r.max.y - (r.max.y-s.min.y-Margin)/h*h;
 	if(r.min.y > r.max.y - h)
 		r.min.y = r.max.y - h;
 	return r;
+}
+
+/* the room for the logo over the full console: Margin clear of it and of the top */
+static Rectangle
+logoroom(VGAscr *scr)
+{
+	Rectangle s;
+
+	s = scr->gscreen->clipr;
+	return Rect(s.min.x, s.min.y+Margin, s.max.x, consr(scr, 1).min.y-Margin);
+}
+
+/*
+ * the logo made smaller to fit the room over the full console, if it
+ * must be; at the dpi it is made at, scaled, as its size goes with it
+ */
+static void
+fitlogo(VGAscr *scr)
+{
+	static int smalldpi;
+	uchar *p;
+	ulong n;
+	int room, dpi;
+
+	if(logo == nil || scr->gscreen == nil)
+		return;
+	room = Dy(logoroom(scr));
+	dpi = 0;
+	if(room < Dy(logo->r) && room >= Margin)
+		dpi = (drawdpi > 0? drawdpi : Logodpi) * room / Dy(logo->r);
+	if(dpi == smalldpi)
+		return;
+	freememimage(small);
+	small = nil;
+	smalldpi = dpi;
+	if(dpi == 0 || (p = bootfile("rivalogo", &n)) == nil)
+		return;
+	while(dpi > 0 && (small = memlogo((char*)p, n, dpi)) != nil && Dy(small->r) > room){
+		freememimage(small);
+		small = nil;
+		dpi--;
+	}
+}
+
+/*
+ * the logo to draw, nil for none, and where: over the strip as
+ * logor has it; over the full console there too if it is clear of
+ * it, else moved up as little as will do, or made smaller and
+ * centred in the room
+ */
+static Memimage*
+logoat(VGAscr *scr, Rectangle *rp)
+{
+	Rectangle s, r, room;
+
+	s = scr->gscreen->clipr;
+	r = logor(s);
+	*rp = r;
+	if(logo == nil || !full)
+		return logo;
+	room = logoroom(scr);
+	if(r.max.y <= room.max.y)
+		return logo;
+	if(Dy(r) <= Dy(room)){
+		*rp = rectaddpt(r, Pt(0, room.max.y-r.max.y));
+		return logo;
+	}
+	if(small == nil)
+		return nil;
+	r = rectsubpt(small->r, small->r.min);
+	*rp = rectaddpt(r, Pt((s.min.x+s.max.x-Dx(r))/2, room.min.y+(Dy(room)-Dy(r))/2));
+	return small;
 }
 
 static void
@@ -151,7 +228,7 @@ drawcons(VGAscr *scr)
 	int h, i, n, o;
 	char *s;
 
-	r = consr(scr);
+	r = consr(scr, full);
 	h = scr->memdefont->height;
 	memimagedraw(scr->gscreen, r, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
 	o = conl[Nline-1][0] == 0;	/* an empty line being written takes no room */
@@ -180,12 +257,13 @@ drawcons(VGAscr *scr)
 static void
 drawboot(VGAscr *scr)
 {
-	Rectangle s;
+	Rectangle s, r;
+	Memimage *l;
 
 	s = scr->gscreen->clipr;
 	memimagedraw(scr->gscreen, s, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
-	if(logo != nil)
-		memimagedraw(scr->gscreen, logor(s), col[Nstrip+2], ZP, logo, logo->r.min, SoverD);
+	if((l = logoat(scr, &r)) != nil)
+		memimagedraw(scr->gscreen, r, col[Nstrip+2], ZP, l, l->r.min, SoverD);
 	drawcons(scr);
 }
 
@@ -263,7 +341,7 @@ vgascreenputs(char* s, int n)
 	 */
 	gotdraw = canqlock(&drawlock);
 
-	r = consr(scr);
+	r = consr(scr, full);
 	wid = Dx(r);
 	e = s + n;
 	while(s < e){
@@ -277,6 +355,7 @@ vgascreenputs(char* s, int n)
 	if(logo == nil){
 		loadlogo();
 		if(logo != nil){
+			fitlogo(scr);
 			drawboot(scr);
 			r = scr->gscreen->clipr;
 		}
@@ -324,6 +403,7 @@ vgascreenwin(VGAscr* scr)
 	if((p = getconf("*dpi")) != nil)
 		drawdpi = atoi(p);
 	loadlogo();
+	fitlogo(scr);
 	lock(&vgascreenlock);
 	memset(conl, 0, sizeof conl);
 	drawboot(scr);
@@ -349,6 +429,7 @@ vgabootlogo(void)
 	loadlogo();
 	if(logo == nil)
 		return;
+	fitlogo(scr);
 	lock(&vgascreenlock);
 	drawboot(scr);
 	flushmemscreen(scr->gscreen->clipr);
