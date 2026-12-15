@@ -188,6 +188,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 static char Ebusy[] = "vga already configured";
 static char Enoscreen[] = "set the screen size first";
 
+static int sizeset;	/* a size since the screen was last drawn anew */
+
 static void
 vgactl(VGAscr *scr, Cmdbuf *cb)
 {
@@ -294,6 +296,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		qlock(&drawlock);
 		deletescreenimage();
 		setscreensize(scr, r.max.x, r.max.y, z, chan, scr->tilt);
+		sizeset = 1;	/* drawinit draws the screen anew */
 		qunlock(&drawlock);
 		return;
 
@@ -355,7 +358,17 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			scr->dev->drawinit(scr);
 		hwblank = scr->blank != nil;
 		hwaccel = scr->fill != nil || scr->scroll != nil;
+		if(ct->index == CMdrawinit && !sizeset){
+			/*
+			 * the screen is as it was: only the card's drawing
+			 * is set up again, and what the window system drew
+			 * is left
+			 */
+			qunlock(&drawlock);
+			return;
+		}
 	Resized:
+		sizeset = 0;
 		vgascreenwin(scr);
 		resetscreenimage();
 		qunlock(&drawlock);
