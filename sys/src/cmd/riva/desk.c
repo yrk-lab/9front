@@ -439,9 +439,11 @@ deskinsert(int d)
 	for(i=ndesk; i>d; i--){
 		deskcur[i] = deskcur[i-1];
 		deskfrom[i] = deskfrom[i-1];
+		deskguest[i] = deskguest[i-1];
 	}
 	deskcur[d] = nil;
 	deskfrom[d] = 0;
+	deskguest[d] = 0;
 	ndesk++;
 	for(i=0; i<ndesk; i++)
 		if(deskfrom[i] > d)
@@ -462,10 +464,12 @@ deskremove(int d)
 	for(i=d; i<ndesk-1; i++){
 		deskcur[i] = deskcur[i+1];
 		deskfrom[i] = deskfrom[i+1];
+		deskguest[i] = deskguest[i+1];
 	}
 	ndesk--;
 	deskcur[ndesk] = nil;
 	deskfrom[ndesk] = 0;
+	deskguest[ndesk] = 0;
 	for(i=0; i<ndesk; i++)
 		if(deskfrom[i] == d+1)
 			deskfrom[i] = from;
@@ -536,6 +540,28 @@ deskspaces(void)
 		deskremove(d);
 	}
 	barchanged();
+}
+
+/*
+ * desktops kept for a monitor unplugged, left empty when it came
+ * back, go; so do spaces left empty
+ */
+void
+deskguests(void)
+{
+	int d, i, n;
+
+	for(d=ndesk-1; d>=0; d--){
+		if(!deskguest[d] || d == curdesk)
+			continue;
+		n = 0;
+		for(i=0; i<nwindow; i++)
+			if(!window[i]->deleted && onmon(window[i]) && window[i]->desk == d)
+				n++;
+		if(n == 0)
+			deskremove(d);
+	}
+	deskspaces();
 }
 
 /* w to desktop d, which stays or goes as shown */
