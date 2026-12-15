@@ -193,6 +193,7 @@ struct Window
 	int			homedesk;	/* its desktop there, counting desktops, not spaces */
 	uchar		homefull;	/* fullscreen there */
 	uchar		homeshown;	/* its fullscreen space the one shown there */
+	uchar		homecur;	/* the current window when its monitor went */
 	int			desk;		/* the desktop it is on, of its monitor's */
 	uchar		deskaway;	/* hidden because its desktop is not shown */
 	uchar		soloed;		/* hidden to leave the current window alone */

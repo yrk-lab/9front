@@ -880,6 +880,7 @@ resized(void)
 	Rectangle r, oldr[Maxmon];
 	Window *full[Maxmon];
 	Image *fulli[Maxmon];
+	Window *cur;
 	static Mon old[Maxmon];
 	Window *w;
 	Screen *ws;
@@ -912,6 +913,7 @@ resized(void)
 	barinit();
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
 	n = 0;
+	cur = nil;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
 		r = monmove(w, old, oldn, oldr, &moved);
@@ -940,6 +942,14 @@ resized(void)
 					wuncurrent(w);
 				hidden[nhidden++] = w;
 				j = nhidden-1;
+			}
+		}
+		/* back where it was, it was current when it went: again */
+		if(moved && w->home == 0 && w->homecur){
+			w->homecur = 0;
+			if(j == nhidden && cur == nil){
+				incref(w);
+				cur = w;
 			}
 		}
 		incref(w);
@@ -971,6 +981,12 @@ resized(void)
 	}
 	if(n > 0)
 		bartop();
+	/* unless another window was made current meanwhile */
+	if(cur != nil){
+		if(!cur->deleted && input == nil)
+			wcurrent(cur);
+		wclose(cur);
+	}
 	/* desktops left for a monitor now back, and spaces left, go */
 	m = curmonn();
 	for(i=0; i<nmon; i++){
