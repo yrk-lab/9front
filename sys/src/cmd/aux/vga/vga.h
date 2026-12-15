@@ -228,6 +228,7 @@ typedef struct Vga {
 	char*	dspname[8];		/* the connector of each edid slot, nil = none */
 	int	dspon;			/* bit i: connector i lit now */
 	int	display;		/* chosen connector + 1, 0 = the driver's choice */
+	int	mirror;			/* connector + 1 showing the same picture, 0 = none */
 
 	void*	private;
 } Vga;

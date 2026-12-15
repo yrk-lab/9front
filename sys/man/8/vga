@@ -103,7 +103,8 @@ transmitter chips,
 .B sdvo-b
 and
 .BR sdvo-c ,
-listed when a chip answers there, with the EDID read through it.
+listed when a chip answers there, with the EDID read through it;
+selecting one drives the chip's DVI (TMDS) output from pipe A.
 Other drivers name none and print
 .BR - .
 .TP
@@ -180,6 +181,15 @@ letter alone will do
 .BR #hdmi-b ,
 .BR #b ).
 A mode taken from the EDID is then that display's own.
+.IB #N + M
+also shows the same picture on display
+.I M
+(mirror), from the chip's other pipe, in
+.IR M 's
+own timings for that size when its EDID lists them;
+.B igfx
+does this on the 915 to 965 chips, e.g.
+.BR auto,#lvds+sdvo-b .
 .PP
 The mode must appear in 
 .B /lib/vgadb
