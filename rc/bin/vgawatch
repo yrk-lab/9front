@@ -19,7 +19,8 @@ if(~ $#last 0)
 	exit	# the driver names no connectors
 while(){
 	# sleep on the hotplug interrupt; poll where there is none
-	if(! read </dev/vgaevent >/dev/null >[2]/dev/null)
+	# one read takes one whole event; read(1) would take a byte of each
+	if(! dd -if /dev/vgaevent -bs 64 -count 1 >/dev/null >[2]/dev/null)
 		sleep 2
 	# let the connector settle, and gather what else comes
 	sleep 1
