@@ -155,6 +155,7 @@ struct Sdvo {
 	int	outputs;	/* the outputs it has (SDVO_OUTPUT_ flags) */
 	int	attached;	/* those with a display attached */
 	int	ddc;		/* control bus switch that reaches the monitor's DDC */
+	int	pin;		/* GMBUS pin pair of its control bus */
 };
 
 struct Igfx {
@@ -418,6 +419,7 @@ devtype(Igfx*igfx)
 }
 
 static Edid* snarfgmedid(Igfx*, int port, int addr);
+static void snarfvbt(Igfx*);
 static void snarfsdvo(Igfx*, int x);
 static Edid* snarfsdvoedid(Igfx*, Sdvo*);
 static Edid* snarfdpedid(Igfx*, Dp *dp, int addr);
@@ -668,6 +670,9 @@ snarf(Vga* vga, Ctlr* ctlr)
 
 	for(x=0; x<igfx->npipe; x++)
 		snarfpipe(igfx, x);
+
+	if(igfx->type == TypeG45)
+		snarfvbt(igfx);
 
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
@@ -2563,7 +2568,7 @@ snarfgmedid(Igfx *igfx, int port, int addr)
  * like the other OSes do: the GMBUS engine fails to talk to them.
  */
 enum {
-	SdvoGpio	= 0x5020,	/* GPIOE, GMBUS pin 5 (dpb) */
+	SdvoPin		= 5,	/* default control bus: GMBUS pin pair 5 (dpb) */
 
 	GpClkdirmask	= 1<<0,
 	GpClkdirout	= 1<<1,
@@ -2684,16 +2689,38 @@ bbget(Bb *b, int ack)
 	return v;
 }
 
-static void
-bbinit(Bb *b, Igfx *igfx)
+/* GPIO register of a GMBUS pin pair */
+static u32int
+gpioreg(int pin)
 {
+	static u32int reg[] = {
+		0, 0x5014, 0x5010, 0x5018, 0x501C, 0x5020, 0x5024,
+	};
+
+	if(pin <= 0 || pin >= nelem(reg))
+		return 0;
+	return reg[pin];
+}
+
+static int
+bbinit(Bb *b, Igfx *igfx, int pin)
+{
+	u32int v;
+
 	b->igfx = igfx;
-	b->a = SdvoGpio;
+	if((b->a = gpioreg(pin)) == 0){
+		werrstr("bad pin %d", pin);
+		return -1;
+	}
 	/* hand the pins from the GMBUS engine to the GPIO bits */
 	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
-	b->keep = rr(igfx, b->a) & GpPullupoff;
+	v = rr(igfx, b->a);
+	b->keep = v & GpPullupoff;
 	bbsda(b, 1);
 	bbscl(b, 1);
+	trace("%s: gpio %#ux: %#.8ux, released %#.8ux\n", igfx->ctlr->name,
+		b->a, v, rr(igfx, b->a));
+	return 0;
 }
 
 /* write wn bytes, then read rn bytes after a repeated start; -1 on error */
@@ -2727,6 +2754,69 @@ bbxfer(Bb *b, int addr, uchar *w, int wn, uchar *r, int rn)
 Err:
 	bbstop(b);
 	return -1;
+}
+
+/*
+ * The video BIOS's tables (VBT) list the outputs the board wired:
+ * for SDVO, the chip's address and the pin pair of its control bus.
+ */
+static void
+snarfvbt(Igfx *igfx)
+{
+	enum { Romsize = 0x10000 };
+	uchar *rom, *p, *e, *b, *d;
+	int fd, i, n, len, bdb, size, nchild;
+	Sdvo *s;
+
+	if((fd = open("#P/realmodemem", OREAD)) < 0)
+		return;
+	rom = alloc(Romsize);
+	n = pread(fd, rom, Romsize, 0xC0000);
+	close(fd);
+	if(n < 0x100 || rom[0] != 0x55 || rom[1] != 0xAA)
+		goto Out;
+	for(p = rom; p+4 <= rom+n; p++)
+		if(memcmp(p, "$VBT", 4) == 0)
+			break;
+	if(p+0x30 > rom+n)
+		goto Out;
+	bdb = p[0x1C] | p[0x1D]<<8 | p[0x1E]<<16 | p[0x1F]<<24;
+	b = p + bdb;
+	if(bdb <= 0 || b+0x16 > rom+n || memcmp(b, "BIOS_DATA_BLOCK", 15) != 0)
+		goto Out;
+	trace("%s: vbt: bdb version %d\n", igfx->ctlr->name, b[0x10] | b[0x11]<<8);
+	e = b + (b[0x14] | b[0x15]<<8);
+	if(e > rom+n)
+		e = rom+n;
+	b += b[0x12] | b[0x13]<<8;
+	for(; b+3 <= e; b += 3+len){
+		len = b[1] | b[2]<<8;
+		if(b+3+len > e)
+			break;
+		if(b[0] != 2 || len < 5)	/* general definitions */
+			continue;
+		size = b[3+4];
+		if(size < 20)
+			break;
+		nchild = (len - 5) / size;
+		for(i=0; i<nchild; i++){
+			d = b+3+5 + i*size;
+			if((d[2] | d[3]) == 0)
+				continue;
+			trace("%s: vbt: child %d: type %#.4ux port %d i2c pin %d addr %#.2ux ddc pin %d\n",
+				igfx->ctlr->name, i, d[2] | d[3]<<8, d[16], d[17], d[18], d[19]);
+			/* dvo port 1 = SDVO B, 2 = SDVO C */
+			if(d[16] < 1 || d[16] > 2 || d[18] == 0)
+				continue;
+			s = &igfx->sdvo[d[16]-1];
+			s->addr = d[18] >> 1;
+			if(gpioreg(d[17]) != 0)
+				s->pin = d[17];
+		}
+		break;
+	}
+Out:
+	free(rom);
 }
 
 /*
@@ -2812,11 +2902,20 @@ snarfsdvo(Igfx *igfx, int x)
 	uchar r[2];
 
 	s = &igfx->sdvo[x];
-	s->addr = 0;
-	if(((x == 0 ? igfx->sdvob.v : igfx->sdvoc.v) & SdvoDetected) == 0)
+	if(((x == 0 ? igfx->sdvob.v : igfx->sdvoc.v) & SdvoDetected) == 0
+	&& s->addr == 0){
+		s->addr = 0;
 		return;
-	bbinit(&b, igfx);
-	s->addr = SdvoAddr + x;
+	}
+	/* the BIOS's tables said where, else the usual place */
+	if(s->addr == 0)
+		s->addr = SdvoAddr + x;
+	if(s->pin == 0)
+		s->pin = SdvoPin;
+	if(bbinit(&b, igfx, s->pin) < 0){
+		s->addr = 0;
+		return;
+	}
 	if(sdvocmd(&b, s, SdvoGetcaps, nil, 0, s->caps, sizeof s->caps) < 0){
 		s->addr = 0;
 		return;
@@ -2842,7 +2941,8 @@ snarfsdvoedid(Igfx *igfx, Sdvo *s)
 	Bb bb;
 	int i;
 
-	bbinit(&bb, igfx);
+	if(bbinit(&bb, igfx, s->pin) < 0)
+		return nil;
 	for(i=1; i<=3; i++){
 		b = 1<<i;	/* DDC1, DDC2, DDC3 */
 		if(sdvocmd(&bb, s, SdvoBusswitch, &b, 1, nil, 0) < 0)
