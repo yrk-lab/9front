@@ -693,6 +693,21 @@ igfxcurregs(VGAscr* scr, int pipe)
  * framebuffer at GTT 0), ZP for a whole or mirrored screen.
  */
 static Point curorg[NPIPE];
+static Point cursz[NPIPE];	/* pipe's size; 0: cursor always on */
+static int curon[NPIPE];	/* pipe's cursor plane on, -1 unknown */
+
+/* an extended screen's pipe's size (PIPExSRC); ZP for one screen or a mirror */
+static Point
+igfxpipesize(VGAscr* scr, int pipe)
+{
+	u32int v;
+
+	if(eqpt(igfxplaneorg(scr, 0), ZP) && eqpt(igfxplaneorg(scr, 1), ZP)
+	&& eqpt(igfxplaneorg(scr, 2), ZP))
+		return ZP;
+	v = scr->mmio[(0x6001c | pipe*0x1000)/4];
+	return Pt((v>>16 & 0xFFF) + 1, (v & 0xFFF) + 1);
+}
 
 static Point
 igfxplaneorg(VGAscr* scr, int pipe)
@@ -724,6 +739,27 @@ igfxplaneorg(VGAscr* scr, int pipe)
 	return Pt(off%stride / 4, off/stride);
 }
 
+/*
+ * A cursor plane left on wholly outside its pipe (another monitor's
+ * part of an extended screen) starves the plane: the pipe shows
+ * black below some line. So each pipe's cursor is on only while
+ * the cursor is on that pipe.
+ */
+static void
+igfxcurshow(VGAscr* scr, u32int *r, int i, int on)
+{
+	if(curon[i] == on)
+		return;
+	curon[i] = on;
+	if(on && isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
+		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
+	else if(on)
+		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
+	else
+		r[CURCTL] &= ~(1<<5 | 7);
+	r[CURBASE] = scr->storage;	/* arm */
+}
+
 static int
 igfxcurmove(VGAscr* scr, Point p)
 {
@@ -733,10 +769,15 @@ igfxcurmove(VGAscr* scr, Point p)
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
 			x = p.x + scr->offset.x - curorg[i].x;
-			if(x < 0) x = -x | 0x8000;
 			y = p.y + scr->offset.y - curorg[i].y;
+			if(cursz[i].x > 0 && (x <= -64 || y <= -64 || x >= cursz[i].x || y >= cursz[i].y)){
+				igfxcurshow(scr, r, i, 0);
+				continue;
+			}
+			if(x < 0) x = -x | 0x8000;
 			if(y < 0) y = -y | 0x8000;
 			r[CURPOS] = (y << 16) | x;
+			igfxcurshow(scr, r, i, 1);
 			/* Gen3 takes a new position when the base is written */
 			if(isgen3(scr->pci) && (r[CURCTL] & 7) != 0)
 				r[CURBASE] = scr->storage;
@@ -753,19 +794,12 @@ igfxcurenable(VGAscr* scr)
 
 	igfxenable(scr);
 	igfxcurload(scr, &cursor);
-	for(i=0; i<NPIPE; i++)
-		curorg[i] = igfxplaneorg(scr, i);
-	igfxcurmove(scr, ZP);
-
 	for(i=0; i<NPIPE; i++){
-		if((r = igfxcurregs(scr, i)) != nil){
-			if(isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
-				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
-			else
-				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
-			r[CURBASE] = scr->storage;
-		}
+		curorg[i] = igfxplaneorg(scr, i);
+		cursz[i] = igfxpipesize(scr, i);
+		curon[i] = -1;
 	}
+	igfxcurmove(scr, ZP);
 }
 
 static void
