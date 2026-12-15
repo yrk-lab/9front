@@ -876,8 +876,10 @@ void
 resized(void)
 {
 	Image *im;
-	int i, j, k, m, oldn, moved, shown;
+	int i, j, k, m, n, oldn, moved, shown;
 	Rectangle r, oldr[Maxmon];
+	Window *full[Maxmon];
+	Image *fulli[Maxmon];
 	static Mon old[Maxmon];
 	Window *w;
 	Screen *ws;
@@ -909,6 +911,7 @@ resized(void)
 	draw(view, view->r, background, nil, ZP);
 	barinit();
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
+	n = 0;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
 		r = monmove(w, old, oldn, oldr, &moved);
@@ -946,10 +949,28 @@ resized(void)
 		} else {
 			im = allocwindow(wscreen, r, Refbackup, DNofill);
 		}
-		if(im!=nil)
+		if(im!=nil){
+			if(w->fullscreen && j == nhidden && n < nelem(full)){
+				incref(w);
+				full[n] = w;
+				fulli[n++] = im;
+			}
 			wsendctlmesg(w, Reshaped, r, im);
+		}
 		wclose(w);
 	}
+	/*
+	 * a fullscreen window shown is over its monitor's bar, once it
+	 * has its new image: until then the bar goes on top
+	 */
+	for(i=0; i<n; i++){
+		waitdrawn(full[i], fulli[i]);
+		if(!full[i]->deleted && full[i]->i == fulli[i])
+			wtopme(full[i]);
+		wclose(full[i]);
+	}
+	if(n > 0)
+		bartop();
 	/* desktops left for a monitor now back, and spaces left, go */
 	m = curmonn();
 	for(i=0; i<nmon; i++){
