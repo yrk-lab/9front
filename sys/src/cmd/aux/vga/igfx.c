@@ -1777,7 +1777,13 @@ load(Vga* vga, Ctlr* ctlr)
 			csr(igfx, igfx->dpll[x].ctrl.a, 1<<31, 0);
 	}
 
-	/* program lcd power */
+	/*
+	 * program lcd power, once the panel's power cycle delay (after
+	 * an earlier power off) is over: within it a power on is lost
+	 */
+	if(igfx->ppstatus.a != 0 && (igfx->ppcontrol.v & 1) != 0)
+		for(x=0; x<200 && (rr(igfx, igfx->ppstatus.a) & 1<<27) != 0; x++)
+			sleep(10);
 	loadreg(igfx, igfx->ppcontrol);
 
 	/* program new clock sources */
