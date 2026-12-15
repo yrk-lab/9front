@@ -4,7 +4,14 @@
 #include "iolib.h"
 int vsnprintf(char *buf, int nbuf, const char *fmt, va_list args){
 	int n;
-	FILE *f=sopenw();
+	char c;
+	FILE *f;
+	/* C99's length query: a byte, not a malloc'd buffer that leaks */
+	if(buf==NULL || nbuf<=0){
+		buf=&c;
+		nbuf=1;
+	}
+	f=sopenw();
 	if(f==NULL)
 		return 0;
 	setvbuf(f, buf, _IOFBF, nbuf);
