@@ -636,6 +636,15 @@ layoutname(void)
 	return buf;
 }
 
+/* a piece of the plug: the bar's colour over the fill f, col off it */
+static void
+plug(Image *b, Rectangle r, Rectangle f, Image *col)
+{
+	draw(b, r, col, nil, ZP);
+	if(rectclip(&r, f))
+		draw(b, r, role[DBar], nil, ZP);
+}
+
 /*
  * the battery in r: an outline with a tip and the charge filled in;
  * charging, a bolt over it in a cut of the bar's colour, notching
@@ -677,14 +686,16 @@ drawbattery(Image *b, Rectangle r, Image *col)
 		fillpoly(b, p, 7, 0, role[DGood], ZP);
 		break;
 	case Bmains:
-		if(battery < 100)
-			break;
-		/* the plug: a body and two prongs to the right */
+		/*
+		 * the plug, a body and two prongs to the right: cut out
+		 * of the fill, and in the fill's colour where there is
+		 * none, as when the charge is held below full
+		 */
 		h = n/3;
-		draw(b, Rect(c.x-h, c.y-h/2-1, c.x+1, c.y+h/2+1), role[DBar], nil, ZP);
-		draw(b, Rect(c.x+1, c.y-h/2, c.x+h, c.y-h/2+1), role[DBar], nil, ZP);
-		draw(b, Rect(c.x+1, c.y+h/2-1, c.x+h, c.y+h/2), role[DBar], nil, ZP);
-		draw(b, Rect(c.x-h-2, c.y, c.x-h, c.y+1), role[DBar], nil, ZP);
+		plug(b, Rect(c.x-h, c.y-h/2-1, c.x+1, c.y+h/2+1), f, col);
+		plug(b, Rect(c.x+1, c.y-h/2, c.x+h, c.y-h/2+1), f, col);
+		plug(b, Rect(c.x+1, c.y+h/2-1, c.x+h, c.y+h/2), f, col);
+		plug(b, Rect(c.x-h-2, c.y, c.x-h, c.y+1), f, col);
 		break;
 	}
 }
