@@ -31,6 +31,7 @@ struct Graph
 	int		ir;		/* r's corners' radius */
 	int		*inset;		/* rows cut off a corner's columns, ir of them */
 	int		mark;		/* its name a watermark in r */
+	int		band;		/* lab a band over r in the well, not a column */
 	uvlong		last, lastmax;	/* the newest value, for its label */
 };
 
@@ -710,7 +711,42 @@ markfont(Graph *g, char *name)
 	return nil;
 }
 
-/* g's name in the label column, its value under it, or the name in the well */
+/* the bold of the font, if fontsrv has it */
+Font*
+boldfont(void)
+{
+	static Font *f;
+	static int tried;
+	char *s, *p;
+
+	if(tried)
+		return f != nil? f : font;
+	tried = 1;
+	if(font->name != nil && (p = strstr(font->name, "/GoRegular/")) != nil){
+		s = smprint("%.*s/GoBold/%s", (int)(p-font->name), font->name, p+11);
+		if(s != nil)
+			f = openfont(display, s);
+		free(s);
+	}
+	return f != nil? f : font;
+}
+
+/* g's newest value in its own unit */
+void
+valstr(Graph *g, char *buf, int n)
+{
+	if(g->newvalue == tempval)
+		snprint(buf, n, "%llud°C", g->last);
+	else if(g->lastmax > 0)
+		snprint(buf, n, "%llud%%", g->last*100/g->lastmax);
+	else
+		snprint(buf, n, "%llud", g->last);
+}
+
+/*
+ * g's name in the label column, its value under it; or both in a
+ * band over the graph; or the name in the well
+ */
 void
 drawlab(Graph *g)
 {
@@ -734,17 +770,23 @@ drawlab(Graph *g)
 	r = g->lab;
 	if(Dx(r) <= 0)
 		return;
+	if(g->band){
+		draw(screen, r, wellbg, nil, ZP);
+		f = boldfont();
+		p = Pt(r.min.x+2, r.min.y+2);
+		string(screen, p, display->theme[DText], ZP, f, name);
+		valstr(g, buf, sizeof buf);
+		p.x = r.max.x-2-stringwidth(font, buf);
+		if(p.x > r.min.x+2+stringwidth(f, name)+4)
+			string(screen, Pt(p.x, r.min.y+2), display->theme[DTextdim], ZP, font, buf);
+		return;
+	}
 	draw(screen, r, display->theme[DBack], nil, ZP);
 	p = Pt(r.min.x+Labspace, r.min.y);
 	string(screen, p, display->theme[DText], ZP, font, name);
 	if(Dy(r) < 2*font->height)
 		return;
-	if(g->newvalue == tempval)
-		snprint(buf, sizeof buf, "%llud°C", g->last);
-	else if(g->lastmax > 0)
-		snprint(buf, sizeof buf, "%llud%%", g->last*100/g->lastmax);
-	else
-		snprint(buf, sizeof buf, "%llud", g->last);
+	valstr(g, buf, sizeof buf);
 	string(screen, Pt(p.x, p.y+font->height), display->theme[DTextdim], ZP, font, buf);
 }
 
@@ -1610,7 +1652,7 @@ labwidth(char *l)
 void
 resize(void)
 {
-	int i, j, k, x, y, dx, dy, ondata, maxx, lw, w, gap, rad, fw;
+	int i, j, k, x, y, dx, dy, ondata, maxx, lw, w, gap, rad, fw, row;
 	Graph *g;
 	Rectangle area, machr, slot, r;
 	uvlong v, vmax;
@@ -1625,12 +1667,16 @@ resize(void)
 	x = screen->r.min.x;
 	y = screen->r.min.y + Labspace+font->height+Labspace;
 	dy = (screen->r.max.y - y)/ngraph;
+	/* long and low: the graphs side by side, each at least square */
+	row = ngraph > 1 && Dx(screen->r)/nmach/ngraph >= screen->r.max.y - y;
+	if(row)
+		dy = screen->r.max.y - y;
 	lw = 0;
 	for(i=0; i<ngraph; i++)
 		if((w = labwidth(graph[i].label)) > lw)
 			lw = w;
 	lw += 2*Labspace+2;
-	if((Dx(screen->r)-lw)/nmach < dy || dy < font->height+2)
+	if(row || (Dx(screen->r)-lw)/nmach < dy || dy < font->height+2)
 		lw = 0;
 	labx = x+lw;
 
@@ -1640,6 +1686,8 @@ resize(void)
 
 	/* the look the graphs' size allows: frames no more than a quarter */
 	dx = (maxx - labx)/nmach;
+	if(row)
+		dx /= ngraph;
 	for(look=Lwell; look<Lplain; look++){
 		gap = decor[look][0];
 		rad = decor[look][1];
@@ -1659,6 +1707,8 @@ resize(void)
 	area = insetrect(area, gap/2);
 	dx = Dx(area)/nmach;
 	dy = Dy(area)/ngraph;
+	if(row)
+		dy = Dy(area);
 	for(i=0; i<nmach; i++){
 		machr = Rect(area.min.x+i*dx, area.min.y, area.min.x+(i+1)*dx, area.max.y);
 		if(i == nmach-1)
@@ -1667,13 +1717,22 @@ resize(void)
 			draw(screen, Rect(machr.min.x-1, machr.min.y, machr.min.x, machr.max.y), display->theme[DBorder], nil, ZP);
 		for(j=0; j<ngraph; j++){
 			g = &graph[i*ngraph+j];
-			slot = Rect(machr.min.x, area.min.y+j*dy, machr.max.x, area.min.y+(j+1)*dy);
-			if(j == ngraph-1)
-				slot.max.y = area.max.y;
+			if(row){
+				w = Dx(machr)/ngraph;
+				slot = Rect(machr.min.x+j*w, area.min.y, machr.min.x+(j+1)*w, area.max.y);
+				if(j == ngraph-1)
+					slot.max.x = machr.max.x;
+			}else{
+				slot = Rect(machr.min.x, area.min.y+j*dy, machr.max.x, area.min.y+(j+1)*dy);
+				if(j == ngraph-1)
+					slot.max.y = area.max.y;
+			}
 			if(look == Lplain){
 				g->well = slot;
-				if(j < ngraph-1)
+				if(j < ngraph-1 && !row)
 					g->well.max.y--;
+				if(j < ngraph-1 && row)
+					g->well.max.x--;
 				g->r = g->well;
 			}else{
 				g->well = insetrect(slot, gap/2);
@@ -1697,9 +1756,17 @@ resize(void)
 			if(g->ndata > ondata)
 				memset(g->data+ondata, 0, (g->ndata-ondata)*sizeof(ulong));
 			g->lab = ZR;
+			g->band = 0;
 			if(lw > 0 && i == 0)
 				g->lab = Rect(x, g->well.min.y, labx-1, g->well.max.y);
 			g->mark = lw == 0;
+			/* in a row, the name and value in a band over the graph, if it is high enough */
+			if(row && 2*Dy(g->r) >= 5*font->height){
+				g->lab = Rect(g->r.min.x+g->ir, g->r.min.y, g->r.max.x-g->ir, g->r.min.y+font->height+4);
+				g->r.min.y = g->lab.max.y;
+				g->band = 1;
+				g->mark = 0;
+			}
 			if(g->fade == nil || g->fadeht != Dy(g->r) || g->fadegen != themegen){
 				freeimage(g->fade);
 				if(dark)

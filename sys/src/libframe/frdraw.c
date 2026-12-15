@@ -14,7 +14,9 @@ _frdrawtext(Frame *f, Point pt, Image *text, Image *back)
 	for(nb=0,b=f->box; nb<f->nbox; nb++, b++){
 		_frcklinewrap(f, &pt, b);
 		if(b->nrune >= 0){
-			stringbg(f->b, pt, text, ZP, f->font, (char*)b->ptr, back, pt);
+			/* the back to the line's height only, not the glyphs' */
+			draw(f->b, Rect(pt.x, pt.y, pt.x+b->wid, pt.y+f->font->height), back, nil, pt);
+			string(f->b, pt, text, ZP, f->font, (char*)b->ptr);
 		}
 		pt.x += b->wid;
 	}
@@ -101,7 +103,7 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 			x = f->r.max.x;
 		draw(f->b, Rect(pt.x, pt.y, x, pt.y+f->font->height), back, nil, pt);
 		if(b->nrune >= 0)
-			stringnbg(f->b, pt, text, ZP, f->font, ptr, nr, back, pt);
+			stringn(f->b, pt, text, ZP, f->font, ptr, nr);
 		pt.x += w;
 	    Continue:
 		b++;

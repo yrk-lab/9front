@@ -686,7 +686,7 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 {
 	Point p;
 	char buf[64], *s;
-	int i, k, n, v[Ngraph];
+	int i, k, n, ro, ri, v[Ngraph];
 	Rectangle r;
 	Image *col;
 
@@ -705,16 +705,26 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		x = r.min.x - 14;
 	}
 	if(essid[0]){
-		/* the network's name only in wifi/ctl: three arcs, the outer as high as the chip but 4 */
-		n = (chipht-4)/3;
-		p = Pt(x-6-2*n, cy+(chipht-4)/2-1);
-		/* each arc two pixels thick, a dot at the base */
-		for(i=1; i<=3; i++){
-			arc(b, p, n*i, n*i, 0, role[DTextdim], ZP, 45, 90);
-			arc(b, p, n*i-1, n*i-1, 0, role[DTextdim], ZP, 45, 90);
+		/*
+		 * the network's name only in wifi/ctl: three arcs and a
+		 * dot, from the battery's top to its bottom; the arcs'
+		 * radii as 34, 64 and 94 to the dot's 13
+		 */
+		n = chipht*55/100;
+		k = (13*n+58)/116;
+		if(k < 1)
+			k = 1;
+		p.y = cy-n/2+n-1-k;
+		ro = p.y-(cy-n/2);	/* the outer radius */
+		p.x = x-6-ro*707/1000;
+		/* each arc two pixels thick */
+		for(i=0; i<3; i++){
+			ri = ro*(34+30*i)/94;
+			arc(b, p, ri, ri, 0, role[DTextdim], ZP, 45, 90);
+			arc(b, p, ri-1, ri-1, 0, role[DTextdim], ZP, 45, 90);
 		}
-		fillellipse(b, p, 1, 1, role[DTextdim], ZP);
-		x -= 14+4*n;
+		fillellipse(b, p, k, k, role[DTextdim], ZP);
+		x -= 6+2*(ro*707/1000)+14;
 	}
 	s = layoutname();
 	n = stringwidth(font, s) + 2*(chipht/5);
