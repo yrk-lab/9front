@@ -1498,7 +1498,10 @@ movepipe(Igfx *igfx, int port, int x, int want)
 
 	if(x == want)
 		return x;
-	switch(port){
+	/* before the switch: a PCH's HDMI ports share numbers with G45's SDVO */
+	if(ispchhdmi(igfx, port))
+		r = &igfx->hdmi[port-PortDPA].ctl;
+	else switch(port){
 	case PortVGA:
 		r = &igfx->adpa;
 		break;
@@ -1512,10 +1515,6 @@ movepipe(Igfx *igfx, int port, int x, int want)
 		r = &igfx->sdvoc;
 		break;
 	default:
-		if(ispchhdmi(igfx, port)){
-			r = &igfx->hdmi[port-PortDPA].ctl;
-			break;
-		}
 		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
 		return x;
 	}
