@@ -21,6 +21,8 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 uvlong (*gpubusy)(void);
 uvlong (*blitbusy)(void);
 
+static int sizeset;	/* a size since the screen was last drawn anew */
+
 enum {
 	Qdir,
 	Qvgactl,
@@ -297,6 +299,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		qlock(&drawlock);
 		deletescreenimage();
 		setscreensize(scr, r.max.x, r.max.y, z, chan, scr->tilt);
+		sizeset = 1;	/* drawinit draws the screen anew */
 		qunlock(&drawlock);
 		return;
 
@@ -360,6 +363,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		/* on if the card fills or scrolls, or a GPU draws 'T' (gputri) */
 		hwaccel = scr->fill != nil || scr->scroll != nil || gputri != nil;
 	Resized:
+		sizeset = 0;
 		vgascreenwin(scr);
 		resetscreenimage();
 		qunlock(&drawlock);
@@ -367,7 +371,22 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 
 	case CMdrawinit:
 		qlock(&drawlock);
-		goto Init;
+		if(sizeset)
+			goto Init;
+		/*
+		 * the screen is as it was: only the card's drawing is
+		 * set up again, and what the window system drew is left
+		 */
+		if(scr->gscreen == nil){
+			qunlock(&drawlock);
+			error(Enoscreen);
+		}
+		if(scr->dev && scr->dev->drawinit)
+			scr->dev->drawinit(scr);
+		hwblank = scr->blank != nil;
+		hwaccel = scr->fill != nil || scr->scroll != nil || gputri != nil;
+		qunlock(&drawlock);
+		return;
 
 	case CMlinear:
 		if(cb->nf!=2 && cb->nf!=3)
