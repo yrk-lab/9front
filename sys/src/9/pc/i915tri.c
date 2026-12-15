@@ -172,7 +172,9 @@ enum {
 
 	Cmpalways	= 0,
 	Cmpgreater	= 5,
+	Factzero	= 1,
 	Factone	= 2,
+	Factsrcalpha	= 5,
 	Factinvsrcalpha	= 6,
 
 	/* the map state */
@@ -1896,8 +1898,18 @@ mkbatch(Call *c, float *g, int n)
 		| (c->gouraud ? 0 : S4flatcolor);
 	b[i++] = 0;				/* S5: all channels written; no stencil, fog, dither */
 	s6 = S6colorwrite | 2<<0;		/* tristrip provoking vertex as Mesa */
-	if(c->op == SoverD && !c->opaque)
-		s6 |= S6blend | 0<<12 | Factone<<8 | Factinvsrcalpha<<4;	/* add: one, 1 - source alpha */
+	switch(c->op){
+	case SoverD:
+		if(!c->opaque)
+			s6 |= S6blend | 0<<12 | Factone<<8 | Factinvsrcalpha<<4;	/* add: one, 1 - source alpha */
+		break;
+	case DinS:
+		s6 |= S6blend | 0<<12 | Factzero<<8 | Factsrcalpha<<4;	/* D·αs */
+		break;
+	case DoutS:
+		s6 |= S6blend | 0<<12 | Factzero<<8 | Factinvsrcalpha<<4;	/* D·(1 − αs) */
+		break;
+	}
 	if(c->z != nil){
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
@@ -2006,8 +2018,19 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	spitch = dpitch = 0;
 	sr = ZR;
 	src = p->src;
-	if(p->op != S && p->op != SoverD)
+	switch(p->op){
+	case S:
+	case SoverD:
+		break;
+	case DinS:
+	case DoutS:
+		/* blends of the target only; memdraw's depth writes under them are left to it */
+		if(p->mode & Zwrite)
+			return 0;
+		break;
+	default:
 		return 0;
+	}
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return 0;
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
