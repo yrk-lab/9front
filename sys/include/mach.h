@@ -302,6 +302,7 @@ int		machbyname(char*);
 int		nextar(Biobuf*, int, char*);
 Map*		newmap(Map*, int);
 void		objtraverse(void(*)(Sym*, void*), void*);
+int		objdupok(Sym*);
 int		objtype(Biobuf*, char**);
 uvlong		pc2sp(uvlong);
 long		pc2line(uvlong);
