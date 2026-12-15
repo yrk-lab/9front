@@ -221,6 +221,29 @@ nodelookup(Wifi *wifi, uchar *bssid, int new)
 	return nn;
 }
 
+/*
+ * the signal in dBm of a frame the driver is about to pass
+ * to wifiiq, for the node that sent it
+ */
+void
+wifirssi(Wifi *wifi, Block *b, int rssi)
+{
+	Wifipkt *w;
+	Wnode *wn;
+
+	if(rssi >= 0 || rssi < -120 || BLEN(b) < WIFIHDRSIZE)
+		return;
+	w = (Wifipkt*)b->rp;
+	if((w->fc[0] & 0x0c) == 0x04)	/* control */
+		return;
+	if((wn = nodelookup(wifi, w->a2, 0)) == nil)
+		return;
+	if(wn->rssi == 0)
+		wn->rssi = rssi;
+	else
+		wn->rssi = (3*wn->rssi + rssi) / 4;
+}
+
 void
 wifitxfail(Wifi *wifi, Block *b)
 {
@@ -1155,6 +1178,8 @@ wifistat(Wifi *wifi, char *p, char *e)
 		p = seprint(p, e, "bssid: %E\n", wn->bssid);
 		p = seprint(p, e, "status: %s\n", wn->status);
 		p = seprint(p, e, "channel: %.2d\n", wn->channel);
+		if(wn->rssi != 0)
+			p = seprint(p, e, "signal: %d\n", wn->rssi);
 
 		/* only print key ciphers and key length */
 		rlock(&wifi->crypt);
@@ -1189,6 +1214,8 @@ wifistat(Wifi *wifi, char *p, char *e)
 		essid[Essidlen] = 0;
 		p = seprint(p, e, "node: %E %.4x %-11ld %.2d %s\n",
 			wn->bssid, wn->cap, TK2MS(now - wn->lastseen), wn->channel, essid);
+		if(wn->rssi != 0)
+			p = seprint(p, e, "rssi: %E %d\n", wn->bssid, wn->rssi);
 	}
 	return p;
 }

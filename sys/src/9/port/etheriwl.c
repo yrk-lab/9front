@@ -577,6 +577,7 @@ struct Ctlr {
 	} te;
 
 	uvlong systime;
+	int rssi;	/* of the last rx phy, dBm */
 
 	RXQ rx;
 	TXQ tx[7];
@@ -4149,6 +4150,46 @@ updatesystime(Ctlr *ctlr, u32int ts)
 	ctlr->systime += dt;
 }
 
+/*
+ * the strongest antenna's signal in dBm from an rx phy stat,
+ * 0 if unknown
+ */
+static int
+rxrssi(Ctlr *ctlr, uchar *d)
+{
+	int i, a, r, e;
+
+	r = 0;
+	switch(ctlr->family){
+	case 0:
+		if(ctlr->type == Type4965){
+			a = get16(d+20)>>4;
+			for(i = 0; i < 3; i++)
+				if(a & 1<<i && d[24+2*i] > r)
+					r = d[24+2*i];
+			if(r == 0)
+				return 0;
+			return r - (get16(d+22)>>7 & 0x7f) - 44;
+		}
+		for(i = 0; i < 3; i++)
+			if(d[28+2*i] > r)
+				r = d[28+2*i];
+		if(r == 0)
+			return 0;
+		return r - (get32(d+24)>>9 & 0x7f) - 44;
+	case 7000:
+	case 8000:
+		e = get32(d+28);
+		for(i = 0; i < 3; i++){
+			a = e>>8*i & 0xff;
+			if(a != 0 && (r == 0 || -a > r))
+				r = -a;
+		}
+		return r;
+	}
+	return 0;
+}
+
 static void
 receive(Ctlr *ctlr)
 {
@@ -4324,10 +4365,14 @@ receive(Ctlr *ctlr)
 		case 192:	/* rx phy */
 			if(len >= 8)
 				updatesystime(ctlr, get32(d+4));
+			if(len >= 34)
+				ctlr->rssi = rxrssi(ctlr, d);
 			break;
 		case 195:	/* rx done */
 			if(d + 2 > b->lim)
 				break;
+			if(d + 34 <= b->lim)
+				ctlr->rssi = rxrssi(ctlr, d);
 			d += d[1];
 			d += 56;
 			/* wet floor */
@@ -4359,6 +4404,7 @@ receive(Ctlr *ctlr)
 			put64(d - 8, ctlr->systime);
 			b->flag |= Btimestamp;
 
+			wifirssi(ctlr->wifi, b, ctlr->rssi);
 			wifiiq(ctlr->wifi, b);
 			break;
 		case 197:	/* rx compressed ba */
