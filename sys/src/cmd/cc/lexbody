@@ -38,6 +38,13 @@ pragincomplete(void)
 }
 
 void
+pragdupok(void)
+{
+	while(getnsc() != '\n')
+		;
+}
+
+void
 setinclude(char *p)
 {
 	int i;
