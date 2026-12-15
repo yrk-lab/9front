@@ -4,7 +4,7 @@ vga \- configure a VGA card
 .SH SYNOPSIS
 .B aux/vga
 [
-.B -BcdilpvV
+.B -BcdDilpvV
 ]
 [
 .B -b
@@ -68,6 +68,39 @@ disable the use of the hardware graphics cursor.
 include the color palette in whatever actions are performed,
 usually printing the contents.
 .TP
+.B -D
+list the controller's displays (connectors), one per line:
+its index
+.IR N ,
+its name, whether a monitor answers on it
+.RB ( connected
+or
+.BR none ),
+whether it is lit now
+.RB ( on
+or
+.BR off ),
+and then, from the monitor's EDID, its own mode,
+its size in cm and its name.
+Without
+.B -i
+or
+.BR -l ,
+.I vga
+exits after the list.
+The names are those of the
+.B igfx
+driver:
+.BR vga ,
+.BR lvds ,
+.BR edp ,
+and for each of the ports B to D
+.BR dp-\fIx\fP
+or, when an HDMI monitor answers there,
+.BR hdmi-\fIx\fP .
+Other drivers name none and print
+.BR - .
+.TP
 .B -i
 when used with
 .B -p
@@ -129,7 +162,18 @@ or
 not specifying it disables scaling altogether.
 .I #N
 is used to switch to a specific display using its index
-.IR N .
+.I N
+or, with
+.BR igfx ,
+its name as
+.B -D
+lists it;
+for a port that may be DP or HDMI, either name or the port's
+letter alone will do
+.RB ( #dp-b ,
+.BR #hdmi-b ,
+.BR #b ).
+A mode taken from the EDID is then that display's own.
 .PP
 The mode must appear in 
 .B /lib/vgadb
@@ -190,7 +234,8 @@ clients
 .RB ( dpi
 in
 .IR vga (3))
-from the image size the first connected display gives in its EDID
+from the image size the chosen display, or else the first connected one,
+gives in its EDID
 and the mode's width, unless
 .B *dpi
 is set in
@@ -201,8 +246,10 @@ A
 .I mode
 of
 .B auto
-is the display's own: the preferred timing of the first display
-that gives an EDID, or else the largest mode it lists, at 32 bits.
+is the display's own: the preferred timing of the display chosen by
+.B auto,#\fIN\fP
+or else of the first display that gives an EDID,
+or else the largest mode it lists, at 32 bits.
 The monitor type may then be
 .BR auto ,
 for the timing from the EDID itself.
