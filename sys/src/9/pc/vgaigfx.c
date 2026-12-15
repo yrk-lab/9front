@@ -13,19 +13,57 @@
 #include <cursor.h>
 #include "screen.h"
 
+/*
+ * The cursor image's pages. A page in the first megabyte is no good:
+ * Sandy Bridge's display was seen to scan the video BIOS there, not
+ * the page, so keep allocating until one lies above it.
+ */
+static void*
+curbuf(void)
+{
+	void *buf, *low[8];
+	int i, n;
+
+	for(n=0; n<nelem(low); n++){
+		buf = mallocalign(64*64*4, BY2PG, 0, 0);
+		if(buf == nil || PADDR(buf) >= MB)
+			break;
+		low[n] = buf;
+	}
+	for(i=0; i<n; i++)
+		free(low[i]);
+	if(buf != nil && PADDR(buf) < MB){
+		free(buf);
+		buf = nil;
+	}
+	return buf;
+}
+
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
-	int n;
-	u32int pa, *buf, *p, *e;
+	int i, n;
+	u32int pa, *buf, *gtt, *p, *e;
 
-	buf = mallocalign(64*64*4, BY2PG, 0, 0);
+	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
+	gtt = (u32int*)((uchar*)mmio + pci->mem[0].size/2);
+	p = gtt + n;
+
+	/*
+	 * the firmware maps stolen memory linearly into the aperture:
+	 * if that reaches its last 16K, the image can stay there.
+	 */
+	for(i=0; i<4; i++)
+		if((p[i] & 1) == 0 || (p[i] & ~0xFFF) != (gtt[0] & ~0xFFF) + ((n+i)<<12))
+			break;
+	if(i == 4)
+		return (uintptr)n << 12;
+
+	buf = curbuf();
 	if(buf == nil){
 		print("igfx: no memory for cursor image\n");
 		return 0;
 	}
-	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
-	p = (u32int*)((uchar*)mmio + pci->mem[0].size/2) + n;
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
 	for(e=p+4, pa=PADDR(buf); p<e; p++, pa+=1<<12)
 		*p = pa | 1;
