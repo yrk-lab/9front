@@ -325,7 +325,7 @@ overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, i
 		flushimage(display, 1);
 	}else{
 		canvas(b, v, tr, n, *cwp, *selp);
-		slide(o, deskr, a, b, dir, 0);
+		slide(o, deskr, a, b, dir, 0, 0);
 	}
 	freeimage(a);
 	freeimage(b);

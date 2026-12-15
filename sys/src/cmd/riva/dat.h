@@ -316,7 +316,7 @@ Cursor	sightcursor;
 Cursor	whitearrow;
 Cursor	query;
 Cursor	*corners[9];
-Cursor	skull;
+Cursor	confirmcursor;
 
 enum	/* colour roles: the theme's (draw.h), then riva's own */
 {

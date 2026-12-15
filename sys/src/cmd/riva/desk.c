@@ -222,10 +222,12 @@ enum
  * in window o, over r, picture a slides out to the left (dir 1) or
  * the right (-1) as b comes in from the other side, by the clock;
  * with shade, the bar's shadow over it.  What the screen shows is
- * let go at the first frame.
+ * let go at the first frame.  With fresh, b is the screen under o,
+ * taken again for the last frame, so that frame is what shows once
+ * o goes.
  */
 void
-slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade)
+slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade, int fresh)
 {
 	Image *f;
 	vlong t0;
@@ -245,6 +247,8 @@ slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade)
 			t = 1000;
 		k = 1000 - (1000-t)*(1000-t)/1000;
 		dx = Dx(r)*k/1000;
+		if(t == 1000 && fresh)
+			composeto(b, o, shade);
 		draw(f, r, a, nil, Pt(r.min.x+dir*dx, r.min.y));
 		if(dir > 0)
 			draw(f, Rect(r.max.x-dx, r.min.y, r.max.x, r.max.y), b, nil, r.min);
@@ -310,7 +314,7 @@ deskswitch(int d, int doslide)
 	}
 	if(!full)
 		topwindow(bar);
-	slide(o, r, a, b, dir, !full);
+	slide(o, r, a, b, dir, !full, 1);
 	freeimage(o);
 	flushimage(display, 1);
 Out:
@@ -688,86 +692,49 @@ wsysctlwrite(char *s)
 
 enum
 {
-	Fulltime	= 250,	/* ms, going fullscreen or back */
-	Fullstep	= 16,
+	Drawnwait	= 150,	/* ms at most for a program to draw at its new size */
 };
 
-static Image	*deskshot;	/* the desktop before going fullscreen */
-
 /*
- * Going fullscreen, the window grows from where it is to the screen
- * while the desktop slides away left; coming back, the reverse.  As
- * in a resize, the window keeps its old picture, and what it grows
- * into is filled with the back colour.  It is all drawn in a window
- * over everything, from pictures taken off the screen first; the
- * frames go by the clock, so a slow screen gets fewer of them.  The
- * caller frees the window once the real one is in place.
+ * wait, by the clock and Drawnwait at most, for w to have image i
+ * and its program to have drawn in it: it has read its new name,
+ * and a moment more to draw and flush
  */
-static Image*
-fullanim(Rectangle from, Rectangle to, int in)
+static void
+waitdrawn(Window *w, Image *i)
 {
-	Image *a, *pic;
-	Rectangle s, r;
 	Timer *tm;
-	int t, t0, dx;
-	double p;
+	int t;
 
-	s = screen->r;
-	pic = allocimage(display, from, screen->chan, 0, DNofill);
-	if(pic == nil)
-		return nil;
-	draw(pic, from, screen, nil, from.min);
-	if(in){
-		freeimage(deskshot);
-		deskshot = allocimage(display, s, screen->chan, 0, DNofill);
-		if(deskshot != nil)
-			draw(deskshot, s, screen, nil, s.min);
-	}
-	a = allocwindow(wscreen, s, Refbackup, DNofill);
-	if(a == nil){
-		freeimage(pic);
-		return nil;
-	}
-	t0 = nsec()/1000000;
-	for(;;){
-		t = nsec()/1000000 - t0;
-		if(t > Fulltime)
-			t = Fulltime;
-		p = (double)t/Fulltime;
-		p = p*p*(3-2*p);
-		dx = (in? p : 1-p) * Dx(s);
-		draw(a, s, role[DDesk], nil, ZP);
-		if(deskshot != nil)
-			draw(a, Rect(s.min.x, s.min.y, s.max.x-dx, s.max.y), deskshot, nil, Pt(s.min.x+dx, s.min.y));
-		r.min.x = from.min.x + p*(to.min.x-from.min.x);
-		r.min.y = from.min.y + p*(to.min.y-from.min.y);
-		r.max.x = from.max.x + p*(to.max.x-from.max.x);
-		r.max.y = from.max.y + p*(to.max.y-from.max.y);
-		draw(a, r, role[DBack], nil, ZP);
-		draw(a, r, pic, nil, pic->r.min);
-		border(a, r, 1, role[DBorder], ZP);
-		flushimage(display, 1);
-		if(t >= Fulltime)
+	for(t=0; t<Drawnwait; t+=Slidestep){
+		if(w->i == i && (!w->mouseopen || w->winnameread))
 			break;
-		tm = timerstart(Fullstep);
+		tm = timerstart(Slidestep);
 		recv(tm->c, nil);
 		timerstop(tm);
 	}
-	freeimage(pic);
-	return a;
+	tm = timerstart(3*Slidestep);
+	recv(tm->c, nil);
+	timerstop(tm);
 }
 
 /*
  * fullscreen: the window's content fills the screen, its border just
  * outside it, over the bar, on a space of its own after its desktop;
- * again, back where it was, on its desktop
+ * again, back where it was, on its desktop.  As in going from one
+ * desktop to another, the screen as it was is kept in a window over
+ * everything while the switch is made under it and the window's
+ * program draws at its new size; then the old picture slides out to
+ * the left as the new comes in from the right, or the reverse coming
+ * back, and the window over it goes, showing what its last frame
+ * showed.
  */
 void
 wfullscreen(Window *w)
 {
-	Image *i, *a;
-	Rectangle r;
-	Timer *tm;
+	Image *i, *a, *b, *o;
+	Rectangle r, s;
+	int dir;
 
 	if(w == nil || w->deleted || Dx(w->screenr) <= 0)
 		return;
@@ -777,7 +744,20 @@ wfullscreen(Window *w)
 		w->normr = w->screenr;
 		r = insetrect(screen->r, -Selborder);
 	}
-	a = fullanim(w->screenr, r, !w->fullscreen);
+	dir = w->fullscreen? -1 : 1;
+	s = screen->r;
+	a = b = o = nil;
+	if(composing > 1){
+		a = allocimage(display, s, screen->chan, 0, DNofill);
+		b = allocimage(display, s, screen->chan, 0, DNofill);
+	}
+	if(a != nil && b != nil && composeto(a, nil, 0) >= 0)
+		o = allocwindow(wscreen, s, Refbackup, DNofill);
+	if(o != nil){
+		draw(o, s, a, nil, s.min);
+		comphold(1);
+		flushimage(display, 1);
+	}
 	w->fullscreen = !w->fullscreen;
 	if(w->fullscreen)
 		fullin(w);
@@ -785,27 +765,25 @@ wfullscreen(Window *w)
 		fullout(w);
 	/* after the desktop's windows are back, so it is on top of them */
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
-	if(i == nil){
-		freeimage(a);
-		return;
+	if(i != nil){
+		incref(w);
+		wcurrent(w);
+		wtopme(w);
+		wsendctlmesg(w, Reshaped, r, i);
+		wclose(w);
 	}
-	incref(w);
-	wcurrent(w);
-	wtopme(w);
-	wsendctlmesg(w, Reshaped, r, i);
-	wclose(w);
-	if(a != nil){
-		/* let the window and its program draw before it shows */
-		tm = timerstart(4*Fullstep);
-		recv(tm->c, nil);
-		timerstop(tm);
-		freeimage(a);
+	if(o != nil){
+		if(i != nil)
+			waitdrawn(w, i);
+		/* over the bar, which the switch may have brought up */
+		topwindow(o);
+		composeto(b, o, 0);
+		slide(o, s, a, b, dir, 0, 1);
+		freeimage(o);
 		flushimage(display, 1);
 	}
-	if(!w->fullscreen){
-		freeimage(deskshot);
-		deskshot = nil;
-	}
+	freeimage(a);
+	freeimage(b);
 }
 
 /*

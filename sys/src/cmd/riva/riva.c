@@ -1717,24 +1717,62 @@ delete(void)
 		wsendctlmesg(w, Deleted, ZR, nil);
 }
 
+/*
+ * Exit asks first, as mothra does: the cursor turns to its confirm
+ * cursor, and
+ * only a click of button 3 alone exits; another button, or a key,
+ * Escape among them, leaves riva running.  The click that answers
+ * goes nowhere else.
+ */
 void
 confirmexit(void)
 {
+	Channel *k;
+	char *s;
+	int ok;
+	Alt alts[3];
+
 	menuing = TRUE;
-	riosetcursor(&skull);
-	while(mouse->buttons == 0)
+	riosetcursor(&confirmcursor);
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	while(mouse->buttons)
 		readmouse(mousectl);
-	if(mouse->buttons != 4)
-		goto Nope;
-	while(mouse->buttons){
-		if(mouse->buttons != 4)
-			goto Nope;
-		readmouse(mousectl);
+	alts[0].c = mousectl->c;
+	alts[0].v = &mousectl->Mouse;
+	alts[0].op = CHANRCV;
+	alts[1].c = k;
+	alts[1].v = &s;
+	alts[1].op = CHANRCV;
+	alts[2].op = CHANEND;
+	ok = 0;
+	for(;;){
+		if(alt(alts) == 0){
+			if(mouse->buttons == 0)
+				continue;
+			ok = mouse->buttons == 4;
+			while(mouse->buttons){
+				if(mouse->buttons != 4)
+					ok = 0;
+				readmouse(mousectl);
+			}
+			break;
+		}
+		/* a key down, not one let go */
+		if(*s == 'c' || *s == 'k' && s[1] != 0){
+			free(s);
+			break;
+		}
+		free(s);
 	}
-	send(exitchan, nil);
-Nope:
+	kbdgrab = nil;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
 	riosetcursor(nil);
 	menuing = FALSE;
+	if(ok)
+		send(exitchan, nil);
 }
 
 void
@@ -1843,6 +1881,8 @@ whide(Window *w)
 	wuncurrent(w);
 	i = allocimage(display, w->screenr, w->i->chan, 0, DNofill);
 	if(i!=nil){
+		/* its picture kept while away */
+		draw(i, i->r, w->i, nil, w->i->r.min);
 		hidden[nhidden++] = w;
 		wsendctlmesg(w, Reshaped, ZR, i);
 	}
@@ -1878,6 +1918,8 @@ wback(Window *w, int cur)
 		wcurrent(w);
 	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
 	if(i!=nil){
+		/* back with the picture it had, before its program redraws */
+		draw(i, i->r, w->i, nil, w->i->r.min);
 		--nhidden;
 		memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
 		wsendctlmesg(w, Reshaped, w->i->r, i);
