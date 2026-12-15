@@ -1,6 +1,7 @@
 #include <u.h>
 #include <libc.h>
 #include <draw.h>
+#include <memdraw.h>
 #include <thread.h>
 #include <cursor.h>
 #include <mouse.h>
@@ -220,21 +221,53 @@ wborder(Window *w)
 
 /*
  * the backdrop, under all windows: the desk's colour with the mark,
- * Glenda and the word Plan 9 (/lib/riva/logo, made by mklogo), in
- * the desk mark's colour at the bottom right
+ * Glenda and the word Plan 9 (/lib/riva/logo, their outlines, drawn
+ * at the screen's dpi), in the desk mark's colour at the bottom right
  */
 static Image	*logo;
+
+enum { Logomax = 64*1024 };
+
+static Image*
+readlogo(char *file)
+{
+	Memimage *m;
+	Image *i;
+	uchar *b;
+	char *s;
+	int fd, n, k;
+
+	if((fd = open(file, OREAD)) < 0)
+		return nil;
+	s = malloc(Logomax);
+	n = 0;
+	while(s != nil && n < Logomax && (k = read(fd, s+n, Logomax-n)) > 0)
+		n += k;
+	close(fd);
+	if(s == nil)
+		return nil;
+	memimageinit();
+	m = memlogo(s, n, display->dpi);
+	free(s);
+	if(m == nil)
+		return nil;
+	i = nil;
+	n = Dx(m->r)*Dy(m->r);
+	if((b = malloc(n)) != nil && unloadmemimage(m, m->r, b, n) == n
+	&& (i = allocimage(display, m->r, GREY8, 0, DNofill)) != nil)
+		loadimage(i, i->r, b, n);
+	free(b);
+	freememimage(m);
+	return i;
+}
 
 void
 backdrop(void)
 {
 	Rectangle r;
-	int fd;
 
-	if(logo == nil && (fd = open("/lib/riva/logo", OREAD)) >= 0){
-		logo = readimage(display, fd, 0);
-		close(fd);
-	}
+	if(logo == nil)
+		logo = readlogo("/lib/riva/logo");
 	if(logo == nil || Dy(logo->r) > Dy(screen->r)/2 || Dx(logo->r) > Dx(screen->r)/2){
 		background = role[DDesk];
 		return;

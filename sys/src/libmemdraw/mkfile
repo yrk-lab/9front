@@ -16,6 +16,7 @@ OFILES=\
 	hwtri.$O\
 	line.$O\
 	load.$O\
+	logo.$O\
 	openmemsubfont.$O\
 	poly.$O\
 	read.$O\
