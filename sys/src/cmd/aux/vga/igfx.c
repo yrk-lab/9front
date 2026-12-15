@@ -1106,6 +1106,9 @@ init(Vga* vga, Ctlr* ctlr)
 	igfx->adpa.v &= ~(1<<31);
 	if(igfx->type == TypeG45)
 		igfx->adpa.v |= (3<<10);	/* Monitor DPMS: off */
+	/* PCH: keep the DAC's CRT hotplug detection on (see vga(3) vgaevent) */
+	if(igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)
+		igfx->adpa.v = (igfx->adpa.v & ~(0x7F<<17)) | 0xF4<<16;
 	if(igfx->type == TypeHSW){
 		for(x=1; x<nelem(igfx->dpll); x++)
 			igfx->dpll[x].ctrl.v &= ~(1<<31);
