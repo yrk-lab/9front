@@ -145,6 +145,7 @@ struct Wnet
 	int	lock;		/* the privacy bit of its capabilities */
 	int	chan;
 	long	age;		/* ms since it was seen */
+	int	rssi;		/* its signal in dBm, 0 unknown */
 };
 enum { Nwnet = 12, Cprivacy = 0x10 };
 static Lock	wifilk;
@@ -411,8 +412,8 @@ batparse(char *buf)
 static Image*
 wifimask(int h, int n)
 {
-	static Image *mask[4];
-	static int maskh[4];
+	static struct { int h, n; Image *m; } mask[8];	/* the bar's and the panel's */
+	static int next;
 	Image *m;
 	uchar *buf;
 	double s, cx, cy, dx, dy, l, d, a, e, r;
@@ -420,10 +421,9 @@ wifimask(int h, int n)
 
 	if(n < 0 || n > 3)
 		n = 3;
-	if(mask[n] != nil && maskh[n] == h)
-		return mask[n];
-	freeimage(mask[n]);
-	maskh[n] = h;
+	for(i=0; i<nelem(mask); i++)
+		if(mask[i].m != nil && mask[i].h == h && mask[i].n == n)
+			return mask[i].m;
 	s = h/29.0;
 	w = 26*s + 0.5;
 	cx = 11*s;
@@ -461,8 +461,27 @@ wifimask(int h, int n)
 	if(m != nil)
 		loadimage(m, m->r, buf, w*h);
 	free(buf);
-	mask[n] = m;
+	if(m != nil){
+		i = next++ % nelem(mask);
+		freeimage(mask[i].m);
+		mask[i].h = h;
+		mask[i].n = n;
+		mask[i].m = m;
+	}
 	return m;
+}
+
+/* the arcs lit for a signal in dBm: all three when it is unknown */
+static int
+wifilevel(int rssi)
+{
+	if(rssi == 0 || rssi >= -60)
+		return 3;
+	if(rssi >= -70)
+		return 2;
+	if(rssi >= -80)
+		return 1;
+	return 0;
 }
 
 /*
@@ -561,8 +580,9 @@ ssidof(char *d, char *s)
 
 /*
  * the first etherN with wifi in its ifstats: "essid:", "status:" and
- * "bssid:" for the network, and a "node: bssid cap ms channel ssid"
- * line for each one seen
+ * "bssid:" and "signal:" for the network, and a "node: bssid cap ms
+ * channel ssid" line for each one seen, followed by "rssi: bssid dBm"
+ * when the driver gives it
  */
 static void
 wifi(void)
@@ -594,6 +614,8 @@ wifi(void)
 			snprint(bssid, sizeof bssid, "%.12s", p+7);
 		else if(strncmp(p, "brsne:", 6) == 0)
 			join.lock = 1;
+		else if(strncmp(p, "signal: ", 8) == 0)
+			join.rssi = atoi(p+8);
 		else if(strncmp(p, "node: ", 6) == 0){
 			memset(&w, 0, sizeof w);
 			s = p+6;
@@ -603,9 +625,14 @@ wifi(void)
 			w.chan = strtol(s, &s, 10);
 			ssidof(ssid, s);
 			snprint(w.ssid, sizeof w.ssid, "%s", ssid);
+			if((s = strchr(p, '\n')) != nil && strncmp(s+1, "rssi: ", 6) == 0
+			&& strncmp(s+7, p+6, 12) == 0)
+				w.rssi = atoi(s+7+12);
 			if(strncmp(p+6, bssid, 12) == 0){
 				join.chan = w.chan;
 				join.lock |= w.lock;
+				if(join.rssi == 0)
+					join.rssi = w.rssi;
 			}
 			/* one line a name, the newest; none for hidden ones */
 			if(w.ssid[0] == 0)
@@ -960,11 +987,17 @@ wifioff(void)
 	return off;
 }
 
-/* a network's row from y in r: its name, a lock if it has one, its channel */
+/*
+ * a network's row from y in r: its name, its signal's arcs if the
+ * driver gives it, a lock if it has one, its channel; off for the
+ * unlit arcs
+ */
 static void
-wifirow(Image *c, Rectangle r, int y, Wnet *w, Image *lk)
+wifirow(Image *c, Rectangle r, int y, Wnet *w, Image *lk, Image *off)
 {
 	char buf[16];
+	Image *m;
+	Rectangle a;
 	int x;
 
 	string(c, Pt(r.min.x+16, y), role[DText], ZP, font, w->ssid);
@@ -974,9 +1007,17 @@ wifirow(Image *c, Rectangle r, int y, Wnet *w, Image *lk)
 		x -= stringwidth(font, "ch 000");
 		string(c, Pt(x, y), role[DTextdim], ZP, font, buf);
 	}
-	if(w->lock && lk != nil){
+	if(lk != nil){
 		x -= 10+Dx(lk->r);
-		draw(c, rectaddpt(lk->r, Pt(x, y+(font->height-Dy(lk->r))/2)), role[DTextdim], lk, ZP);
+		if(w->lock)
+			draw(c, rectaddpt(lk->r, Pt(x, y+(font->height-Dy(lk->r))/2)), role[DTextdim], lk, ZP);
+	}
+	/* as on the bar, a row high */
+	if(w->rssi != 0 && off != nil && (m = wifimask(font->height+8, 3)) != nil){
+		a = rectaddpt(m->r, Pt(x-6-Dx(m->r), y-4));
+		draw(c, a, off, m, ZP);
+		if((m = wifimask(font->height+8, wifilevel(w->rssi))) != nil)
+			draw(c, a, role[DTextdim], m, ZP);
 	}
 }
 
@@ -988,7 +1029,7 @@ wifirow(Image *c, Rectangle r, int y, Wnet *w, Image *lk)
 static void
 wifipanel(void)
 {
-	Image *c, *lk;
+	Image *c, *lk, *off, *m;
 	Rectangle r, j;
 	Wnet join, net[Nwnet];
 	char card[32], ifc[16];
@@ -1012,6 +1053,8 @@ wifipanel(void)
 			w = y;
 	}
 	w += 24+(lk != nil? Dx(lk->r)+10 : 0)+stringwidth(font, "ch 000");
+	if((m = wifimask(lh, 3)) != nil)
+		w += Dx(m->r)+6;
 	if(w < 200)
 		w = 200;
 	r = Rect(0, 0, 16+w+16, 6+lh+9+(isjoined? lh+6 : 0)+(n>0? n : !isjoined)*lh+6);
@@ -1021,6 +1064,9 @@ wifipanel(void)
 	c = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(c == nil)
 		return;
+	/* the unlit arcs as on the bar, out of the panel's colour */
+	off = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1,
+		mixcol(rolecol(DBackalt), rolecol(DTextdim), 2, 5));
 	compmark(c, Kshadow);
 	draw(c, r, role[DBackalt], nil, ZP);
 	contour(c, r, 8, role[DBackalt]);
@@ -1035,17 +1081,18 @@ wifipanel(void)
 		j = Rect(r.min.x+8, y-4, r.max.x-8, y-4+lh);
 		roundfill(c, j, lh/4, role[DFocus], ZP);
 		roundfill(c, insetrect(j, 1), lh/4-1, role[DBackalt], ZP);
-		wifirow(c, r, y, &join, lk);
+		wifirow(c, r, y, &join, lk, off);
 		y += lh+6;
 	}
 	for(i=0; i<n; i++){
-		wifirow(c, r, y, &net[i], lk);
+		wifirow(c, r, y, &net[i], lk, off);
 		y += lh;
 	}
 	if(n == 0 && !isjoined)
 		string(c, Pt(r.min.x+16, y), role[DTextdim], ZP, font, "no networks seen");
 	flushimage(display, 1);
 	popwait(r);
+	freeimage(off);
 	freeimage(c);
 	flushimage(display, 1);
 }
@@ -1077,12 +1124,15 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		x = r.min.x - 14;
 	}
 	/*
-	 * three arcs and a dot, lit while joined, unlit with none; with
-	 * no signal from the driver all of them
+	 * three arcs and a dot, unlit with no network; joined, the dot
+	 * and as many arcs lit as the signal is strong, all of them
+	 * with no signal from the driver
 	 */
 	if(wifiif >= 0 && (m = wifimask(Dy(bar->r), 3)) != nil){
 		r = rectaddpt(m->r, Pt(x-4-Dx(m->r), bar->r.min.y));
-		draw(b, r, joined? role[DTextdim] : wifioff(), m, ZP);
+		draw(b, r, wifioff(), m, ZP);
+		if(joined && (m = wifimask(Dy(bar->r), wifilevel(wjoin.rssi))) != nil)
+			draw(b, r, role[DTextdim], m, ZP);
 		wifir = Rect(r.min.x, bar->r.min.y, r.max.x, bar->r.max.y);
 		x = r.min.x - 6;
 	}
