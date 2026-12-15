@@ -88,6 +88,10 @@ if(! ~ $terminal *vx32*){
 # setup mouse and graphics
 screenrc
 
+# vgasize=auto: follow monitors plugged in or out
+if(~ $"vgasize auto)
+	vgawatch auto &
+
 if(test -f /dev/apm)
 	aux/apm
 

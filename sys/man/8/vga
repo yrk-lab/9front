@@ -282,6 +282,21 @@ with another display connected beside it is mirrored on that display,
 as
 .BI auto,#lvds+ MR,
 where the controller can do it, and shown alone where it can't.
+.PP
+.I Termrc
+then starts
+.BR vgawatch ,
+an
+.IR rc (1)
+script that sets the screen again with
+.B aux/vga -l auto
+when the connected displays change: it sleeps on
+.B /dev/vgaevent
+(see
+.IR vga (3))
+and polls
+.B aux/vga -D
+every few seconds only where the driver has no hotplug interrupt.
 The monitor type may then be
 .BR auto ,
 for the timing from the EDID itself.
@@ -350,6 +365,8 @@ display type (default
 VGA configuration file.
 .SH SOURCE
 .B /sys/src/cmd/aux/vga
+.br
+.B /rc/bin/vgawatch
 .SH SEE ALSO
 .IR vga (3),
 .IR vgadb (6),
