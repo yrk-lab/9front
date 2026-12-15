@@ -1468,8 +1468,61 @@ movepipe(Igfx *igfx, int port, int x, int want)
 }
 
 /*
+ * VESA CVT timings (not reduced blanking) for a size at 60 Hz:
+ * what a monitor that doesn't list the size most likely takes,
+ * an analog one in particular, which places the picture by them.
+ */
+static Mode*
+cvtmode(Mode *m)
+{
+	enum { Cellgran = 8, Minvporch = 3, Minvsyncbp = 550, Hsyncpct = 8 };
+	double hperiod, duty;
+	int x, vsync, vsyncbp, vt, hblank, ht, hsync, hfront;
+	Mode *n;
+
+	x = (m->x + Cellgran-1) / Cellgran * Cellgran;
+	if(m->y % 3 == 0 && m->y*4/3 == x)
+		vsync = 4;
+	else if(m->y % 9 == 0 && m->y*16/9 == x)
+		vsync = 5;
+	else if(m->y*16/10 == x)
+		vsync = 6;
+	else if(m->y % 4 == 0 && m->y*5/4 == x)
+		vsync = 7;
+	else
+		vsync = 10;
+
+	hperiod = (1e6/60 - Minvsyncbp) / (m->y + Minvporch);	/* µs */
+	vsyncbp = Minvsyncbp / hperiod + 1;
+	if(vsyncbp < vsync + Minvporch)
+		vsyncbp = vsync + Minvporch;
+	vt = m->y + vsyncbp + Minvporch;
+
+	duty = 30 - 300*hperiod/1000;
+	if(duty < 20)
+		duty = 20;
+	hblank = (int)(x*duty/(100-duty) / (2*Cellgran)) * 2*Cellgran;
+	ht = x + hblank;
+	hsync = (int)(Hsyncpct*ht/100 / Cellgran) * Cellgran;
+	hfront = hblank - hsync - hblank/2;
+
+	n = alloc(sizeof *n);
+	*n = *m;
+	n->frequency = (int)(ht/hperiod / 0.25) * 250000;
+	n->ht = ht;
+	n->shs = n->shb = x + hfront;
+	n->ehs = n->ehb = x + hfront + hsync;
+	n->vt = vt;
+	n->vrs = m->y + Minvporch;
+	n->vre = n->vrs + vsync;
+	n->hsync = '-';
+	n->vsync = '+';
+	return n;
+}
+
+/*
  * The mirror's mode: the same picture size in the monitor's own
- * timings if its EDID lists them, else the first display's.
+ * timings if its EDID lists them, else the standard ones.
  */
 static Mode*
 mirrormode(Vga *vga, int port, Mode *m)
@@ -1478,7 +1531,7 @@ mirrormode(Vga *vga, int port, Mode *m)
 	Mode *n;
 
 	if(vga->edid[port] == nil)
-		return m;
+		return cvtmode(m);
 	for(l = vga->edid[port]->modelist; l != nil; l = l->next){
 		if(l->x != m->x || l->y != m->y)
 			continue;
@@ -1492,7 +1545,7 @@ mirrormode(Vga *vga, int port, Mode *m)
 			n->ehs = n->ehb;
 		return n;
 	}
-	return m;
+	return cvtmode(m);
 }
 
 static void
