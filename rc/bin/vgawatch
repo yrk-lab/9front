@@ -26,7 +26,9 @@ while(){
 	sleep 1
 	now=`{displays}
 	if(! ~ $"now $"last){
-		aux/vga -l $mode
+		# a chosen display that is gone: back to plain auto
+		if(! aux/vga -l $mode && ! ~ $mode auto)
+			aux/vga -l auto
 		last=$now
 	}
 }

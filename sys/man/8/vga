@@ -289,8 +289,14 @@ then starts
 an
 .IR rc (1)
 script that sets the screen again with
-.B aux/vga -l auto
-when the connected displays change: it sleeps on
+.B aux/vga -l
+.I vgasize
+when the connected displays change (and with plain
+.B auto
+if that fails, as when a chosen display was unplugged;
+termrc starts it for
+.B auto
+with or without a selector): it sleeps on
 .B /dev/vgaevent
 (see
 .IR vga (3))
