@@ -1,6 +1,7 @@
 #include <u.h>
 #include <libc.h>
 #include <bio.h>
+#include <ctype.h>
 
 #include "pci.h"
 #include "vga.h"
@@ -358,9 +359,33 @@ cutdisplay(char **size)
 }
 
 /*
+ * Whether a monitor's EDID name is sel, case, blanks and dashes
+ * aside (a selector has no blanks: "DELL U2410" is dellu2410).
+ */
+static int
+monname(char *name, char *sel)
+{
+	if(*name == 0)
+		return 0;
+	for(;;){
+		while(*name == ' ' || *name == '-')
+			name++;
+		while(*sel == '-')
+			sel++;
+		if(*name == 0 || *sel == 0)
+			return *name == *sel;
+		if(tolower(*name) != tolower(*sel))
+			return 0;
+		name++;
+		sel++;
+	}
+}
+
+/*
  * The connector a selector names, + 1: its number, its name,
  * or for a port that may be DP or HDMI, either name or just
- * the port's letter (dp-b, hdmi-b, b); 0 if none.
+ * the port's letter (dp-b, hdmi-b, b); else the connector of
+ * the monitor whose EDID gives that name; 0 if none.
  */
 static int
 finddisplay(Vga *vga, char *sel)
@@ -386,6 +411,9 @@ finddisplay(Vga *vga, char *sel)
 		if(strcmp(p, q) == 0)
 			return i+1;
 	}
+	for(i=0; i<nelem(vga->edid); i++)
+		if(vga->edid[i] != nil && monname(vga->edid[i]->name, sel))
+			return i+1;
 	return 0;
 }
 
