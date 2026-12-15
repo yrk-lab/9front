@@ -511,12 +511,13 @@ roundfill(Image *dst, Rectangle r, int rad, Image *src, Point sp)
 }
 
 /*
- * the contour of a thin inactive window round r, corners rounded to
- * rad: a line of the border's colour, inside it a line of the
- * inactive outline's gradient, and inside that col
+ * the contour of a thin window round r, corners rounded to rad: a
+ * line of the border's colour, inside it a line of outline gradient
+ * gr (Gother an inactive window's, Gcur the current one's), and
+ * inside that col
  */
 void
-contour(Image *dst, Rectangle r, int rad, Image *col)
+contourg(Image *dst, Rectangle r, int rad, Image *col, int gr)
 {
 	Image *g;
 	Rectangle r1;
@@ -525,11 +526,17 @@ contour(Image *dst, Rectangle r, int rad, Image *col)
 	r1 = insetrect(r, 1);
 	g = allocimage(display, r1, screen->chan, 0, DNofill);
 	if(g != nil){
-		gradfill(g, r1, Gother, r1);
+		gradfill(g, r1, gr, r1);
 		roundfill(dst, r1, rad-1, g, r1.min);
 		freeimage(g);
 	}
 	roundfill(dst, insetrect(r, 2), rad-2, col, ZP);
+}
+
+void
+contour(Image *dst, Rectangle r, int rad, Image *col)
+{
+	contourg(dst, r, rad, col, Gother);
 }
 
 /*
@@ -675,9 +682,9 @@ drawbar(void)
 	/* the current window's label, between */
 	labelr = Rect(x, r.min.y, right, r.max.y);
 	if(editing){
+		/* a chip, lit as the current window is */
 		f = barband(x-4, labelr.max.x);
-		draw(bar, f, role[DBackalt], nil, ZP);
-		border(bar, f, 1, role[DOutlinehi], ZP);
+		contourg(bar, f, Dy(f)/4, role[DBackalt], Gcur);
 		p = string(bar, Pt(x, bartexty()), role[DText], ZP, font, editbuf);
 		draw(bar, Rect(p.x+1, p.y, p.x+2, p.y+font->height), role[DText], nil, ZP);
 		return;
