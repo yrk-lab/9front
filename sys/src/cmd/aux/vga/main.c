@@ -7,7 +7,7 @@
 
 Biobuf stdout;
 
-static int iflag, lflag, pflag, rflag;
+static int iflag, lflag, pflag, rflag, Dflag;
 
 static char *dbname = "/lib/vgadb";
 static char monitordb[128];
@@ -143,7 +143,8 @@ linear(Vga* vga)
 }
 
 /*
- * the screen's dpi from the first monitor that gives its size,
+ * the screen's dpi from the chosen monitor, or else the first
+ * that gives its size,
  * for the mode's width; *dpi in plan9.ini wins
  */
 static void
@@ -158,7 +159,7 @@ setdpi(Vga *vga)
 		return;
 	}
 	for(i=0; i<nelem(vga->edid); i++){
-		if((e = vga->edid[i]) == nil)
+		if((e = vga->edid[i]) == nil || vga->display != 0 && i != vga->display-1)
 			continue;
 		dx = e->dxmm;
 		if(dx == 0)
@@ -176,7 +177,8 @@ setdpi(Vga *vga)
 
 /*
  * vgasize=auto: the monitor's own mode from its EDID, the preferred
- * timing or else the largest it lists, at 32 bits; nil if none
+ * timing or else the largest it lists, at 32 bits; nil if none.
+ * The chosen monitor's (auto,#N), or else the first that has one.
  */
 static char*
 automode(Vga *vga)
@@ -188,6 +190,8 @@ automode(Vga *vga)
 
 	for(i=0; i<nelem(vga->edid); i++){
 		if((e = vga->edid[i]) == nil || e->modelist == nil)
+			continue;
+		if(vga->display != 0 && i != vga->display-1)
 			continue;
 		b = e->modelist;
 		if(!e->haspref)
@@ -224,14 +228,14 @@ dbedidmode(Vga *vga, char *type, char *size)
 	}
 
 	for(i=0; i<nelem(vga->edid); i++){
-		if(vga->edid[i] == nil)
+		if(vga->edid[i] == nil || vga->display != 0 && i != vga->display-1)
 			continue;
 		for(l = vga->edid[i]->modelist; l != nil; l = l->next)
 			if(strcmp(l->name, type) == 0)
 				goto found;
 	}
 	for(i=0; i<nelem(vga->edid); i++){
-		if(vga->edid[i] == nil)
+		if(vga->edid[i] == nil || vga->display != 0 && i != vga->display-1)
 			continue;
 		for(l = vga->edid[i]->modelist; l != nil; l = l->next)
 			if((x == 0 || l->x == x) && (y == 0 || l->y == y))
@@ -250,6 +254,97 @@ found:
 	return m;
 }
 
+/*
+ * One line per connector: its number, name, whether a monitor
+ * answers on it, whether it is lit now, then the monitor's own
+ * mode, its size and its name, if its EDID gives them.
+ */
+static void
+listdisplays(Vga *vga)
+{
+	Modelist *l;
+	Edid *e;
+	int i;
+
+	for(i=0; i<nelem(vga->edid); i++){
+		e = vga->edid[i];
+		if(vga->dspname[i] == nil && e == nil)
+			continue;
+		Bprint(&stdout, "%d %s %s %s", i+1,
+			vga->dspname[i] != nil ? vga->dspname[i] : "-",
+			e != nil ? "connected" : "none",
+			vga->dspon & 1<<i ? "on" : "off");
+		if(e != nil){
+			if((l = e->modelist) != nil)
+				Bprint(&stdout, " %dx%d", l->x, l->y);
+			if(e->dxcm != 0 && e->dycm != 0)
+				Bprint(&stdout, " %dx%dcm", e->dxcm, e->dycm);
+			if(e->name[0] != 0)
+				Bprint(&stdout, " %s", e->name);
+		}
+		Bprint(&stdout, "\n");
+	}
+}
+
+/*
+ * Take the display selector, the ",#N" or ",#name" field,
+ * off a mode; nil if it has none.
+ */
+static char*
+cutdisplay(char **size)
+{
+	char *s, *p, *q, *sel;
+	int n;
+
+	if(strstr(*size, ",#") == nil)
+		return nil;
+	s = alloc(strlen(*size)+1);
+	strcpy(s, *size);
+	p = strstr(s, ",#");
+	q = strchr(p+2, ',');
+	n = q != nil ? q-(p+2) : strlen(p+2);
+	sel = alloc(n+1);
+	memmove(sel, p+2, n);
+	if(q != nil)
+		memmove(p, q, strlen(q)+1);
+	else
+		*p = 0;
+	*size = s;
+	return sel;
+}
+
+/*
+ * The connector a selector names, + 1: its number, its name,
+ * or for a port that may be DP or HDMI, either name or just
+ * the port's letter (dp-b, hdmi-b, b); 0 if none.
+ */
+static int
+finddisplay(Vga *vga, char *sel)
+{
+	char *n, *p, *q;
+	int i;
+
+	i = strtol(sel, &p, 10);
+	if(*p == 0)
+		return i >= 1 && i <= nelem(vga->edid) ? i : 0;
+	for(i=0; i<nelem(vga->dspname); i++){
+		if((n = vga->dspname[i]) == nil)
+			continue;
+		if(strcmp(n, sel) == 0)
+			return i+1;
+		if((p = strchr(n, '-')) == nil)
+			continue;
+		p++;
+		if((q = strchr(sel, '-')) != nil)
+			q++;
+		else
+			q = sel;
+		if(strcmp(p, q) == 0)
+			return i+1;
+	}
+	return 0;
+}
+
 char*
 chanstr[32+1] = {
 [1]	"k1",
@@ -264,7 +359,7 @@ chanstr[32+1] = {
 static void
 usage(void)
 {
-	fprint(2, "usage: aux/vga [ -BcdilpvV ] [ -b bios-id ] [ -m monitor ] [ -x db ] [ -t tilt ] [ mode [ virtualsize ] ]\n");
+	fprint(2, "usage: aux/vga [ -BcdDilpvV ] [ -b bios-id ] [ -m monitor ] [ -x db ] [ -t tilt ] [ mode [ virtualsize ] ]\n");
 	exits("usage");
 }
 
@@ -272,7 +367,7 @@ void
 main(int argc, char** argv)
 {
 	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt;
-	char *type, *vtype;
+	char *type, *vtype, *sel;
 	int virtual, len;
 	Ctlr *ctlr;
 	Vga *vga;
@@ -301,6 +396,9 @@ main(int argc, char** argv)
 		break;
 	case 'd':
 		dflag = 1;
+		break;
+	case 'D':
+		Dflag = 1;
 		break;
 	case 'i':
 		iflag = 1;
@@ -379,7 +477,7 @@ main(int argc, char** argv)
 		if(dbvesa(vga) == 0 || vga->ctlr == 0){
 			Bprint(&stdout, "%s: controller not in %s, not vesa\n",
 				argv0, dbname);
-			if(strcmp(psize, "auto") == 0)
+			if(strcmp(psize, "auto") == 0 || strncmp(psize, "auto,", 5) == 0)
 				error("main: vgasize=auto: unknown controller; no change\n");
 			dumpbios(256);
 			type = "vga";
@@ -403,6 +501,20 @@ main(int argc, char** argv)
 	for(ctlr = vga->link; ctlr; ctlr = ctlr->link)
 		if(ctlr->flag & Ferror)
 			error("%r\n");
+
+	if(Dflag){
+		listdisplays(vga);
+		if(!(iflag || lflag))
+			exits(0);
+	}
+
+	/* vesa reads the selector itself */
+	if(!vga->vesa && (sel = cutdisplay(&psize)) != nil){
+		if((vga->display = finddisplay(vga, sel)) == 0)
+			error("main: no display #%s\n", sel);
+		if(!virtual)
+			vsize = psize;
+	}
 
 	if(strcmp(psize, "auto") == 0){
 		if((p = automode(vga)) == nil)
@@ -429,6 +541,8 @@ main(int argc, char** argv)
 		}
 		if(vga->mode == nil)
 			error("main: %s@%s not in %s\n", type, psize, monitordb);
+		if(vga->display != 0)
+			vga->mode->attr = mkattr(vga->mode->attr, "display", "%d", vga->display);
 
 		/*
 		 * because vga programs shb/ehb (Crt02, Crt03) the same as
