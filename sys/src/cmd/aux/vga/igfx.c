@@ -2743,8 +2743,22 @@ bbinit(Bb *b, Igfx *igfx, int pin)
 		werrstr("bad pin %d", pin);
 		return -1;
 	}
-	/* hand the pins from the GMBUS engine to the GPIO bits */
+	trace("%s: gmbus %#.8ux %#.8ux %#.8ux %#.8ux %#.8ux %#.8ux\n", igfx->ctlr->name,
+		rr(igfx, igfx->gmbus[0].a), rr(igfx, igfx->gmbus[1].a),
+		rr(igfx, igfx->gmbus[2].a), rr(igfx, igfx->gmbus[3].a),
+		rr(igfx, igfx->gmbus[4].a), rr(igfx, igfx->gmbus[5].a));
+	/*
+	 * hand the pins from the GMBUS engine to the GPIO bits,
+	 * resetting the engine in case a transfer was left hanging
+	 */
+	if(rr(igfx, igfx->gmbus[GMBUSST].a) & 1<<9){
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<31);
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 0);
+	}
 	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
+	trace("%s: gpio a-f %#.8ux %#.8ux %#.8ux %#.8ux %#.8ux %#.8ux\n", igfx->ctlr->name,
+		rr(igfx, 0x5010), rr(igfx, 0x5014), rr(igfx, 0x5018),
+		rr(igfx, 0x501C), rr(igfx, 0x5020), rr(igfx, 0x5024));
 	v = rr(igfx, b->a);
 	b->keep = v & GpPullupoff;
 	bbsda(b, 1);
