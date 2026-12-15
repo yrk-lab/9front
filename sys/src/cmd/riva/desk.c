@@ -621,6 +621,7 @@ static struct {
 } verbs[] = {
 	"kprint",	Ckprint,
 	"nokprint",	Cnokprint,
+	"redraw",	Credraw,
 };
 
 char*
@@ -806,12 +807,12 @@ wfullscreen(Window *w)
 }
 
 /*
- * dark to light and back: the colours change in place, then
- * every window shown gets a new image, as after a resize, so it
- * repaints and its program redraws
+ * to theme th, or the same one again: the colours change in place,
+ * then every window shown gets a new image, as after a resize, so
+ * it repaints and its program redraws
  */
 void
-themeswitch(void)
+themeto(int th)
 {
 	Window *v[Maxwin];
 	Image *im;
@@ -826,7 +827,7 @@ themeswitch(void)
 	comphold(1);
 	flushimage(display, 1);
 	barheld = 1;
-	themeset(!theme);
+	themeset(th);
 	compshadows();
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
@@ -862,6 +863,13 @@ themeswitch(void)
 	drawbar();
 	comphold(0);
 	flushimage(display, 1);
+}
+
+/* dark to light and back */
+void
+themeswitch(void)
+{
+	themeto(!theme);
 }
 
 /*

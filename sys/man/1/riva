@@ -376,6 +376,11 @@ lets the kernel's prints go to the screen, and
 takes them into the hidden
 .B kprint
 window again, as at the start.
+.B Redraw
+draws everything again as a change of theme does, keeping the
+theme: the backdrop, the bar and the windows' frames, and each
+window gets a new image, as after a resize, for its program to
+redraw.
 .IR Fshalt (8)
 writes
 .B nokprint

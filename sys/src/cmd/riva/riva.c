@@ -485,6 +485,9 @@ runcmd(int c)
 	case Cnokprint:
 		kprintstop();
 		break;
+	case Credraw:
+		themeto(theme);
+		break;
 	case Ccycle:
 	case Ccycleback:
 		cycle(c == Ccycleback);
