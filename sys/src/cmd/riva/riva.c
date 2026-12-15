@@ -1374,7 +1374,7 @@ enum
 	Slowlink	= 8,	/* ms, a flush slower than this is far away */
 	Slowframe	= 33,	/* ms, live frames slower than this on average */
 	Liveevery	= 50,	/* ms at least between a live resize's new images */
-	Liveheld	= 20,	/* ms at most the screen waits for a program to draw its new size */
+	Liveheld	= 50,	/* ms at most the screen waits for a program to draw its new size */
 };
 
 static int	farscreen;	/* the screen is over a slow link */
@@ -1538,8 +1538,8 @@ bandsize(Window *w)
 	Timer *tm;
 	Pace pace;
 	Alt alts[3];
-	vlong t0, last;
-	int which, owhich, but, live, pending;
+	vlong t0, last, held;
+	int which, owhich, but, live, pending, ms;
 
 	owhich = -1;
 	or = w->screenr;
@@ -1548,6 +1548,7 @@ bandsize(Window *w)
 	live = golive();
 	pending = 0;
 	last = 0;
+	held = 0;
 	tm = nil;
 	memset(&pace, 0, sizeof pace);
 	if(!live)
@@ -1569,7 +1570,11 @@ bandsize(Window *w)
 		}
 		if(mouse->buttons != but)
 			break;
-		if(live && pending && nsec()/1000000-last >= Liveevery){
+		/*
+		 * the next size once the screen has waited for the last:
+		 * until the program flushed, or Liveheld ms at most
+		 */
+		if(live && pending && held == 0 && nsec()/1000000-last >= Liveevery){
 			t0 = nsec();
 			/*
 			 * the screen held while the window takes its new
@@ -1580,18 +1585,15 @@ bandsize(Window *w)
 			i = liveimage(w, or);
 			if(i != nil){
 				flushimage(display, 1);
-				compholdfor(i);
+				if(w->mouseopen && w->winnameread)
+					compholdfor(i);
 				wsendctlmesg(w, Reshaped, or, i);
-			}
-			/* paced by riva's own work, not the wait below */
+				held = nsec()/1000000;
+			}else
+				comphold(0);
+			/* paced by riva's own work, not the wait */
 			if(!paced(&pace, t0))
 				live = 0;
-			if(i != nil){
-				tm = timerstart(Liveheld);
-				recv(tm->c, nil);
-				timerstop(tm);
-			}
-			comphold(0);
 			last = nsec()/1000000;
 			pending = 0;
 			if(!live)
@@ -1603,8 +1605,15 @@ bandsize(Window *w)
 		alts[0].v = &mousectl->Mouse;
 		alts[0].op = CHANRCV;
 		alts[1].op = CHANEND;
-		if(live && pending){
-			tm = timerstart(Liveevery);
+		ms = 0;
+		if(held != 0)
+			ms = Liveheld - (nsec()/1000000-held);
+		else if(live && pending)
+			ms = Liveevery;
+		if(ms != 0){
+			if(ms < 1)
+				ms = 1;
+			tm = timerstart(ms);
 			alts[1].c = tm->c;
 			alts[1].v = nil;
 			alts[1].op = CHANRCV;
@@ -1619,7 +1628,13 @@ bandsize(Window *w)
 			timerstop(tm);
 			tm = nil;
 		}
+		if(held != 0 && nsec()/1000000-held >= Liveheld){
+			comphold(0);
+			held = 0;
+		}
 	}
+	if(held != 0)
+		comphold(0);
 	drawborder(or, nil);
 	flushimage(display, 1);
 	if(live && !pending && mouse->buttons == 0 && goodrect(or)){
@@ -1636,8 +1651,21 @@ bandsize(Window *w)
 			readmouse(mousectl);
 		return nil;
 	}
-	if(live)
-		return liveimage(w, or);
+	if(live){
+		/*
+		 * the last size held as the others, until the program
+		 * flushes (a second at most); it gets it as the button
+		 * goes up
+		 */
+		comphold(1);
+		i = liveimage(w, or);
+		flushimage(display, 1);
+		if(i != nil && w->mouseopen && w->winnameread)
+			compholdfor(i);
+		else
+			comphold(0);
+		return i;
+	}
 	i = allocwindow(wscreen, or, Refbackup, DNofill);
 	wcompimage(w, i);
 	return i;
