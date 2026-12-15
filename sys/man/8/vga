@@ -154,7 +154,7 @@ as the VGA database rather than
 .PP
 .I Mode
 is of the form
-.IB X x Y x Z[,S][,#N]
+.IB X x Y x Z[,S][,D]
 , where
 .IR X ,
 .IR Y ,
@@ -167,21 +167,24 @@ is scaling mode, either
 or
 .IR scaleaspect ;
 not specifying it disables scaling altogether.
-.I #N
-is used to switch to a specific display using its index
-.I N
+.I D
+is used to switch to a specific display:
+.BI # N
+by its index
+.IR N ,
 or, with
 .BR igfx ,
-its name as
+by its name as
 .B -D
-lists it;
+lists it, with no
+.BR # ;
 for a port that may be DP or HDMI, either name or the port's
 letter alone will do
-.RB ( #dp-b ,
-.BR #hdmi-b ,
-.BR #b ).
+.RB ( dp-b ,
+.BR hdmi-b ,
+.BR b ).
 A mode taken from the EDID is then that display's own.
-.IB #N + M
+.IB D + M
 also shows the same picture on display
 .I M
 (mirror), from the chip's other pipe.
@@ -195,9 +198,9 @@ standard (VESA CVT, 60 Hz) ones.
 .B igfx
 does this on the 915 to Ivy Bridge chips, on VGA, LVDS, SDVO and,
 behind a passive adapter, HDMI or DVI ports, e.g.
-.BR auto,#lvds+sdvo-b
+.BR auto,lvds+sdvo-b
 or
-.BR auto,#lvds+hdmi-b .
+.BR auto,lvds+hdmi-b .
 .PP
 The mode must appear in 
 .B /lib/vgadb
@@ -271,7 +274,7 @@ A
 of
 .B auto
 is the display's own: the preferred timing of the display chosen by
-.B auto,#\fIN\fP
+.BI auto, D
 or else of the first display that gives an EDID,
 or else the largest mode it lists, at 32 bits.
 With no selector, a built-in panel
@@ -280,7 +283,7 @@ or
 .BR edp )
 with another display connected beside it is mirrored on that display,
 as
-.BI auto,#lvds+ MR,
+.BI auto,lvds+ M ,
 where the controller can do it, and shown alone where it can't.
 .PP
 .I Termrc
