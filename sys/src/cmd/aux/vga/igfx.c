@@ -16,6 +16,7 @@ typedef struct Plane Plane;
 typedef struct Trans Trans;
 typedef struct Pipe Pipe;
 typedef struct Igfx Igfx;
+typedef struct Sdvo Sdvo;
 
 enum {
 	MHz = 1000000,
@@ -142,6 +143,20 @@ struct Pipe {
 	Pfit	*pfit;		/* selected panel fitter */
 };
 
+/*
+ * An SDVO transmitter (G45 type, 915 to 965): a chip on the SDVO B or C
+ * port that turns the pixels into DVI, HDMI, TV or LVDS. It is driven
+ * over the SDVO control bus, an I2C bus on GMBUS pin pair 5, and the
+ * monitor's DDC lies behind it.
+ */
+struct Sdvo {
+	int	addr;		/* I2C address on the control bus, 0 = no chip */
+	uchar	caps[8];	/* GET_DEVICE_CAPS */
+	int	outputs;	/* the outputs it has (SDVO_OUTPUT_ flags) */
+	int	attached;	/* those with a display attached */
+	int	ddc;		/* control bus switch that reaches the monitor's DDC */
+};
+
 struct Igfx {
 	Ctlr	*ctlr;
 	Pcidev	*pci;
@@ -179,6 +194,7 @@ struct Igfx {
 
 	Reg	sdvoc;
 	Reg	sdvob;
+	Sdvo	sdvo[2];	/* B, C */
 
 	/* common */
 	Reg	adpa;
@@ -402,6 +418,8 @@ devtype(Igfx*igfx)
 }
 
 static Edid* snarfgmedid(Igfx*, int port, int addr);
+static void snarfsdvo(Igfx*, int x);
+static Edid* snarfsdvoedid(Igfx*, Sdvo*);
 static Edid* snarfdpedid(Igfx*, Dp *dp, int addr);
 
 static int enabledp(Igfx*, Dp*);
@@ -427,6 +445,17 @@ dspinfo(Vga *vga, Igfx *igfx)
 		vga->dspname[PortLCD] = "lvds";
 		if(igfx->lvds.v & 1<<31)
 			vga->dspon |= 1<<PortLCD;
+	}
+	if(igfx->type == TypeG45){
+		for(d=0; d<nelem(igfx->sdvo); d++){
+			if(igfx->sdvo[d].addr == 0)
+				continue;
+			x = PortDPB + d;
+			vga->dspname[x] = d == 0 ? "sdvo-b" : "sdvo-c";
+			if(((d == 0 ? igfx->sdvob.v : igfx->sdvoc.v) & 1<<31) != 0)
+				vga->dspon |= 1<<x;
+		}
+		return;
 	}
 	for(x=PortDPA; x<=PortDPD; x++){
 		d = x - PortDPA;
@@ -642,6 +671,19 @@ snarf(Vga* vga, Ctlr* ctlr)
 
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
+
+		/* on the G45 type, the slots of ports B and C are SDVO's */
+		if(igfx->type == TypeG45 && (x == PortDPB || x == PortDPC)){
+			snarfsdvo(igfx, x-PortDPB);
+			if(igfx->sdvo[x-PortDPB].addr == 0)
+				continue;
+			vga->edid[x] = snarfsdvoedid(igfx, &igfx->sdvo[x-PortDPB]);
+			if(vga->edid[x] == nil)
+				continue;
+			for(l = vga->edid[x]->modelist; l != nil; l = l->next)
+				l->attr = mkattr(l->attr, "display", "%d", x+1);
+			continue;
+		}
 
 		switch(x){
 		case PortVGA:
@@ -2102,6 +2144,19 @@ dump(Vga* vga, Ctlr* ctlr)
 	dumpreg(ctlr->name, "lvds", igfx->lvds);
 	dumpreg(ctlr->name, "sdvob", igfx->sdvob);
 	dumpreg(ctlr->name, "sdvoc", igfx->sdvoc);
+	for(x=0; x<nelem(igfx->sdvo); x++){
+		Sdvo *s;
+
+		s = &igfx->sdvo[x];
+		if(s->addr == 0)
+			continue;
+		snprint(name, sizeof(name), "%s sdvo %c", ctlr->name, 'b'+x);
+		printitem(name, "chip");
+		Bprint(&stdout, "addr %#ux vendor %#.2ux device %#.2ux rev %d version %d.%d inputs %d\n",
+			s->addr, s->caps[0], s->caps[1], s->caps[2], s->caps[3], s->caps[4], s->caps[5] & 3);
+		printitem(name, "outputs");
+		Bprint(&stdout, "%#.4ux attached %#.4ux ddc %#ux\n", s->outputs, s->attached, s->ddc);
+	}
 
 	dumpreg(ctlr->name, "vgacntrl", igfx->vgacntrl);
 }
@@ -2497,6 +2552,239 @@ snarfgmedid(Igfx *igfx, int port, int addr)
 		return nil;
 
 	return parseedid128(edidshift(buf));
+}
+
+/*
+ * GMBUS transfers that end with a STOP of their own, as the
+ * SDVO control bus wants: a wait cycle, then the stop.
+ */
+enum {
+	GmSwclrint	= 1<<31,
+	GmSwrdy		= 1<<30,
+	GmCyclewait	= 1<<25,
+	GmCycleindex	= 2<<25,
+	GmCyclestop	= 4<<25,
+
+	GmActive	= 1<<9,
+	GmNak		= 1<<10,
+	GmHwrdy		= 1<<11,
+	GmWaitphase	= 1<<14,
+};
+
+static void
+gmbusclear(Igfx *igfx)
+{
+	wr(igfx, igfx->gmbus[GMBUSCS].a, GmSwclrint);
+	wr(igfx, igfx->gmbus[GMBUSCS].a, 0);
+}
+
+/* wait for one of bits in the status; -1 on a NAK or after 500 ms */
+static int
+gmbuswait(Igfx *igfx, u32int bits)
+{
+	u32int x;
+	int t;
+
+	for(t=0; t<100; t++){
+		x = rr(igfx, igfx->gmbus[GMBUSST].a);
+		if(x & GmNak){
+			gmbusclear(igfx);
+			return -1;
+		}
+		if(x & bits)
+			return 0;
+		sleep(5);
+	}
+	gmbusclear(igfx);
+	return -1;
+}
+
+static void
+gmbusstop(Igfx *igfx)
+{
+	int t;
+
+	wr(igfx, igfx->gmbus[GMBUSCS].a, GmSwrdy | GmCyclestop);
+	for(t=0; t<10; t++){
+		if((rr(igfx, igfx->gmbus[GMBUSST].a) & GmActive) == 0)
+			break;
+		sleep(5);
+	}
+}
+
+static int
+gmbusstart(Igfx *igfx, int port)
+{
+	if(igfx->gmbus[GMBUSCP].a == 0)
+		return -1;
+	if(rr(igfx, igfx->gmbus[GMBUSST].a) & GmNak)
+		gmbusclear(igfx);
+	wr(igfx, igfx->gmbus[GMBUSCP].a, port);
+	wr(igfx, igfx->gmbus[GMBUSIX].a, 0);
+	return 0;
+}
+
+/* write up to 4 bytes */
+static int
+gmbuswrite(Igfx *igfx, int port, int addr, uchar *data, int len)
+{
+	u32int v;
+	int i;
+
+	if(len > 4 || gmbusstart(igfx, port) < 0)
+		return -1;
+	v = 0;
+	for(i=0; i<len; i++)
+		v |= data[i] << 8*i;
+	wr(igfx, igfx->gmbus[GMBUSDB].a, v);
+	wr(igfx, igfx->gmbus[GMBUSCS].a, GmSwrdy | GmCyclewait | len<<16 | addr<<1);
+	if(gmbuswait(igfx, GmWaitphase) < 0)
+		return -1;
+	gmbusstop(igfx);
+	return len;
+}
+
+/* read len bytes from index idx on */
+static int
+gmbusidxread(Igfx *igfx, int port, int addr, int idx, uchar *data, int len)
+{
+	u32int y;
+	int n, t;
+
+	if(gmbusstart(igfx, port) < 0)
+		return -1;
+	wr(igfx, igfx->gmbus[GMBUSCS].a,
+		GmSwrdy | GmCycleindex | GmCyclewait | len<<16 | idx<<8 | addr<<1 | 1);
+	n = 0;
+	while(n < len){
+		if(gmbuswait(igfx, GmHwrdy) < 0)
+			return -1;
+		y = rr(igfx, igfx->gmbus[GMBUSDB].a);
+		for(t=0; t<4 && n<len; t++, y >>= 8)
+			data[n++] = y & 0xFF;
+	}
+	if(gmbuswait(igfx, GmWaitphase) < 0)
+		return -1;
+	gmbusstop(igfx);
+	return n;
+}
+
+/*
+ * The SDVO command protocol: arguments go into registers 7 down to 0,
+ * the opcode into 8, which runs it; register 9 then holds the status
+ * and 10 on the return values.
+ */
+enum {
+	SdvoPin		= 5,	/* GMBUS pin pair of the SDVO control bus */
+	SdvoAddr	= 0x38,	/* SDVO B's chip; C's is 0x39 */
+
+	SdvoArg0	= 0x07,
+	SdvoOpcode	= 0x08,
+	SdvoStatus	= 0x09,
+	SdvoReturn0	= 0x0A,
+
+	SdvoOK		= 1,
+	SdvoPending	= 4,
+
+	SdvoGetcaps	= 0x02,
+	SdvoGetattached	= 0x0B,
+	SdvoBusswitch	= 0x7A,
+};
+
+static int
+sdvowr(Igfx *igfx, Sdvo *s, int reg, int val)
+{
+	uchar b[2];
+
+	b[0] = reg;
+	b[1] = val;
+	return gmbuswrite(igfx, SdvoPin, s->addr, b, 2) == 2 ? 0 : -1;
+}
+
+static int
+sdvord(Igfx *igfx, Sdvo *s, int reg, uchar *val)
+{
+	return gmbusidxread(igfx, SdvoPin, s->addr, reg, val, 1) == 1 ? 0 : -1;
+}
+
+static int
+sdvocmd(Igfx *igfx, Sdvo *s, int cmd, uchar *arg, int narg, uchar *ret, int nret)
+{
+	uchar st;
+	int i, t;
+
+	for(i=0; i<narg; i++)
+		if(sdvowr(igfx, s, SdvoArg0-i, arg[i]) < 0)
+			return -1;
+	if(sdvowr(igfx, s, SdvoOpcode, cmd) < 0)
+		return -1;
+	/* the bus switch holds only until the next transfer's stop */
+	if(cmd == SdvoBusswitch)
+		return 0;
+	st = SdvoPending;
+	for(t=0; t<50; t++){
+		if(sdvord(igfx, s, SdvoStatus, &st) < 0)
+			return -1;
+		if(st != SdvoPending)
+			break;
+		sleep(1);
+	}
+	if(st != SdvoOK){
+		werrstr("sdvo %#ux: command %#ux: status %d", s->addr, cmd, st);
+		trace("%s: %r\n", igfx->ctlr->name);
+		return -1;
+	}
+	for(i=0; i<nret; i++)
+		if(sdvord(igfx, s, SdvoReturn0+i, ret+i) < 0)
+			return -1;
+	return 0;
+}
+
+/* x: 0 = SDVO B, 1 = C; leaves addr 0 if no chip answers */
+static void
+snarfsdvo(Igfx *igfx, int x)
+{
+	Sdvo *s;
+	uchar r[2];
+
+	s = &igfx->sdvo[x];
+	s->addr = SdvoAddr + x;
+	if(sdvocmd(igfx, s, SdvoGetcaps, nil, 0, s->caps, sizeof s->caps) < 0){
+		s->addr = 0;
+		return;
+	}
+	s->outputs = s->caps[6] | s->caps[7]<<8;
+	if(sdvocmd(igfx, s, SdvoGetattached, nil, 0, r, 2) == 0)
+		s->attached = r[0] | r[1]<<8;
+	trace("%s: sdvo %c: chip %#ux/%#ux outputs %#ux attached %#ux\n", igfx->ctlr->name,
+		'b'+x, s->caps[0], s->caps[1], s->outputs, s->attached);
+}
+
+/*
+ * The monitor's EDID, through the chip: switch the control bus
+ * to one of its DDC buses (which one the board wired, the BIOS's
+ * tables would say; try each), then read it in the next transfer.
+ */
+static Edid*
+snarfsdvoedid(Igfx *igfx, Sdvo *s)
+{
+	uchar buf[256], b;
+	Edid *e;
+	int i;
+
+	for(i=1; i<=3; i++){
+		b = 1<<i;	/* DDC1, DDC2, DDC3 */
+		if(sdvocmd(igfx, s, SdvoBusswitch, &b, 1, nil, 0) < 0)
+			return nil;
+		if(gmbusidxread(igfx, SdvoPin, 0x50, 0, buf, 128) != 128)
+			continue;
+		memmove(buf+128, buf, 128);
+		if((e = parseedid128(edidshift(buf))) != nil){
+			s->ddc = b;
+			return e;
+		}
+	}
+	return nil;
 }
 
 Ctlr igfx = {
