@@ -1355,6 +1355,7 @@ enum
 	Slowlink	= 8,	/* ms, a flush slower than this is far away */
 	Slowframe	= 33,	/* ms, live frames slower than this on average */
 	Liveevery	= 50,	/* ms at least between a live resize's new images */
+	Liveheld	= 20,	/* ms the screen waits for a program to draw its new size */
 };
 
 static int	farscreen;	/* the screen is over a slow link */
@@ -1481,20 +1482,26 @@ drag(Window *w)
 }
 
 /*
- * a window's new image at r while it is resized live: the back
- * colour, and over it the old picture where it was, at the top left
+ * a window's new image at r while it is resized live: the old
+ * picture at the top left, the back colour only where it was not
  */
 static Image*
 liveimage(Window *w, Rectangle r)
 {
 	Image *i;
+	int dx, dy;
 
 	i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i == nil)
 		return nil;
 	wcompimage(w, i);
-	draw(i, r, role[DBack], nil, ZP);
+	dx = Dx(w->i->r);
+	dy = Dy(w->i->r);
 	draw(i, r, w->i, nil, w->i->r.min);
+	if(Dx(r) > dx)
+		draw(i, Rect(r.min.x+dx, r.min.y, r.max.x, r.max.y), role[DBack], nil, ZP);
+	if(Dy(r) > dy)
+		draw(i, Rect(r.min.x, r.min.y+dy, r.max.x, r.max.y), role[DBack], nil, ZP);
 	return i;
 }
 
@@ -1545,11 +1552,21 @@ bandsize(Window *w)
 			break;
 		if(live && pending && nsec()/1000000-last >= Liveevery){
 			t0 = nsec();
+			/*
+			 * the screen held while the window takes its new
+			 * image and its program draws: the frame, the
+			 * picture and the shadow come together
+			 */
+			comphold(1);
 			i = liveimage(w, or);
 			if(i != nil){
 				flushimage(display, 1);
 				wsendctlmesg(w, Reshaped, or, i);
+				tm = timerstart(Liveheld);
+				recv(tm->c, nil);
+				timerstop(tm);
 			}
+			comphold(0);
 			last = nsec()/1000000;
 			pending = 0;
 			if(!paced(&pace, t0)){
