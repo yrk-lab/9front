@@ -305,6 +305,7 @@ monmove(Window *w, Mon *old, int oldn, Rectangle *oldr, int *movedp)
 		w->homedesk = ordinal(o, base);
 		w->homefull = w->fullscreen && sp;
 		w->homeshown = w->homefull && d == o->mcurdesk;
+		w->homecur = w == input;
 		nr = w->homefull ? w->normr : w->i->r;
 		w->homer = rectsubpt(nr, oldr[g].min);
 		w->mon = 0;
