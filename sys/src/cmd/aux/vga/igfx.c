@@ -1162,12 +1162,13 @@ init(Vga* vga, Ctlr* ctlr)
 			igfx->adpa.v &= ~(3<<10);	/* Monitor DPMS: on */
 
 			igfx->adpa.v &= ~(1<<15);	/* ADPA Polarity Select */
-			igfx->adpa.v |= 3<<3;
-			if(m->hsync == '-')
-				igfx->adpa.v ^= 1<<3;
-			if(m->vsync == '-')
-				igfx->adpa.v ^= 1<<4;
 		}
+		/* sync polarity: active high unless the mode says - */
+		igfx->adpa.v |= 3<<3;
+		if(m->hsync == '-')
+			igfx->adpa.v ^= 1<<3;
+		if(m->vsync == '-')
+			igfx->adpa.v ^= 1<<4;
 		break;
 
 	case PortLCD:
