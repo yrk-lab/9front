@@ -133,7 +133,28 @@ static Rectangle	batr;
 
 static void	batparse(char*);
 static void	popwait(Rectangle);
-static char	essid[32];	/* the wifi network, "" for none */
+
+/*
+ * the first wifi card, from its ifstats: the network joined and
+ * those seen, newest first, the joined one apart
+ */
+typedef struct Wnet Wnet;
+struct Wnet
+{
+	char	ssid[33];
+	int	lock;		/* the privacy bit of its capabilities */
+	int	chan;
+	long	age;		/* ms since it was seen */
+};
+enum { Nwnet = 12, Cprivacy = 0x10 };
+static Lock	wifilk;
+static int	wifiif = -1;	/* the card's etherN, -1 for none */
+static char	wifiname[32];	/* its driver, from the kernel's messages */
+static int	joined;
+static Wnet	wjoin;
+static Wnet	wnet[Nwnet];
+static int	nwnet;
+static Rectangle	wifir;
 
 /* keyboard layouts: /sys/lib/kbmap files; the first is the one at start */
 static char	*layouts[8];
@@ -384,21 +405,25 @@ batparse(char *buf)
  * the wifi mark's coverage, for a bar h high: as drawn on a bar 29
  * high, 26 wide, three quarter arcs about (11, 19.3) of radii 3.4,
  * 6.4 and 9.4, 1.8 wide with round ends, and a dot of radius 1.3
- * at (11, 18.7); all scaled by h/29
+ * at (11, 18.7); all scaled by h/29.  The dot and the inner n arcs
+ * only, for a signal's level.
  */
 static Image*
-wifimask(int h)
+wifimask(int h, int n)
 {
-	static Image *m;
-	static int mh;
+	static Image *mask[4];
+	static int maskh[4];
+	Image *m;
 	uchar *buf;
 	double s, cx, cy, dx, dy, l, d, a, e, r;
 	int i, w, x, y;
 
-	if(m != nil && mh == h)
-		return m;
-	freeimage(m);
-	mh = h;
+	if(n < 0 || n > 3)
+		n = 3;
+	if(mask[n] != nil && maskh[n] == h)
+		return mask[n];
+	freeimage(mask[n]);
+	maskh[n] = h;
 	s = h/29.0;
 	w = 26*s + 0.5;
 	cx = 11*s;
@@ -412,7 +437,7 @@ wifimask(int h)
 			/* the dot */
 			d = 1.3*s + 0.5 - sqrt(dx*dx + (dy-0.6*s)*(dy-0.6*s));
 			a = d;
-			for(i=0; i<3; i++){
+			for(i=0; i<n; i++){
 				r = (3.4+3*i)*s;
 				if(dy > 0 && fabs(dx) <= dy)
 					d = fabs(l - r);
@@ -436,34 +461,191 @@ wifimask(int h)
 	if(m != nil)
 		loadimage(m, m->r, buf, w*h);
 	free(buf);
+	mask[n] = m;
 	return m;
 }
 
-/* the network of the first wifi interface, from its ifstats */
+/*
+ * a padlock h high, about 3/4 h wide, as a mask: a body with
+ * rounded corners and over it a shackle, half a ring; from 4×4
+ * samples a pixel
+ */
+static Image*
+lockmask(int h)
+{
+	static Image *m;
+	static int mh;
+	uchar *buf;
+	double s, px, py, qx, qy, cx, cy, r, l;
+	int w, x, y, i, j, n;
+
+	if(m != nil && mh == h)
+		return m;
+	freeimage(m);
+	mh = h;
+	s = h/12.0;
+	w = 9*s + 0.5;
+	buf = emalloc(w*h);
+	cx = w/2.0;
+	cy = 5.2*s;
+	r = 2.6*s;
+	for(y=0; y<h; y++)
+		for(x=0; x<w; x++){
+			n = 0;
+			for(j=0; j<4; j++)
+				for(i=0; i<4; i++){
+					px = x + (i+0.5)/4;
+					py = y + (j+0.5)/4;
+					/* the body, the lower 6.4 of the 12, corners of 1.2 */
+					qx = fabs(px-cx) - (cx-1.2*s);
+					qy = fabs(py-8.8*s) - 2.0*s;
+					if(qx < 0)
+						qx = 0;
+					if(qy < 0)
+						qy = 0;
+					if(qx*qx + qy*qy <= 1.44*s*s){
+						n++;
+						continue;
+					}
+					/* the shackle: a ring 1.4 wide, its upper half, then straight down */
+					l = sqrt((px-cx)*(px-cx) + (py-cy)*(py-cy));
+					if(py > cy)
+						l = fabs(px-cx);
+					if(py < 7*s && fabs(l-r) <= 0.7*s)
+						n++;
+				}
+			buf[y*w+x] = n*255/16;
+		}
+	m = allocimage(display, Rect(0, 0, w, h), GREY8, 0, DBlack);
+	if(m != nil)
+		loadimage(m, m->r, buf, w*h);
+	free(buf);
+	return m;
+}
+
+/* the driver of etherN, from the kernel's "#lN: type: ..." */
+static void
+wifidriver(int n)
+{
+	static char buf[16*1024];
+	char tag[16], *p, *e;
+
+	snprint(wifiname, sizeof wifiname, "wifi");
+	if(readfile("/dev/kmesg", buf, sizeof buf) == nil)
+		return;
+	snprint(tag, sizeof tag, "#l%d: ", n);
+	if((p = strstr(buf, tag)) == nil)
+		return;
+	p += strlen(tag);
+	if((e = strchr(p, ':')) == nil || e-p >= sizeof wifiname)
+		return;
+	memmove(wifiname, p, e-p);
+	wifiname[e-p] = 0;
+}
+
+/* the ssid of a node: line, from its rest */
+static void
+ssidof(char *d, char *s)
+{
+	char *e;
+
+	while(*s == ' ')
+		s++;
+	if((e = strchr(s, '\n')) == nil)
+		e = s+strlen(s);
+	if(e-s > 32)
+		e = s+32;
+	memmove(d, s, e-s);
+	d[e-s] = 0;
+}
+
+/*
+ * the first etherN with wifi in its ifstats: "essid:", "status:" and
+ * "bssid:" for the network, and a "node: bssid cap ms channel ssid"
+ * line for each one seen
+ */
 static void
 wifi(void)
 {
-	static char buf[4096];
-	char name[64], *p, *e;
-	int i;
+	static char buf[8192];
+	char name[64], bssid[16], ssid[33], *p, *s;
+	Wnet w, net[Nwnet], join;
+	int i, j, n, card, isjoined;
+	ulong cap;
 
-	essid[0] = 0;
+	card = -1;
 	for(i=0; i<4; i++){
 		snprint(name, sizeof name, "/net/ether%d/ifstats", i);
-		if(readfile(name, buf, sizeof buf) == nil)
-			continue;
-		p = strstr(buf, "essid:");
-		if(p == nil)
-			continue;
-		p += 6;
-		while(*p == ' ' || *p == '\t')
-			p++;
-		e = strchr(p, '\n');
-		if(e != nil)
-			*e = 0;
-		snprint(essid, sizeof essid, "%s", p);
-		return;
+		if(readfile(name, buf, sizeof buf) != nil && strstr(buf, "essid:") != nil){
+			card = i;
+			break;
+		}
 	}
+	n = 0;
+	isjoined = 0;
+	memset(&join, 0, sizeof join);
+	bssid[0] = 0;
+	for(p=buf; card >= 0 && *p; p = s+1){
+		if(strncmp(p, "essid:", 6) == 0)
+			ssidof(join.ssid, p+6);
+		else if(strncmp(p, "status: associated", 18) == 0)
+			isjoined = 1;
+		else if(strncmp(p, "bssid: ", 7) == 0)
+			snprint(bssid, sizeof bssid, "%.12s", p+7);
+		else if(strncmp(p, "brsne:", 6) == 0)
+			join.lock = 1;
+		else if(strncmp(p, "node: ", 6) == 0){
+			memset(&w, 0, sizeof w);
+			s = p+6;
+			cap = strtoul(s+12, &s, 16);
+			w.lock = (cap & Cprivacy) != 0;
+			w.age = strtol(s, &s, 10);
+			w.chan = strtol(s, &s, 10);
+			ssidof(ssid, s);
+			snprint(w.ssid, sizeof w.ssid, "%s", ssid);
+			if(strncmp(p+6, bssid, 12) == 0){
+				join.chan = w.chan;
+				join.lock |= w.lock;
+			}
+			/* one line a name, the newest; none for hidden ones */
+			if(w.ssid[0] == 0)
+				goto next;
+			for(i=0; i<n; i++)
+				if(strcmp(net[i].ssid, w.ssid) == 0)
+					break;
+			if(i < n){
+				if(net[i].age <= w.age)
+					goto next;
+				memmove(&net[i], &net[i+1], (n-i-1)*sizeof net[0]);
+				n--;
+			}
+			for(i=0; i<n && net[i].age <= w.age; i++)
+				;
+			if(i == Nwnet)
+				goto next;
+			if(n == Nwnet)
+				n--;
+			memmove(&net[i+1], &net[i], (n-i)*sizeof net[0]);
+			net[i] = w;
+			n++;
+		}
+	next:
+		if((s = strchr(p, '\n')) == nil)
+			break;
+	}
+	/* the joined one apart */
+	for(i=j=0; i<n; i++)
+		if(!isjoined || strcmp(net[i].ssid, join.ssid) != 0)
+			net[j++] = net[i];
+	lock(&wifilk);
+	if(card != wifiif && card >= 0)
+		wifidriver(card);
+	wifiif = card;
+	joined = isjoined && join.ssid[0] != 0;
+	wjoin = join;
+	memmove(wnet, net, j*sizeof net[0]);
+	nwnet = j;
+	unlock(&wifilk);
 }
 
 static void
@@ -761,6 +943,113 @@ batterypanel(void)
 	flushimage(display, 1);
 }
 
+/* the unlit arcs: the dim text two fifths of the way out of the bar */
+static Image*
+wifioff(void)
+{
+	static Image *off;
+	static ulong offc;
+	ulong c;
+
+	c = mixcol(rolecol(DBar), rolecol(DTextdim), 2, 5);
+	if(off == nil || offc != c){
+		freeimage(off);
+		off = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, c);
+		offc = c;
+	}
+	return off;
+}
+
+/* a network's row from y in r: its name, a lock if it has one, its channel */
+static void
+wifirow(Image *c, Rectangle r, int y, Wnet *w, Image *lk)
+{
+	char buf[16];
+	int x;
+
+	string(c, Pt(r.min.x+16, y), role[DText], ZP, font, w->ssid);
+	x = r.max.x-16;
+	if(w->chan > 0){
+		snprint(buf, sizeof buf, "ch %d", w->chan);
+		x -= stringwidth(font, "ch 000");
+		string(c, Pt(x, y), role[DTextdim], ZP, font, buf);
+	}
+	if(w->lock && lk != nil){
+		x -= 10+Dx(lk->r);
+		draw(c, rectaddpt(lk->r, Pt(x, y+(font->height-Dy(lk->r))/2)), role[DTextdim], lk, ZP);
+	}
+}
+
+/*
+ * the wifi panel under its item, in a menu's frame: the card and
+ * its interface, the joined network in the current outline, then
+ * those seen, newest first
+ */
+static void
+wifipanel(void)
+{
+	Image *c, *lk;
+	Rectangle r, j;
+	Wnet join, net[Nwnet];
+	char card[32], ifc[16];
+	int i, n, isjoined, w, lh, y;
+
+	lock(&wifilk);
+	snprint(card, sizeof card, "%s", wifiname);
+	snprint(ifc, sizeof ifc, "ether%d", wifiif);
+	isjoined = joined;
+	join = wjoin;
+	n = nwnet;
+	memmove(net, wnet, n*sizeof net[0]);
+	unlock(&wifilk);
+
+	lh = font->height+8;
+	lk = lockmask(font->height*3/4);
+	w = stringwidth(font, card)+24+stringwidth(font, ifc);
+	for(i=0; i<n+1; i++){
+		y = stringwidth(font, i<n? net[i].ssid : join.ssid);
+		if(y > w)
+			w = y;
+	}
+	w += 24+(lk != nil? Dx(lk->r)+10 : 0)+stringwidth(font, "ch 000");
+	if(w < 200)
+		w = 200;
+	r = Rect(0, 0, 16+w+16, 6+lh+9+(isjoined? lh+6 : 0)+(n>0? n : !isjoined)*lh+6);
+	r = rectaddpt(r, Pt(wifir.max.x-Dx(r), curmon->r.min.y+barheight+4));
+	if(r.min.x < curmon->r.min.x)
+		r = rectaddpt(r, Pt(curmon->r.min.x-r.min.x, 0));
+	c = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(c == nil)
+		return;
+	compmark(c, Kshadow);
+	draw(c, r, role[DBackalt], nil, ZP);
+	contour(c, r, 8, role[DBackalt]);
+	y = r.min.y+6+4;
+	string(c, Pt(r.min.x+16, y), role[DText], ZP, font, card);
+	string(c, Pt(r.max.x-16-stringwidth(font, ifc), y), role[DTextdim], ZP, font, ifc);
+	y += lh;
+	draw(c, Rect(r.min.x+10, y, r.max.x-10, y+1), role[DBorder], nil, ZP);
+	y += 9-4;
+	if(isjoined){
+		/* in the current's outline, rounded as a chip */
+		j = Rect(r.min.x+8, y-4, r.max.x-8, y-4+lh);
+		roundfill(c, j, lh/4, role[DFocus], ZP);
+		roundfill(c, insetrect(j, 1), lh/4-1, role[DBackalt], ZP);
+		wifirow(c, r, y, &join, lk);
+		y += lh+6;
+	}
+	for(i=0; i<n; i++){
+		wifirow(c, r, y, &net[i], lk);
+		y += lh;
+	}
+	if(n == 0 && !isjoined)
+		string(c, Pt(r.min.x+16, y), role[DTextdim], ZP, font, "no networks seen");
+	flushimage(display, 1);
+	popwait(r);
+	freeimage(c);
+	flushimage(display, 1);
+}
+
 /*
  * draw the items right to left from x, the clock's left; y is the
  * bar's middle; the left end
@@ -787,10 +1076,14 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		drawbattery(b, r, col);
 		x = r.min.x - 14;
 	}
-	/* the network's name only in wifi/ctl: three arcs and a dot */
-	if(essid[0] && (m = wifimask(Dy(bar->r))) != nil){
+	/*
+	 * three arcs and a dot, lit while joined, unlit with none; with
+	 * no signal from the driver all of them
+	 */
+	if(wifiif >= 0 && (m = wifimask(Dy(bar->r), 3)) != nil){
 		r = rectaddpt(m->r, Pt(x-4-Dx(m->r), bar->r.min.y));
-		draw(b, r, role[DTextdim], m, ZP);
+		draw(b, r, joined? role[DTextdim] : wifioff(), m, ZP);
+		wifir = Rect(r.min.x, bar->r.min.y, r.max.x, bar->r.max.y);
 		x = r.min.x - 6;
 	}
 	s = layoutname();
@@ -964,6 +1257,11 @@ itemclick(Mouse *m)
 			batterypanel();
 		return 1;
 	}
+	if(wifiif >= 0 && ptinrect(m->xy, wifir)){
+		if(m->buttons & 1)
+			wifipanel();
+		return 1;
+	}
 	if(ptinrect(m->xy, clockr)){
 		if(m->buttons & 1)
 			calendar();
@@ -1057,8 +1355,10 @@ itemread(int i)
 		fmtprint(&f, "%s\n", themes[theme]);
 		break;
 	case Bwifi:
-		if(essid[0])
-			fmtprint(&f, "%s\n", essid);
+		lock(&wifilk);
+		if(joined)
+			fmtprint(&f, "%s\n", wjoin.ssid);
+		unlock(&wifilk);
 		break;
 	}
 	return fmtstrflush(&f);
