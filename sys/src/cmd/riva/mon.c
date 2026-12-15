@@ -181,3 +181,168 @@ monmap(Rectangle r, Rectangle o, Rectangle n)
 	r.max.y = r.max.y*b.y/a.y;
 	return rectaddpt(r, n.min);
 }
+
+/*
+ * Unplugged and back.  The windows of a monitor unplugged move to
+ * the first, scaled to it: those of its desktop shown onto the
+ * first's desktop shown, those of its other desktops onto desktops
+ * added for them, fullscreen ones onto spaces of their own.  Each
+ * keeps where it was; when a monitor of the same size comes back
+ * in the same place, they go back to it as they were.
+ */
+static struct {
+	Point	size;	/* 0: none gone */
+	int	gndesk;	/* its desktops, spaces left out */
+	int	cur;	/* the one shown */
+} gone[Maxmon];
+static int	deskmap[Maxmon][Maxdesk];	/* a gone monitor's desktop: the first's it went to */
+static uchar	back[Maxmon];		/* the monitor come back */
+
+/* desktop d of m counted without the spaces before it */
+static int
+ordinal(Mon *m, int d)
+{
+	int i, n;
+
+	n = 0;
+	for(i=0; i<d && i<Maxdesk; i++)
+		if(m->mdeskfrom[i] == 0)
+			n++;
+	return n;
+}
+
+/* the desktop d is, or the one its space came from */
+static int
+origin(Mon *m, int d)
+{
+	if(d >= 0 && d < Maxdesk && m->mdeskfrom[d] != 0)
+		return m->mdeskfrom[d]-1;
+	return d;
+}
+
+/* a desktop added to m: a guest, or a space after desktop from (+1) */
+static int
+monadd(Mon *m, int from, int guest)
+{
+	int s;
+
+	if(m->mndesk >= Maxdesk)
+		return -1;
+	s = m->mndesk++;
+	m->mdeskcur[s] = nil;
+	m->mdeskfrom[s] = from;
+	m->mguest[s] = guest;
+	return s;
+}
+
+/*
+ * after moninit, with the monitors as they were (old, oldn, at
+ * oldr): desktops on the first for the monitors gone, and those
+ * come back set up as they were
+ */
+void
+monlost(Mon *old, int oldn, Rectangle *oldr)
+{
+	Mon *o, *z;
+	int g, d, t, cur, i, n;
+
+	z = &mon[0];
+	for(g=nmon; g<oldn; g++){
+		o = &old[g];
+		cur = origin(o, o->mcurdesk);
+		gone[g].size = subpt(oldr[g].max, oldr[g].min);
+		gone[g].gndesk = ordinal(o, o->mndesk);
+		gone[g].cur = ordinal(o, cur);
+		for(d=0; d<Maxdesk; d++){
+			deskmap[g][d] = origin(z, z->mcurdesk);
+			if(d >= o->mndesk || o->mdeskfrom[d] != 0 || d == cur)
+				continue;
+			if((t = monadd(z, 0, 1)) >= 0)
+				deskmap[g][d] = t;
+		}
+	}
+	for(i=0; i<Maxmon; i++)
+		back[i] = 0;
+	for(i=oldn; i<nmon; i++){
+		if(gone[i].size.x <= 0 || !eqpt(gone[i].size, subpt(mon[i].r.max, mon[i].r.min)))
+			continue;
+		back[i] = 1;
+		n = gone[i].gndesk;
+		if(n < 1)
+			n = 1;
+		mon[i].mndesk = n;
+		mon[i].mcurdesk = gone[i].cur < n ? gone[i].cur : n-1;
+		gone[i].size = ZP;
+	}
+}
+
+/*
+ * where w goes now the monitors are as they are, from old: kept on
+ * its monitor, moved off one gone, or back to its own; *moved if it
+ * changed monitor, *full if it is fullscreen there
+ */
+Rectangle
+monmove(Window *w, Mon *old, int oldn, Rectangle *oldr, int *movedp)
+{
+	Rectangle nr;
+	Mon *o;
+	int g, d, base, sp, t, s, i;
+
+	*movedp = 0;
+	g = w->mon;
+	if(g < 0 || g >= oldn)
+		g = 0;
+	w->mon = g;
+	if(g >= nmon){
+		/* its monitor gone: to the first */
+		o = &old[g];
+		d = w->desk;
+		if(d < 0 || d >= o->mndesk)
+			d = 0;
+		sp = o->mdeskfrom[d] != 0;
+		base = origin(o, d);
+		w->home = g+1;
+		w->homedesk = ordinal(o, base);
+		w->homefull = w->fullscreen && sp;
+		w->homeshown = w->homefull && d == o->mcurdesk;
+		w->homecur = w == input;
+		nr = w->homefull ? w->normr : w->i->r;
+		w->homer = rectsubpt(nr, oldr[g].min);
+		w->mon = 0;
+		*movedp = 1;
+		t = deskmap[g][base];
+		if(w->homefull && (s = monadd(&mon[0], t+1, 0)) >= 0){
+			w->desk = s;
+			w->normr = monmap(w->normr, oldr[g], mon[0].r);
+			return insetrect(mon[0].r, -Selborder);
+		}
+		w->fullscreen = 0;
+		w->desk = t;
+		return monmap(nr, oldr[g], mon[0].r);
+	}
+	i = w->home-1;
+	if(i >= oldn && i < nmon && back[i]){
+		/* back where it was */
+		w->home = 0;
+		w->mon = i;
+		*movedp = 1;
+		d = w->homedesk;
+		if(d >= mon[i].mndesk)
+			d = mon[i].mndesk-1;
+		nr = rectaddpt(w->homer, mon[i].r.min);
+		if(w->homefull && (s = monadd(&mon[i], d+1, 0)) >= 0){
+			w->desk = s;
+			w->fullscreen = 1;
+			w->normr = nr;
+			if(w->homeshown)
+				mon[i].mcurdesk = s;
+			return insetrect(mon[i].r, -Selborder);
+		}
+		w->fullscreen = 0;
+		w->desk = d;
+		return nr;
+	}
+	if(w->fullscreen && mon[g].mdeskfrom[w->desk] != 0)
+		return insetrect(mon[g].r, -Selborder);
+	return monmap(w->i->r, oldr[g], mon[g].r);
+}

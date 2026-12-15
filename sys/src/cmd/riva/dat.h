@@ -188,6 +188,12 @@ struct Window
 	char			*label;
 	char			*dir;
 	int			mon;		/* the monitor it is on */
+	int			home;		/* + 1: the monitor it was moved off, unplugged; 0 none */
+	Rectangle		homer;		/* its place there, from the monitor's corner, normal size */
+	int			homedesk;	/* its desktop there, counting desktops, not spaces */
+	uchar		homefull;	/* fullscreen there */
+	uchar		homeshown;	/* its fullscreen space the one shown there */
+	uchar		homecur;	/* the current window when its monitor went */
 	int			desk;		/* the desktop it is on, of its monitor's */
 	uchar		deskaway;	/* hidden because its desktop is not shown */
 	uchar		soloed;		/* hidden to leave the current window alone */
@@ -403,6 +409,7 @@ struct Mon
 	int	mcurdesk;	/* the one shown */
 	Window	*mdeskcur[Maxdesk];	/* each one's current window, while not shown */
 	int	mdeskfrom[Maxdesk];	/* a fullscreen space's desktop, plus one; 0 if not a space */
+	uchar	mguest[Maxdesk];	/* a desktop of a monitor unplugged, kept here */
 };
 Mon	mon[Maxmon];
 int	nmon;
@@ -414,6 +421,7 @@ Mon	*curmon;
 #define	curdesk	(curmon->mcurdesk)
 #define	deskcur	(curmon->mdeskcur)
 #define	deskfrom	(curmon->mdeskfrom)
+#define	deskguest	(curmon->mguest)
 #define	minir	(curmon->mminir)
 #define	plusr	(curmon->mplusr)
 #define	labelr	(curmon->mlabelr)

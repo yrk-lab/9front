@@ -876,8 +876,12 @@ void
 resized(void)
 {
 	Image *im;
-	int i, j, oldn;
+	int i, j, k, m, n, oldn, moved, shown;
 	Rectangle r, oldr[Maxmon];
+	Window *full[Maxmon];
+	Image *fulli[Maxmon];
+	Window *cur;
+	static Mon old[Maxmon];
 	Window *w;
 	Screen *ws;
 
@@ -894,7 +898,9 @@ resized(void)
 	/* one monitor: it was the whole screen, as the screen was */
 	if(oldn == 1)
 		oldr[0] = viewr;
+	memmove(old, mon, sizeof old);
 	moninit();
+	monlost(old, oldn, oldr);
 	backdrop();
 	/* the new screen before the old goes, so the kernel's console stays off */
 	ws = allocscreen(screen, background, 0);
@@ -906,23 +912,46 @@ resized(void)
 	draw(view, view->r, background, nil, ZP);
 	barinit();
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
+	n = 0;
+	cur = nil;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
-		if(w->mon < 0 || w->mon >= oldn)
-			w->mon = 0;
-		r = monmap(w->i->r, oldr[w->mon], w->mon < nmon ? mon[w->mon].r : mon[0].r);
-		if(w->mon >= nmon){
-			w->mon = 0;
-			w->desk = mon[0].mcurdesk;
-			w->deskaway = 0;
-			w->fullscreen = 0;
+		r = monmove(w, old, oldn, oldr, &moved);
+		if(!w->fullscreen){
+			r = rectonscreen(r);
+			if(!goodrect(r))
+				r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
 		}
-		r = rectonscreen(r);
-		if(!goodrect(r))
-			r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
 		for(j=0; j<nhidden; j++)
 			if(w == hidden[j])
 				break;
+		if(moved){
+			/* shown if on its monitor's desktop shown */
+			for(m=0; m<nmon; m++)
+				for(k=0; k<Maxdesk; k++)
+					if(mon[m].mdeskcur[k] == w)
+						mon[m].mdeskcur[k] = nil;
+			shown = w->desk == mon[w->mon].mcurdesk && !w->soloed;
+			w->deskaway = !shown;
+			if(shown && j < nhidden){
+				--nhidden;
+				memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
+				j = nhidden;
+			}else if(!shown && j == nhidden && nhidden < nelem(hidden)){
+				if(w == input)
+					wuncurrent(w);
+				hidden[nhidden++] = w;
+				j = nhidden-1;
+			}
+		}
+		/* back where it was, it was current when it went: again */
+		if(moved && w->home == 0 && w->homecur){
+			w->homecur = 0;
+			if(j == nhidden && cur == nil){
+				incref(w);
+				cur = w;
+			}
+		}
 		incref(w);
 		if(j < nhidden){
 			im = allocimage(display, r, screen->chan, 0, DNofill);
@@ -930,11 +959,43 @@ resized(void)
 		} else {
 			im = allocwindow(wscreen, r, Refbackup, DNofill);
 		}
-		if(im!=nil)
+		if(im!=nil){
+			if(w->fullscreen && j == nhidden && n < nelem(full)){
+				incref(w);
+				full[n] = w;
+				fulli[n++] = im;
+			}
 			wsendctlmesg(w, Reshaped, r, im);
+		}
 		wclose(w);
 	}
+	/*
+	 * a fullscreen window shown is over its monitor's bar, once it
+	 * has its new image: until then the bar goes on top
+	 */
+	for(i=0; i<n; i++){
+		waitdrawn(full[i], fulli[i]);
+		if(!full[i]->deleted && full[i]->i == fulli[i])
+			wtopme(full[i]);
+		wclose(full[i]);
+	}
+	if(n > 0)
+		bartop();
+	/* unless another window was made current meanwhile */
+	if(cur != nil){
+		if(!cur->deleted && input == nil)
+			wcurrent(cur);
+		wclose(cur);
+	}
+	/* desktops left for a monitor now back, and spaces left, go */
+	m = curmonn();
+	for(i=0; i<nmon; i++){
+		setmon(i);
+		deskguests();
+	}
+	setmon(m);
 	viewr = view->r;
+	barchanged();
 	flushimage(display, 1);
 }
 
