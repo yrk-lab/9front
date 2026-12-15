@@ -32,6 +32,7 @@ void	timerinit(void);
 int	goodrect(Rectangle);
 Rectangle	rectonscreen(Rectangle);
 int	inborder(Rectangle, Point);
+Rectangle	grabrect(Rectangle);
 void	contour(Image*, Rectangle, int, Image*);
 void	bootglide(void);
 ulong	rolecol(int);
