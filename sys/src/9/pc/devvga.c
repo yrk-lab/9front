@@ -21,8 +21,6 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 uvlong (*gpubusy)(void);
 uvlong (*blitbusy)(void);
 
-static int sizeset;	/* a size since the screen was last drawn anew */
-
 enum {
 	Qdir,
 	Qvgactl,
@@ -193,6 +191,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 static char Ebusy[] = "vga already configured";
 static char Enoscreen[] = "set the screen size first";
 
+static int sizeset;	/* a size since the screen was last drawn anew */
+
 static void
 vgactl(VGAscr *scr, Cmdbuf *cb)
 {
@@ -362,6 +362,15 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		hwblank = scr->blank != nil;
 		/* on if the card fills or scrolls, or a GPU draws 'T' (gputri) */
 		hwaccel = scr->fill != nil || scr->scroll != nil || gputri != nil;
+		if(ct->index == CMdrawinit && !sizeset){
+			/*
+			 * the screen is as it was: only the card's drawing
+			 * is set up again, and what the window system drew
+			 * is left
+			 */
+			qunlock(&drawlock);
+			return;
+		}
 	Resized:
 		sizeset = 0;
 		vgascreenwin(scr);
@@ -371,22 +380,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 
 	case CMdrawinit:
 		qlock(&drawlock);
-		if(sizeset)
-			goto Init;
-		/*
-		 * the screen is as it was: only the card's drawing is
-		 * set up again, and what the window system drew is left
-		 */
-		if(scr->gscreen == nil){
-			qunlock(&drawlock);
-			error(Enoscreen);
-		}
-		if(scr->dev && scr->dev->drawinit)
-			scr->dev->drawinit(scr);
-		hwblank = scr->blank != nil;
-		hwaccel = scr->fill != nil || scr->scroll != nil || gputri != nil;
-		qunlock(&drawlock);
-		return;
+		goto Init;
 
 	case CMlinear:
 		if(cb->nf!=2 && cb->nf!=3)
