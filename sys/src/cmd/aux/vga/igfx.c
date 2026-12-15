@@ -429,6 +429,7 @@ static void snarfvbt(Igfx*);
 static int issdvo(Igfx*, int port);
 static int sdvomultreg(Igfx*);
 static int initsdvo(Igfx*, int port, Mode*);
+static void pfitscale(Igfx*, int x, Mode*, Mode*);
 static void sdvooff(Igfx*);
 static void sdvosetup(Igfx*);
 static void sdvoon(Igfx*);
@@ -1384,9 +1385,12 @@ initport(Igfx *igfx, Mode *m, int port, int *bpcp)
 	return x;
 }
 
-/* plane, cursor, clock and timings of pipe x for the mode on port */
+/*
+ * plane, cursor, clock and timings of pipe x for the mode on port;
+ * the plane scans src, the panel fitter scales it to m if they differ
+ */
 static void
-setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, int bpc)
+setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, Mode *src, int bpc)
 {
 	Pipe *p;
 
@@ -1400,16 +1404,16 @@ setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, int bpc)
 		p->dsp->cntr.v &= ~511;	/* mbz */
 
 	/* stride must be 64 byte aligned */
-	p->dsp->stride.v = m->x * (m->z / 8);
+	p->dsp->stride.v = src->x * (src->z / 8);
 	p->dsp->stride.v += 63;
 	p->dsp->stride.v &= ~63;
 
 	/* virtual width in pixels */
-	vga->virtx = p->dsp->stride.v / (m->z / 8);
+	vga->virtx = p->dsp->stride.v / (src->z / 8);
 
 	/* plane position and size */
 	p->dsp->pos.v = 0;
-	p->dsp->size.v = (m->y - 1)<<16 | (m->x - 1);	/* sic */
+	p->dsp->size.v = (src->y - 1)<<16 | (src->x - 1);	/* sic */
 
 	p->dsp->surf.v = 0;
 	p->dsp->linoff.v = 0;
@@ -1427,6 +1431,42 @@ setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, int bpc)
 		error("%s: frequency %d out of range\n", igfx->ctlr->name, m->frequency);
 
 	initpipe(igfx, p, m, bpc, port);
+
+	if(src->x != m->x || src->y != m->y)
+		pfitscale(igfx, x, src, m);
+}
+
+/*
+ * Scale pipe x's source src up to the monitor's mode m with
+ * the pipe's panel fitter (PCH chips), keeping the aspect.
+ */
+static void
+pfitscale(Igfx *igfx, int x, Mode *src, Mode *m)
+{
+	Pipe *p;
+	Pfit *f;
+	int w, h;
+
+	p = &igfx->pipe[x];
+	f = &igfx->pfit[x];
+	if(f->ctrl.a == 0)
+		error("%s: pipe %c has no panel fitter\n", igfx->ctlr->name, 'a'+x);
+	p->pfit = f;
+	p->src.v = (src->x - 1)<<16 | (src->y - 1);
+
+	w = m->x;
+	h = m->y;
+	if(src->x * m->y > m->x * src->y)
+		h = (src->y * m->x / src->x) & ~1;
+	else
+		w = (src->x * m->y / src->y) & ~1;
+	f->winpos.v = (m->x - w)/2 << 16 | (m->y - h)/2;
+	f->winsize.v = w<<16 | h;
+	f->ctrl.v = 1<<31 | 1<<23;	/* enable, medium 3x3 filter */
+	if(igfx->type == TypeIVB)
+		f->ctrl.v |= x<<29;	/* pipe select */
+	trace("%s: pipe %c: %dx%d scaled to %dx%d at %d,%d\n", igfx->ctlr->name, 'a'+x,
+		src->x, src->y, w, h, (m->x - w)/2, (m->y - h)/2);
 }
 
 /* the second port of a mirror goes to pipe want */
@@ -1521,20 +1561,32 @@ cvtmode(Mode *m)
 }
 
 /*
- * The mirror's mode: the same picture size in the monitor's own
- * timings if its EDID lists them, else the standard ones.
+ * The mirror's mode. Where the pipe can scale (scale), the
+ * monitor's largest EDID mode, if at least the picture's size:
+ * monitors show their own mode best. Else the same size in the
+ * monitor's own timings if its EDID lists them, else the
+ * standard ones.
  */
 static Mode*
-mirrormode(Vga *vga, int port, Mode *m)
+mirrormode(Vga *vga, int port, Mode *m, int scale)
 {
-	Modelist *l;
+	Modelist *l, *b;
 	Mode *n;
 
 	if(vga->edid[port] == nil)
 		return cvtmode(m);
-	for(l = vga->edid[port]->modelist; l != nil; l = l->next){
-		if(l->x != m->x || l->y != m->y)
-			continue;
+	b = nil;
+	if(scale)
+		for(l = vga->edid[port]->modelist; l != nil; l = l->next)
+			if(b == nil || l->x*l->y > b->x*b->y)
+				b = l;
+	if(b != nil && b->x >= m->x && b->y >= m->y && (b->x != m->x || b->y != m->y))
+		l = b;
+	else
+		for(l = vga->edid[port]->modelist; l != nil; l = l->next)
+			if(l->x == m->x && l->y == m->y)
+				break;
+	if(l != nil){
 		n = alloc(sizeof *n);
 		*n = l->Mode;
 		n->z = m->z;
@@ -1627,7 +1679,7 @@ init(Vga* vga, Ctlr* ctlr)
 	}
 
 	x = initport(igfx, m, port, &bpc);
-	setpipe(igfx, vga, x, port, m, bpc);
+	setpipe(igfx, vga, x, port, m, m, bpc);
 
 	/* mirror: a second port shows the same picture from the other pipe */
 	if((val = dbattr(m->attr, "mirror")) != nil){
@@ -1636,10 +1688,11 @@ init(Vga* vga, Ctlr* ctlr)
 			error("%s: mirror not supported\n", ctlr->name);
 		if(port2 == port)
 			error("%s: mirror of display #%d on itself\n", ctlr->name, port+1);
-		m2 = mirrormode(vga, port2, m);
+		m2 = mirrormode(vga, port2, m,
+			igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB);
 		trace("%s: mirror on display #%d, %d Hz dot clock\n", ctlr->name, port2+1, m2->frequency);
 		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
-		setpipe(igfx, vga, x, port2, m2, bpc);
+		setpipe(igfx, vga, x, port2, m2, m, bpc);
 	}
 
 	ctlr->flag |= Finit;
