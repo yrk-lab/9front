@@ -580,10 +580,25 @@ keyboardtap(void*)
 	}
 }
 
+/*
+ * r's border as the mouse finds it: Grabout more outside, on the
+ * desktop, as the border drawn is thinner than Selborder
+ */
+Rectangle
+grabrect(Rectangle r)
+{
+	Rectangle g;
+
+	g = insetrect(r, -Grabout);
+	if(!rectclip(&g, deskr))
+		return r;
+	return g;
+}
+
 int
 inborder(Rectangle r, Point xy)
 {
-	return ptinrect(xy, r) && !ptinrect(xy, insetrect(r, Selborder));
+	return ptinrect(xy, grabrect(r)) && !ptinrect(xy, insetrect(r, Selborder));
 }
 
 Rectangle
@@ -745,7 +760,8 @@ mousethread(void*)
 				else
 					scrolling = mouse->buttons && ptinrect(xy, winput->scrollr);
 				/* topped will be zero or less if window has been bottomed */
-				if(sending == FALSE && !scrolling && inborder(winput->screenr, mouse->xy) && winput->topped>0)
+				if(sending == FALSE && !scrolling && inborder(winput->screenr, mouse->xy) && winput->topped>0
+				&& wpointto(mouse->xy) == winput)
 					moving = TRUE;
 				else if(inside && (scrolling || winput->mouseopen || (mouse->buttons&1)))
 					sending = TRUE;

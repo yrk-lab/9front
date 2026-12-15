@@ -32,7 +32,7 @@ wpointto(Point pt)
 	w = nil;
 	for(i=0; i<nwindow; i++){
 		v = window[i];
-		if(ptinrect(pt, v->screenr))
+		if(ptinrect(pt, grabrect(v->screenr)))
 		if(w==nil || v->topped>w->topped)
 			w = v;
 	}
