@@ -36,6 +36,7 @@ struct Wnode
 	int	aid;		/* association id */
 	ulong	lastsend;
 	ulong	lastseen;
+	int	rssi;		/* signal in dBm, averaged; 0 unknown */
 
 	uchar	*minrate;	/* pointers into wifi->rates */
 	uchar	*maxrate;
@@ -106,6 +107,7 @@ enum {
 
 Wifi *wifiattach(Ether *ether, void (*transmit)(Wifi*, Wnode*, Block*));
 void wifiiq(Wifi*, Block*);
+void wifirssi(Wifi*, Block*, int);
 int wifihdrlen(Wifipkt*);
 void wifitxfail(Wifi*, Block*);
 
