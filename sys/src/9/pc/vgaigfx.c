@@ -693,6 +693,7 @@ igfxcurregs(VGAscr* scr, int pipe)
  * framebuffer at GTT 0), ZP for a whole or mirrored screen.
  */
 static Point curorg[NPIPE];
+static Point igfxplaneorg(VGAscr*, int);
 static Point cursz[NPIPE];	/* pipe's size; 0: cursor always on */
 static int curon[NPIPE];	/* pipe's cursor plane on, -1 unknown */
 
