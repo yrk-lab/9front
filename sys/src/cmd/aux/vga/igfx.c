@@ -1204,75 +1204,20 @@ initpipe(Igfx *igfx, Pipe *p, Mode *m, int bpc, int port)
 	initdatalinkmn(p, m->frequency, 270*MHz, lanes, tu, 3*bpc);
 }
 
-static void
-init(Vga* vga, Ctlr* ctlr)
+/* route the port for the mode; returns its pipe */
+static int
+initport(Igfx *igfx, Mode *m, int port, int *bpcp)
 {
-	int x, nl, port, bpc;
-	char *val;
-	Igfx *igfx;
-	Pipe *p;
-	Mode *m;
+	int x, nl, bpc;
 	Reg *r;
 
-	m = vga->mode;
-	if(m->z != 32)
-		error("%s: unsupported color depth %d\n", ctlr->name, m->z);
-
-	igfx = vga->private;
-
-	/* disable vga */
-	igfx->vgacntrl.v |= (1<<31);
-
-	/* disable all pipes and ports */
-	igfx->ppcontrol.v &= 10;	/* 15:4 mbz; unset 5<<0 */
-	igfx->lvds.v &= ~(1<<31);
-	igfx->adpa.v &= ~(1<<31);
-	if(igfx->type == TypeG45)
-		igfx->adpa.v |= (3<<10);	/* Monitor DPMS: off */
-	igfx->sdvob.v &= ~(1<<31);
-	igfx->sdvoc.v &= ~(1<<31);
-	if(igfx->type == TypeHSW){
-		for(x=1; x<nelem(igfx->dpll); x++)
-			igfx->dpll[x].ctrl.v &= ~(1<<31);
-		for(x=0; x<nelem(igfx->dpllsel); x++)
-			igfx->dpllsel[x].v = 7<<29;
-	}
-	for(x=0; x<nelem(igfx->dp); x++){
-		igfx->dp[x].ctl.v &= ~(1<<31);
-		igfx->dp[x].bufctl.v &= ~(1<<31);
-	}
-	for(x=0; x<nelem(igfx->hdmi); x++)
-		igfx->hdmi[x].ctl.v &= ~(1<<31);
-	for(x=0; x<igfx->npipe; x++){
-		/* disable displayport transcoders */
-		igfx->pipe[x].dpctl.v &= ~(1<<31);
-		igfx->pipe[x].fdi->dpctl.v &= ~(1<<31);
-		if(igfx->type == TypeHSW){
-			igfx->pipe[x].dpctl.v &= ~(7<<28);
-			igfx->pipe[x].fdi->dpctl.v &= ~(7<<28);
-		}else{
-			igfx->pipe[x].dpctl.v |= (3<<29);
-			igfx->pipe[x].fdi->dpctl.v |= (3<<29);
-		}
-		/* disable transcoder/pipe */
-		igfx->pipe[x].conf.v &= ~(1<<31);
-		igfx->pipe[x].fdi->conf.v &= ~(1<<31);
-	}
-
-	if((val = dbattr(m->attr, "display")) != nil){
-		port = atoi(val)-1;
-	}else if(dbattr(m->attr, "lcd") != nil)
-		port = PortLCD;
-	else
-		port = PortVGA;
+	x = 0;
 	bpc = 8;	/* bits per color channel */
-
-	trace("%s: display #%d\n", ctlr->name, port+1);
 
 	switch(port){
 	default:
 	Badport:
-		error("%s: display #%d not supported\n", ctlr->name, port+1);
+		error("%s: display #%d not supported\n", igfx->ctlr->name, port+1);
 		break;
 
 	case PortVGA:
@@ -1440,6 +1385,16 @@ init(Vga* vga, Ctlr* ctlr)
 			r->v ^= 1<<4;
 		break;
 	}
+	*bpcp = bpc;
+	return x;
+}
+
+/* plane, cursor, clock and timings of pipe x for the mode on port */
+static void
+setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, int bpc)
+{
+	Pipe *p;
+
 	p = &igfx->pipe[x];
 
 	/* plane enable, 32bit BGRX 8:8:8 */
@@ -1474,9 +1429,146 @@ init(Vga* vga, Ctlr* ctlr)
 	p->cur->base.v = 0;
 
 	if(initdpll(igfx, x, m->frequency, port) < 0)
-		error("%s: frequency %d out of range\n", ctlr->name, m->frequency);
+		error("%s: frequency %d out of range\n", igfx->ctlr->name, m->frequency);
 
 	initpipe(igfx, p, m, bpc, port);
+}
+
+/* the second port of a mirror goes to pipe want */
+static int
+movepipe(Igfx *igfx, int port, int x, int want)
+{
+	Reg *r;
+
+	if(x == want)
+		return x;
+	switch(port){
+	case PortVGA:
+		r = &igfx->adpa;
+		break;
+	case PortLCD:
+		r = &igfx->lvds;
+		break;
+	case PortDPB:
+		r = &igfx->sdvob;
+		break;
+	case PortDPC:
+		r = &igfx->sdvoc;
+		break;
+	default:
+		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
+		return x;
+	}
+	r->v &= ~(1<<30);
+	r->v |= want<<30;
+	return want;
+}
+
+/*
+ * The mirror's mode: the same picture size in the monitor's own
+ * timings if its EDID lists them, else the first display's.
+ */
+static Mode*
+mirrormode(Vga *vga, int port, Mode *m)
+{
+	Modelist *l;
+	Mode *n;
+
+	if(vga->edid[port] == nil)
+		return m;
+	for(l = vga->edid[port]->modelist; l != nil; l = l->next){
+		if(l->x != m->x || l->y != m->y)
+			continue;
+		n = alloc(sizeof *n);
+		*n = l->Mode;
+		n->z = m->z;
+		strcpy(n->chan, m->chan);
+		if(n->shs == 0)
+			n->shs = n->shb;
+		if(n->ehs == 0)
+			n->ehs = n->ehb;
+		return n;
+	}
+	return m;
+}
+
+static void
+init(Vga* vga, Ctlr* ctlr)
+{
+	int x, port, port2, bpc;
+	char *val;
+	Igfx *igfx;
+	Mode *m, *m2;
+
+	m = vga->mode;
+	if(m->z != 32)
+		error("%s: unsupported color depth %d\n", ctlr->name, m->z);
+
+	igfx = vga->private;
+
+	/* disable vga */
+	igfx->vgacntrl.v |= (1<<31);
+
+	/* disable all pipes and ports */
+	igfx->ppcontrol.v &= 10;	/* 15:4 mbz; unset 5<<0 */
+	igfx->lvds.v &= ~(1<<31);
+	igfx->adpa.v &= ~(1<<31);
+	if(igfx->type == TypeG45)
+		igfx->adpa.v |= (3<<10);	/* Monitor DPMS: off */
+	igfx->sdvob.v &= ~(1<<31);
+	igfx->sdvoc.v &= ~(1<<31);
+	if(igfx->type == TypeHSW){
+		for(x=1; x<nelem(igfx->dpll); x++)
+			igfx->dpll[x].ctrl.v &= ~(1<<31);
+		for(x=0; x<nelem(igfx->dpllsel); x++)
+			igfx->dpllsel[x].v = 7<<29;
+	}
+	for(x=0; x<nelem(igfx->dp); x++){
+		igfx->dp[x].ctl.v &= ~(1<<31);
+		igfx->dp[x].bufctl.v &= ~(1<<31);
+	}
+	for(x=0; x<nelem(igfx->hdmi); x++)
+		igfx->hdmi[x].ctl.v &= ~(1<<31);
+	for(x=0; x<igfx->npipe; x++){
+		/* disable displayport transcoders */
+		igfx->pipe[x].dpctl.v &= ~(1<<31);
+		igfx->pipe[x].fdi->dpctl.v &= ~(1<<31);
+		if(igfx->type == TypeHSW){
+			igfx->pipe[x].dpctl.v &= ~(7<<28);
+			igfx->pipe[x].fdi->dpctl.v &= ~(7<<28);
+		}else{
+			igfx->pipe[x].dpctl.v |= (3<<29);
+			igfx->pipe[x].fdi->dpctl.v |= (3<<29);
+		}
+		/* disable transcoder/pipe */
+		igfx->pipe[x].conf.v &= ~(1<<31);
+		igfx->pipe[x].fdi->conf.v &= ~(1<<31);
+	}
+
+	if((val = dbattr(m->attr, "display")) != nil){
+		port = atoi(val)-1;
+	}else if(dbattr(m->attr, "lcd") != nil)
+		port = PortLCD;
+	else
+		port = PortVGA;
+
+	trace("%s: display #%d\n", ctlr->name, port+1);
+
+	x = initport(igfx, m, port, &bpc);
+	setpipe(igfx, vga, x, port, m, bpc);
+
+	/* mirror: a second port shows the same picture from the other pipe */
+	if((val = dbattr(m->attr, "mirror")) != nil){
+		port2 = atoi(val)-1;
+		if(igfx->type != TypeG45 || igfx->npipe != 2)
+			error("%s: mirror not supported\n", ctlr->name);
+		if(port2 == port)
+			error("%s: mirror of display #%d on itself\n", ctlr->name, port+1);
+		m2 = mirrormode(vga, port2, m);
+		trace("%s: mirror on display #%d, %d Hz dot clock\n", ctlr->name, port2+1, m2->frequency);
+		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
+		setpipe(igfx, vga, x, port2, m2, bpc);
+	}
 
 	ctlr->flag |= Finit;
 }

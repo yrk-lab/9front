@@ -444,6 +444,12 @@ main(int argc, char** argv)
 
 	/* vesa reads the selector itself */
 	if(!vga->vesa && (sel = cutdisplay(&psize)) != nil){
+		/* #a+b: b mirrors a */
+		if((p = strchr(sel, '+')) != nil){
+			*p++ = 0;
+			if((vga->mirror = finddisplay(vga, p)) == 0)
+				error("main: no display #%s\n", p);
+		}
 		if((vga->display = finddisplay(vga, sel)) == 0)
 			error("main: no display #%s\n", sel);
 		if(!virtual)
@@ -468,6 +474,8 @@ main(int argc, char** argv)
 			error("main: %s@%s not in %s\n", type, psize, monitordb);
 		if(vga->display != 0)
 			vga->mode->attr = mkattr(vga->mode->attr, "display", "%d", vga->display);
+		if(vga->mirror != 0)
+			vga->mode->attr = mkattr(vga->mode->attr, "mirror", "%d", vga->mirror);
 
 		/*
 		 * because vga programs shb/ehb (Crt02, Crt03) the same as
