@@ -485,8 +485,6 @@ keepmode(char *mode)
 	write(fd, mode, strlen(mode));
 	close(fd);
 }
-	free(old);
-}
 
 void
 main(int argc, char** argv)
