@@ -186,7 +186,8 @@ also shows the same picture on display
 .I M
 (mirror), from the chip's other pipe, in
 .IR M 's
-own timings for that size when its EDID lists them;
+own timings for that size when its EDID lists them, else the
+standard (VESA CVT, 60 Hz) ones;
 .B igfx
 does this on the 915 to 965 chips, e.g.
 .BR auto,#lvds+sdvo-b .
