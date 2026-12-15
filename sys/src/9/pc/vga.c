@@ -96,46 +96,16 @@ mkcolors(Memimage *screen)
 	return 0;
 }
 
-/* the logo, a compressed k8 image(6) file, once the boot files are there */
+/* the logo from its outlines, at the screen's dpi, once the boot files are there */
 static void
 loadlogo(void)
 {
-	uchar *p, *e;
+	uchar *p;
 	ulong n;
-	int miny, maxy, m;
-	Rectangle r;
 
 	if(logo != nil || (p = bootfile("rivalogo", &n)) == nil)
 		return;
-	e = p+n;
-	if(n < 11+5*12 || memcmp(p, "compressed\n", 11) != 0 || memcmp(p+11, "         k8 ", 12) != 0)
-		return;
-	p += 11;
-	r.min.x = strtol((char*)p+1*12, nil, 10);
-	r.min.y = strtol((char*)p+2*12, nil, 10);
-	r.max.x = strtol((char*)p+3*12, nil, 10);
-	r.max.y = strtol((char*)p+4*12, nil, 10);
-	p += 5*12;
-	if(badrect(r) || (logo = allocmemimage(r, GREY8)) == nil)
-		return;
-	miny = r.min.y;
-	while(miny < r.max.y){
-		if(p+2*12 > e)
-			goto Bad;
-		maxy = strtol((char*)p, nil, 10);
-		m = strtol((char*)p+12, nil, 10);
-		p += 2*12;
-		if(maxy <= miny || maxy > r.max.y || m <= 0 || p+m > e)
-			goto Bad;
-		if(cloadmemimage(logo, Rect(r.min.x, miny, r.max.x, maxy), p, m) < 0)
-			goto Bad;
-		p += m;
-		miny = maxy;
-	}
-	return;
-Bad:
-	freememimage(logo);
-	logo = nil;
+	logo = memlogo((char*)p, n, drawdpi);
 }
 
 static Rectangle

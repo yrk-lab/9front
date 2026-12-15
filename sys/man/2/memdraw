@@ -23,6 +23,7 @@ mempoly,
 memellipse,
 memfillpoly,
 memimageline,
+memlogo,
 memimagedraw,
 memaffinewarp,
 allocmemimagekernel,
@@ -134,6 +135,7 @@ void	memfillpoly(Memimage *dst, Point *p, int np, int wind,
 		   Memimage *src, Point sp, Drawop op)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
+Memimage*	memlogo(char *s, int n, int dpi)
 void	memimagedraw(Memimage *dst, Rectangle r, Memimage *src,
 	   Point sp, Memimage *mask, Point mp, Drawop op)
 void	memaffinewarp(Memimage *dst, Point dp, Rectangle r,
@@ -476,6 +478,42 @@ and return 1.
 If it cannot satisfy the request, it should return 0.
 This allows (for instance) the kernel to take advantage
 of hardware acceleration.
+.PP
+.I Memlogo
+draws a logo from its outlines, the
+.I n
+bytes of text at
+.IR s ,
+as
+.B /lib/riva/logo
+has them: a line
+.B logo
+.I "w h"
+gives its size, and each line
+.B poly
+or
+.B poly
+.B stroke
+.I w
+starts a closed outline, one point
+.I "x y"
+a line after it; units are pixels at 125 dpi, to a tenth, and
+.B #
+starts a comment.
+The outlines are filled together, even-odd, and those with a stroke
+are stroked too,
+.I w
+wide with round joins.
+It draws them at
+.I dpi
+(125 if it is 0) four times as fine each way, in black and white,
+and returns a
+.B GREY8
+image of each pixel's share of its 16 that is inked, or nil on bad
+text.
+The kernel draws its boot screen's logo with it, and
+.IR riva (1)
+its backdrop's.
 .SH SOURCE
 .B /sys/src/libmemdraw
 .SH SEE ALSO

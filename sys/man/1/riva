@@ -292,15 +292,16 @@ On a switch it paints them again and sends every window a resize,
 so programs that take their colours from the theme follow it.
 .PP
 Under the windows the backdrop carries a mark at its bottom right,
-Glenda and the words Plan 9, from the alpha mask
+Glenda and the words Plan 9 in bold Lucida Sans, in the theme's desk
+mark colour.
+Their outlines are the text file
 .BR /lib/riva/logo ,
-in the theme's desk mark colour.
-.B Mk logo
-in the source directory makes that file with
-.BR mklogo ,
-which traces Glenda from
-.B /lib/bunny.bit
-and sets the words in Lucida Sans, scaled up from its biggest bitmap.
+which
+.I riva
+and the kernel's boot screen draw at the screen's dpi with
+.I memlogo
+(see
+.IR memdraw (2)).
 .PP
 Windows have rounded corners and soft shadows, the current
 window a deeper one; the bar casts a short shadow down onto what
