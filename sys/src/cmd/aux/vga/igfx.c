@@ -427,6 +427,7 @@ devtype(Igfx*igfx)
 static Edid* snarfgmedid(Igfx*, int port, int addr);
 static void snarfvbt(Igfx*);
 static int issdvo(Igfx*, int port);
+static int ispchhdmi(Igfx*, int port);
 static int sdvomultreg(Igfx*);
 static int initsdvo(Igfx*, int port, Mode*);
 static void pfitscale(Igfx*, int x, Mode*, Mode*);
@@ -990,8 +991,8 @@ initdpll(Igfx *igfx, int x, int freq, int port)
 		if(genpll(freq, cref, p2, &m1, &m2, &n, &p1) < 0)
 			return -1;
 	} else {
-		/* generate 270MHz clock for displayport */
-		if(port >= PortDPA)
+		/* generate 270MHz clock for displayport; hdmi runs at the dot clock */
+		if(port >= PortDPA && !ispchhdmi(igfx, port))
 			freq = 270*MHz;
 
 		p2 = 10;
@@ -1269,6 +1270,25 @@ initport(Igfx *igfx, Mode *m, int port, int *bpcp)
 			x = initsdvo(igfx, port, m);
 			break;
 		}
+		if(ispchhdmi(igfx, port)){
+			r = &igfx->hdmi[port - PortDPA].ctl;
+			/* transcoder select (CPT: 2 bits), as for the DAC */
+			if(igfx->type == TypeILK)
+				x = (r->v >> 30) & 1;
+			else
+				x = (r->v >> 29) & 3;
+			/* port enable, 8 bpc, DVI signalling (no infoframes), no audio */
+			r->v |= 1<<31;
+			r->v &= ~(7<<26 | 3<<10 | 1<<9 | 1<<6);
+			r->v |= 2<<10;	/* TMDS encoding */
+			/* sync polarity: active high unless the mode says - */
+			r->v |= 3<<3;
+			if(m->hsync == '-')
+				r->v ^= 1<<3;
+			if(m->vsync == '-')
+				r->v ^= 1<<4;
+			break;
+		}
 		r = &igfx->dp[port - PortDPA].ctl;
 		if(r->a == 0)
 			goto Badport;
@@ -1492,10 +1512,14 @@ movepipe(Igfx *igfx, int port, int x, int want)
 		r = &igfx->sdvoc;
 		break;
 	default:
+		if(ispchhdmi(igfx, port)){
+			r = &igfx->hdmi[port-PortDPA].ctl;
+			break;
+		}
 		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
 		return x;
 	}
-	if(port >= PortDPA && igfx->type != TypeG45)
+	if(port >= PortDPA && igfx->type != TypeG45 && !ispchhdmi(igfx, port))
 		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
 	/* pipe select; transcoder select on the PCH (CPT: 2 bits) */
 	if(igfx->type == TypeSNB || igfx->type == TypeIVB){
@@ -2196,7 +2220,15 @@ load(Vga* vga, Ctlr* ctlr)
 	loadreg(igfx, igfx->sdvob);
 	loadreg(igfx, igfx->sdvoc);
 	sdvoon(igfx);
+	for(x = 0; x < nelem(igfx->hdmi); x++)
+		if(ispchhdmi(igfx, PortDPA+x) && (igfx->hdmi[x].ctl.v & 1<<31) != 0){
+			/* written twice, as the first may not latch (Linux does) */
+			loadreg(igfx, igfx->hdmi[x].ctl);
+			loadreg(igfx, igfx->hdmi[x].ctl);
+		}
 	for(x = 0; x < nelem(igfx->dp); x++){
+		if(ispchhdmi(igfx, PortDPA+x))
+			continue;
 		if((igfx->dp[x].ctl.a == 0 || (igfx->dp[x].ctl.v & 1<<31) == 0) && !igfx->dp[x].hdmi)
 			continue;
 		if(!igfx->dp[x].hdmi){
@@ -3288,6 +3320,21 @@ issdvo(Igfx *igfx, int port)
 	if(igfx->type != TypeG45 || (port != PortDPB && port != PortDPC))
 		return 0;
 	return igfx->sdvo[port-PortDPB].addr != 0;
+}
+
+/*
+ * A digital port with an HDMI or DVI monitor on a PCH (Ironlake to
+ * Ivy Bridge): it has its own register (HDMI_CTL), not the DP one's;
+ * a passive DP-to-HDMI adapter makes a DP port one.
+ */
+static int
+ispchhdmi(Igfx *igfx, int port)
+{
+	if(igfx->type != TypeILK && igfx->type != TypeSNB && igfx->type != TypeIVB)
+		return 0;
+	if(port < PortDPB || port > PortDPD)
+		return 0;
+	return igfx->dp[port-PortDPA].hdmi && igfx->hdmi[port-PortDPA].ctl.a != 0;
 }
 
 /*
