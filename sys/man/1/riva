@@ -244,6 +244,12 @@ and puts it back.
 Button 2 on a window's border does the same.
 .B Overview
 is as above.
+.B Exit
+asks first, as
+.IR mothra (1)
+does: the cursor turns to its confirm cursor, and only a click
+of button 3 alone leaves riva; any other button or key, Escape among
+them, puts the cursor back and riva carries on.
 .PP
 Button 1 dragged a few pixels on the bare backdrop sweeps a new
 window, as
