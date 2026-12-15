@@ -390,7 +390,10 @@ static Image	*dimmask;	/* leaves 60% of what is under it */
 static int	editing;
 static char	editbuf[256];
 
-/* desktop d in little: its windows, its current one lit */
+/*
+ * desktop d in little: its windows, its current one lit; a fullscreen
+ * space's window is its picture in little
+ */
 static void
 drawmini(Image *b, Rectangle m, int d)
 {
@@ -412,6 +415,10 @@ drawmini(Image *b, Rectangle m, int d)
 	for(i=0; i<n; i++){
 		w = v[i];
 		r = Dx(w->screenr) > 0 ? w->screenr : w->i->r;
+		if(w->fullscreen && deskfrom[d] != 0){
+			shrink(b, minirect(m, r), w->i, w->i->r);
+			continue;
+		}
 		draw(b, minirect(m, r), role[w == c ? DOutlinehi : DOutline], nil, ZP);
 		border(b, minirect(m, r), 1, role[DBorder], ZP);
 	}
