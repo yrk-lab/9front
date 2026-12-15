@@ -187,12 +187,15 @@ A name that is no connector's picks the connected monitor whose EDID
 gives that name (the last column of
 .BR -D ),
 ignoring case, blanks and dashes
-.RB ( c24f390
+.RB ( C24F390 ,
 or
-.B dellu2412m
+.B DELLU2412M
 for
 .RB \(lq "DELL U2412M" \(rq);
 with two monitors of that name, the first.
+Writing monitor names in upper case, as EDIDs give them, keeps them
+apart from connector names at a glance:
+.BR auto,C24F390+lvds .
 A mode taken from the EDID is then that display's own.
 .IB D + M
 also shows the same picture on display
