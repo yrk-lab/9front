@@ -380,6 +380,65 @@ batparse(char *buf)
 		batmw = (vlong)(batstate == Bcharge? full-cap : cap)*3600/secs;
 }
 
+/*
+ * the wifi mark's coverage, for a bar h high: as drawn on a bar 29
+ * high, 26 wide, three quarter arcs about (11, 19.3) of radii 3.4,
+ * 6.4 and 9.4, 1.8 wide with round ends, and a dot of radius 1.3
+ * at (11, 18.7); all scaled by h/29
+ */
+static Image*
+wifimask(int h)
+{
+	static Image *m;
+	static int mh;
+	uchar *buf;
+	double s, cx, cy, dx, dy, l, d, a, e, r;
+	int i, w, x, y;
+
+	if(m != nil && mh == h)
+		return m;
+	freeimage(m);
+	mh = h;
+	s = h/29.0;
+	w = 26*s + 0.5;
+	cx = 11*s;
+	cy = 19.3*s;
+	buf = emalloc(w*h);
+	for(y=0; y<h; y++)
+		for(x=0; x<w; x++){
+			dx = x+0.5 - cx;
+			dy = cy - (y+0.5);
+			l = sqrt(dx*dx + dy*dy);
+			/* the dot */
+			d = 1.3*s + 0.5 - sqrt(dx*dx + (dy-0.6*s)*(dy-0.6*s));
+			a = d;
+			for(i=0; i<3; i++){
+				r = (3.4+3*i)*s;
+				if(dy > 0 && fabs(dx) <= dy)
+					d = fabs(l - r);
+				else{
+					/* past an end: from the nearer end, round */
+					e = fabs(dx) - r*0.70710678;
+					d = dy - r*0.70710678;
+					d = sqrt(e*e + d*d);
+				}
+				d = 0.9*s + 0.5 - d;
+				if(d > a)
+					a = d;
+			}
+			if(a < 0)
+				a = 0;
+			if(a > 1)
+				a = 1;
+			buf[y*w+x] = a*255 + 0.5;
+		}
+	m = allocimage(display, Rect(0, 0, w, h), GREY8, 0, DBlack);
+	if(m != nil)
+		loadimage(m, m->r, buf, w*h);
+	free(buf);
+	return m;
+}
+
 /* the network of the first wifi interface, from its ifstats */
 static void
 wifi(void)
@@ -698,11 +757,10 @@ batterypanel(void)
 int
 drawitems(Image *b, int x, int cy, Rectangle clock)
 {
-	Point p;
 	char buf[64], *s;
-	int i, k, n, ro, ri, v[Ngraph];
+	int i, k, n, v[Ngraph];
 	Rectangle r;
-	Image *col;
+	Image *col, *m;
 
 	clockr = clock;
 	if(battery >= 0){
@@ -718,27 +776,11 @@ drawitems(Image *b, int x, int cy, Rectangle clock)
 		drawbattery(b, r, col);
 		x = r.min.x - 14;
 	}
-	if(essid[0]){
-		/*
-		 * the network's name only in wifi/ctl: three arcs and a
-		 * dot, from the battery's top to its bottom; the arcs'
-		 * radii as 34, 64 and 94 to the dot's 13
-		 */
-		n = chipht*55/100;
-		k = (13*n+58)/116;
-		if(k < 1)
-			k = 1;
-		p.y = cy-n/2+n-1-k;
-		ro = p.y-(cy-n/2);	/* the outer radius */
-		p.x = x-6-ro*707/1000;
-		/* each arc two pixels thick */
-		for(i=0; i<3; i++){
-			ri = ro*(34+30*i)/94;
-			arc(b, p, ri, ri, 0, role[DTextdim], ZP, 45, 90);
-			arc(b, p, ri-1, ri-1, 0, role[DTextdim], ZP, 45, 90);
-		}
-		fillellipse(b, p, k, k, role[DTextdim], ZP);
-		x -= 6+2*(ro*707/1000)+14;
+	/* the network's name only in wifi/ctl: three arcs and a dot */
+	if(essid[0] && (m = wifimask(Dy(bar->r))) != nil){
+		r = rectaddpt(m->r, Pt(x-4-Dx(m->r), bar->r.min.y));
+		draw(b, r, role[DTextdim], m, ZP);
+		x = r.min.x - 6;
 	}
 	s = layoutname();
 	n = stringwidth(font, s) + 2*(chipht/5);
