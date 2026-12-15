@@ -97,7 +97,13 @@ driver:
 and for each of the ports B to D
 .BR dp-\fIx\fP
 or, when an HDMI monitor answers there,
-.BR hdmi-\fIx\fP .
+.BR hdmi-\fIx\fP ;
+on the 915 to 965 chips, ports B and C are those of SDVO
+transmitter chips,
+.B sdvo-b
+and
+.BR sdvo-c ,
+listed when a chip answers there, with the EDID read through it.
 Other drivers name none and print
 .BR - .
 .TP
