@@ -1,0 +1,6 @@
+</$objtype/mkfile
+
+TEST=\
+	tritest\
+
+</sys/src/cmd/mktest

@@ -9,6 +9,9 @@
  * visible pieces on the screen, the obscured ones in the backing
  * store. The depth buffer is not a layer: the depth of dst pixel p
  * stays at p - dst->r.min + zbuf->r.min, in dst's own coordinates.
+ * A layer's screen may be a layer itself, as a window's own screen
+ * (getwindow) is on the window system's window: the piece on such a
+ * screen is drawn into it as into any layer.
  */
 
 typedef struct Ltri Ltri;
@@ -19,6 +22,8 @@ struct Ltri
 	Point	zoff;	/* dst pixel + zoff is its depth */
 	Memlayer	*dl;
 };
+
+static void	ltri(Memimage*, Rectangle, Memtriparam*, Point);
 
 static void
 ltriop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insave)
@@ -47,17 +52,53 @@ ltriop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insave)
 	}
 	par.v = d->sv;
 	par.r = area;
-	memtridraw(&par, r, subpt(d->zoff, delta));
+	ltri(img, r, &par, subpt(d->zoff, delta));
+}
+
+/* par's triangles into dst, a layer or not, clipped to clipr */
+static void
+ltri(Memimage *dst, Rectangle clipr, Memtriparam *par, Point zoff)
+{
+	Ltri d;
+	Memlayer *dl;
+	Rectangle area;
+	int i;
+
+	if(!rectclip(&clipr, dst->r) || !rectclip(&clipr, dst->clipr))
+		return;
+	dl = dst->layer;
+	if(dl == nil){
+		par->dst = dst;
+		memtridraw(par, clipr, zoff);
+		return;
+	}
+	area = par->r;
+	if(!rectclip(&area, clipr))
+		return;
+	d.dl = dl;
+	d.par = *par;
+	d.par.dst = dst;
+	d.par.r = area;
+	d.zoff = zoff;
+	d.sv = malloc(par->n*sizeof(Vertex));
+	if(d.sv == nil)
+		return;
+	for(i=0; i<par->n; i++){
+		d.sv[i] = par->v[i];
+		d.sv[i].xy.x += 16*dl->delta.x;
+		d.sv[i].xy.y += 16*dl->delta.y;
+	}
+	area = rectaddpt(area, dl->delta);
+	_memlayerop(ltriop, dst, area, area, &d);
+	free(d.sv);
 }
 
 void
 memltriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v, int n, ulong mode, int op)
 {
-	Ltri d;
+	Memtriparam par;
 	Memlayer *sl;
-	Rectangle area;
-	Point delta;
-	int i;
+	Point zoff;
 
 	/* a layer as src is read from the screen or its backing store */
 	sl = src->layer;
@@ -76,31 +117,18 @@ memltriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v,
 		memtriangles(dst, zbuf, src, sp, v, n, mode, op);
 		return;
 	}
-	if(memtriarea(dst, v, n, &area) == 0)
+	par.dst = dst;
+	par.zbuf = zbuf;
+	par.src = src;
+	par.sp = sp;
+	par.v = v;
+	par.n = n;
+	par.mode = mode;
+	par.op = op;
+	if(memtriarea(dst, v, n, &par.r) == 0)
 		return;
-	d.dl = dst->layer;
-	d.par.dst = dst;
-	d.par.zbuf = zbuf;
-	d.par.src = src;
-	d.par.sp = sp;
-	d.par.v = v;
-	d.par.n = n;
-	d.par.mode = mode;
-	d.par.op = op;
-	d.par.r = area;
-	d.zoff = ZP;
+	zoff = ZP;
 	if(zbuf != nil)
-		d.zoff = subpt(zbuf->r.min, dst->r.min);
-	d.sv = malloc(n*sizeof(Vertex));
-	if(d.sv == nil)
-		return;
-	delta = d.dl->delta;
-	for(i=0; i<n; i++){
-		d.sv[i] = v[i];
-		d.sv[i].xy.x += 16*delta.x;
-		d.sv[i].xy.y += 16*delta.y;
-	}
-	area = rectaddpt(area, delta);
-	_memlayerop(ltriop, dst, area, area, &d);
-	free(d.sv);
+		zoff = subpt(zbuf->r.min, dst->r.min);
+	ltri(dst, par.r, &par, zoff);
 }
