@@ -102,6 +102,8 @@ static char *params[] = {
 int
 goodrect(Rectangle r)
 {
+	Rectangle d;
+
 	if(badrect(r) || !eqrect(canonrect(r), r))
 		return 0;
 	/* reasonable sizes only please */
@@ -116,11 +118,12 @@ goodrect(Rectangle r)
 	 */
 	if(Dx(r) < 100 || Dy(r) < 2*(Borderwidth+1)+font->height)
 		return 0;
-	/* window must be on screen, below the status bar */
-	if(!rectXrect(deskr, r))
+	/* window must be on screen, below the status bar of the monitor it is on */
+	d = mon[monat(Pt((r.min.x+r.max.x)/2, (r.min.y+r.max.y)/2))].mdeskr;
+	if(!rectXrect(d, r))
 		return 0;
 	/* must have some screen and border visible so we can move it out of the way */
-	if(rectinrect(deskr, insetrect(r, Borderwidth)))
+	if(rectinrect(d, insetrect(r, Borderwidth)))
 		return 0;
 	return 1;
 }
@@ -190,8 +193,12 @@ shift(int *minp, int *maxp, int min, int max)
 Rectangle
 rectonscreen(Rectangle r)
 {
-	shift(&r.min.x, &r.max.x, deskr.min.x, deskr.max.x);
-	shift(&r.min.y, &r.max.y, deskr.min.y, deskr.max.y);
+	Rectangle d;
+
+	/* on the monitor its middle is on, below its bar */
+	d = mon[monat(Pt((r.min.x+r.max.x)/2, (r.min.y+r.max.y)/2))].mdeskr;
+	shift(&r.min.x, &r.max.x, d.min.x, d.max.x);
+	shift(&r.min.y, &r.max.y, d.min.y, d.max.y);
 	return r;
 }
 
@@ -442,6 +449,8 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 		wbottomme(w);
 		return 1;
 	case Current:
+		if(w->deskaway && !onmon(w))
+			setmon(w->mon);
 		if(w->deskaway && w->desk != curdesk){
 			/* its desktop shown, with it current */
 			deskcur[w->desk] = w;

@@ -12,6 +12,7 @@ OFILES=\
 	overview.$O\
 	items.$O\
 	menu.$O\
+	mon.$O\
 	scrl.$O\
 	time.$O\
 	util.$O\

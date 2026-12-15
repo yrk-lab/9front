@@ -225,7 +225,7 @@ tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++){
 		w = window[i];
-		if(!w->deleted && w != wkeyboard && w->desk == curdesk && Dx(w->screenr) > 0)
+		if(!w->deleted && w != wkeyboard && onmon(w) && w->desk == curdesk && Dx(w->screenr) > 0)
 			v[n++] = w;
 	}
 	qsort(v, n, sizeof v[0], wtopcmp);

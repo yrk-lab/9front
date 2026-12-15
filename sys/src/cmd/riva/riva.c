@@ -241,10 +241,10 @@ threadmain(int argc, char *argv[])
 		exits("display open");
 	}
 	iconinit();
+	moninit();
 	backdrop();
 	if(getenv("wsys") == nil)	/* on the bare console, after the boot screen */
 		bootglide();
-	ndesk = 2;
 	cmdc = chancreate(sizeof(ulong), 8);
 
 	exitchan = chancreate(sizeof(int), 0);
@@ -459,6 +459,8 @@ superkey(char *s)
 void
 runcmd(int c)
 {
+	int i, m;
+
 	switch(c){
 	case Coverview:
 		overview();
@@ -476,7 +478,13 @@ runcmd(int c)
 		wfullscreen(input);
 		break;
 	case Cspaces:
-		deskspaces();
+		/* on every monitor */
+		m = curmonn();
+		for(i=0; i<nmon; i++){
+			setmon(i);
+			deskspaces();
+		}
+		setmon(m);
 		break;
 	case Cbarsink:
 		barsink();
@@ -738,6 +746,11 @@ mousethread(void*)
 			runcmd(cmd);
 			break;
 		case MMouse:
+			/* the monitor worked on is the mouse's */
+			if(mouse->buttons == 0 && nmon > 1 && monat(mouse->xy) != curmonn()){
+				setmon(monat(mouse->xy));
+				barchanged();
+			}
 			if(barfloat(mouse))
 				break;
 			if(wkeyboard!=nil && (mouse->buttons & (1<<5))){
@@ -853,13 +866,18 @@ wtopcmp(void *a, void *b)
 	return (*(Window**)a)->topped - (*(Window**)b)->topped;
 }
 
+/*
+ * the screen changed: the monitors read again, each window kept in
+ * place on its monitor, moved and scaled with it if the monitor
+ * moved or changed size; those on monitors gone to the first, on its
+ * desktop shown
+ */
 void
 resized(void)
 {
 	Image *im;
-	int i, j;
-	Rectangle r;
-	Point o, n;
+	int i, j, oldn;
+	Rectangle r, oldr[Maxmon];
 	Window *w;
 	Screen *ws;
 
@@ -867,8 +885,16 @@ resized(void)
 		error("failed to re-attach window");
 	freescrtemps();
 	view = screen;
-	freeimage(bar);
-	bar = nil;
+	for(i=0; i<nmon; i++){
+		freeimage(mon[i].mbar);
+		mon[i].mbar = nil;
+		oldr[i] = mon[i].r;
+	}
+	oldn = nmon;
+	/* one monitor: it was the whole screen, as the screen was */
+	if(oldn == 1)
+		oldr[0] = viewr;
+	moninit();
 	backdrop();
 	/* the new screen before the old goes, so the kernel's console stays off */
 	ws = allocscreen(screen, background, 0);
@@ -879,17 +905,19 @@ resized(void)
 	compinit();
 	draw(view, view->r, background, nil, ZP);
 	barinit();
-	o = subpt(viewr.max, viewr.min);
-	n = subpt(view->clipr.max, view->clipr.min);
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
 	for(i=0; i<nwindow; i++){
 		w = window[i];
-		r = rectsubpt(w->i->r, viewr.min);
-		r.min.x = (r.min.x*n.x)/o.x;
-		r.min.y = (r.min.y*n.y)/o.y;
-		r.max.x = (r.max.x*n.x)/o.x;
-		r.max.y = (r.max.y*n.y)/o.y;
-		r = rectonscreen(rectaddpt(r, view->clipr.min));
+		if(w->mon < 0 || w->mon >= oldn)
+			w->mon = 0;
+		r = monmap(w->i->r, oldr[w->mon], w->mon < nmon ? mon[w->mon].r : mon[0].r);
+		if(w->mon >= nmon){
+			w->mon = 0;
+			w->desk = mon[0].mcurdesk;
+			w->deskaway = 0;
+			w->fullscreen = 0;
+		}
+		r = rectonscreen(r);
 		if(!goodrect(r))
 			r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
 		for(j=0; j<nhidden; j++)
@@ -980,7 +1008,7 @@ button3menu(void)
 
 	n = 0;
 	for(i=0; i<nhidden && n<nelem(menuw); i++)
-		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway)
+		if(hidden[i]->desk == curdesk && onmon(hidden[i]) && !hidden[i]->deskaway)
 			menuw[n++] = hidden[i];
 	nmenuhidden = n;
 	for(i=0; i<nwindow && n<nelem(menuw); i++){
@@ -1927,6 +1955,7 @@ wback(Window *w, int cur)
 	if(j == nhidden)
 		return -1;	/* not hidden */
 	w->soloed = 0;
+	w->mon = curmonn();
 	w->desk = curdesk;
 	incref(w);
 	if(cur)
@@ -2005,7 +2034,8 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 	mc->image = i;
 	mc->c = cm;
 	w = wmk(i, mc, ck, cctl, scrollit);
-	w->desk = curdesk;
+	w->mon = monat(Pt((i->r.min.x+i->r.max.x)/2, (i->r.min.y+i->r.max.y)/2));
+	w->desk = mon[w->mon].mcurdesk;
 	free(mc);	/* wmk copies *mc */
 	window = erealloc(window, ++nwindow*sizeof(Window*));
 	window[nwindow-1] = w;

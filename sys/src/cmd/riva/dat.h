@@ -187,7 +187,8 @@ struct Window
 	uchar		winnameread;
 	char			*label;
 	char			*dir;
-	int			desk;		/* the desktop it is on */
+	int			mon;		/* the monitor it is on */
+	int			desk;		/* the desktop it is on, of its monitor's */
 	uchar		deskaway;	/* hidden because its desktop is not shown */
 	uchar		soloed;		/* hidden to leave the current window alone */
 	uchar		fullscreen;
@@ -357,13 +358,10 @@ enum	/* the bar's items as files */
 };
 char	*baritems[];
 
-Rectangle	deskr;	/* the screen less the status bar: where windows go */
-Image	*bar;		/* the status bar, a window kept on top */
-Rectangle	tilesr;		/* the tiles on the bar */
-
 enum
 {
 	Maxdesk	= 8,	/* fullscreen spaces included */
+	Maxmon	= 4,	/* monitors */
 	Maxwin	= 100,	/* as hidden[] */
 
 	/* commands for the mouse thread, on cmdc */
@@ -385,10 +383,41 @@ enum
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
 
-int	ndesk;		/* desktops */
-int	curdesk;	/* the one shown */
-Window	*deskcur[Maxdesk];	/* each one's current window, while not shown */
-int	deskfrom[Maxdesk];	/* a fullscreen space's desktop, plus one; 0 if not a space */
+/*
+ * A monitor: its part of the screen (all of it with one), with a
+ * status bar and desktops of its own.  The monitor worked on
+ * is the one under the mouse, curmon; the names below are its.
+ */
+typedef struct Mon Mon;
+struct Mon
+{
+	Rectangle	r;		/* its part of the screen */
+	Rectangle	mdeskr;	/* r less the status bar: where windows go */
+	Image	*mbar;		/* the status bar, a window kept on top */
+	Rectangle	mtilesr;		/* the tiles on the bar */
+	Rectangle	mminir[Maxdesk];	/* the desktops on the bar */
+	Rectangle	mplusr;		/* the new desktop's + */
+	Rectangle	mlabelr;		/* the current window's label */
+	Rectangle	mpiller;		/* the theme switch */
+	int	mndesk;		/* desktops */
+	int	mcurdesk;	/* the one shown */
+	Window	*mdeskcur[Maxdesk];	/* each one's current window, while not shown */
+	int	mdeskfrom[Maxdesk];	/* a fullscreen space's desktop, plus one; 0 if not a space */
+};
+Mon	mon[Maxmon];
+int	nmon;
+Mon	*curmon;
+#define	deskr	(curmon->mdeskr)
+#define	bar	(curmon->mbar)
+#define	tilesr	(curmon->mtilesr)
+#define	ndesk	(curmon->mndesk)
+#define	curdesk	(curmon->mcurdesk)
+#define	deskcur	(curmon->mdeskcur)
+#define	deskfrom	(curmon->mdeskfrom)
+#define	minir	(curmon->mminir)
+#define	plusr	(curmon->mplusr)
+#define	labelr	(curmon->mlabelr)
+#define	piller	(curmon->mpiller)
 Channel	*cmdc;		/* chan(ulong) */
 Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
 
