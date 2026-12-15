@@ -82,6 +82,7 @@ void	kprintinit(void);
 void	kprintstop(void);
 void	windowlist(Mousectl*);
 void	overview(void);
+void	shrink(Image*, Rectangle, Image*, Rectangle);
 void	labeledit(Rectangle);
 int	barclick(Mouse*);
 void	themeswitch(void);

@@ -29,7 +29,7 @@ ring(Image *o, Rectangle r, Image *col)
 }
 
 /* draw src's rectangle sr into dr of dst, scaled by point sampling */
-static void
+void
 shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 {
 	Image *t;
