@@ -248,6 +248,7 @@ int	ylabels = 0;
 int	sleeptime = 1000;
 int	batteryperiod = 10000;
 int	tempperiod = 1000;
+int	notitle;	/* the graphs in a row, no machine's name over them */
 int	superpid = 0;
 
 void
@@ -1559,6 +1560,8 @@ drawtitle(Machine *m)
 	int j, n, l, x, y, dx;
 	char buf[128];
 
+	if(notitle)
+		return;
 	x = labx;
 	y = screen->r.min.y+Labspace+font->height+Labspace;
 	dx = (screen->r.max.x-x)/nmach;
@@ -1615,10 +1618,16 @@ resize(void)
 	x = screen->r.min.x;
 	y = screen->r.min.y + Labspace+font->height+Labspace;
 	dy = (screen->r.max.y - y)/ngraph;
-	/* long and low: the graphs side by side, each at least square */
-	row = ngraph > 1 && Dx(screen->r)/nmach/ngraph >= screen->r.max.y - y;
-	if(row)
+	/*
+	 * long and low: the graphs side by side, each at least square,
+	 * the machine's name left out for the graphs' own names
+	 */
+	row = ngraph > 1 && Dx(screen->r)/nmach/ngraph >= Dy(screen->r);
+	notitle = row;
+	if(row){
+		y = screen->r.min.y;
 		dy = screen->r.max.y - y;
+	}
 	lw = 0;
 	for(i=0; i<ngraph; i++)
 		if((w = labwidth(graph[i].label)) > lw)
