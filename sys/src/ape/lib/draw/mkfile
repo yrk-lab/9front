@@ -53,6 +53,7 @@ OFILES=\
 	subfont.$O\
 	subfontcache.$O\
 	subfontname.$O\
+	triangles.$O\
 	unloadimage.$O\
 	window.$O\
 	writecolmap.$O\
