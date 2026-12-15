@@ -1663,8 +1663,13 @@ init(Vga* vga, Ctlr* ctlr)
 
 	trace("%s: display #%d\n", ctlr->name, port+1);
 
-	if(igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)
+	if(igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB){
 		igfx->drefctl.v &= ~(3<<13 | 3<<11 | 3<<9 | 3<<7 | 3);
+		/* a pipe's own fitter, so load turns off one a mirror left on */
+		for(x=0; x<igfx->npipe && x<nelem(igfx->pfit); x++)
+			if(igfx->pipe[x].pfit == nil && igfx->pfit[x].ctrl.a != 0)
+				igfx->pipe[x].pfit = &igfx->pfit[x];
+	}
 
 	/*
 	 * mirror on a PCH: each transcoder gets its own DPLL
