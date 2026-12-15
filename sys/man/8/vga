@@ -103,7 +103,8 @@ transmitter chips,
 .B sdvo-b
 and
 .BR sdvo-c ,
-listed when a chip answers there, with the EDID read through it.
+listed when a chip answers there, with the EDID read through it;
+selecting one drives the chip's DVI (TMDS) output from pipe A.
 Other drivers name none and print
 .BR - .
 .TP
