@@ -1086,12 +1086,21 @@ gpuval(Machine *m, uvlong *v, uvlong *vmax, int)
 {
 	uvlong b;
 
-	/* the busier engine: they draw at once, so a sum could pass 100% */
-	*v = m->gpu[0] - m->prevgpu[0];
-	b = m->gpu[1] - m->prevgpu[1];
+	/*
+	 * the busier engine: they draw at once, so a sum could pass 100%;
+	 * a count that went back gives 0, not a wrapped huge value
+	 */
+	*v = 0;
+	if(m->gpu[0] > m->prevgpu[0])
+		*v = m->gpu[0] - m->prevgpu[0];
+	b = 0;
+	if(m->gpu[1] > m->prevgpu[1])
+		b = m->gpu[1] - m->prevgpu[1];
 	if(b > *v)
 		*v = b;
 	*vmax = sleeptime*1000000ULL;
+	if(*v > *vmax)
+		*v = *vmax;
 }
 
 void
