@@ -115,9 +115,13 @@ enum {
 	Sdeiir	= 0xC4008/4,
 	Sdeier	= 0xC400C/4,
 	Pchhp	= 0xC4030/4,	/* PCH_PORT_HOTPLUG: enables, status (write 1 to clear) */
+	Adpa	= 0xE1100/4,	/* PCH DAC: CRT hotplug detection lives here */
 
 	Master	= 1<<31,
 	Hpden	= 1<<4 | 1<<12 | 1<<20,	/* ports B, C, D detect enable */
+	/* CRT detect on, as Linux sets it: period 128, warm-up 10 ms, sample 4 s, voltage 50 */
+	Crthp	= 1<<23 | 1<<22 | 1<<21 | 1<<20 | 1<<18,
+	Crthpmask	= 0x7F<<17,
 };
 
 /* SDE bit (CPT), aux/vga display number - 1 */
@@ -196,6 +200,7 @@ igfxhotplug(VGAscr *scr)
 	r[Gtier] = 0;
 	r[Pmier] = 0;
 	r[Pchhp] |= Hpden;
+	r[Adpa] = (r[Adpa] & ~Crthpmask) | Crthp;
 	r[Sdeimr] = ~sde;
 	r[Sdeier] = sde;
 	r[Sdeiir] = ~0;
