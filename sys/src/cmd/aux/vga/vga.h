@@ -229,6 +229,7 @@ typedef struct Vga {
 	int	dspon;			/* bit i: connector i lit now */
 	int	display;		/* chosen connector + 1, 0 = the driver's choice */
 	int	mirror;			/* connector + 1 showing the same picture, 0 = none */
+	int	automirror;		/* mirror chosen by vgasize=auto: skip it if the driver can't */
 
 	void*	private;
 } Vga;

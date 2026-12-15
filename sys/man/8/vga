@@ -184,13 +184,20 @@ A mode taken from the EDID is then that display's own.
 .IB #N + M
 also shows the same picture on display
 .I M
-(mirror), from the chip's other pipe, in
+(mirror), from the chip's other pipe.
+Where that pipe has a panel fitter (Ironlake to Ivy Bridge),
+.I M
+runs at its preferred EDID mode and the picture is scaled to fit;
+otherwise in
 .IR M 's
 own timings for that size when its EDID lists them, else the
-standard (VESA CVT, 60 Hz) ones;
+standard (VESA CVT, 60 Hz) ones.
 .B igfx
-does this on the 915 to 965 chips, e.g.
-.BR auto,#lvds+sdvo-b .
+does this on the 915 to Ivy Bridge chips, on VGA, LVDS, SDVO and,
+behind a passive adapter, HDMI or DVI ports, e.g.
+.BR auto,#lvds+sdvo-b
+or
+.BR auto,#lvds+hdmi-b .
 .PP
 The mode must appear in 
 .B /lib/vgadb
@@ -267,6 +274,14 @@ is the display's own: the preferred timing of the display chosen by
 .B auto,#\fIN\fP
 or else of the first display that gives an EDID,
 or else the largest mode it lists, at 32 bits.
+With no selector, a built-in panel
+.RB ( lvds
+or
+.BR edp )
+with another display connected beside it is mirrored on that display,
+as
+.BI auto,#lvds+ MR,
+where the controller can do it, and shown alone where it can't.
 The monitor type may then be
 .BR auto ,
 for the timing from the EDID itself.
