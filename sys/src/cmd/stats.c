@@ -1607,8 +1607,18 @@ resize(void)
 	Graph *g;
 	Rectangle area, machr, slot, r;
 	uvlong v, vmax;
+	Image *win, *off;
 
 	looks();
+	/*
+	 * drawn off the screen and put up at once: the window system
+	 * may show the window at any time, and the wells' frames are
+	 * filled dark before their insides light
+	 */
+	win = screen;
+	off = allocimage(display, screen->r, screen->chan, 0, DNofill);
+	if(off != nil)
+		screen = off;
 	draw(screen, screen->r, display->theme[DBack], nil, ZP);
 
 	/*
@@ -1754,6 +1764,11 @@ resize(void)
 		}
 	}
 
+	if(off != nil){
+		screen = win;
+		draw(screen, screen->r, off, nil, screen->r.min);
+		freeimage(off);
+	}
 	flushimage(display, 1);
 }
 
