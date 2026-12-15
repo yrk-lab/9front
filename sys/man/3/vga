@@ -6,6 +6,7 @@ vga \- VGA controller device
 .B bind #v /dev
 
 .B /dev/vgactl
+.B /dev/vgaevent
 .fi
 .SH DESCRIPTION
 The VGA device allows configuration of a graphics controller
@@ -240,6 +241,25 @@ This must be sent after setting the
 Reading
 .B vgactl
 returns the current settings, one per line.
+.PP
+A read of
+.B vgaevent
+blocks until a monitor is plugged in or out, then returns
+.BI "ports " mask
+where bit
+.I N
+of the hexadecimal
+.I mask
+is connector
+.IR N +1
+as
+.B aux/vga -D
+numbers them.
+Events that come before the read are kept for it.
+Where the driver takes no hotplug interrupt (only
+.B igfx
+on Sandy and Ivy Bridge does) the read fails at once,
+so a watcher can poll instead.
 .SH EXAMPLES
 The following disables hardware acceleration.
 .IP
