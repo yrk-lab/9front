@@ -1587,7 +1587,7 @@ cvtmode(Mode *m)
 
 /*
  * The mirror's mode. Where the pipe can scale (scale), the
- * monitor's largest EDID mode, if at least the picture's size:
+ * monitor's preferred EDID mode, larger or smaller than the picture:
  * monitors show their own mode best. Else the same size in the
  * monitor's own timings if its EDID lists them, else the
  * standard ones.
@@ -1600,12 +1600,9 @@ mirrormode(Vga *vga, int port, Mode *m, int scale)
 
 	if(vga->edid[port] == nil)
 		return cvtmode(m);
-	b = nil;
-	if(scale)
-		for(l = vga->edid[port]->modelist; l != nil; l = l->next)
-			if(b == nil || l->x*l->y > b->x*b->y)
-				b = l;
-	if(b != nil && b->x >= m->x && b->y >= m->y && (b->x != m->x || b->y != m->y))
+	/* the first detailed timing, the preferred, heads the list */
+	b = scale ? vga->edid[port]->modelist : nil;
+	if(b != nil && (b->x != m->x || b->y != m->y))
 		l = b;
 	else
 		for(l = vga->edid[port]->modelist; l != nil; l = l->next)
