@@ -19,12 +19,62 @@
 enum {
 	Qdir,
 	Qvgactl,
+	Qvgaevent,
 };
 
 static Dirtab vgadir[] = {
 	".",		{ Qdir, 0, QTDIR },	0,	0550,
 	"vgactl",	{ Qvgactl, 0 },		0,	0660,
+	"vgaevent",	{ Qvgaevent, 0 },	0,	0440,
 };
+
+/*
+ * Monitors plugged in or out. A driver that takes its chip's
+ * hotplug interrupt sets vgahotplug and calls vgaevent with the
+ * connectors (bit N = aux/vga's display N+1) that changed; a read
+ * of vgaevent blocks until there are some, then returns them as
+ * "ports 0x..." and clears them. Without vgahotplug the read fails,
+ * so a watcher knows to poll instead.
+ */
+int vgahotplug;
+
+static struct {
+	Lock	lk;
+	Rendez	r;
+	ulong	ports;
+} vev;
+
+void
+vgaevent(ulong ports)
+{
+	ilock(&vev.lk);
+	vev.ports |= ports;
+	iunlock(&vev.lk);
+	wakeup(&vev.r);
+}
+
+static int
+vgahasevent(void*)
+{
+	return vev.ports != 0;
+}
+
+static long
+vgaeventread(void *a, long n)
+{
+	char buf[32];
+	ulong ports;
+
+	if(!vgahotplug)
+		error("no hotplug interrupt");
+	sleep(&vev.r, vgahasevent, nil);
+	ilock(&vev.lk);
+	ports = vev.ports;
+	vev.ports = 0;
+	iunlock(&vev.lk);
+	snprint(buf, sizeof buf, "ports %#lux\n", ports);
+	return readstr(0, a, n, buf);
+}
 
 enum {
 	CMactualsize,
@@ -136,6 +186,9 @@ vgaread(Chan* c, void* a, long n, vlong off)
 
 	case Qdir:
 		return devdirread(c, a, n, vgadir, nelem(vgadir), devgen);
+
+	case Qvgaevent:
+		return vgaeventread(a, n);
 
 	case Qvgactl:
 		scr = &vgascreen[0];

@@ -47,6 +47,10 @@ enum {
 #define vgao(port, data)	outb(port, data)
 
 extern int vgaxi(long, uchar);
+
+/* devvga.c: monitors plugged in or out */
+extern int vgahotplug;
+extern void vgaevent(ulong);
 extern int vgaxo(long, uchar, uchar);
 
 /*
