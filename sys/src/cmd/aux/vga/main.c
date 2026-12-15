@@ -489,7 +489,7 @@ main(int argc, char** argv)
 	/* vesa reads the selector itself */
 	if(!vga->vesa && (sel = cutdisplay(&psize)) != nil){
 		if((vga->display = finddisplay(vga, sel)) == 0)
-			error("main: no display #%s\n", sel);
+			error("main: no display %s\n", sel);
 		if(!virtual)
 			vsize = psize;
 	}
