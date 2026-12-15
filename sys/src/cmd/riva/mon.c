@@ -192,7 +192,7 @@ monmap(Rectangle r, Rectangle o, Rectangle n)
  */
 static struct {
 	Point	size;	/* 0: none gone */
-	int	ndesk;	/* its desktops, spaces left out */
+	int	gndesk;	/* its desktops, spaces left out */
 	int	cur;	/* the one shown */
 } gone[Maxmon];
 static int	deskmap[Maxmon][Maxdesk];	/* a gone monitor's desktop: the first's it went to */
@@ -251,7 +251,7 @@ monlost(Mon *old, int oldn, Rectangle *oldr)
 		o = &old[g];
 		cur = origin(o, o->mcurdesk);
 		gone[g].size = subpt(oldr[g].max, oldr[g].min);
-		gone[g].ndesk = ordinal(o, o->mndesk);
+		gone[g].gndesk = ordinal(o, o->mndesk);
 		gone[g].cur = ordinal(o, cur);
 		for(d=0; d<Maxdesk; d++){
 			deskmap[g][d] = origin(z, z->mcurdesk);
@@ -267,7 +267,7 @@ monlost(Mon *old, int oldn, Rectangle *oldr)
 		if(gone[i].size.x <= 0 || !eqpt(gone[i].size, subpt(mon[i].r.max, mon[i].r.min)))
 			continue;
 		back[i] = 1;
-		n = gone[i].ndesk;
+		n = gone[i].gndesk;
 		if(n < 1)
 			n = 1;
 		mon[i].mndesk = n;
