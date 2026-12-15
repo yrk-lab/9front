@@ -739,7 +739,9 @@ drawlab(Graph *g)
 	string(screen, p, display->theme[DText], ZP, font, name);
 	if(Dy(r) < 2*font->height)
 		return;
-	if(g->lastmax > 0)
+	if(g->newvalue == tempval)
+		snprint(buf, sizeof buf, "%llud°C", g->last);
+	else if(g->lastmax > 0)
 		snprint(buf, sizeof buf, "%llud%%", g->last*100/g->lastmax);
 	else
 		snprint(buf, sizeof buf, "%llud", g->last);
@@ -1593,11 +1595,16 @@ int
 labwidth(char *l)
 {
 	char name[32], *e;
+	int w;
 
 	snprint(name, sizeof name, "%s", l);
 	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
 		e[-1] = 0;
-	return stringwidth(font, name);
+	/* the value under it as wide as 100°C at most */
+	w = stringwidth(font, "100°C");
+	if(stringwidth(font, name) > w)
+		w = stringwidth(font, name);
+	return w;
 }
 
 void

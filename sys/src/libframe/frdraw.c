@@ -14,7 +14,7 @@ _frdrawtext(Frame *f, Point pt, Image *text, Image *back)
 	for(nb=0,b=f->box; nb<f->nbox; nb++, b++){
 		_frcklinewrap(f, &pt, b);
 		if(b->nrune >= 0){
-			stringbg(f->b, pt, text, ZP, f->font, (char*)b->ptr, back, ZP);
+			stringbg(f->b, pt, text, ZP, f->font, (char*)b->ptr, back, pt);
 		}
 		pt.x += b->wid;
 	}
@@ -101,7 +101,7 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 			x = f->r.max.x;
 		draw(f->b, Rect(pt.x, pt.y, x, pt.y+f->font->height), back, nil, pt);
 		if(b->nrune >= 0)
-			stringnbg(f->b, pt, text, ZP, f->font, ptr, nr, back, ZP);
+			stringnbg(f->b, pt, text, ZP, f->font, ptr, nr, back, pt);
 		pt.x += w;
 	    Continue:
 		b++;
@@ -156,7 +156,7 @@ frtick(Frame *f, Point pt, int ticked)
 	if(ticked){
 		draw(f->tickback, f->tickback->r, f->b, nil, pt);
 		tickcolours(f);
-		draw(f->b, r, f->cols[BACK], f->tickhalo, ZP);
+		gendraw(f->b, r, f->cols[BACK], r.min, f->tickhalo, ZP);
 		draw(f->b, r, f->tickgrad, f->tick, ZP);
 	}else
 		draw(f->b, r, f->tickback, nil, ZP);

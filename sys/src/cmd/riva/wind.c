@@ -322,11 +322,100 @@ wsetselect(Window *w, uint q0, uint q1)
 	w->p1 = p1;
 }
 
+enum
+{
+	Holdsize	= 9,	/* "hold" this many halves of the font's height */
+};
+
+/* the font for "hold": the bold of riva's Go font at about size pt */
+static Font*
+holdfont(int pt)
+{
+	static Font *f;
+	static int fpt;
+	char *s, *p;
+	int n;
+
+	if(f != nil && fpt == pt)
+		return f;
+	if(font->name == nil || (p = strstr(font->name, "/GoRegular/")) == nil)
+		return nil;
+	n = atoi(p+11);
+	if(n <= 0)
+		return nil;
+	s = smprint("%.*s/GoBold/%da%s", (int)(p-font->name), font->name, pt, strchr(p+11, '/'));
+	if(s == nil)
+		return nil;
+	if(f != nil)
+		freefont(f);
+	f = openfont(display, s);
+	fpt = pt;
+	free(s);
+	return f;
+}
+
+/*
+ * while a window holds: its back colour a picture of the window's
+ * size, "hold" faint in its middle, under the text; none if the
+ * window is too small for the word at twice the font's size
+ */
+static Image*
+holdback(Window *w)
+{
+	Image *b, *c;
+	Font *f;
+	Rectangle r;
+	Point p;
+	char *n, *e;
+	int pt, base, k;
+
+	r = w->i->r;
+	if(w->holdback != nil && eqrect(w->holdback->r, r) && w->holdth == theme)
+		return w->holdback;
+	freeimage(w->holdback);
+	w->holdback = nil;
+	if(font->name == nil || (n = strstr(font->name, "/GoRegular/")) == nil)
+		return nil;
+	base = strtol(n+11, &e, 10);
+	if(base <= 0)
+		return nil;
+	pt = base*Holdsize/2;
+	/* no wider than 3/4 of the text, no taller than half of it */
+	k = stringwidth(font, "hold")*Holdsize/2;
+	if(k > Dx(w->Frame.r)*3/4)
+		pt = pt*Dx(w->Frame.r)*3/4/k;
+	k = base*Dy(w->Frame.r)/(2*font->height);
+	if(k < pt)
+		pt = k;
+	if(pt < 2*base || (f = holdfont(pt)) == nil)
+		return nil;
+	b = allocimage(display, r, screen->chan, 0, rolecol(DBack));
+	c = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1,
+		mixcol(rolecol(DBack), rolecol(DHold), theme == 0? 14 : 10, 100));
+	if(b == nil || c == nil){
+		freeimage(b);
+		freeimage(c);
+		return nil;
+	}
+	p.x = (w->Frame.r.min.x+w->Frame.r.max.x-stringwidth(f, "hold"))/2;
+	p.y = (w->Frame.r.min.y+w->Frame.r.max.y-f->height)/2;
+	string(b, p, c, ZP, f, "hold");
+	freeimage(c);
+	w->holdback = b;
+	w->holdth = theme;
+	return b;
+}
+
 /* the text, the tick and the scroll bar: current, other or holding */
 static void
 wsetcols(Window *w, int topped)
 {
+	Image *b;
+
+	w->cols[BACK] = cols[BACK];
 	if(w->holding){
+		if((b = holdback(w)) != nil)
+			w->cols[BACK] = b;
 		w->cols[TEXT] = role[DHold];
 		w->tickstyle = Held;
 	}else if(topped){
@@ -378,7 +467,7 @@ wresize(Window *w, Image *i)
 	w->maxtab = maxtab*stringwidth(w->font, "0");
 	if(!w->mouseopen || !w->winnameread){
 		r = insetrect(w->i->r, Selborder);
-		draw(w->i, r, cols[BACK], nil, w->entire.min);
+		draw(w->i, r, w->cols[BACK], nil, r.min);
 		wfill(w);
 		wsetselect(w, w->q0, w->q1);
 		wscrdraw(w);
@@ -417,9 +506,11 @@ wrefresh(Window *w)
 
 	wborder(w);
 	r = insetrect(w->i->r, Selborder);
-	draw(w->i, r, w->cols[BACK], nil, w->entire.min);
+	draw(w->i, r, w->cols[BACK], nil, r.min);
 	wfill(w);
 	w->ticked = 0;
+	w->holdorg = w->org;
+	w->holdn = w->nchars;
 	if(w->p0 > 0)
 		frdrawsel(w, frptofchar(w, 0), 0, w->p0, 0);
 	if(w->p1 < w->nchars)
@@ -955,7 +1046,12 @@ wkeyctl(Window *w, Rune r)
 		else
 			w->holding++;
 		wsetcursor(w, FALSE);
-		wrepaint(w);
+		wsetcols(w, w == input);
+		if(!w->holding){
+			freeimage(w->holdback);
+			w->holdback = nil;
+		}
+		wrefresh(w);
 		if(r == Kesc)
 			return;
 	}
@@ -1321,6 +1417,8 @@ wclosewin(Window *w)
 	if(i == nil)
 		return;
 	w->i = nil;
+	freeimage(w->holdback);
+	w->holdback = nil;
 	/* move it off-screen to hide it, in case client is slow in letting it go */
 	originwindow(i, i->r.min, view->r.max);
 	freeimage(i);
@@ -1806,6 +1904,8 @@ winctl(void *arg)
 			freecompletion(cr);
 			break;
 		}
+		if(w->i!=nil && w->holdback!=nil && (w->org!=w->holdorg || w->nchars!=w->holdn))
+			wrefresh(w);
 		if(w->i!=nil && Dx(w->screenr) > 0 && display->bufp > display->buf)
 			flushimage(display, 1);
 	}
