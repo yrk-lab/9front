@@ -723,7 +723,7 @@ batterypanel(void)
 	}
 	lh = font->height+8;
 	r = Rect(0, 0, 16+lw+24+vw+16, 6+(n+1)*lh+9+6);
-	r = rectaddpt(r, Pt(batr.max.x-Dx(r), deskr.min.y+4));
+	r = rectaddpt(r, Pt(batr.max.x-Dx(r), screen->r.min.y+barheight+4));
 	if(r.min.x < screen->r.min.x)
 		r = rectaddpt(r, Pt(screen->r.min.x-r.min.x, 0));
 	c = allocwindow(wscreen, r, Refbackup, DNofill);
@@ -868,7 +868,7 @@ calendar(void)
 	cw = stringwidth(font, "000");
 	lh = font->height+4;
 	r = Rect(0, 0, 7*cw+16, 8*lh+16);
-	r = rectaddpt(r, Pt(clockr.max.x-Dx(r), deskr.min.y+4));
+	r = rectaddpt(r, Pt(clockr.max.x-Dx(r), screen->r.min.y+barheight+4));
 	if(r.min.x < screen->r.min.x)
 		r = rectaddpt(r, Pt(screen->r.min.x-r.min.x, 0));
 	c = allocwindow(wscreen, r, Refbackup, DNofill);

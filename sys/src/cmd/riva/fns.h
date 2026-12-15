@@ -47,6 +47,7 @@ void	deskswitch(int, int);
 int	barmini(Point);
 int	barfloat(Mouse*);
 void	barsink(void);
+void	barshow(int);
 void	liveinit(void);
 void	gradfill(Image*, Rectangle, int, Rectangle);
 int	wgrad(Window*);

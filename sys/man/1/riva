@@ -4,6 +4,9 @@ riva \- window system, rio with themes and a status bar
 .SH SYNOPSIS
 .B riva
 [
+.B -B
+]
+[
 .BI "-i '"cmd '
 ]
 [
@@ -352,7 +355,10 @@ Riva's own control file is
 .BR /dev/wsys/ctl ,
 beside the windows' directories.
 Reading it gives the desktop shown and how many there are, fullscreen
-spaces counted, from 1.
+spaces counted, from 1, and
+.B bar
+or
+.BR nobar .
 Writing
 .I n
 shows desktop or space
@@ -376,6 +382,17 @@ lets the kernel's prints go to the screen, and
 takes them into the hidden
 .B kprint
 window again, as at the start.
+.B Nobar
+takes the bar away and gives its strip to the windows, which may then
+go up to the top of the screen; the bar works as over a fullscreen
+window: pushing the mouse on against the top edge brings it down over
+the windows, and it goes back up a second after the mouse leaves it.
+.B Bar
+puts it back in its strip, as at the start, moving no window; those
+that went up stay under it until moved.
+.B -B
+starts riva with
+.BR nobar .
 .B Redraw
 draws everything again as a change of theme does, keeping the
 theme: the backdrop, the bar and the windows' frames, and each

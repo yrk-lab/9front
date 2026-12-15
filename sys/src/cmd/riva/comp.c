@@ -322,7 +322,7 @@ barshade(Image *dst)
 {
 	Rectangle r;
 
-	if(!composing || barshadow == nil)
+	if(!composing || barshadow == nil || nobar)
 		return;
 	r = Rect(screen->r.min.x, deskr.min.y, screen->r.max.x, deskr.min.y+Barshadow);
 	draw(dst, r, barshadow, nil, ZP);

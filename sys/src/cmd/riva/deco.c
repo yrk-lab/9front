@@ -685,16 +685,18 @@ drawbar(void)
 	stringn(bar, Pt(x, bartexty()), role[DTextdim], ZP, font, s, n);
 }
 
+static int	floating;	/* the bar is down over a window, from away */
+
 /*
  * a button went down on the bar: act on it.
- * 0 if the point is not on the bar
+ * 0 if the point is not on the bar, or the bar is away
  */
 int
 barclick(Mouse *m)
 {
 	int d, b;
 
-	if(bar == nil || !ptinrect(m->xy, bar->r))
+	if(bar == nil || nobar && !floating || !ptinrect(m->xy, bar->r))
 		return 0;
 	b = m->buttons;
 	if(ptinrect(m->xy, tilesr)){
@@ -863,6 +865,8 @@ chip(Image *b, Rectangle r)
 	contour(b, r, Dy(r)/4, role[DBar]);
 }
 
+static void	barland(void);
+
 /* (re)make the status bar for the screen as it is now */
 void
 barinit(void)
@@ -871,7 +875,8 @@ barinit(void)
 	chipht += chipht&1;
 	barheight = chipht+4;
 	deskr = screen->r;
-	deskr.min.y += barheight;
+	if(!nobar)
+		deskr.min.y += barheight;
 	freeimage(bar);
 	bar = allocwindow(wscreen, barrect(), Refbackup, DNofill);
 	if(bar == nil)
@@ -885,7 +890,7 @@ barinit(void)
 		iteminit();
 	}
 	drawbar();
-	flushimage(display, 1);
+	barland();
 }
 
 /*
@@ -910,7 +915,12 @@ topfull(void)
 	return nil;
 }
 
-static int	floating;	/* the bar is over a fullscreen window */
+/* the bar is away: nobar, or a fullscreen window on top */
+static int
+away(void)
+{
+	return nobar || topfull() != nil;
+}
 
 void
 bartop(void)
@@ -928,7 +938,8 @@ bartop(void)
 }
 
 /*
- * Over a fullscreen window the bar is away, under it.  Pushing the
+ * Over a fullscreen window the bar is away, under it; with nobar it
+ * is away above the screen.  Pushing the
  * mouse on against the top of the screen, Pushes moves there in a
  * row, each within Pushtime of the last and not going across, brings
  * it down over the window, floating, its shadow over the window;
@@ -975,14 +986,19 @@ barmove(int from, int to)
 	}
 }
 
-/* the bar back in its place, on top or under a fullscreen window */
+/* the bar back in its place: on top, under a fullscreen window, or above the screen */
 static void
 barland(void)
 {
 	floating = 0;
 	leftat = 0;
-	barat(0);
-	compmark(bar, Kbar);
+	if(nobar){
+		barat(-barheight);
+		compmark(bar, Kplain);
+	}else{
+		barat(0);
+		compmark(bar, Kbar);
+	}
 	bartop();
 	flushimage(display, 1);
 }
@@ -1002,12 +1018,16 @@ barsink(void)
 
 	if(!floating || leftat == 0 || nsec()/1000000 - leftat < Barhold-50 || ptinrect(mouse->xy, bar->r))
 		return;
-	t = topfull();
-	if(t == nil){
+	if(!away()){
 		barland();
 		return;
 	}
 	barmove(0, -barheight);
+	t = topfull();
+	if(nobar || t == nil){
+		barland();
+		return;
+	}
 	floating = 0;
 	leftat = 0;
 	/* moving a window brings it to the front: the window over it after */
@@ -1027,7 +1047,7 @@ barfloat(Mouse *m)
 		return 0;
 	now = nsec()/1000000;
 	if(floating){
-		if(topfull() == nil){
+		if(!away()){
 			barland();
 			return 0;
 		}
@@ -1044,12 +1064,12 @@ barfloat(Mouse *m)
 			barclick(m);
 			while(mousectl->buttons)
 				readmouse(mousectl);
-			if(topfull() == nil)
+			if(!away())
 				barland();
 		}
 		return 1;
 	}
-	if(m->buttons || m->xy.y > screen->r.min.y || topfull() == nil){
+	if(m->buttons || m->xy.y > screen->r.min.y || !away()){
 		pushes = 0;
 		return 0;
 	}
@@ -1070,6 +1090,27 @@ barfloat(Mouse *m)
 	drawbar();
 	barmove(-barheight, 0);
 	return 1;
+}
+
+/*
+ * the bar in its strip, or away as over a fullscreen window, the
+ * strip the windows': none of them moves
+ */
+void
+barshow(int on)
+{
+	if(nobar == !on)
+		return;
+	nobar = !on;
+	deskr = screen->r;
+	if(!nobar)
+		deskr.min.y += barheight;
+	barland();
+	backdrop();
+	draw(view, view->r, background, nil, ZP);
+	bartop();
+	drawbar();
+	flushimage(display, 1);
 }
 
 /* the desktop on the bar at p, -1 if none */

@@ -113,7 +113,7 @@ derror(Display*, char *errorstr)
 void
 usage(void)
 {
-	fprint(2, "usage: riva [-f font] [-i initcmd] [-k kbdcmd] [-l live|outline] [-s] [-t dark|light]\n");
+	fprint(2, "usage: riva [-B] [-f font] [-i initcmd] [-k kbdcmd] [-l live|outline] [-s] [-t dark|light]\n");
 	exits("usage");
 }
 
@@ -194,6 +194,9 @@ threadmain(int argc, char *argv[])
 		break;
 	case 's':
 		scrolling = TRUE;
+		break;
+	case 'B':
+		nobar = 1;
 		break;
 	case 'D':
 		debug++;
@@ -487,6 +490,10 @@ runcmd(int c)
 		break;
 	case Credraw:
 		themeto(theme);
+		break;
+	case Cbar:
+	case Cnobar:
+		barshow(c == Cbar);
 		break;
 	case Ccycle:
 	case Ccycleback:
