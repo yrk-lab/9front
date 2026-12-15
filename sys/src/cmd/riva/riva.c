@@ -1642,8 +1642,13 @@ bandsize(Window *w)
 		}else
 			timerstop(tm);
 		tm = nil;
+		/*
+		 * let go, and shown: a hold let go in the same flush as the
+		 * next one is taken would never be put up
+		 */
 		if(held != 0 && nsec()/1000000-held >= Liveheld){
 			comphold(0);
+			flushimage(display, 1);
 			held = 0;
 		}
 	}
