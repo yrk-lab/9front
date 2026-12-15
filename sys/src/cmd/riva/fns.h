@@ -34,6 +34,7 @@ Rectangle	rectonscreen(Rectangle);
 int	inborder(Rectangle, Point);
 Rectangle	grabrect(Rectangle);
 void	contour(Image*, Rectangle, int, Image*);
+void	contourg(Image*, Rectangle, int, Image*, int);
 void	bootglide(void);
 ulong	rolecol(int);
 ulong	mixcol(ulong, ulong, int, int);
