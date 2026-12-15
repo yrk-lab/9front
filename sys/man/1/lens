@@ -3,6 +3,12 @@
 lens \- interactive screen magnifier
 .SH SYNOPSIS
 .B lens
+[
+.B -r
+] [
+.B -f
+.I fps
+]
 .SH DESCRIPTION
 .I Lens
 presents a magnified view in its window of an arbitrary area on the screen.
@@ -33,6 +39,25 @@ key  in the
 .I lens
 window will refresh the
 display, as will changing the magnification.
+.PP
+Typing
+.B r
+or choosing
+.B live
+from the menu makes the view a movie after all:
+.I lens
+reads the screen again
+.I fps
+times a second, 25 unless
+.B -f
+says otherwise, until
+.B r
+or
+.B still
+stops it; frames it cannot keep up with are left out.
+The
+.B -r
+option starts it that way.
 .PP
 To make counting pixels easier, typing a
 .B g

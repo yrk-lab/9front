@@ -14,6 +14,7 @@ enum {
 	Munzoom,
 	Mgrid,
 	Mredraw,
+	Mlive,
 	Mexit
 };
 
@@ -22,6 +23,7 @@ char *menustr[] = {
 	"unzoom",
 	"grid",
 	"redraw",
+	"live",
 	"exit",
 	nil
 };
@@ -42,6 +44,18 @@ int	mag = 4;
 int	showgrid = 0;
 Rectangle	screenr;
 uchar	*screenbuf;
+int	live;		/* redrawn fps times a second, not only when asked */
+int	fps = 25;
+ulong	tickkey;
+
+void
+setlive(int on)
+{
+	live = on;
+	if(live && tickkey == 0)
+		tickkey = etimer(0, 1000/fps);
+	menustr[Mlive] = live? "still" : "live";
+}
 
 void	magnify(void);
 void makegrid(void);
@@ -60,14 +74,34 @@ drawit(void)
 int bypp;
 
 void
+usage(void)
+{
+	fprint(2, "usage: lens [-r] [-f fps]\n");
+	exits("usage");
+}
+
+void
 main(int argc, char *argv[])
 {
 	Event e;
 	char buf[5*12];
-	ulong chan;
+	ulong chan, k;
 	int d;
 
-	USED(argc, argv);
+	ARGBEGIN{
+	case 'f':
+		fps = atoi(EARGF(usage()));
+		if(fps < 1 || fps > 100)
+			usage();
+		break;
+	case 'r':
+		live = 1;
+		break;
+	default:
+		usage();
+	}ARGEND
+	if(argc != 0)
+		usage();
 	if(initdraw(nil, nil, "lens") < 0){
 		fprint(2, "lens: initdraw failed: %r\n");
 		exits("initdraw");
@@ -104,9 +138,19 @@ main(int argc, char *argv[])
 		exits("malloc");
 	}
 	eresized(0);
+	setlive(live);
 
-	for(;;)
-		switch(event(&e)){
+	for(;;){
+		k = event(&e);
+		if(k == tickkey && tickkey != 0){
+			/* behind: the ticks that came meanwhile left out */
+			while(ecanread(tickkey))
+				event(&e);
+			if(live)
+				drawit();
+			continue;
+		}
+		switch(k){
 		case Ekeyboard:
 			switch(e.kbdc){
 			case 'q':
@@ -122,6 +166,11 @@ main(int argc, char *argv[])
 					makegrid();
 					drawit();
 				}
+				break;
+			case 'r':
+			caselive:
+				setlive(!live);
+				drawit();
 				break;
 			case 'g':
 			casegrid:
@@ -167,11 +216,14 @@ main(int argc, char *argv[])
 					goto casegrid;
 				case Mredraw:
 					goto caseredraw;
+				case Mlive:
+					goto caselive;
 				case Mexit:
 					goto caseexit;
 				}
 			break;
 		}
+	}
 }
 
 void
