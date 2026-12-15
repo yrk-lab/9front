@@ -1563,6 +1563,11 @@ bandsize(Window *w)
 				flushimage(display, 1);
 				compholdfor(i);
 				wsendctlmesg(w, Reshaped, or, i);
+			}
+			/* paced by riva's own work, not the wait below */
+			if(!paced(&pace, t0))
+				live = 0;
+			if(i != nil){
 				tm = timerstart(Liveheld);
 				recv(tm->c, nil);
 				timerstop(tm);
@@ -1570,10 +1575,8 @@ bandsize(Window *w)
 			comphold(0);
 			last = nsec()/1000000;
 			pending = 0;
-			if(!paced(&pace, t0)){
-				live = 0;
+			if(!live)
 				drawborder(or, sizecol);
-			}
 		}
 		/* the next mouse event, or time for the size waiting */
 		alts[0].c = mousectl->c;

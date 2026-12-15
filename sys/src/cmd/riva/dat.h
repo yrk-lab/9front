@@ -171,6 +171,10 @@ struct Window
 	Cursor		cursor;
 	Cursor		*cursorp;
 	uchar		holding;
+	Image		*holdback;	/* the back colour, "hold" faint across it */
+	int		holdth;		/* the theme it was made in */
+	uint		holdorg;	/* org and nchars when last drawn whole */
+	uint		holdn;
 	uchar		rawing;
 	uchar		ctlopen;
 	uchar		wctlopen;
