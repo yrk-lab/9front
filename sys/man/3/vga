@@ -79,6 +79,22 @@ will use
 but
 .BR "actualsize 1400x1050" .
 .TP
+.BI display " minx miny maxx maxy ..."
+In a screen extended over several monitors
+(see
+.IR vga (8)),
+each monitor's rectangle in it, four numbers per monitor,
+the first the main one.
+With no numbers, or after
+.BR size ,
+the screen is on one monitor.
+Reading
+.B vgactl
+gives a
+.B display
+line per monitor.
+The hardware cursor shows on the monitor under it.
+.TP
 .BI tilt " value"
 Set the tilt of the screen,
 altering the screen's orientation.

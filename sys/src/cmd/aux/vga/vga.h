@@ -230,6 +230,8 @@ typedef struct Vga {
 	int	display;		/* chosen connector + 1, 0 = the driver's choice */
 	int	mirror;			/* connector + 1 showing the same picture, 0 = none */
 	int	automirror;		/* mirror chosen by vgasize=auto: skip it if the driver can't */
+	int	extend;			/* connector + 1 showing the screen's right part, 0 = none */
+	Mode*	extmode;		/* its mode: the screen is both modes side by side */
 
 	void*	private;
 } Vga;

@@ -205,6 +205,30 @@ automirror(Vga *vga)
 }
 
 /*
+ * The mode of the display extending the screen: the monitor's
+ * preferred timing from its EDID (the first, heading the list),
+ * at the screen's depth.
+ */
+static Mode*
+extendmode(Vga *vga)
+{
+	Edid *e;
+	Mode *m;
+
+	e = vga->edid[vga->extend-1];
+	if(e == nil || e->modelist == nil)
+		error("main: display #%d has no EDID mode to extend to\n", vga->extend);
+	m = alloc(sizeof *m);
+	*m = e->modelist->Mode;
+	m->z = vga->mode->z;
+	if(m->shs == 0)
+		m->shs = m->shb;
+	if(m->ehs == 0)
+		m->ehs = m->ehb;
+	return m;
+}
+
+/*
  * vgasize=auto: the monitor's own mode from its EDID, the preferred
  * timing or else the largest it lists, at 32 bits; nil if none.
  * The chosen monitor's (auto,#N), or else the first that has one.
@@ -590,6 +614,17 @@ main(int argc, char** argv)
 		}
 		if((vga->display = finddisplay(vga, sel)) == 0)
 			error("main: no display %s\n", sel);
+		/* a, b: b extends the screen to the right of a */
+		if((sel = cutdisplay(&psize)) != nil){
+			if(vga->mirror != 0 || strchr(sel, '+') != nil)
+				error("main: mirror and extend at once not supported\n");
+			if((vga->extend = finddisplay(vga, sel)) == 0)
+				error("main: no display %s\n", sel);
+			if(vga->extend == vga->display)
+				error("main: display %s extends itself\n", sel);
+			if(virtual)
+				error("main: extend takes no virtual size\n");
+		}
 		if(!virtual)
 			vsize = psize;
 	}
@@ -625,6 +660,10 @@ main(int argc, char** argv)
 			vga->mode->attr = mkattr(vga->mode->attr, "display", "%d", vga->display);
 		if(vga->mirror != 0)
 			vga->mode->attr = mkattr(vga->mode->attr, "mirror", "%d", vga->mirror);
+		if(vga->extend != 0){
+			vga->extmode = extendmode(vga);
+			vga->mode->attr = mkattr(vga->mode->attr, "extend", "%d", vga->extend);
+		}
 
 		/*
 		 * because vga programs shb/ehb (Crt02, Crt03) the same as
@@ -643,6 +682,13 @@ main(int argc, char** argv)
 			vga->virty = atoi(p+1);
 			if(vga->virtx < vga->mode->x || vga->virty < vga->mode->y)
 				error("virtual size smaller than physical size\n");
+		}
+		else if(vga->extmode != nil){
+			/* both side by side, top edges level */
+			vga->virtx = vga->mode->x + vga->extmode->x;
+			vga->virty = vga->mode->y;
+			if(vga->extmode->y > vga->virty)
+				vga->virty = vga->extmode->y;
 		}
 		else{
 			vga->virtx = vga->mode->x;
@@ -785,6 +831,14 @@ main(int argc, char** argv)
 				sequencer(vga, 1);
 			}
 
+			/* the monitors' parts of an extended screen */
+			if(vga->extmode != nil){
+				snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d",
+					0, 0, vga->mode->x, vga->mode->y,
+					vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
+				vgactlw("display", buf);
+			}
+
 			vgactlw("drawinit", "");
 
 			if(vga->hwgc == 0 || cflag)
@@ -792,7 +846,8 @@ main(int argc, char** argv)
 			else
 				vgactlw("hwgc", vga->hwgc->name);
 
-			if(vga->virtx != vga->mode->x || vga->virty != vga->mode->y){
+			if(vga->extmode == nil
+			&& (vga->virtx != vga->mode->x || vga->virty != vga->mode->y)){
 				sprint(buf, "%dx%d", vga->mode->x, vga->mode->y);
 				vgactlw("actualsize", buf);
 			}

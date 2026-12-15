@@ -121,6 +121,9 @@ struct VGAscr {
 	ulong	id;	/* internal identifier for driver use */
 	int	softscreen;
 	int	tilt;
+
+	Rectangle	disp[4];	/* monitors' parts of the screen (extend); none: all on one */
+	int	ndisp;
 };
 
 extern VGAscr vgascreen[];

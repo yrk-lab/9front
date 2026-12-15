@@ -215,6 +215,29 @@ behind a passive adapter, HDMI or DVI ports, e.g.
 or
 .BR auto,lvds+hdmi-b .
 .PP
+A second selector,
+.IB D , E\f1,
+extends the screen onto display
+.I E
+(extend): the screen is both monitors side by side, top edges level,
+.I D
+at its mode on the left,
+.I E
+at its preferred EDID mode on the right, each scanned by its own pipe
+from one framebuffer, e.g.
+.B auto,lvds,C24F390
+on a 1366x768 panel and a 1920x1080 monitor gives a 3286x1080 screen.
+The
+.B display
+lines in
+.B #v/vgactl
+(see
+.IR vga (3))
+give each monitor's part; the area below the shorter one is not shown.
+.B igfx
+does this where it mirrors, Ironlake to Ivy Bridge and G45;
+mirror and extend do not mix.
+.PP
 The mode must appear in 
 .B /lib/vgadb
 as a value for one of the monitor entries.
