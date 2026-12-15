@@ -1,0 +1,31 @@
+#!/bin/rc
+# vgawatch - set the screen again when monitors are plugged in or out
+# usage: vgawatch [mode]
+rfork en
+mode=$vgasize
+if(! ~ $#* 0)
+	mode=$1
+if(~ $"mode '' text none)
+	exit
+bind -a '#v' /dev >[2]/dev/null
+
+# connected displays: number, connector, monitor name
+fn displays {
+	aux/vga -D | awk '$3 == "connected" {print $1, $2, $NF}'
+}
+
+last=`{displays}
+if(~ $#last 0)
+	exit	# the driver names no connectors
+while(){
+	# sleep on the hotplug interrupt; poll where there is none
+	if(! read </dev/vgaevent >/dev/null >[2]/dev/null)
+		sleep 2
+	# let the connector settle, and gather what else comes
+	sleep 1
+	now=`{displays}
+	if(! ~ $"now $"last){
+		aux/vga -l $mode
+		last=$now
+	}
+}
