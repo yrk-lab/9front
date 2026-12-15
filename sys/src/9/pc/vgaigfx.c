@@ -163,7 +163,6 @@ igfxcurregs(VGAscr* scr, int pipe)
 		break;
 	case 0x0166:	/* Ivy Bridge */
 	case 0x0152:	/* Core-i3 */
-	case 0x0126:	/* Sandy Bridge HD Graphics 3000 */
 		if(pipe > 2)
 			return nil;
 		break;
@@ -172,6 +171,7 @@ igfxcurregs(VGAscr* scr, int pipe)
 	case 0x29a2:	/* 82P965/G965 HECI desktop */
 	case 0x2a02:	/* CF-R7 */
 	case 0x0102:	/* Sndy Bridge */
+	case 0x0126:	/* Sandy Bridge HD Graphics 3000: B's at 0x700c0 */
 		if(pipe > 1)
 			return nil;
 		o = pipe*0x40;
