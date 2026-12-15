@@ -459,10 +459,39 @@ usage(void)
 	exits("usage");
 }
 
+/*
+ * the mode set, as given, kept as the configuration's vgasize, so a
+ * vgawatch running sets it again when monitors come and go
+ */
+static void
+keepmode(char *mode)
+{
+	char old[256];
+	int fd, n;
+
+	if(mode == nil || *mode == 0)
+		return;
+	if((fd = open("#ec/vgasize", OREAD)) >= 0){
+		n = read(fd, old, sizeof old-1);
+		close(fd);
+		if(n >= 0){
+			old[n] = 0;
+			if(strcmp(old, mode) == 0)
+				return;
+		}
+	}
+	if((fd = create("#ec/vgasize", OWRITE, 0664)) < 0)
+		return;
+	write(fd, mode, strlen(mode));
+	close(fd);
+}
+	free(old);
+}
+
 void
 main(int argc, char** argv)
 {
-	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt;
+	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt, *mode;
 	char *type, *vtype, *sel;
 	int virtual, len;
 	Ctlr *ctlr;
@@ -530,6 +559,9 @@ main(int argc, char** argv)
 	}ARGEND
 
 	virtual = 0;
+	mode = nil;
+	if(argc == 1)
+		mode = strdup(argv[0]);
 	switch(argc){
 	default:
 		usage();
@@ -856,6 +888,7 @@ main(int argc, char** argv)
 				vgactlw("tilt", tilt);
 
 			setdpi(vga);
+			keepmode(mode);
 
 			if(pflag)
 				dump(vga);
