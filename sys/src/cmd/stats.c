@@ -388,10 +388,10 @@ looks(void)
 	freeimage(faint);
 	if(dark){
 		wellbg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixc(back, 0x000000FF, 0x40));
-		grid = alphacol(themecol(DOutlinelo), 0x38);
+		grid = alphacol(themecol(DOutlinelo), 0x1C);
 	}else{
 		wellbg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixc(back, themecol(DBackalt), 0x50));
-		grid = alphacol(themecol(DBorder), 0x12);
+		grid = alphacol(themecol(DBorder), 0x0A);
 	}
 	faint = alphacol(themecol(DTextdim), 0x60);
 	/* the frame's outline, top DOutline to bottom DOutlinelo, made per height in wellframe */
