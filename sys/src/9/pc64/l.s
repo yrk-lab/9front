@@ -488,6 +488,10 @@ TEXT wbinvd(SB), 1, $-4
 	WBINVD
 	RET
 
+TEXT clflush(SB), 1, $-4
+	BYTE $0x0f; BYTE $0xae; BYTE $0x7d; BYTE $0x00	/* CLFLUSH 0(RARG) */
+	RET
+
 /*
  * Serialisation.
  */

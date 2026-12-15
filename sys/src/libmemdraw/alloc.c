@@ -4,6 +4,16 @@
 #include <memdraw.h>
 #include <pool.h>
 
+/*
+ * Before an image's pixels: its Memdata* and the caller's pc, padded
+ * so that, after the kernel pool's 8-byte block header on its 32-byte
+ * quantum, the pixels start on 32 bytes, as a GPU reading them as a
+ * texture may need.
+ */
+enum {
+	Hdr	= 24,
+};
+
 void
 memimagemove(void *from, void *to)
 {
@@ -17,7 +27,7 @@ memimagemove(void *from, void *to)
 	md->base = to;
 
 	/* if allocmemimage changes this must change too */
-	md->bdata = (uchar*)md->base+sizeof(Memdata*)+sizeof(ulong);
+	md->bdata = (uchar*)md->base+Hdr;
 }
 
 /* depth of a colour or buffer descriptor */
@@ -85,7 +95,7 @@ allocmemimage(Rectangle r, ulong chan)
 		return nil;
 	}
 	nw = wordsperline(r, d)*Dy(r);
-	if(nw >= ((1UL<<31)-sizeof(Memdata*)-sizeof(ulong))/sizeof(ulong)){
+	if(nw >= ((1UL<<31)-Hdr)/sizeof(ulong)){
 		werrstr("bad rectangle %R, depth %d", r, d);
 		return nil;
 	}
@@ -96,7 +106,13 @@ allocmemimage(Rectangle r, ulong chan)
 
 	md->ref = 1;
 	md->hw = nil;
-	md->base = poolalloc(imagmem, sizeof(Memdata*)+(1+nw)*sizeof(ulong));
+	/*
+	 * The pool may move blocks to make room: the GPU must not be
+	 * drawing into one (memsyncall: it may be drawing on any).
+	 */
+	if(memsyncall && memsynchook != nil)
+		memsynchook(nil, ZR, Mwrite);
+	md->base = poolalloc(imagmem, Hdr+nw*sizeof(ulong));
 	if(md->base == nil){
 		free(md);
 		return nil;
@@ -106,11 +122,10 @@ allocmemimage(Rectangle r, ulong chan)
 	*(Memdata**)p = md;
 	p += sizeof(Memdata*);
 
-	*(ulong*)p = getcallerpc(&r);
-	p += sizeof(ulong);
+	*(ulong*)(p) = getcallerpc(&r);
 
 	/* if this changes, memimagemove must change too */
-	md->bdata = p;
+	md->bdata = (uchar*)md->base+Hdr;
 	md->allocd = 1;
 
 	i = allocmemimaged(r, chan, md);

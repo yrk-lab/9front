@@ -39,12 +39,38 @@ curbuf(void)
 	return buf;
 }
 
+/*
+ * Gen3 (915, 945): the GTT is not in the registers' BAR, and the
+ * cursor is read from a physical address, not a graphics one.
+ */
+static int
+isgen3(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x2582:	/* 915G */
+	case 0x2592:	/* 915GM */
+	case 0x2772:	/* 945G */
+	case 0x27a2:	/* 945GM */
+	case 0x27ae:	/* 945GME */
+		return 1;
+	}
+	return 0;
+}
+
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
 	int i, n;
 	u32int pa, *buf, *gtt, *p, *e;
 
+	if(isgen3(pci)){
+		buf = curbuf();
+		if(buf == nil){
+			print("igfx: no memory for cursor image\n");
+			return 0;
+		}
+		return PADDR(buf);
+	}
 	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
 	gtt = (u32int*)((uchar*)mmio + pci->mem[0].size/2);
 	p = gtt + n;
@@ -106,7 +132,7 @@ igfxblank(VGAscr *scr, int blank)
 		return;
 
 	case 0x2a02:	/* GM965 */
-	case 0x27a2:	/* GM45 */
+	case 0x27a2:	/* GM945 */
 	case 0x2a42:	/* GM45 */
 	case 0x2592:	/* GM915 */
 		off = 0x61204;
@@ -276,7 +302,7 @@ igfxbltwait(void)
 static void
 bltsync(Memimage *i, Rectangle, int)
 {
-	if(ishwimage(i))
+	if(i == nil || ishwimage(i))
 		igfxbltwait();
 	if(igfxbltpending() == 0)
 		memsyncall = 0;
@@ -414,12 +440,17 @@ bltinit(VGAscr *scr, u32int start)
 	return 0;
 }
 
+/* i915tri.c: fills and scrolls on Gen3's one ring, if this is Gen3 */
+int	(*i915drawinit)(VGAscr*);
+
 static void
 igfxdrawinit(VGAscr *scr)
 {
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
+	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
+		return;
 
 	// aux/vga enables the blitter's ring when it knows how to
 	mmio = (u32int*)scr->mmio;
@@ -449,16 +480,29 @@ VGAdev vgaigfxdev = {
 	igfxdrawinit,
 };
 
+enum {
+	CURCTL = 0,
+	CURBASE,
+	CURPOS,
+
+	NPIPE = 4,
+};
+
+static u32int*	igfxcurregs(VGAscr*, int);
+
 static void
 igfxcurload(VGAscr* scr, Cursor* curs)
 {
 	uchar set, clr;
-	u32int *p;
+	u32int *p, *r;
 	int i, j;
 
 	if(scr->storage == 0)
 		return;
-	p = (u32int*)((uchar*)scr->vaddr + scr->storage);
+	if(isgen3(scr->pci))
+		p = KADDR(scr->storage);
+	else
+		p = (u32int*)((uchar*)scr->vaddr + scr->storage);
 	memset(p, 0, 64*64*4);
 	for(i=0;i<32;i++) {
 		set = curs->set[i];
@@ -473,15 +517,13 @@ igfxcurload(VGAscr* scr, Cursor* curs)
 			p += 64-16;
 	}
 	scr->offset = curs->offset;
+	if(isgen3(scr->pci)){
+		wbinvd();	/* the display reads memory, not the CPU's cache */
+		for(i=0; i<NPIPE; i++)	/* and takes the image when the base is written */
+			if((r = igfxcurregs(scr, i)) != nil && (r[CURCTL] & 7) != 0)
+				r[CURBASE] = scr->storage;
+	}
 }
-
-enum {
-	CURCTL = 0,
-	CURBASE,
-	CURPOS,
-
-	NPIPE = 4,
-};
 
 static u32int*
 igfxcurregs(VGAscr* scr, int pipe)
@@ -510,6 +552,8 @@ igfxcurregs(VGAscr* scr, int pipe)
 			return nil;
 		break;
 	case 0x2592:	/* GM915 */
+	case 0x27a2:	/* GM945: its panel is on pipe B */
+	case 0x27ae:	/* GME945 */
 	case 0x2a42:	/* X200 */
 	case 0x29a2:	/* 82P965/G965 HECI desktop */
 	case 0x2a02:	/* CF-R7 */
@@ -539,6 +583,9 @@ igfxcurmove(VGAscr* scr, Point p)
 			y = p.y + scr->offset.y;
 			if(y < 0) y = -y | 0x8000;
 			r[CURPOS] = (y << 16) | x;
+			/* Gen3 takes a new position when the base is written */
+			if(isgen3(scr->pci) && (r[CURCTL] & 7) != 0)
+				r[CURBASE] = scr->storage;
 		}
 	}
 	return 0;
@@ -556,7 +603,10 @@ igfxcurenable(VGAscr* scr)
 
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
-			r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
+			if(isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
+				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
+			else
+				r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
 			r[CURBASE] = scr->storage;
 		}
 	}

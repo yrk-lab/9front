@@ -1030,6 +1030,11 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 {
 	Zcopy *z;
 
+	if(i == nil){		/* the image pool may move blocks */
+		gpuidle();
+		igfxbltwait();
+		return;
+	}
 	if(ishwimage(i))
 		igfxbltwait();	/* the blits, on the screen */
 	hwwait(i->data->hw);

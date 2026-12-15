@@ -168,6 +168,7 @@ void	vmxshutdown(void);
 void*	vmap(uvlong, vlong);
 void	vunmap(void*, vlong);
 void	wbinvd(void);
+void	clflush(void*);
 void	writeconf(void);
 int	wrmsr(int, vlong);
 int	xchgw(ushort*, int);

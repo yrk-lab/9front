@@ -220,6 +220,7 @@ flushmemscreen(Rectangle r)
 		return;
 	if(rectclip(&r, scr->gscreen->clipr) == 0)
 		return;
+	memsync(scr->gscreen, r, Mread);	/* a GPU may still draw there */
 
 	if(scr->tilt){
 		Point size;
