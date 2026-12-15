@@ -169,6 +169,50 @@ extern	char*	chantostr(char*, ulong);
 extern	ulong	strtochan(char*);
 extern	int	chantodepth(ulong);
 
+/*
+ * Colour roles of the theme, served by the window system as
+ * named images theme.desk, theme.back, ... and copied into
+ * display->theme at initdraw and getwindow.
+ * DShadow is an RGBA colour; DBlend, DTint and DHint are
+ * GREY8 masks: how much of a program's own colour to lay
+ * over a role (fully, lightly, faintly).
+ * DThumb and DThumbedge are the lit scroll bar thumb's fill and
+ * the bottom of its outline, which starts at DOutlinehi.
+ * DSelblend is the GREY8 mask for a program's own selection colour
+ * over the background: a dark theme keeps selections muted.
+ */
+enum {
+	DDesk,
+	DDeskmark,
+	DBack,
+	DBackalt,
+	DText,
+	DTextdim,
+	DSelect,
+	DSelect2,
+	DSelect3,
+	DHold,
+	DBorder,
+	DOutlinelo,
+	DOutline,
+	DOutlinehi,
+	DFocus,
+	DAlert,
+	DGood,
+	DLink,
+	DShadow,
+	DBlend,
+	DTint,
+	DHint,
+	DThumb,
+	DThumbedge,
+	DSelblend,
+	Nthemerole,
+};
+
+extern	char*	themename[Nthemerole];
+extern	ulong	themelight[Nthemerole];
+
 struct	Point
 {
 	int	x;
@@ -219,6 +263,8 @@ struct Display
 	Subfont		*defaultsubfont;
 	Image		*windows;
 	Image		*screenimage;
+	Image		*theme[Nthemerole];
+	int		dpi;	/* the screen's, DefaultDPI if not known */
 };
 
 struct Image
@@ -374,6 +420,25 @@ extern int	wordsperline(Rectangle, int);
 extern int	writeimage(int, Image*, int);
 extern Image*	namedimage(Display*, char*);
 extern int	nameimage(Image*, char*, int);
+extern int	themeload(Display*);
+extern Image*	thememix(Display*, ulong, int, int);
+
+enum
+{
+	DefaultDPI	= 133,	/* as plan9port: sizes are given at this dpi */
+};
+extern int	scalesize(Display*, int);
+
+/* how a tick or scroll bar is drawn */
+enum
+{
+	Lit,		/* where typing goes */
+	Dimmed,		/* elsewhere */
+	Held,		/* in hold mode */
+};
+extern void	drawgrad(Image*, Rectangle, Image*, Image*);
+extern void	drawscroll(Image*, Rectangle, Rectangle, Image*, int);
+extern void	drawthumb(Image*, Rectangle, Image*, int);
 extern Image* allocimagemix(Display*, ulong, ulong);
 
 /*
