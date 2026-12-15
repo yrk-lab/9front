@@ -876,8 +876,9 @@ void
 resized(void)
 {
 	Image *im;
-	int i, j, oldn;
+	int i, j, k, m, oldn, moved, shown;
 	Rectangle r, oldr[Maxmon];
+	static Mon old[Maxmon];
 	Window *w;
 	Screen *ws;
 
@@ -894,7 +895,9 @@ resized(void)
 	/* one monitor: it was the whole screen, as the screen was */
 	if(oldn == 1)
 		oldr[0] = viewr;
+	memmove(old, mon, sizeof old);
 	moninit();
+	monlost(old, oldn, oldr);
 	backdrop();
 	/* the new screen before the old goes, so the kernel's console stays off */
 	ws = allocscreen(screen, background, 0);
@@ -908,21 +911,34 @@ resized(void)
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
 	for(i=0; i<nwindow; i++){
 		w = window[i];
-		if(w->mon < 0 || w->mon >= oldn)
-			w->mon = 0;
-		r = monmap(w->i->r, oldr[w->mon], w->mon < nmon ? mon[w->mon].r : mon[0].r);
-		if(w->mon >= nmon){
-			w->mon = 0;
-			w->desk = mon[0].mcurdesk;
-			w->deskaway = 0;
-			w->fullscreen = 0;
+		r = monmove(w, old, oldn, oldr, &moved);
+		if(!w->fullscreen){
+			r = rectonscreen(r);
+			if(!goodrect(r))
+				r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
 		}
-		r = rectonscreen(r);
-		if(!goodrect(r))
-			r = rectsubpt(w->i->r, subpt(w->i->r.min, r.min));
 		for(j=0; j<nhidden; j++)
 			if(w == hidden[j])
 				break;
+		if(moved){
+			/* shown if on its monitor's desktop shown */
+			for(m=0; m<nmon; m++)
+				for(k=0; k<Maxdesk; k++)
+					if(mon[m].mdeskcur[k] == w)
+						mon[m].mdeskcur[k] = nil;
+			shown = w->desk == mon[w->mon].mcurdesk && !w->soloed;
+			w->deskaway = !shown;
+			if(shown && j < nhidden){
+				--nhidden;
+				memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
+				j = nhidden;
+			}else if(!shown && j == nhidden && nhidden < nelem(hidden)){
+				if(w == input)
+					wuncurrent(w);
+				hidden[nhidden++] = w;
+				j = nhidden-1;
+			}
+		}
 		incref(w);
 		if(j < nhidden){
 			im = allocimage(display, r, screen->chan, 0, DNofill);
@@ -934,7 +950,15 @@ resized(void)
 			wsendctlmesg(w, Reshaped, r, im);
 		wclose(w);
 	}
+	/* desktops left for a monitor now back, and spaces left, go */
+	m = curmonn();
+	for(i=0; i<nmon; i++){
+		setmon(i);
+		deskguests();
+	}
+	setmon(m);
 	viewr = view->r;
+	barchanged();
 	flushimage(display, 1);
 }
 
