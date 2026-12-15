@@ -379,6 +379,8 @@ enum
 	Ckprint,	/* the kernel's prints into the kprint window */
 	Cnokprint,	/* the kernel's prints to the screen */
 	Credraw,	/* everything drawn again, as at a theme switch */
+	Cbar,		/* the bar in its strip */
+	Cnobar,		/* the bar away, the strip the windows' */
 	Cdesk	= 16,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
@@ -428,6 +430,7 @@ Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
 int		barheight;	/* the status bar's, from the font */
+int		nobar;		/* the bar away, as over a fullscreen window */
 int		overviewing;	/* the overview up */
 int		barheld;	/* the bar not drawn: the theme changing */
 int		clockshort;	/* the bar's clock the time only */

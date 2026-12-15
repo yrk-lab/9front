@@ -608,11 +608,11 @@ deskdelete(int d)
 	barchanged();
 }
 
-/* wsys/ctl: the desktop shown and how many, from 1 */
+/* wsys/ctl: the desktop shown and how many, from 1, and bar or nobar */
 char*
 wsysctlread(void)
 {
-	return smprint("%d %d\n", curdesk+1, ndesk);
+	return smprint("%d %d %s\n", curdesk+1, ndesk, nobar? "nobar" : "bar");
 }
 
 static struct {
@@ -622,6 +622,8 @@ static struct {
 	"kprint",	Ckprint,
 	"nokprint",	Cnokprint,
 	"redraw",	Credraw,
+	"bar",	Cbar,
+	"nobar",	Cnobar,
 };
 
 char*
