@@ -586,10 +586,10 @@ main(int argc, char** argv)
 		if((p = strchr(sel, '+')) != nil){
 			*p++ = 0;
 			if((vga->mirror = finddisplay(vga, p)) == 0)
-				error("main: no display #%s\n", p);
+				error("main: no display %s\n", p);
 		}
 		if((vga->display = finddisplay(vga, sel)) == 0)
-			error("main: no display #%s\n", sel);
+			error("main: no display %s\n", sel);
 		if(!virtual)
 			vsize = psize;
 	}
