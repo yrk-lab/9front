@@ -97,6 +97,118 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 	return (uintptr)n << 12;
 }
 
+/*
+ * Monitors plugged in or out, on Sandy and Ivy Bridge's PCH
+ * (Cougar/Panther Point): its hotplug detect raises the display
+ * engine's PCH event, which reaches us as the device's interrupt.
+ * Only that is unmasked; vgaevent tells #v/vgaevent's reader which
+ * connectors changed, numbered as aux/vga's displays.
+ */
+enum {
+	Deimr	= 0x44004/4,
+	Deiir	= 0x44008/4,
+	Deier	= 0x4400C/4,
+	Gtiir	= 0x44018/4,
+	Gtier	= 0x4401C/4,
+	Pmiir	= 0x44028/4,
+	Pmier	= 0x4402C/4,
+	Sdeimr	= 0xC4004/4,
+	Sdeiir	= 0xC4008/4,
+	Sdeier	= 0xC400C/4,
+	Pchhp	= 0xC4030/4,	/* PCH_PORT_HOTPLUG: enables, status (write 1 to clear) */
+
+	Master	= 1<<31,
+	Hpden	= 1<<4 | 1<<12 | 1<<20,	/* ports B, C, D detect enable */
+};
+
+/* SDE bit (CPT), aux/vga display number - 1 */
+static struct {
+	u32int	bit;
+	int	port;
+} hpdbits[] = {
+	1<<19,	0,	/* crt (vga) */
+	1<<21,	3,	/* port b */
+	1<<22,	4,	/* port c */
+	1<<23,	5,	/* port d */
+};
+
+static u32int hpdpch;	/* DE's PCH event bit */
+
+static void
+igfxintr(Ureg*, void *a)
+{
+	VGAscr *scr;
+	u32int *r, de, iir, sde;
+	ulong ports;
+	int i;
+
+	scr = a;
+	r = (u32int*)scr->mmio;
+	de = r[Deier];
+	r[Deier] = de & ~Master;
+	iir = r[Deiir];
+	ports = 0;
+	if(iir & hpdpch){
+		sde = r[Sdeiir];
+		r[Pchhp] = r[Pchhp];
+		r[Sdeiir] = sde;
+		for(i=0; i<nelem(hpdbits); i++)
+			if(sde & hpdbits[i].bit)
+				ports |= 1<<hpdbits[i].port;
+	}
+	r[Gtiir] = r[Gtiir];
+	r[Pmiir] = r[Pmiir];
+	r[Deiir] = iir;
+	r[Deier] = de;
+	if(ports != 0)
+		vgaevent(ports);
+}
+
+static void
+igfxhotplug(VGAscr *scr)
+{
+	Pcidev *p;
+	u32int *r, sde;
+	int i;
+
+	p = scr->pci;
+	switch(p->did & 0xFFF0){
+	case 0x0100:	/* Sandy Bridge */
+	case 0x0110:
+	case 0x0120:
+		hpdpch = 1<<21;
+		break;
+	case 0x0150:	/* Ivy Bridge */
+	case 0x0160:
+		hpdpch = 1<<28;
+		break;
+	default:
+		return;
+	}
+	if(p->intl == 0 || p->intl == 0xFF)
+		return;
+	r = (u32int*)scr->mmio;
+	sde = 0;
+	for(i=0; i<nelem(hpdbits); i++)
+		sde |= hpdbits[i].bit;
+
+	/* everything masked but the PCH's hotplug */
+	r[Deier] = 0;
+	r[Gtier] = 0;
+	r[Pmier] = 0;
+	r[Pchhp] |= Hpden;
+	r[Sdeimr] = ~sde;
+	r[Sdeier] = sde;
+	r[Sdeiir] = ~0;
+	r[Gtiir] = ~0;
+	r[Pmiir] = ~0;
+	r[Deiir] = ~0;
+	r[Deimr] = ~hpdpch;
+	intrenable(p->intl, igfxintr, scr, p->tbdf, "igfx");
+	vgahotplug = 1;
+	r[Deier] = Master | hpdpch;
+}
+
 static void
 igfxenable(VGAscr* scr)
 {
@@ -119,6 +231,7 @@ igfxenable(VGAscr* scr)
 		addvgaseg("igfxscreen", scr->paddr, scr->apsize);
 		scr->storage = igfxcuralloc(p, scr->mmio, scr->apsize);
 	}
+	igfxhotplug(scr);
 	scr->softscreen = 1;
 }
 
