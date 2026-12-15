@@ -454,6 +454,8 @@ static ulong	hue[] = {
 static Image	*hint[nelem(hue)], *fade[nelem(hue)];
 static int	hintof = -1, fadeht;
 
+enum { Hintmix = 0x70 };
+
 static void
 hintcols(int ht)
 {
@@ -465,7 +467,8 @@ hintcols(int ht)
 		return;
 	buf = emalloc(4*ht);
 	for(i=0; i<nelem(hue); i++){
-		c = mixcol(rolecol(DTextdim), hue[i], rolecol(DHint)>>24, 0xFF);
+		/* stats' hue Hintmix/255 over the dim text: coloured, still near grey */
+		c = mixcol(rolecol(DTextdim), hue[i], Hintmix, 0xFF);
 		freeimage(hint[i]);
 		hint[i] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, c);
 		freeimage(fade[i]);
