@@ -89,8 +89,8 @@ if(! ~ $terminal *vx32*){
 screenrc
 
 # vgasize=auto: follow monitors plugged in or out
-if(~ $"vgasize auto)
-	vgawatch auto &
+if(~ $"vgasize auto auto,*)
+	vgawatch $vgasize &
 
 if(test -f /dev/apm)
 	aux/apm
