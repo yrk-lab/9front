@@ -224,8 +224,9 @@ listdisplays(Vga *vga)
 
 /*
  * Take the display selector off a mode: the first field after
- * a comma that is "#N", "#name" (as vesa has it) or, with no #,
- * a name ("lvds", "vga+lvds"); nil if it has none.
+ * a comma that is a number with a # in front ("#1", "#1+2", as
+ * vesa has it) or a name without ("lvds", "vga+lvds"); nil if
+ * it has none.
  */
 static char*
 cutdisplay(char **size)
@@ -240,6 +241,8 @@ cutdisplay(char **size)
 		q = strchr(f, ',');
 		n = q != nil ? q-f : strlen(f);
 		if(n > 0 && *f == '#'){
+			if(f[1] < '0' || f[1] > '9')
+				error("main: display names take no #: %s\n", f);
 			f++;
 			n--;
 			break;
