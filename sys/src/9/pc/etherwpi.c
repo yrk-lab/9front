@@ -1628,6 +1628,7 @@ receive(Ctlr *ctlr)
 	RXQ *rx;
 	TXQ *tx;
 	u32int hw;
+	int rssi;
 
 	rx = &ctlr->rx;
 	if(ctlr->broken || ctlr->shared == nil || rx->b == nil)
@@ -1676,8 +1677,9 @@ if(0) iprint("rxdesc[%d] type=%d len=%d idx=%d qid=%d\n", rx->i, type, len, idx,
 			break;
 
 		case 27:	/* rx done */
-			if(d + 1 > b->lim)
+			if(d + 3 > b->lim)
 				break;
+			rssi = d[2] - 95;
 			d += d[0];
 			d += 8;
 			if(d + 6 + 2 > b->lim){
@@ -1697,6 +1699,7 @@ if(0) iprint("rxdesc[%d] type=%d len=%d idx=%d qid=%d\n", rx->i, type, len, idx,
 				break;
 			b->rp = d;
 			b->wp = d + len;
+			wifirssi(ctlr->wifi, b, rssi);
 			wifiiq(ctlr->wifi, b);
 			continue;
 
