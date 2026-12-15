@@ -526,6 +526,93 @@ compdamage(Comp *c, Rectangle r)
 		combinerect(&c->damage, r);
 }
 
+/* a window behind the cover filled with val: its backing store only */
+static void
+compfill(Memimage *l, ulong val)
+{
+	static Memimage *paint;
+
+	if(paint == nil){
+		paint = allocmemimage(Rect(0, 0, 1, 1), RGBA32);
+		if(paint == nil)
+			return;
+		paint->flags |= Frepl;
+		paint->clipr = Rect(-0x3FFFFFF, -0x3FFFFFF, 0x3FFFFFF, 0x3FFFFFF);
+	}
+	memfillcolor(paint, val);
+	memdraw(l, l->r, paint, ZP, nil, ZP, S);
+}
+
+/*
+ * windows lp[0..n) to just behind the cover, lp[0] in front.  Behind
+ * it every window is in its backing store, so this only reorders:
+ * memltofrontn would put each in front of the cover for a moment and
+ * paint it on the screen, square, where a hold would leave it shown.
+ */
+static void
+compbehind(Comp *c, Memimage **lp, int n)
+{
+	Memscreen *s;
+	Memimage *i, *cv;
+	Memlayer *l;
+
+	cv = c->cover;
+	s = cv->layer->screen;
+	while(--n >= 0){
+		i = lp[n];
+		l = i->layer;
+		if(i == cv || l->front == cv)
+			continue;
+		if(l->front == nil)
+			s->frontmost = l->rear;
+		else
+			l->front->layer->rear = l->rear;
+		if(l->rear == nil)
+			s->rearmost = l->front;
+		else
+			l->rear->layer->front = l->front;
+		l->front = cv;
+		l->rear = cv->layer->rear;
+		if(l->rear == nil)
+			s->rearmost = i;
+		else
+			l->rear->layer->front = i;
+		cv->layer->rear = i;
+	}
+	_memlsetclear(s);
+}
+
+/*
+ * memlorigin for a window behind the cover: the same move, to just
+ * behind it, without painting the screen
+ */
+static int
+comporigin(Comp *c, Memimage *i, Point log, Point scr)
+{
+	Memlayer *l;
+	Memimage *nsave;
+	Point delta;
+
+	l = i->layer;
+	if(eqpt(log, i->r.min) && eqpt(scr, l->screenr.min))
+		return 0;
+	if(!eqpt(log, i->r.min) && l->save != nil){
+		nsave = allocmemimage(rectaddpt(l->save->r, subpt(log, i->r.min)), i->chan);
+		if(nsave == nil)
+			return -1;
+		memimagedraw(nsave, nsave->r, l->save, l->save->r.min, nil, ZP, S);
+		freememimage(l->save);
+		l->save = nsave;
+	}
+	delta = subpt(log, i->r.min);
+	i->r = rectaddpt(i->r, delta);
+	i->clipr = rectaddpt(i->clipr, delta);
+	l->screenr = rectaddpt(l->screenr, subpt(scr, l->screenr.min));
+	l->delta = subpt(scr, i->r.min);
+	compbehind(c, &i, 1);
+	return 1;
+}
+
 static Deco*
 decoof(Comp *c, Memimage *l)
 {
@@ -2069,14 +2156,23 @@ drawmesg(Client *client, void *av, int n)
 				default:
 					error("unknown refresh method");
 				}
-				l = memlalloc(scrn, r, reffn, 0, value);
+				/*
+				 * composed, a new window paints nothing on the
+				 * screen: it is filled behind the cover, and
+				 * shows when the screen is next composed, not
+				 * while a hold keeps what the screen shows
+				 */
+				cp = compof(scrn);
+				l = memlalloc(scrn, r, reffn, 0, cp != nil? DNofill : value);
 				if(l == 0)
 					error(Edrawmem);
-				if((cp = compof(scrn)) != nil){
+				if(cp != nil){
 					memltofront(cp->cover);
+					if(value != DNofill)
+						compfill(l, value);
 					compdamage(cp, l->layer->screenr);
-				}
-				addflush(l->layer->screenr);
+				}else
+					addflush(l->layer->screenr);
 				l->clipr = clipr;
 				rectclip(&l->clipr, r);
 				if(drawinstall(client, dstid, l, dscrn) == 0){
@@ -2344,9 +2440,11 @@ drawmesg(Client *client, void *av, int n)
 				r = dst->layer->screenr;
 				if((cp = compof(dst->layer->screen)) != nil)
 					compdamage(cp, extent(cp, dst));
-				ni = memlorigin(dst, p, q);
-				if(cp != nil)
+				if(cp != nil){
+					ni = comporigin(cp, dst, p, q);
 					compdamage(cp, extent(cp, dst));
+				}else
+					ni = memlorigin(dst, p, q);
 				if(ni < 0)
 					error("image origin failed");
 				if(ni > 0){
@@ -2557,12 +2655,14 @@ drawmesg(Client *client, void *av, int n)
 				if(lp[j]->layer->screen != lp[0]->layer->screen)
 					error("images not on same screen");
 			}
-			if(c)
+			cp = compof(lp[0]->layer->screen);
+			if(c && cp != nil)
+				compbehind(cp, lp, nw);
+			else if(c)
 				memltofrontn(lp, nw);
 			else
 				memltorearn(lp, nw);
-			if((cp = compof(lp[0]->layer->screen)) != nil){
-				memltofront(cp->cover);
+			if(cp != nil){
 				for(j=0; j<nw; j++)
 					compdamage(cp, extent(cp, lp[j]));
 			}
