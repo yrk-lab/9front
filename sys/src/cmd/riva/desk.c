@@ -728,7 +728,7 @@ enum
  * and its program to have drawn in it: it has read its new name,
  * and a moment more to draw and flush
  */
-static void
+void
 waitdrawn(Window *w, Image *i)
 {
 	Timer *tm;

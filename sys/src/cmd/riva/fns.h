@@ -89,6 +89,7 @@ void	deskforget(Window*);
 void	deskspaces(void);
 void	fullout(Window*);
 void	wfullscreen(Window*);
+void	waitdrawn(Window*, Image*);
 int	desksoloed(Window*);
 void	kprintinit(void);
 void	kprintstop(void);
