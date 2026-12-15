@@ -114,6 +114,21 @@ static Cmdtab vgactlmsg[] = {
 	CMdisplay,	"display",	0,
 };
 
+/* the mouse keeps to the monitors' parts of an extended screen (devmouse.c) */
+extern Rectangle mousedisp[4];
+extern int nmousedisp;
+
+static void
+setmousedisp(VGAscr *scr)
+{
+	int i;
+
+	nmousedisp = 0;
+	for(i=0; i<scr->ndisp && i<nelem(mousedisp); i++)
+		mousedisp[i] = scr->disp[i];
+	nmousedisp = i;
+}
+
 static void
 vgareset(void)
 {
@@ -357,6 +372,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		deletescreenimage();
 		setscreensize(scr, r.max.x, r.max.y, z, chan, scr->tilt);
 		scr->ndisp = 0;
+		setmousedisp(scr);
 		sizeset = 1;	/* drawinit draws the screen anew */
 		qunlock(&drawlock);
 		return;
@@ -386,6 +402,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			scr->disp[i].max.y = strtol(cb->f[4+4*i], nil, 0);
 		}
 		scr->ndisp = (cb->nf-1)/4;
+		setmousedisp(scr);
 		return;
 
 	case CMactualsize:
