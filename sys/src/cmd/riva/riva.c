@@ -1438,14 +1438,19 @@ paced(Pace *p, vlong t0)
 	return livemode == Live || n < 2 || sum/n <= Slowframe;
 }
 
-/* the latest of the mouse events waiting */
+/*
+ * the latest of the mouse events waiting with the same buttons: a
+ * button let go, or pressed, is never passed over
+ */
 static void
 latestmouse(void)
 {
 	Mouse m;
+	int b;
 
 	readmouse(mousectl);
-	while(nbrecv(mousectl->c, &m) > 0)
+	b = mouse->buttons;
+	while(mouse->buttons == b && nbrecv(mousectl->c, &m) > 0)
 		mousectl->Mouse = m;
 }
 
@@ -1627,14 +1632,16 @@ bandsize(Window *w)
 			alts[2].op = CHANEND;
 		}
 		if(alt(alts) == 0){
+			/* the latest with the same buttons: a button let go is never passed over */
 			Mouse m;
-			while(nbrecv(mousectl->c, &m) > 0)
+			while(mouse->buttons == but && nbrecv(mousectl->c, &m) > 0)
 				mousectl->Mouse = m;
-		}
-		if(tm != nil){
+			/* a timer that has not gone off is still the timer process's */
+			if(tm != nil)
+				timercancel(tm);
+		}else
 			timerstop(tm);
-			tm = nil;
-		}
+		tm = nil;
 		if(held != 0 && nsec()/1000000-held >= Liveheld){
 			comphold(0);
 			held = 0;
