@@ -443,6 +443,8 @@ struct Comp
 	int		margin;		/* how far shadows reach out of a window */
 	Rectangle	damage;
 	ulong		hold;		/* not put up until then (ms), if not 0 */
+	Memimage	*holdl;		/* or until a client of this window flushes */
+	Client		*holder;	/* that is not this one, which held it */
 	Deco		deco[Ndeco];
 	int		ndeco;
 	Comp		*next;
@@ -450,7 +452,59 @@ struct Comp
 
 static	Comp	*comps;
 static	void	addflush(Rectangle);
+static	void	compfree(Comp*);
+static	Comp*	compof(Memscreen*);
+void	(*drawscreengone)(void);	/* the screen's driver: no window system on it now */
 	DImage*	drawlookup(Client*, int, int);
+
+/*
+ * the client that made a screen on the display is gone, its window
+ * system with it: the windows its programs still hold are put off
+ * the display, not composed, and the whole screen is the console's
+ */
+static void
+drawwsysgone(Client *cl)
+{
+	CScreen *cs;
+	DScreen *ds;
+	Memscreen *s;
+	Memimage *l;
+	Comp *c;
+	Point far;
+	int n;
+
+	for(cs=cl->cscreen; cs!=nil; cs=cs->next){
+		ds = cs->dscreen;
+		s = ds->screen;
+		if(ds->owner != cl || screenimage == nil || s->image->layer != nil
+		|| s->image->data != screenimage->data)
+			continue;
+		if((c = compof(s)) != nil)
+			compfree(c);
+		far = addpt(s->image->r.max, Pt(Dx(s->image->r), Dy(s->image->r)));
+		n = 0;
+		for(l=s->frontmost; l!=nil; l=l->layer->rear)
+			n++;
+		while(n-- > 0 && (l = s->rearmost) != nil)
+			memlorigin(l, l->r.min, far);
+		if(drawscreengone != nil)
+			drawscreengone();
+	}
+}
+
+/* whether the client has image i, a window it was given by name */
+static int
+drawhas(Client *cl, Memimage *i)
+{
+	DImage *d;
+	int k;
+
+	for(k=0; k<NHASH; k++)
+		for(d=cl->dimage[k]; d!=nil; d=d->next)
+			if(d->image == i)
+				return 1;
+	return 0;
+}
 
 static Comp*
 compof(Memscreen *s)
@@ -1107,6 +1161,10 @@ drawfreedscreen(DScreen *this)
     Found:
 	if((c = compof(this->screen)) != nil)
 		compfree(c);
+	/* a window system's screen on the display gone: the console's again */
+	if(screenimage != nil && this->screen->image->layer == nil
+	&& this->screen->image->data == screenimage->data && drawscreengone != nil)
+		drawscreengone();
 	if(this->dimage)
 		drawfreedimage(this->dimage);
 	if(this->dfill)
@@ -1552,6 +1610,7 @@ drawclose(Chan *c)
 				drawdelname(sdraw.name+i);
 			else
 				i++;
+		drawwsysgone(cl);
 		while(cl->cscreen)
 			drawuninstallscreen(cl, cl->cscreen);
 		/* all screens are freed, so now we can free images */
@@ -2540,7 +2599,9 @@ drawmesg(Client *client, void *av, int n)
 		/*
 		 * a composed screen into an image, or held: 'J' dstid[4] screenid[4] skipid[4] how[1]
 		 * how: 1 leaves out the bars' shadows; 2 holds what the screen shows
-		 * for at most a second, 4 lets it go; dstid 0 composes nothing
+		 * for at most a second, 4 lets it go, 8 lets it go too when a
+		 * client but this one with window skipid flushes; dstid 0
+		 * composes nothing
 		 */
 		case 'J':
 			printmesg(fmt="LLLb", a, 0);
@@ -2553,8 +2614,13 @@ drawmesg(Client *client, void *av, int n)
 				if(cp->hold == 0)
 					cp->hold = 1;
 			}
+			if(c & 8){
+				cp->holdl = drawimage(client, ni);
+				cp->holder = client;
+			}
 			if(c & 4){
 				cp->hold = 0;
+				cp->holdl = nil;
 				compdamage(cp, dscrn->screen->image->r);
 			}
 			if(dstid == 0)
@@ -2574,6 +2640,12 @@ drawmesg(Client *client, void *av, int n)
 		case 'v':
 			printmesg(fmt="", a, 0);
 			m = 1;
+			for(cp=comps; cp!=nil; cp=cp->next)
+				if(cp->hold != 0 && cp->holdl != nil && client != cp->holder
+				&& drawhas(client, cp->holdl)){
+					cp->hold = 0;
+					cp->holdl = nil;
+				}
 			drawflush();
 			continue;
 
