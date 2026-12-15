@@ -222,6 +222,9 @@ typedef struct Vga {
 	Attr*	attr;
 
 	Edid*	edid[8];		/* edid information for connected monitors */
+	char*	dspname[8];		/* the connector of each edid slot, nil = none */
+	int	dspon;			/* bit i: connector i lit now */
+	int	display;		/* chosen connector + 1, 0 = the driver's choice */
 
 	void*	private;
 } Vga;
