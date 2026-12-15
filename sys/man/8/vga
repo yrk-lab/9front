@@ -342,6 +342,17 @@ with or without a selector): it sleeps on
 and polls
 .B aux/vga -D
 every few seconds only where the driver has no hotplug interrupt.
+Each mode
+.B aux/vga -l
+sets, by hand too, is kept as the configuration's
+.B vgasize
+(in
+.BR #ec ,
+not in
+.IR plan9.ini ),
+which
+.B vgawatch
+takes up from then on.
 The monitor type may then be
 .BR auto ,
 for the timing from the EDID itself.
