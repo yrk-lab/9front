@@ -13,7 +13,7 @@
 #define	CKWID	1	/* width of frame around check mark */
 #define	CKINSET	1	/* space around check mark frame */
 #define	CKBORDER 2	/* space around X inside frame */
-static Image *pl_light, *pl_dark, *pl_scrl, *pl_tick, *pl_hilit;
+static Image *pl_light, *pl_dark, *pl_tick, *pl_tickgrad, *pl_hilit;
 Image *pl_blue, *pl_white, *pl_black, *pl_text;
 /*
  * the colours are the theme's roles, so they follow it; under a
@@ -24,18 +24,21 @@ int pl_drawinit(void){
 	pl_white=display->theme[DBack];
 	pl_light=display->theme[DBackalt];
 	pl_dark=display->theme[DOutlinelo];
-	pl_scrl=display->theme[DOutline];
 	pl_black=display->theme[DBorder];
 	pl_text=display->theme[DText];
 	pl_blue=display->theme[DLink];
 	pl_hilit=allocimage(display, Rect(0,0,1,1), CHAN1(CAlpha,8), 1, 0x80);
-	/* the tick is a mask, drawn in the text colour */
+	/*
+	 * the tick is libframe's: a mask, a 1 px stem with ends 3 wide
+	 * and 2 tall, drawn in the lit gradient
+	 */
 	if((pl_tick = allocimage(display, Rect(0, 0, TICKW, font->height), GREY8, 0, DBlack)) != nil){
 		draw(pl_tick, Rect(TICKW/2, 0, TICKW/2+1, font->height), display->white, nil, ZP);
-		draw(pl_tick, Rect(0, 0, TICKW, TICKW), display->white, nil, ZP);
-		draw(pl_tick, Rect(0, font->height-TICKW, TICKW, font->height), display->white, nil, ZP);
+		draw(pl_tick, Rect(0, 0, TICKW, 2), display->white, nil, ZP);
+		draw(pl_tick, Rect(0, font->height-2, TICKW, font->height), display->white, nil, ZP);
 	}
-	if(pl_hilit==0 || pl_tick==0) sysfatal("allocimage: %r");
+	pl_tickgrad=allocimage(display, Rect(0, 0, TICKW, font->height), screen->chan, 0, DNofill);
+	if(pl_hilit==0 || pl_tick==0 || pl_tickgrad==0) sysfatal("allocimage: %r");
 	return 1;
 }
 Rectangle pl_boxoutline(Image *b, Rectangle r, int style, int fill){
@@ -223,12 +226,21 @@ void pl_scrollupd(Image *b, Rectangle r, int lo, int hi)
 	sr.max.x-=1;
 	sr.max.y=sr.min.y+hi;
 	if(sr.max.y>r.max.y) sr.max.y=r.max.y;
-	if(Dy(r)>Dx(r)){	/* the shared scroll bar, see theme(2) */
-		drawscroll(b, r, sr, pl_white, Dimmed);
+	/*
+	 * the shared scroll bar, see theme(2), lit as where typing
+	 * goes: a page is mothra's one text, as a body is acme's
+	 */
+	if(Dy(r)>Dx(r)){
+		drawscroll(b, r, sr, pl_white, Lit);
 		return;
 	}
-	draw(b, r, pl_scrl, 0, ZP);
-	draw(b, sr, pl_light, 0, ZP);
+	/* across: the same rule along the top and the thumb under it */
+	draw(b, r, pl_white, 0, ZP);
+	draw(b, Rect(r.min.x, r.min.y, r.max.x, r.min.y+1), pl_black, 0, ZP);
+	sr=Rect(r.min.x+lo, r.min.y+2, r.min.x+hi, r.min.y+2+7);
+	if(sr.max.x>r.max.x) sr.max.x=r.max.x;
+	if(sr.max.y>r.max.y-1) sr.max.y=r.max.y-1;
+	drawthumb(b, sr, pl_white, Lit);
 }
 void pl_draw1(Panel *p, Image *b);
 void pl_drawall(Panel *p, Image *b){
@@ -254,11 +266,14 @@ Point pl_iconsize(int flags, Icon *p){
 	if(flags&BITMAP) return subpt(((Image *)p)->r.max, ((Image *)p)->r.min);
 	return stringsize(font, (char *)p);
 }
+/* the selection, in the selection's colour, over the text */
 void pl_highlight(Image *b, Rectangle r){
-	draw(b, r, pl_dark, pl_hilit, ZP);
+	draw(b, r, display->theme[DSelect], pl_hilit, ZP);
 }
+/* from the theme each time, so a switch needs nothing */
 void pl_drawtick(Image *b, Rectangle r){
-	draw(b, r, pl_text, pl_tick, ZP);
+	drawgrad(pl_tickgrad, pl_tickgrad->r, display->theme[DText], display->theme[DOutlinehi]);
+	draw(b, r, pl_tickgrad, pl_tick, ZP);
 }
 void pl_clr(Image *b, Rectangle r){
 	draw(b, r, pl_white, 0, ZP);

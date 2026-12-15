@@ -72,10 +72,7 @@ textscrdraw(Text *t)
 		/* move r1, r2 to (0,0) to avoid clipping */
 		r2 = rectsubpt(r2, r1.min);
 		r1 = rectsubpt(r1, r1.min);
-		draw(b, r1, t->cols[BORD], nil, ZP);
-		draw(b, r2, t->cols[BACK], nil, ZP);
-		r2.min.x = r2.max.x-1;
-		draw(b, r2, t->cols[BORD], nil, ZP);
+		drawscroll(b, r1, r2, t->cols[BACK], t->tickstyle);
 		draw(t->b, r, b, nil, Pt(0, r1.min.y));
 /*flushimage(display, 1);/*BUG?*/
 	}
@@ -155,43 +152,44 @@ textscroll(Text *t, int but)
 		readmouse(mousectl);
 }
 
-enum
-{
-	Scrbord = 1,
-};
-
+/*
+ * the page's bars as acme's, see theme(2): down, libdraw's scroll
+ * bar; across, the same rule along the top and the thumb under it
+ */
 void
 pagescrldraw(Page *p)
 {
-	Rectangle r1;
+	Rectangle r1, r2;
+	Image *bg;
 	int t, d, l, h;
 
 	if(vscrtmp == nil)
 		scrlresize();
+	bg = display->theme[DBack];
 
 	r1 = Rect(0,0,Dx(p->hscrollr), Dy(p->hscrollr));
 	d = Dx(r1);
 	t = Dx(p->lay->r);
 	l = muldiv(p->pos.x, d, t);
 	h = muldiv(p->pos.x+d, d, t);
-	draw(hscrtmp, r1, tagcols[HIGH], nil, ZP);
-	r1.max.x = r1.min.x+h;
-	r1.min.x += l;
-	r1.min.y += Scrbord;
-	r1.max.y -= Scrbord;
-	draw(hscrtmp, r1, tagcols[BACK], nil, ZP);
+	draw(hscrtmp, r1, bg, nil, ZP);
+	draw(hscrtmp, Rect(r1.min.x, r1.min.y, r1.max.x, r1.min.y+1), display->theme[DBorder], nil, ZP);
+	r2 = Rect(r1.min.x+l, r1.min.y+2, r1.min.x+h, r1.min.y+2+7);
+	if(r2.max.x > r1.max.x)
+		r2.max.x = r1.max.x;
+	if(r2.max.y > r1.max.y-1)
+		r2.max.y = r1.max.y-1;
+	drawthumb(hscrtmp, r2, bg, Lit);
 
 	r1 = Rect(0,0,Dx(p->vscrollr), Dy(p->vscrollr));
 	d = Dy(r1);
 	t = Dy(p->lay->r);
 	l = muldiv(p->pos.y, d, t);
 	h = muldiv(p->pos.y+d, d, t);
-	draw(vscrtmp, r1, tagcols[HIGH], nil, ZP);
-	r1.max.y = r1.min.y+h;
-	r1.min.y += l;
-	r1.max.x -= Scrbord;
-	r1.min.x += Scrbord;
-	draw(vscrtmp, r1, tagcols[BACK], nil, ZP);
+	r2 = r1;
+	r2.max.y = r1.min.y+h;
+	r2.min.y += l;
+	drawscroll(vscrtmp, r1, r2, bg, Lit);
 
 	draw(screen, p->vscrollr, vscrtmp, nil, vscrtmp->r.min);
 	draw(screen, p->hscrollr, hscrtmp, nil, hscrtmp->r.min);
