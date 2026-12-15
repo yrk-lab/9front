@@ -248,6 +248,13 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		for(i = 0; vgadev[i]; i++){
 			if(strcmp(cb->f[1], vgadev[i]->name))
 				continue;
+			/*
+			 * the type it is already: aux/vga sets it even to print
+			 * (-p), and taking the card's drawing away here would
+			 * leave it to memdraw until the next drawinit
+			 */
+			if(scr->dev == vgadev[i])
+				return;
 			if(scr->dev){
 				qlock(&drawlock);
 				scr->fill = nil;
