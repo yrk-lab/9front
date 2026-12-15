@@ -289,8 +289,8 @@ static struct {
 	ulong	nstage;
 	Gmap	*stagem;
 	/* gpubusy: from a submission to an idle engine, until it is seen idle */
-	uvlong	busy;	/* fastticks */
-	uvlong	t0;
+	ulong	busy;	/* ticks (now) */
+	ulong	t0;
 	int	running;
 	Lock;
 } ig;
@@ -479,20 +479,29 @@ zof(Memdata *md)
 }
 
 /*
+ * Time here is the clock's ticks on processor 0: fastticks are each
+ * processor's own cycle counter, which need not agree with another's
+ * (on a Core Duo they do not), and a process may wait on one and
+ * look again on the other.
+ */
+static ulong
+now(void)
+{
+	return MACHP(0)->ticks;
+}
+
+/*
  * gpubusy's accounting: the engine seen idle, or sent work. The
  * clock (i915tick) and processes do it, on any processor, so under
- * busylock; and as the processors' fastticks need not agree, an
- * interval is never less than 0, nor the count less than it was.
+ * busylock. A busy time counted in ticks is a tick out at either
+ * end, the same on average either way.
  */
 static Lock busylock;
 
-static uvlong
-since(uvlong t0)
+static ulong
+since(ulong t0)
 {
-	uvlong t;
-
-	t = fastticks(nil);
-	return (vlong)(t - t0) > 0 ? t - t0 : 0;
+	return now() - t0;
 }
 
 static void
@@ -511,7 +520,7 @@ started(void)
 {
 	ilock(&busylock);
 	if(!ig.running){
-		ig.t0 = fastticks(nil);
+		ig.t0 = now();
 		ig.running = 1;
 	}
 	iunlock(&busylock);
@@ -528,7 +537,7 @@ i915busy(void)
 	b = ig.busy;
 	if(ig.running)
 		b += since(ig.t0);
-	b = fastticks2ns(b);
+	b = (uvlong)TK2MS(b)*1000000;
 	if(b < last)
 		b = last;
 	last = b;
@@ -609,6 +618,34 @@ off(char *why)
 }
 
 /*
+ * A time to wait from, for stalled: with interrupts off the clock
+ * may not tick (on processor 0), but the process stays on this
+ * processor, whose fastticks then do.
+ */
+typedef struct Since Since;
+struct Since
+{
+	ulong	t;
+	uvlong	f;
+};
+
+static void
+mark(Since *s)
+{
+	s->t = now();
+	s->f = fastticks(nil);
+}
+
+/* has the engine stood still for Hangms since s? */
+static int
+stalled(Since *s)
+{
+	if(!islo())
+		return fastticks2us(fastticks(nil) - s->f) > Hangms*1000;
+	return TK2MS(now() - s->t) > Hangms;
+}
+
+/*
  * Wait for the batch or blit numbered s: 0, or -1 if the engine did
  * not move on (its head, the command it is at, the last number done)
  * for Hangms. Time alone is no sign of a hang: the waiting process
@@ -619,13 +656,13 @@ off(char *why)
 static int
 waitseq(u32int s)
 {
-	uvlong t0;
+	Since t0;
 	u32int h, a, d, h0, a0, d0;
 	int i;
 
 	if(ig.init < 0)
 		return -1;
-	t0 = fastticks(nil);
+	mark(&t0);
 	h0 = ig.mmio[Rhead];
 	a0 = ig.mmio[Acthd];
 	d0 = ig.hws[Seqno];
@@ -642,8 +679,8 @@ waitseq(u32int s)
 				h0 = h;
 				a0 = a;
 				d0 = d;
-				t0 = fastticks(nil);
-			}else if(fastticks2us(fastticks(nil) - t0) > Hangms*1000)
+				mark(&t0);
+			}else if(stalled(&t0))
 				break;
 			if(islo())
 				sched();
@@ -685,11 +722,11 @@ hwwait(Hw *h)
 static int
 ringwait(int t, int n)
 {
-	uvlong t0;
+	Since t0;
 	u32int h0, a0;
 	int h, s, i;
 
-	t0 = fastticks(nil);
+	mark(&t0);
 	h0 = ig.mmio[Rhead];
 	a0 = ig.mmio[Acthd];
 	for(i = 0;; i++){
@@ -703,8 +740,8 @@ ringwait(int t, int n)
 			if(ig.mmio[Rhead] != h0 || ig.mmio[Acthd] != a0){
 				h0 = ig.mmio[Rhead];
 				a0 = ig.mmio[Acthd];
-				t0 = fastticks(nil);
-			}else if(fastticks2us(fastticks(nil) - t0) > Hangms*1000)
+				mark(&t0);
+			}else if(stalled(&t0))
 				return -1;
 			if(islo())
 				sched();
