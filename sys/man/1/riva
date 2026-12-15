@@ -232,6 +232,23 @@ with the last item chosen under it, and the window chosen on release
 comes to the top.
 Button 3 on the tiles is the button 3 menu.
 .PP
+On a screen extended over several monitors (the
+.B display
+lines of
+.BR vgactl ;
+see
+.IR vga (3)
+and
+.IR vga (8))
+each monitor has a bar, desktops, fullscreen spaces and Overview
+of its own, and the backdrop's mark at its bottom right.
+The keys and the bar act on the monitor under the mouse.
+A window is on the monitor its middle is on; moved onto another,
+it joins the desktop shown there.
+When a monitor goes, its windows come to the first one's desktop
+shown; when the screen changes, the windows keep their place on
+their monitor.
+.PP
 The button 3 menu has two items after
 .BR Hide :
 .B Fullscreen
