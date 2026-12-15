@@ -183,6 +183,16 @@ letter alone will do
 .RB ( dp-b ,
 .BR hdmi-b ,
 .BR b ).
+A name that is no connector's picks the connected monitor whose EDID
+gives that name (the last column of
+.BR -D ),
+ignoring case, blanks and dashes
+.RB ( c24f390
+or
+.B dellu2412m
+for
+.RB \(lq "DELL U2412M" \(rq);
+with two monitors of that name, the first.
 A mode taken from the EDID is then that display's own.
 .IB D + M
 also shows the same picture on display
