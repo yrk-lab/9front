@@ -1578,7 +1578,8 @@ bandsize(Window *w)
 			if(!live)
 				drawborder(or, sizecol);
 		}
-		/* the next mouse event, or time for the size waiting */
+		/* what was drawn shown; the next mouse event, or time for the size waiting */
+		flushimage(display, 1);
 		alts[0].c = mousectl->c;
 		alts[0].v = &mousectl->Mouse;
 		alts[0].op = CHANRCV;
@@ -1601,6 +1602,7 @@ bandsize(Window *w)
 		}
 	}
 	drawborder(or, nil);
+	flushimage(display, 1);
 	if(live && !pending && mouse->buttons == 0 && goodrect(or)){
 		/* the window has its size already */
 		flushimage(display, 1);
