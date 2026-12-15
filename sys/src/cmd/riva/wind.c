@@ -1497,6 +1497,7 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 			break;
 		}
 		w->screenr = r;
+		wmonfix(w);
 		wclosewin(w);
 		wresize(w, i);
 		wsetcursor(w, FALSE);

@@ -324,7 +324,7 @@ barshade(Image *dst)
 
 	if(!composing || barshadow == nil || nobar)
 		return;
-	r = Rect(screen->r.min.x, deskr.min.y, screen->r.max.x, deskr.min.y+Barshadow);
+	r = Rect(curmon->r.min.x, deskr.min.y, curmon->r.max.x, deskr.min.y+Barshadow);
 	draw(dst, r, barshadow, nil, ZP);
 }
 

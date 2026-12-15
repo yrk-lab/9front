@@ -27,7 +27,7 @@ enum
 static int
 wants(Window *w, int what, int d)
 {
-	if(w->deleted || w == wkeyboard || w->desk != d)
+	if(w->deleted || w == wkeyboard || w->desk != d || !onmon(w))
 		return 0;
 	switch(what){
 	case Shown:
@@ -194,7 +194,7 @@ fullshown(void)
 	t = nil;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
-		if(!w->deleted && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
+		if(!w->deleted && onmon(w) && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
 			t = w;
 	}
 	return t != nil && t->fullscreen;
@@ -280,7 +280,7 @@ deskswitch(int d, int doslide)
 		return;
 	a = b = f = o = nil;
 	full = fullshown();
-	r = full? screen->r : deskr;
+	r = full? curmon->r : deskr;
 	dir = d > curdesk? 1 : -1;
 	if(doslide && composing > 1){
 		a = allocimage(display, screen->r, screen->chan, 0, DNofill);
@@ -300,7 +300,7 @@ deskswitch(int d, int doslide)
 	timerstop(tm);
 	if(!full && fullshown()){
 		full = 1;
-		r = screen->r;
+		r = curmon->r;
 		freeimage(f);
 		f = allocimage(display, r, screen->chan, 0, DNofill);
 	}
@@ -413,14 +413,15 @@ desksolo(Window *c, int on)
 void
 deskforget(Window *w)
 {
-	int i;
+	int i, m;
 
-	for(i=0; i<Maxdesk; i++)
-		if(deskcur[i] == w)
-			deskcur[i] = nil;
+	for(m=0; m<nmon; m++)
+		for(i=0; i<Maxdesk; i++)
+			if(mon[m].mdeskcur[i] == w)
+				mon[m].mdeskcur[i] = nil;
 	if(w == wkprint)
 		wkprint = nil;
-	if(deskfrom[w->desk])
+	if(w->mon < nmon && w->desk >= 0 && w->desk < Maxdesk && mon[w->mon].mdeskfrom[w->desk])
 		nbsendul(cmdc, Cspaces);
 }
 
@@ -446,7 +447,7 @@ deskinsert(int d)
 		if(deskfrom[i] > d)
 			deskfrom[i]++;
 	for(i=0; i<nwindow; i++)
-		if(window[i]->desk >= d)
+		if(onmon(window[i]) && window[i]->desk >= d)
 			window[i]->desk++;
 	if(curdesk >= d)
 		curdesk++;
@@ -471,7 +472,7 @@ deskremove(int d)
 		else if(deskfrom[i] > d+1)
 			deskfrom[i]--;
 	for(i=0; i<nwindow; i++)
-		if(window[i]->desk > d)
+		if(onmon(window[i]) && window[i]->desk > d)
 			window[i]->desk--;
 	if(curdesk > d)
 		curdesk--;
@@ -526,7 +527,7 @@ deskspaces(void)
 			continue;
 		n = 0;
 		for(i=0; i<nwindow; i++)
-			if(!window[i]->deleted && window[i]->desk == d)
+			if(!window[i]->deleted && onmon(window[i]) && window[i]->desk == d)
 				n++;
 		if(n > 0)
 			continue;
@@ -541,6 +542,7 @@ deskspaces(void)
 char*
 deskmove(Window *w, int d)
 {
+	setmon(w->mon);
 	if(d < 0 || d >= ndesk)
 		return "no such desktop";
 	if(w->fullscreen || deskfrom[w->desk] != 0)
@@ -576,7 +578,7 @@ deskdelete(int d)
 
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
-		if(!window[i]->deleted && window[i]->fullscreen && deskfrom[window[i]->desk] == d+1)
+		if(!window[i]->deleted && onmon(window[i]) && window[i]->fullscreen && deskfrom[window[i]->desk] == d+1)
 			v[n++] = window[i];
 	for(i=0; i<n; i++)
 		if(iswindow(v[i]) && v[i]->fullscreen){
@@ -597,7 +599,7 @@ deskdelete(int d)
 		deskswitch(t, 1);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
-		if(!window[i]->deleted && window[i]->desk == d)
+		if(!window[i]->deleted && onmon(window[i]) && window[i]->desk == d)
 			v[n++] = window[i];
 	for(i=0; i<n; i++){
 		v[i]->desk = t;
@@ -738,14 +740,15 @@ wfullscreen(Window *w)
 
 	if(w == nil || w->deleted || Dx(w->screenr) <= 0)
 		return;
+	setmon(w->mon);
 	if(w->fullscreen)
 		r = w->normr;
 	else{
 		w->normr = w->screenr;
-		r = insetrect(screen->r, -Selborder);
+		r = insetrect(curmon->r, -Selborder);
 	}
 	dir = w->fullscreen? -1 : 1;
-	s = screen->r;
+	s = curmon->r;
 	a = b = o = nil;
 	if(composing > 1){
 		a = allocimage(display, s, screen->chan, 0, DNofill);
@@ -840,7 +843,7 @@ themeto(int th)
 	draw(view, view->r, background, nil, ZP);
 	bartop();
 	barheld = 0;
-	drawbar();
+	drawbars();
 	comphold(0);
 	flushimage(display, 1);
 }
@@ -878,7 +881,7 @@ windowlist(Mousectl *mc)
 		liststr[k++] = shortlabel(v[i]->label);
 	}
 	for(i=0; i<nhidden && k<Maxwin; i++)
-		if(hidden[i]->desk == curdesk && !hidden[i]->deskaway && hidden[i] != wkeyboard){
+		if(hidden[i]->desk == curdesk && onmon(hidden[i]) && !hidden[i]->deskaway && hidden[i] != wkeyboard){
 			listw[k] = hidden[i];
 			liststr[k++] = shortlabel(hidden[i]->label);
 		}

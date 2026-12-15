@@ -265,6 +265,7 @@ void
 backdrop(void)
 {
 	Rectangle r;
+	int i;
 
 	if(logo == nil)
 		logo = readlogo("/lib/riva/logo");
@@ -282,9 +283,14 @@ backdrop(void)
 		}
 	}
 	draw(background, background->r, role[DDesk], nil, ZP);
-	r = rectaddpt(logo->r, subpt(screen->r.max, logo->r.max));
-	r = rectaddpt(r, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
-	draw(background, r, role[DDeskmark], logo, logo->r.min);
+	/* at each monitor's bottom right */
+	for(i=0; i<nmon; i++){
+		if(Dy(logo->r) > Dy(mon[i].r)/2 || Dx(logo->r) > Dx(mon[i].r)/2)
+			continue;
+		r = rectaddpt(logo->r, subpt(mon[i].r.max, logo->r.max));
+		r = rectaddpt(r, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
+		draw(background, r, role[DDeskmark], logo, logo->r.min);
+	}
 }
 
 /* a colour k/n of the way from a to b, both RGBA */
@@ -358,7 +364,7 @@ barrect(void)
 {
 	Rectangle r;
 
-	r = screen->r;
+	r = curmon->r;
 	r.max.y = r.min.y+barheight;
 	return r;
 }
@@ -380,10 +386,6 @@ minirect(Rectangle m, Rectangle r)
 }
 
 /* where things are on the bar, for clicks */
-static Rectangle	minir[Maxdesk];
-static Rectangle	plusr;
-static Rectangle	labelr;
-static Rectangle	piller;
 static Image	*dimmask;	/* leaves 60% of what is under it */
 
 /* the label being edited, if editing */
@@ -404,7 +406,7 @@ drawmini(Image *b, Rectangle m, int d)
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++){
 		w = window[i];
-		if(w->deleted || w == wkeyboard || w->desk != d)
+		if(w->deleted || w == wkeyboard || w->desk != d || !onmon(w))
 			continue;
 		if(d == curdesk ? Dx(w->screenr) > 0 : w->deskaway)
 			v[n++] = w;
@@ -840,7 +842,7 @@ barthread(void*)
 		recvul(barc);
 		if(barheld)
 			continue;
-		drawbar();
+		drawbars();
 		flushimage(display, 1);
 	}
 }
@@ -885,17 +887,25 @@ static void	barland(void);
 void
 barinit(void)
 {
+	Mon *c;
+	int i;
+
 	chipht = font->height+4;
 	chipht += chipht&1;
 	barheight = chipht+4;
-	deskr = screen->r;
-	if(!nobar)
-		deskr.min.y += barheight;
-	freeimage(bar);
-	bar = allocwindow(wscreen, barrect(), Refbackup, DNofill);
-	if(bar == nil)
-		error("can't allocate status bar");
-	compmark(bar, Kbar);
+	c = curmon;
+	for(i=0; i<nmon; i++){
+		curmon = &mon[i];
+		deskr = curmon->r;
+		if(!nobar)
+			deskr.min.y += barheight;
+		freeimage(bar);
+		bar = allocwindow(wscreen, barrect(), Refbackup, DNofill);
+		if(bar == nil)
+			error("can't allocate status bar");
+		compmark(bar, Kbar);
+	}
+	curmon = c;
 	if(barc == nil){
 		dimmask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x666666FF);
 		barc = chancreate(sizeof(ulong), 1);
@@ -903,8 +913,30 @@ barinit(void)
 		proccreate(clockproc, nil, STACK);
 		iteminit();
 	}
+	for(i=0; i<nmon; i++){
+		curmon = &mon[i];
+		barland();
+	}
+	curmon = c;
+	drawbars();
+}
+
+/* every monitor's bar, the one worked on last: its items' places are the ones kept */
+void
+drawbars(void)
+{
+	Mon *c;
+	int i;
+
+	c = curmon;
+	for(i=0; i<nmon; i++){
+		if(&mon[i] == c)
+			continue;
+		curmon = &mon[i];
+		drawbar();
+	}
+	curmon = c;
 	drawbar();
-	barland();
 }
 
 /*
@@ -921,7 +953,7 @@ topfull(void)
 	t = nil;
 	for(i=0; i<nwindow; i++){
 		w = window[i];
-		if(!w->deleted && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
+		if(!w->deleted && onmon(w) && Dx(w->screenr) > 0 && (t == nil || w->topped > t->topped))
 			t = w;
 	}
 	if(t != nil && t->fullscreen && t->i != nil)
@@ -936,8 +968,8 @@ away(void)
 	return nobar || topfull() != nil;
 }
 
-void
-bartop(void)
+static void
+bartop1(void)
 {
 	Window *t;
 
@@ -949,6 +981,20 @@ bartop(void)
 		return;
 	}
 	topwindow(bar);
+}
+
+void
+bartop(void)
+{
+	Mon *c;
+	int i;
+
+	c = curmon;
+	for(i=0; i<nmon; i++){
+		curmon = &mon[i];
+		bartop1();
+	}
+	curmon = c;
 }
 
 /*
@@ -977,7 +1023,7 @@ static vlong	leftat;	/* ms, when the mouse left the floating bar; 0 if on it */
 static void
 barat(int dy)
 {
-	originwindow(bar, bar->r.min, Pt(screen->r.min.x, screen->r.min.y+dy));
+	originwindow(bar, bar->r.min, Pt(curmon->r.min.x, curmon->r.min.y+dy));
 }
 
 static void
@@ -1083,7 +1129,7 @@ barfloat(Mouse *m)
 		}
 		return 1;
 	}
-	if(m->buttons || m->xy.y > screen->r.min.y || !away()){
+	if(m->buttons || m->xy.y > curmon->r.min.y || !away()){
 		pushes = 0;
 		return 0;
 	}
@@ -1113,17 +1159,25 @@ barfloat(Mouse *m)
 void
 barshow(int on)
 {
+	Mon *c;
+	int i;
+
 	if(nobar == !on)
 		return;
 	nobar = !on;
-	deskr = screen->r;
-	if(!nobar)
-		deskr.min.y += barheight;
-	barland();
+	c = curmon;
+	for(i=0; i<nmon; i++){
+		curmon = &mon[i];
+		deskr = curmon->r;
+		if(!nobar)
+			deskr.min.y += barheight;
+		barland();
+	}
+	curmon = c;
 	backdrop();
 	draw(view, view->r, background, nil, ZP);
 	bartop();
-	drawbar();
+	drawbars();
 	flushimage(display, 1);
 }
 
