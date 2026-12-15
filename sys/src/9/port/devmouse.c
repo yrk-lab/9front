@@ -614,23 +614,60 @@ mousetrack(int dx, int dy, int b, ulong msec)
 	absmousetrack(mouse.xy.x + dx, mouse.xy.y + dy, b, msec);
 }
 
+/*
+ * The monitors' parts of a screen extended over several (set by
+ * the screen driver); none: the whole screen shows.
+ */
+Rectangle	mousedisp[4];
+int	nmousedisp;
+
+static Point
+clampin(Point p, Rectangle r)
+{
+	if(p.x < r.min.x)
+		p.x = r.min.x;
+	if(p.x >= r.max.x)
+		p.x = r.max.x-1;
+	if(p.y < r.min.y)
+		p.y = r.min.y;
+	if(p.y >= r.max.y)
+		p.y = r.max.y-1;
+	return p;
+}
+
+/* p moved into the nearest monitor's part, so the mouse never goes where none shows */
+static Point
+clampdisp(Point p)
+{
+	Point q, b;
+	int i, d, bd;
+
+	b = p;
+	bd = -1;
+	for(i=0; i<nmousedisp && i<nelem(mousedisp); i++){
+		q = clampin(p, mousedisp[i]);
+		d = abs(q.x-p.x) + abs(q.y-p.y);
+		if(bd < 0 || d < bd){
+			b = q;
+			bd = d;
+		}
+	}
+	return b;
+}
+
 void
 absmousetrack(int x, int y, int b, ulong msec)
 {
 	Memimage *i;
+	Point p;
 	int lastb;
 
 	if((i = gscreen) == nil)
 		return;
 
-	if(x < i->clipr.min.x)
-		x = i->clipr.min.x;
-	if(x >= i->clipr.max.x)
-		x = i->clipr.max.x-1;
-	if(y < i->clipr.min.y)
-		y = i->clipr.min.y;
-	if(y >= i->clipr.max.y)
-		y = i->clipr.max.y-1;
+	p = clampdisp(clampin(Pt(x, y), i->clipr));
+	x = p.x;
+	y = p.y;
 
 	ilock(&mouse);
 	mouse.xy = Pt(x, y);
