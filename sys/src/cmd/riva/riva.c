@@ -861,6 +861,7 @@ resized(void)
 	Rectangle r;
 	Point o, n;
 	Window *w;
+	Screen *ws;
 
 	if(getwindow(display, Refnone) < 0)
 		error("failed to re-attach window");
@@ -868,11 +869,13 @@ resized(void)
 	view = screen;
 	freeimage(bar);
 	bar = nil;
-	freescreen(wscreen);
 	backdrop();
-	wscreen = allocscreen(screen, background, 0);
-	if(wscreen == nil)
+	/* the new screen before the old goes, so the kernel's console stays off */
+	ws = allocscreen(screen, background, 0);
+	if(ws == nil)
 		error("can't re-allocate screen");
+	freescreen(wscreen);
+	wscreen = ws;
 	compinit();
 	draw(view, view->r, background, nil, ZP);
 	barinit();

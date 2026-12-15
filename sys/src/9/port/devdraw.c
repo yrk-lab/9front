@@ -1248,10 +1248,19 @@ drawfreedscreen(DScreen *this)
     Found:
 	if((c = compof(this->screen)) != nil)
 		compfree(c);
-	/* a window system's screen on the display gone: the console's again */
+	/*
+	 * a window system's screen on the display gone: the console's
+	 * again, unless another screen is on it (a window system
+	 * making its screen anew after a resize)
+	 */
 	if(screenimage != nil && this->screen->image->layer == nil
-	&& this->screen->image->data == screenimage->data && drawscreengone != nil)
-		drawscreengone();
+	&& this->screen->image->data == screenimage->data && drawscreengone != nil){
+		for(ds=dscreen; ds!=nil; ds=ds->next)
+			if(ds->screen->image->layer == nil && ds->screen->image->data == screenimage->data)
+				break;
+		if(ds == nil)
+			drawscreengone();
+	}
 	if(this->dimage)
 		drawfreedimage(this->dimage);
 	if(this->dfill)
