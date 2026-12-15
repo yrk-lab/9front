@@ -445,6 +445,7 @@ dspinfo(Vga *vga, Igfx *igfx)
 static void
 snarf(Vga* vga, Ctlr* ctlr)
 {
+	char buf[128];
 	Igfx *igfx;
 	int x, y;
 
@@ -464,7 +465,13 @@ snarf(Vga* vga, Ctlr* ctlr)
 		}
 		vgactlpci(igfx->pci);
 		if(1){
-			vgactlw("type", ctlr->name);
+			/*
+			 * the kernel maps the registers when told the type;
+			 * telling it again also turns hwaccel and hwblank
+			 * off until drawinit, so a look (-p, -D) doesn't
+			 */
+			if(vgactlr("type", buf) == nil || strcmp(buf, ctlr->name) != 0)
+				vgactlw("type", ctlr->name);
 			igfx->mmio = segattach(0, "igfxmmio", 0, igfx->pci->mem[0].size);
 			if(igfx->mmio == (u32int*)-1)
 				error("%s: attaching mmio: %r\n", ctlr->name);
