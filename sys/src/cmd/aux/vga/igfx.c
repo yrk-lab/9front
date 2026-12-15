@@ -1586,6 +1586,27 @@ cvtmode(Mode *m)
 }
 
 /*
+ * Whether a port can show a mirror from the other pipe:
+ * two-pipe chips, on the ports movepipe can move.
+ */
+static int
+canmirror(Igfx *igfx, int port)
+{
+	switch(igfx->type){
+	case TypeG45:
+	case TypeILK:
+	case TypeSNB:
+	case TypeIVB:
+		break;
+	default:
+		return 0;
+	}
+	if(port == PortVGA || port == PortLCD)
+		return 1;
+	return issdvo(igfx, port) || ispchhdmi(igfx, port);
+}
+
+/*
  * The mirror's mode. Where the pipe can scale (scale), the
  * monitor's largest EDID mode, if at least the picture's size:
  * monitors show their own mode best. Else the same size in the
@@ -1629,7 +1650,7 @@ static void
 init(Vga* vga, Ctlr* ctlr)
 {
 	int x, port, port2, bpc;
-	char *val;
+	char *val, *mirror;
 	Igfx *igfx;
 	Mode *m, *m2;
 
@@ -1699,7 +1720,14 @@ init(Vga* vga, Ctlr* ctlr)
 	 * mirror on a PCH: each transcoder gets its own DPLL
 	 * (A's or B's), as the two monitors' clocks differ
 	 */
-	if(dbattr(m->attr, "mirror") != nil
+	/* a mirror vgasize=auto chose is dropped where it can't be done */
+	mirror = dbattr(m->attr, "mirror");
+	if(mirror != nil && vga->automirror && !canmirror(igfx, atoi(mirror)-1)){
+		trace("%s: no mirror on display #%s\n", ctlr->name, mirror);
+		mirror = nil;
+	}
+
+	if(mirror != nil
 	&& (igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)){
 		for(x=0; x<2; x++){
 			igfx->dpllsel[0].v &= ~(0xF<<(x*4));
@@ -1712,8 +1740,8 @@ init(Vga* vga, Ctlr* ctlr)
 	setpipe(igfx, vga, x, port, m, m, bpc);
 
 	/* mirror: a second port shows the same picture from the other pipe */
-	if((val = dbattr(m->attr, "mirror")) != nil){
-		port2 = atoi(val)-1;
+	if(mirror != nil){
+		port2 = atoi(mirror)-1;
 		if(igfx->type == TypeHSW || x > 1)
 			error("%s: mirror not supported\n", ctlr->name);
 		if(port2 == port)

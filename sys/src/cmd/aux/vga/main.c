@@ -176,6 +176,34 @@ setdpi(Vga *vga)
 }
 
 /*
+ * vgasize=auto with no selector: a built-in panel with a monitor
+ * connected beside it shows on both, the panel's mode mirrored.
+ * Only drivers that name their connectors (dspname) get here.
+ */
+static void
+automirror(Vga *vga)
+{
+	int i, p, o;
+	char *n;
+
+	p = o = -1;
+	for(i=0; i<nelem(vga->edid); i++){
+		if(vga->edid[i] == nil || (n = vga->dspname[i]) == nil)
+			continue;
+		if(strcmp(n, "lvds") == 0 || strcmp(n, "edp") == 0){
+			if(p < 0)
+				p = i;
+		}else if(o < 0)
+			o = i;
+	}
+	if(p < 0 || o < 0)
+		return;
+	vga->display = p+1;
+	vga->mirror = o+1;
+	vga->automirror = 1;
+}
+
+/*
  * vgasize=auto: the monitor's own mode from its EDID, the preferred
  * timing or else the largest it lists, at 32 bits; nil if none.
  * The chosen monitor's (auto,#N), or else the first that has one.
@@ -523,6 +551,8 @@ main(int argc, char** argv)
 	}
 
 	if(strcmp(psize, "auto") == 0){
+		if(!vga->vesa && vga->display == 0)
+			automirror(vga);
 		if((p = automode(vga)) == nil)
 			error("main: vgasize=auto: no mode from the monitor's EDID; no change\n");
 		vsize = psize = p;
