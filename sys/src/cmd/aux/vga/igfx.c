@@ -909,12 +909,7 @@ initdpll(Igfx *igfx, int x, int freq, int port)
 		/* program rawclock to 125MHz */
 		igfx->rawclkfreq.v = 125;
 
-		igfx->drefctl.v &= ~(3<<13);
-		igfx->drefctl.v &= ~(3<<11);
-		igfx->drefctl.v &= ~(3<<9);
-		igfx->drefctl.v &= ~(3<<7);
-		igfx->drefctl.v &= ~3;
-
+		/* reference clocks: init cleared them, each port adds its own */
 		if(port == PortLCD){
 			igfx->drefctl.v |= 2<<11;
 			igfx->drefctl.v |= 1;
@@ -1459,8 +1454,16 @@ movepipe(Igfx *igfx, int port, int x, int want)
 		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
 		return x;
 	}
-	r->v &= ~(1<<30);
-	r->v |= want<<30;
+	if(port >= PortDPA && igfx->type != TypeG45)
+		error("%s: display #%d can't move to pipe %c\n", igfx->ctlr->name, port+1, 'a'+want);
+	/* pipe select; transcoder select on the PCH (CPT: 2 bits) */
+	if(igfx->type == TypeSNB || igfx->type == TypeIVB){
+		r->v &= ~(3<<29);
+		r->v |= want<<29;
+	}else{
+		r->v &= ~(1<<30);
+		r->v |= want<<30;
+	}
 	return want;
 }
 
@@ -1554,13 +1557,29 @@ init(Vga* vga, Ctlr* ctlr)
 
 	trace("%s: display #%d\n", ctlr->name, port+1);
 
+	if(igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)
+		igfx->drefctl.v &= ~(3<<13 | 3<<11 | 3<<9 | 3<<7 | 3);
+
+	/*
+	 * mirror on a PCH: each transcoder gets its own DPLL
+	 * (A's or B's), as the two monitors' clocks differ
+	 */
+	if(dbattr(m->attr, "mirror") != nil
+	&& (igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)){
+		for(x=0; x<2; x++){
+			igfx->dpllsel[0].v &= ~(0xF<<(x*4));
+			igfx->dpllsel[0].v |= x<<(x*4);
+			igfx->pipe[x].fdi->dpll = &igfx->dpll[x];
+		}
+	}
+
 	x = initport(igfx, m, port, &bpc);
 	setpipe(igfx, vga, x, port, m, bpc);
 
 	/* mirror: a second port shows the same picture from the other pipe */
 	if((val = dbattr(m->attr, "mirror")) != nil){
 		port2 = atoi(val)-1;
-		if(igfx->type != TypeG45 || igfx->npipe != 2)
+		if(igfx->type == TypeHSW || x > 1)
 			error("%s: mirror not supported\n", ctlr->name);
 		if(port2 == port)
 			error("%s: mirror of display #%d on itself\n", ctlr->name, port+1);
