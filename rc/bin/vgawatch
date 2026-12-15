@@ -26,9 +26,18 @@ while(){
 	sleep 1
 	now=`{displays}
 	if(! ~ $"now $"last){
-		# a chosen display that is gone: back to plain auto
-		if(! aux/vga -l $mode && ! ~ $mode auto)
+		# the mode last set by aux/vga -l, by hand too, if any
+		if(test -r '#ec/vgasize'){
+			m=`{cat '#ec/vgasize'}
+			if(! ~ $"m '' text none)
+				mode=$m
+		}
+		# a chosen display that is gone: back to plain auto, the
+		# mode chosen kept for when it comes back
+		if(! aux/vga -l $mode && ! ~ $mode auto){
 			aux/vga -l auto
+			echo -n $mode >'#ec/vgasize'
+		}
 		last=$now
 	}
 }
