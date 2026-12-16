@@ -441,12 +441,22 @@ finddisplay(Vga *vga, char *sel)
 	return 0;
 }
 
+static int
+builtin(Vga *vga, int d)
+{
+	char *n;
+
+	n = vga->dspname[d-1];
+	return n != nil && (strcmp(n, "lvds") == 0 || strcmp(n, "edp") == 0);
+}
+
 /*
- * Map touch input onto the part of the screen the touch panel
- * shows: $touchdisplay names its monitor as a selector does.
- * Anywhere else (one monitor, mirrored, not named, not shown)
- * touch maps onto the whole screen.  Kernels without absrect
- * just keep mapping onto the whole screen.
+ * Map touch input onto the part of an extended screen the touch
+ * panel shows.  USB touch panels are add-on monitors, so it is
+ * the external one, the smaller if both are; $touchdisplay names
+ * another as a selector does.  Anywhere else (one monitor,
+ * mirrored, both built in) touch maps onto the whole screen.
+ * Kernels without absrect just keep mapping onto the whole screen.
  */
 static void
 touchmap(Vga *vga)
@@ -458,6 +468,16 @@ touchmap(Vga *vga)
 	if((sel = getenv("touchdisplay")) != nil){
 		t = finddisplay(vga, sel);
 		free(sel);
+	}else if(vga->extmode != nil){
+		if(builtin(vga, vga->display)){
+			if(!builtin(vga, vga->extend))
+				t = vga->extend;
+		}else if(builtin(vga, vga->extend))
+			t = vga->display;
+		else if(vga->extmode->x*vga->extmode->y < vga->mode->x*vga->mode->y)
+			t = vga->extend;
+		else
+			t = vga->display;
 	}
 	if(vga->extmode != nil && t != 0 && t == vga->display)
 		snprint(buf, sizeof buf, "absrect %d %d %d %d",
