@@ -808,8 +808,10 @@ fingers3(Hiddev *f, Touch *t, int n, vlong sx, vlong sy)
 /*
  * One finger points and holds button 1 (pressed after Tpress,
  * so a second finger coming just after makes no click).  Two
- * fingers dragged up or down turn the wheel; two fingers resting
- * for Thold press button 3 where the pointer is, then the first
+ * fingers dragged up or down turn the wheel; two fingers tapped
+ * (lifted sooner than Thold, not scrolled) are a button 3 click
+ * under the first; two fingers resting for Thold press button 3
+ * where the pointer is, then the first
  * finger moves the pointer, and lifting them all lets go (a menu
  * item is chosen).  Three or more fingers make a gesture for
  * the desktop (see mouse(3)): it begins when they are down,
@@ -854,6 +856,11 @@ touchscreen(Hiddev *f, Hidreport *p)
 		if(t->most >= 2){
 			if(t->b != 0)
 				mousein(f, 'a', t->x, t->y, 0);
+			else if(t->most == 2 && t->two && !t->scrolled){
+				/* two fingers tapped: a button 3 click */
+				mousein(f, 'a', t->x, t->y, 4);
+				mousein(f, 'a', t->x, t->y, 0);
+			}
 		}else if(t->b == 0){
 			/* a tap quicker than Tpress */
 			mousein(f, 'a', t->x, t->y, 1);
@@ -906,6 +913,12 @@ touchscreen(Hiddev *f, Hidreport *p)
 		t->two = 1;
 		t->sy = y;
 		t->t2 = now;
+		if(!t->at){
+			/* both came at once: a click goes under the first */
+			t->x = s->x;
+			t->y = s->y;
+			t->at = 1;
+		}
 		return;
 	}
 	/* fingers moving up scroll down, as the page follows them */
@@ -915,12 +928,6 @@ touchscreen(Hiddev *f, Hidreport *p)
 		t->scrolled = 1;
 	}
 	if(!t->scrolled && now - t->t2 >= Thold){
-		if(!t->at){
-			/* both came at once: the menu goes under the first */
-			t->x = s->x;
-			t->y = s->y;
-			t->at = 1;
-		}
 		t->b = 4;
 		mousein(f, 'a', t->x, t->y, t->b);
 	}
