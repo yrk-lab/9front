@@ -1078,6 +1078,12 @@ initpipe(Igfx *igfx, Pipe *p, Mode *m, int bpc, int port)
 			break;
 		}
 	}
+	/* fewer bits than the plane's 8: dither, spatially (pch) */
+	if(igfx->type != TypeHSW && igfx->type != TypeG45){
+		p->conf.v &= ~(1<<4 | 3<<2);
+		if(bpc < 8)
+			p->conf.v |= 1<<4;
+	}
 	initdatalinkmn(p, m->frequency, 270*MHz, lanes, tu, 3*bpc);
 }
 
@@ -1190,6 +1196,12 @@ init(Vga* vga, Ctlr* ctlr)
 				igfx->lvds.v ^= 1<<21;
 
 			igfx->lvds.v |= (1<<15);	/* border enable */
+		}else if((igfx->lvds.v & 3<<6) != 3<<6){
+			/*
+			 * the A3 pair off, as the firmware left it: an
+			 * 18 bit panel, 6 bits a colour, dithered from 8
+			 */
+			bpc = 6;
 		}
 		break;
 
