@@ -737,8 +737,9 @@ enum {
 	/* pads */
 	Ttap	= 250,		/* ms a tap may last */
 	Tslop	= (1<<30)/50,	/* travel a tap may have */
-	Tstill	= (1<<31)/200,	/* travel before a landed finger moves */
+	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
 	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
+	Padstep	= (1<<30)/16,	/* two fingers' travel per scroll step, 5 mm */
 	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
 };
 
@@ -981,14 +982,14 @@ touchpad(Hiddev *f, Hidreport *p)
 {
 	Touch *t;
 	Hidslot *s;
-	int i, n, id, on, d, dd, dx, dy, y, click;
-	vlong now, sx, sy;
+	int i, n, m, id, on, d, dd, dx, dy, click;
+	vlong now, sx, sy, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
-	n = on = d = dx = dy = click = 0;
-	sx = sy = 0;
+	n = m = on = d = dx = dy = click = 0;
+	sx = sy = my = 0;
 	for(i = 0; i < p->ns; i++){
 		s = &p->s[i];
 		if(s->usage != 0x0D0022){
@@ -1000,6 +1001,8 @@ touchpad(Hiddev *f, Hidreport *p)
 		id = s->id & 15;
 		if(t->on & 1<<id){
 			dd = abs(s->x - t->lx[id]) + abs(s->y - t->ly[id]);
+			my += s->y - t->ly[id];
+			m++;
 			if(dd > d){
 				d = dd;
 				dx = s->x - t->lx[id];
@@ -1080,16 +1083,16 @@ touchpad(Hiddev *f, Hidreport *p)
 	}
 	if(n < 2)
 		return;	/* the pointer stays until all have left */
-	y = sy/n;
-	if(!t->two){
-		t->two = 1;
-		t->sy = y;
-		return;
-	}
-	/* fingers moving up scroll down, as the page follows them */
-	for(dy = y - t->sy; dy >= Tstep || dy <= -Tstep; dy = y - t->sy){
+	/*
+	 * the mean travel of the fingers in this report and the last,
+	 * so one coming or going moves nothing; fingers moving up
+	 * scroll down, as the page follows them
+	 */
+	if(m > 0)
+		t->sy += my/m;
+	for(dy = t->sy; dy >= Padstep || dy <= -Padstep; dy = t->sy){
 		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
-		t->sy += dy < 0 ? -Tstep : Tstep;
+		t->sy -= dy < 0 ? -Padstep : Padstep;
 		t->scrolled = 1;
 	}
 }
