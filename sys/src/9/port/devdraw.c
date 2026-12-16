@@ -975,10 +975,34 @@ composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 	compose1(c, dst, Rect(max(r.min.x, x1), max(r.min.y, y1), r.max.x, r.max.y), skip, nobar);
 }
 
+/*
+ * a screen that is the framebuffer itself is made in RAM and r
+ * copied out, so the fill and what is under a window never show
+ */
 static void
 compose(Comp *c, Rectangle r)
 {
-	composeinto(c, c->ds->screen->image, r, nil, 0);
+	static Memimage *ram;
+	Memimage *i;
+
+	i = c->ds->screen->image;
+	if(sdraw.softscreen || screenimage == nil || i->data != screenimage->data || i->layer != nil){
+		composeinto(c, i, r, nil, 0);
+		return;
+	}
+	if(!rectclip(&r, i->r))
+		return;
+	if(ram == nil || !eqrect(ram->r, i->r) || ram->chan != i->chan){
+		if(ram != nil)
+			freememimage(ram);
+		ram = allocmemimage(i->r, i->chan);
+		if(ram == nil){
+			composeinto(c, i, r, nil, 0);
+			return;
+		}
+	}
+	composeinto(c, ram, r, nil, 0);
+	memimagedraw(i, r, ram, r.min, nil, ZP, S);
 }
 
 static void
