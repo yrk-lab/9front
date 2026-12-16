@@ -85,6 +85,9 @@ struct Touch
 	int	travel;	/* pointer travel since the first finger came */
 	vlong	rx;	/* pointer motion not yet sent, pad units * Padpx */
 	vlong	ry;
+	int	pdx;	/* the last travel, to smooth the next */
+	int	pdy;
+	vlong	tc;	/* when the click last went down or up, ms */
 };
 
 typedef struct Hidreport Hidreport;
@@ -734,7 +737,9 @@ enum {
 	/* pads */
 	Ttap	= 180,		/* ms a tap may last */
 	Tslop	= (1<<30)/50,	/* travel a tap may have */
-	Padpx	= 1200,		/* pixels for the pad's width, slowly moved */
+	Tstill	= (1<<31)/200,	/* travel before a landed finger moves */
+	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
+	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
 };
 
 static void
@@ -931,6 +936,13 @@ padmove(Hiddev *f, Touch *t, int dx, int dy)
 	vlong px, py;
 	int a;
 
+	/* the mean of two reports' travel steadies a finger */
+	a = dx;
+	dx = (dx + t->pdx) / 2;
+	t->pdx = a;
+	a = dy;
+	dy = (dy + t->pdy) / 2;
+	t->pdy = a;
 	t->rx += (vlong)dx * Padpx;
 	t->ry += (vlong)dy * Padpx;
 	px = t->rx / (1LL<<31);
@@ -1001,6 +1013,7 @@ touchpad(Hiddev *f, Hidreport *p)
 	/* the pad's own button */
 	if(click && !t->click){
 		t->click = 1;
+		t->tc = now;
 		if(t->g > 0)
 			gesture(f, t, 'c');
 		t->g = -1;
@@ -1008,9 +1021,13 @@ touchpad(Hiddev *f, Hidreport *p)
 		mousein(f, 'm', 0, 0, t->b);
 	}else if(!click && t->click){
 		t->click = 0;
+		t->tc = now;
 		t->b = 0;
 		mousein(f, 'm', 0, 0, 0);
 	}
+	/* pressing the pad rolls the finger: hold the pointer */
+	if(t->tc != 0 && now - t->tc < Tfreeze)
+		dx = dy = 0;
 	if(t->click){
 		padmove(f, t, dx, dy);
 		return;
@@ -1048,7 +1065,9 @@ touchpad(Hiddev *f, Hidreport *p)
 		return;
 	}
 	if(t->most == 1){
-		padmove(f, t, dx, dy);
+		/* a landing finger wobbles: keep still till it means to move */
+		if(t->travel >= Tstill)
+			padmove(f, t, dx, dy);
 		return;
 	}
 	if(n < 2)
