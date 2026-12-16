@@ -580,9 +580,8 @@ ssidof(char *d, char *s)
 
 /*
  * the first etherN with wifi in its ifstats: "essid:", "status:" and
- * "bssid:" and "signal:" for the network, and a "node: bssid cap ms
- * channel ssid" line for each one seen, followed by "rssi: bssid dBm"
- * when the driver gives it
+ * "bssid:" for the network, and a "node: bssid cap ms channel dBm
+ * ssid" line for each one seen, the dBm 0 when the driver gives none
  */
 static void
 wifi(void)
@@ -614,8 +613,6 @@ wifi(void)
 			snprint(bssid, sizeof bssid, "%.12s", p+7);
 		else if(strncmp(p, "brsne:", 6) == 0)
 			join.lock = 1;
-		else if(strncmp(p, "signal: ", 8) == 0)
-			join.rssi = atoi(p+8);
 		else if(strncmp(p, "node: ", 6) == 0){
 			memset(&w, 0, sizeof w);
 			s = p+6;
@@ -623,16 +620,13 @@ wifi(void)
 			w.lock = (cap & Cprivacy) != 0;
 			w.age = strtol(s, &s, 10);
 			w.chan = strtol(s, &s, 10);
+			w.rssi = strtol(s, &s, 10);
 			ssidof(ssid, s);
 			snprint(w.ssid, sizeof w.ssid, "%s", ssid);
-			if((s = strchr(p, '\n')) != nil && strncmp(s+1, "rssi: ", 6) == 0
-			&& strncmp(s+7, p+6, 12) == 0)
-				w.rssi = atoi(s+7+12);
 			if(strncmp(p+6, bssid, 12) == 0){
 				join.chan = w.chan;
 				join.lock |= w.lock;
-				if(join.rssi == 0)
-					join.rssi = w.rssi;
+				join.rssi = w.rssi;
 			}
 			/* one line a name, the newest; none for hidden ones */
 			if(w.ssid[0] == 0)
