@@ -976,8 +976,9 @@ composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 }
 
 /*
- * a screen that is the framebuffer itself is made in RAM and r
- * copied out, so the fill and what is under a window never show
+ * a screen in the framebuffer, itself or as a window of the boot
+ * screen, is made in RAM and r copied out, so the fill and what is
+ * under a window never show
  */
 static void
 compose(Comp *c, Rectangle r)
@@ -986,7 +987,7 @@ compose(Comp *c, Rectangle r)
 	Memimage *i;
 
 	i = c->ds->screen->image;
-	if(sdraw.softscreen || screenimage == nil || i->data != screenimage->data || i->layer != nil){
+	if(sdraw.softscreen || screenimage == nil || i->data != screenimage->data){
 		composeinto(c, i, r, nil, 0);
 		return;
 	}
