@@ -82,6 +82,13 @@ and
 coordinates and
 .IR buttons
 as space-separated decimal numbers.
+The letter
+.B a
+gives coordinates scaled to the range 0 to 2\u31\d,
+as touch screens and tablets report them;
+they are mapped onto the rectangle set by
+.B absrect
+below, or onto the whole screen.
 .PP
 Writing to the
 .B mousectl
@@ -178,6 +185,14 @@ is zero, blanking is disabled (this is the default).
 .B twitch
 unblanks the screen and resets the idle timeout as if the
 mouse was twitched.
+.TP
+.BI absrect " minx miny maxx maxy"
+maps scaled absolute
+.RB ( a )
+input onto that screen rectangle,
+such as one monitor's part of an extended screen.
+Without arguments, it maps onto the whole screen again
+(the default).
 .PD
 .PP
 Not all mice interpret all messages; with some devices,

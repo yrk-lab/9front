@@ -56,6 +56,7 @@ enum
 	CMblank,
 	CMblanktime,
 	CMtwitch,
+	CMabsrect,
 	CMwildcard,
 };
 
@@ -67,10 +68,14 @@ static Cmdtab mousectlmsg[] =
 	CMblank,	"blank",	1,
 	CMblanktime,	"blanktime",	2,
 	CMtwitch,	"twitch",	1,
+	CMabsrect,	"absrect",	0,
 	CMwildcard,	"*",		0,
 };
 
 Mouseinfo	mouse;
+
+/* where absolute 'a' input lands; empty: the whole screen */
+static Rectangle	absrect;
 
 void	mouseblankscreen(int);
 int	mousechanged(void*);
@@ -370,6 +375,7 @@ mousewrite(Chan *c, void *va, long n, vlong)
 	char buf[64];
 	int b, z, msec;
 	Mousestate *m;
+	Rectangle r;
 
 	p = va;
 	switch((ulong)c->qid.path){
@@ -428,6 +434,22 @@ mousewrite(Chan *c, void *va, long n, vlong)
 		case CMtwitch:
 			mousetime = seconds();
 			mouseblankscreen(0);
+			break;
+
+		case CMabsrect:
+			if(cb->nf == 1){
+				absrect = ZR;
+				break;
+			}
+			if(cb->nf != 5)
+				cmderror(cb, Ecmdargs);
+			r.min.x = strtol(cb->f[1], nil, 0);
+			r.min.y = strtol(cb->f[2], nil, 0);
+			r.max.x = strtol(cb->f[3], nil, 0);
+			r.max.y = strtol(cb->f[4], nil, 0);
+			if(badrect(r))
+				error(Ebadarg);
+			absrect = r;
 			break;
 
 		case CMwildcard:
@@ -656,16 +678,19 @@ absmousetrack(int x, int y, int b, ulong msec)
 void
 scmousetrack(int x, int y, int b, ulong msec)
 {
-	Memimage *i;
+	Rectangle r;
 	vlong vx, vy;
 
-	if((i = gscreen) == nil)
+	if(gscreen == nil)
 		return;
+	r = absrect;
+	if(badrect(r))
+		r = gscreen->clipr;
 	
-	vx = (vlong)(uint)x * (i->clipr.max.x - i->clipr.min.x);
-	x = (vx + (1<<30) - (~vx>>31&1) >> 31) + i->clipr.min.x;
-	vy = (vlong)(uint)y * (i->clipr.max.y - i->clipr.min.y);
-	y = (vy + (1<<30) - (~vy>>31&1) >> 31) + i->clipr.min.y;
+	vx = (vlong)(uint)x * (r.max.x - r.min.x);
+	x = (vx + (1<<30) - (~vx>>31&1) >> 31) + r.min.x;
+	vy = (vlong)(uint)y * (r.max.y - r.min.y);
+	y = (vy + (1<<30) - (~vy>>31&1) >> 31) + r.min.y;
 	
 	absmousetrack(x, y, b, msec);
 }
