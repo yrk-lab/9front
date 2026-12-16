@@ -593,6 +593,23 @@ deskmove(Window *w, int d)
 }
 
 /*
+ * w dropped on desktop d on the bar, ndesk for a new one: w goes
+ * there as it is, the desktop shown stays
+ */
+void
+deskdrop(Window *w, int d)
+{
+	setmon(w->mon);
+	if(d == ndesk){
+		if(ndesk >= Maxdesk)
+			return;
+		ndesk++;
+	}
+	deskmove(w, d);
+	barchanged();
+}
+
+/*
  * desktop d goes: its fullscreen windows come out first, the rest
  * go to the desktop on its left, desktop 1's to the next one
  */
