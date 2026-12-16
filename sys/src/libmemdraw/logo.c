@@ -13,9 +13,11 @@
  * in design units, a pixel at Logodpi; each poly is a closed outline,
  * all of them filled together even-odd, and one with a stroke is
  * stroked too, s wide with round joins, as a bold face is from a
- * lighter one.  memlogo draws it at dpi, Sub times as fine in each
- * direction in black and white, and gives each pixel the share of
- * its Sub×Sub that is inked: a GREY8 mask, 0 to 255.
+ * lighter one.  memlogo draws it at dx dots an inch across and dy
+ * down, the same but for a screen whose pixels are not square,
+ * Sub times as fine in each direction in black and white, and gives
+ * each pixel the share of its Sub×Sub that is inked: a GREY8 mask,
+ * 0 to 255.
  */
 
 enum
@@ -79,8 +81,14 @@ fine(int v, int dpi)
 	return ((vlong)v*dpi*Sub + 5*Logodpi) / (10*Logodpi);
 }
 
+static Point
+finept(Point p, int dx, int dy)
+{
+	return Pt(fine(p.x, dx), fine(p.y, dy));
+}
+
 Memimage*
-memlogo(char *s, int n, int dpi)
+memlogo(char *s, int n, int dx, int dy)
 {
 	Poly poly[Npoly], *pl;
 	Memimage *big, *m;
@@ -89,8 +97,8 @@ memlogo(char *s, int n, int dpi)
 	char *e, *l, *t;
 	int w, h, x, y, i, j, k, np, c, bpl, ok;
 
-	if(dpi <= 0)
-		dpi = Logodpi;
+	if(dx <= 0 || dy <= 0)
+		dx = dy = Logodpi;
 	e = s+n;
 	w = h = -1;
 	np = 0;
@@ -138,8 +146,8 @@ memlogo(char *s, int n, int dpi)
 		goto Out;
 
 	/* the outlines in black and white, Sub times as fine */
-	w = (fine(w, dpi) + Sub-1) / Sub;
-	h = (fine(h, dpi) + Sub-1) / Sub;
+	w = (fine(w, dx) + Sub-1) / Sub;
+	h = (fine(h, dy) + Sub-1) / Sub;
 	big = allocmemimage(Rect(0, 0, w*Sub, h*Sub), GREY1);
 	m = allocmemimage(Rect(0, 0, w, h), GREY8);
 	if(big == nil || m == nil)
@@ -162,20 +170,19 @@ memlogo(char *s, int n, int dpi)
 			continue;
 		c = k;
 		for(j=0; j<poly[i].n; j++)
-			pts[k++] = Pt(fine(poly[i].p[j].x, dpi), fine(poly[i].p[j].y, dpi));
+			pts[k++] = finept(poly[i].p[j], dx, dy);
 		pts[k++] = pts[c];
 		pts[k++] = pts[0];
 	}
 	memfillpoly(big, pts, k, 1, memwhite, ZP, SoverD);
 	for(i=0; i<np; i++){
-		/* a line of radius c is 2c+1 wide */
-		c = (fine(poly[i].stroke, dpi)-1)/2;
+		/* a line of radius c is 2c+1 wide; round, as near as it can be */
+		c = (fine(poly[i].stroke, dx < dy? dx : dy)-1)/2;
 		if(c <= 0)
 			continue;
 		for(j=0; j<poly[i].n; j++){
 			k = (j+1) % poly[i].n;
-			memimageline(big, Pt(fine(poly[i].p[j].x, dpi), fine(poly[i].p[j].y, dpi)),
-				Pt(fine(poly[i].p[k].x, dpi), fine(poly[i].p[k].y, dpi)),
+			memimageline(big, finept(poly[i].p[j], dx, dy), finept(poly[i].p[k], dx, dy),
 				Enddisc, Enddisc, c, memwhite, ZP, SoverD);
 		}
 	}

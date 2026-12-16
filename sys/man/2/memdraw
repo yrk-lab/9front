@@ -135,7 +135,7 @@ void	memfillpoly(Memimage *dst, Point *p, int np, int wind,
 		   Memimage *src, Point sp, Drawop op)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
-Memimage*	memlogo(char *s, int n, int dpi)
+Memimage*	memlogo(char *s, int n, int dx, int dy)
 void	memimagedraw(Memimage *dst, Rectangle r, Memimage *src,
 	   Point sp, Memimage *mask, Point mp, Drawop op)
 void	memaffinewarp(Memimage *dst, Point dp, Rectangle r,
@@ -505,8 +505,11 @@ are stroked too,
 .I w
 wide with round joins.
 It draws them at
-.I dpi
-(125 if it is 0) four times as fine each way, in black and white,
+.I dx
+dots an inch across and
+.I dy
+down (125 each if either is 0), which differ for a screen whose
+pixels are not square, four times as fine each way, in black and white,
 and returns a
 .B GREY8
 image of each pixel's share of its 16 that is inked, or nil on bad
