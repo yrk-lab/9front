@@ -1178,8 +1178,6 @@ wifistat(Wifi *wifi, char *p, char *e)
 		p = seprint(p, e, "bssid: %E\n", wn->bssid);
 		p = seprint(p, e, "status: %s\n", wn->status);
 		p = seprint(p, e, "channel: %.2d\n", wn->channel);
-		if(wn->rssi != 0)
-			p = seprint(p, e, "signal: %d\n", wn->rssi);
 
 		/* only print key ciphers and key length */
 		rlock(&wifi->crypt);
@@ -1212,10 +1210,9 @@ wifistat(Wifi *wifi, char *p, char *e)
 			continue;
 		strncpy(essid, wn->ssid, Essidlen);
 		essid[Essidlen] = 0;
-		p = seprint(p, e, "node: %E %.4x %-11ld %.2d %s\n",
-			wn->bssid, wn->cap, TK2MS(now - wn->lastseen), wn->channel, essid);
-		if(wn->rssi != 0)
-			p = seprint(p, e, "rssi: %E %d\n", wn->bssid, wn->rssi);
+		p = seprint(p, e, "node: %E %.4x %-11ld %.2d %d %s\n",
+			wn->bssid, wn->cap, TK2MS(now - wn->lastseen), wn->channel,
+			wn->rssi, essid);
 	}
 	return p;
 }
