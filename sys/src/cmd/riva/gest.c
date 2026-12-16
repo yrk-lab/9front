@@ -17,13 +17,15 @@
  * Windows never see them.  Sideways, the desktop slides with the
  * fingers to the one on that side, and on to it when let go a third
  * of the screen along or flicked, else back.  Up brings Overview,
- * down takes it away.  The axis is the one the fingers first go 20
+ * down takes it away, as soon as the fingers have gone a twentieth
+ * of the screen, without waiting for them to be let go.  The axis is the one the fingers first go 20
  * pixels along.
  */
 
 enum
 {
 	Axis	= 20,	/* pixels of travel that choose the axis */
+	Vert	= 20,	/* up or down a twentieth of the screen: Overview */
 	Flick	= 100,	/* ms the speed at the end is taken over */
 	Npast	= 16,
 };
@@ -203,6 +205,13 @@ gesture(Gest *g)
 				gs.state = Gjump;
 		}
 	}
+	if(gs.state == Gvert && -g->d.y > Dy(curmon->r)/Vert && ay > ax){
+		/* far enough up: Overview at once, the rest of it ignored */
+		gs.state = Gignore;
+		gs.npast = 0;
+		overview();
+		return;
+	}
 	if(g->phase == 'm'){
 		if(gs.state == Gslide)
 			slideat(&gs.s, -gs.dir*g->d.x);
@@ -217,36 +226,31 @@ gesture(Gest *g)
 		if(goeson(g))
 			deskgo(curdesk+gs.dir);
 		break;
-	case Gvert:
-		gs.state = Gnone;
-		gs.npast = 0;
-		if(-g->d.y > Dy(curmon->r)/6 && ay > ax)
-			overview();
-		break;
 	}
 	gs.state = Gnone;
 	gs.npast = 0;
 }
 
 /*
- * in Overview, where the fingers went once let go: 'u' up, 'd'
- * down, 'n' to the next desktop, 'p' the previous, else 0
+ * in Overview, where the fingers went: 'd' down as soon as they are
+ * far enough, once let go 'n' to the next desktop or 'p' the
+ * previous, else 0
  */
 int
 gestend(Gest *g)
 {
 	int ax, ay;
 
-	if(g->n != 3 || g->phase != 'e')
+	if(g->n != 3)
 		return 0;
 	ax = abs(g->d.x);
 	ay = abs(g->d.y);
 	if(ay > ax){
-		if(ay > Dy(curmon->r)/6)
-			return g->d.y < 0? 'u' : 'd';
+		if(g->d.y > Dy(curmon->r)/Vert && g->phase != 'b')
+			return 'd';
 		return 0;
 	}
-	if(ax > Dx(curmon->r)/3)
+	if(g->phase == 'e' && ax > Dx(curmon->r)/3)
 		return g->d.x < 0? 'n' : 'p';
 	return 0;
 }
