@@ -26,7 +26,8 @@ if(test -f /dev/vgactl || bind -a '#v' /dev >[2] /dev/null){
 		if(~ $"vgasize auto && ~ $#monitor 0)
 			monitor=auto
 		ask monitor ' is (vesa, xga, lcd, ...)' vesa
-		if(! ~ $"monitor ''){
+		# set already by bootrc, unless another size was asked for
+		if(! ~ $"monitor '' && ! ~ $"vgaboot $"vgasize){
 			@{
 				rfork n
 				if(~ $monitor vesa auto)

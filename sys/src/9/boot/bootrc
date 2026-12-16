@@ -14,14 +14,17 @@ for(i in ¤ ¶ P S f æ t b m v)
 
 # the screen in its mode as early as can be, for the boot screen;
 # vgasize=auto takes the monitor's own mode from its EDID, and
-# without one stays in text mode
+# without one stays in text mode; vgaboot tells screenrc it is done
 if(~ $#vgasize 1 && ~ $vgasize auto && ~ $#monitor 0)
 	monitor=auto
-if(~ $#monitor 1 && ~ $#vgasize 1 && ! ~ $vgasize text && test -x /bin/aux/vga) @{
-	rfork n
-	if(~ $monitor vesa auto)
-		aux/realemu
-	aux/vga -l $vgasize
+if(~ $#monitor 1 && ~ $#vgasize 1 && ! ~ $vgasize text && test -x /bin/aux/vga){
+	if(@{
+		rfork n
+		if(~ $monitor vesa auto)
+			aux/realemu
+		aux/vga -l $vgasize
+	})
+		vgaboot=$vgasize
 }
 
 # bind in an ip interface
