@@ -43,6 +43,7 @@ static char	conl[Nline][Linelen];	/* the last is being written */
 static int	full;
 static int	legend;
 static Memimage	*logo;
+static int	logogen;	/* counts the logos made */
 static Memimage	*small;	/* the logo made smaller for the full console */
 static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
 static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
@@ -101,16 +102,52 @@ mkcolors(Memimage *screen)
 	return 0;
 }
 
-/* the logo from its outlines, at the screen's dpi, once the boot files are there */
-static void
-loadlogo(void)
+/*
+ * the dpi across for dy down: the same, but when the loader set a
+ * mode not of the panel's shape, which *bootaspect=w:h gives, and the
+ * panel stretches it to fill; then the pixels are not square
+ */
+static int
+xdpi(VGAscr *scr, int dy)
 {
+	char *p;
+	vlong w, h, x, y;
+
+	if((p = getconf("*bootaspect")) == nil || scr->gscreen == nil)
+		return dy;
+	w = strtol(p, &p, 10);
+	if(*p++ != ':')
+		return dy;
+	h = strtol(p, nil, 10);
+	x = Dx(scr->gscreen->r);
+	y = Dy(scr->gscreen->r);
+	if(w <= 0 || h <= 0 || x <= 0 || y <= 0)
+		return dy;
+	return dy*h*x / (w*y);
+}
+
+/*
+ * the logo from its outlines, at the screen's dpi, once the boot
+ * files are there; again when the mode changes the pixels' shape
+ */
+static void
+loadlogo(VGAscr *scr)
+{
+	static int logodx;
 	uchar *p;
 	ulong n;
+	int dy, dx;
 
-	if(logo != nil || (p = bootfile("rivalogo", &n)) == nil)
+	dy = drawdpi > 0? drawdpi : Logodpi;
+	dx = xdpi(scr, dy);
+	if(logo != nil && dx == logodx)
 		return;
-	logo = memlogo((char*)p, n, drawdpi);
+	if((p = bootfile("rivalogo", &n)) == nil)
+		return;
+	freememimage(logo);
+	logo = memlogo((char*)p, n, dx, dy);
+	logodx = dx;
+	logogen++;
 }
 
 static Rectangle
@@ -164,7 +201,7 @@ logoroom(VGAscr *scr)
 static void
 fitlogo(VGAscr *scr)
 {
-	static int smalldpi;
+	static int smalldpi, smallgen;
 	uchar *p;
 	ulong n;
 	int room, dpi;
@@ -175,14 +212,15 @@ fitlogo(VGAscr *scr)
 	dpi = 0;
 	if(room < Dy(logo->r) && room >= Margin)
 		dpi = (drawdpi > 0? drawdpi : Logodpi) * room / Dy(logo->r);
-	if(dpi == smalldpi)
+	if(dpi == smalldpi && smallgen == logogen)
 		return;
 	freememimage(small);
 	small = nil;
 	smalldpi = dpi;
+	smallgen = logogen;
 	if(dpi == 0 || (p = bootfile("rivalogo", &n)) == nil)
 		return;
-	while(dpi > 0 && (small = memlogo((char*)p, n, dpi)) != nil && Dy(small->r) > room){
+	while(dpi > 0 && (small = memlogo((char*)p, n, xdpi(scr, dpi), dpi)) != nil && Dy(small->r) > room){
 		freememimage(small);
 		small = nil;
 		dpi--;
@@ -353,7 +391,7 @@ vgascreenputs(char* s, int n)
 		}
 	}
 	if(logo == nil){
-		loadlogo();
+		loadlogo(scr);
 		if(logo != nil){
 			fitlogo(scr);
 			drawboot(scr);
@@ -402,7 +440,7 @@ vgascreenwin(VGAscr* scr)
 		full = 1;
 	if((p = getconf("*dpi")) != nil)
 		drawdpi = atoi(p);
-	loadlogo();
+	loadlogo(scr);
 	fitlogo(scr);
 	lock(&vgascreenlock);
 	memset(conl, 0, sizeof conl);
@@ -426,7 +464,7 @@ vgabootlogo(void)
 	scr = &vgascreen[0];
 	if(logo != nil || scr->gscreen == nil || screenputs != vgascreenputs)
 		return;
-	loadlogo();
+	loadlogo(scr);
 	if(logo == nil)
 		return;
 	fitlogo(scr);

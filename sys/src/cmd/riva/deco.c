@@ -226,7 +226,37 @@ wborder(Window *w)
  */
 static Image	*logo;
 
-enum { Logomax = 64*1024 };
+enum { Logomax = 64*1024, Logodpi = 125 };
+
+/*
+ * the dpi across for dy down: the same, but on a screen in a mode
+ * the loader set not of the panel's shape (*bootaspect=w:h), which
+ * the panel stretches, as the kernel draws the boot screen
+ */
+static int
+bootxdpi(int dy)
+{
+	char buf[32], *p;
+	vlong w, h, x, y;
+	int fd, n;
+
+	if((fd = open("#ec/*bootaspect", OREAD)) < 0)
+		return dy;
+	n = read(fd, buf, sizeof buf-1);
+	close(fd);
+	if(n <= 0)
+		return dy;
+	buf[n] = 0;
+	w = strtol(buf, &p, 10);
+	if(*p++ != ':')
+		return dy;
+	h = strtol(p, nil, 10);
+	x = Dx(display->image->r);
+	y = Dy(display->image->r);
+	if(w <= 0 || h <= 0 || x <= 0 || y <= 0)
+		return dy;
+	return dy*h*x / (w*y);
+}
 
 static Image*
 readlogo(char *file)
@@ -235,7 +265,7 @@ readlogo(char *file)
 	Image *i;
 	uchar *b;
 	char *s;
-	int fd, n, k;
+	int fd, n, k, dy;
 
 	if((fd = open(file, OREAD)) < 0)
 		return nil;
@@ -247,7 +277,8 @@ readlogo(char *file)
 	if(s == nil)
 		return nil;
 	memimageinit();
-	m = memlogo(s, n, display->dpi);
+	dy = display->dpi > 0? display->dpi : Logodpi;
+	m = memlogo(s, n, bootxdpi(dy), dy);
 	free(s);
 	if(m == nil)
 		return nil;

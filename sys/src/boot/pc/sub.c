@@ -580,29 +580,41 @@ vbeconf(void)
 {
 	uchar *b, *m;
 	ushort mode[128];
-	char buf[64], chan[16], *s, *c, *from;
-	ulong w, h, d, x, y, fb, bpl, area;
-	int i, n, k, t, md, sz[3], pos[3];
+	char buf[64], abuf[32], chan[16], *s, *c, *a, *from;
+	ulong w, h, d, x, y, fb, bpl, area, pw, ph, big;
+	int i, n, k, t, md, dt, sz[3], pos[3];
 
 	b = (uchar*)BIOSXCHG;
 	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
 		return;
 	from = nil;
+	/*
+	 * the panel's shape: its size from the edid, the first
+	 * detailed timing or else the picture's size in cm; without
+	 * an edid (a laptop's video bios may not read it), the largest
+	 * mode the bios lists, which is the panel's own there
+	 */
+	pw = ph = 0;
+	dt = 0;
+	memset(b, 0, 128);
+	if(vbe(0x4F15, 1, 0) == 0x4F && memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) == 0){
+		dt = b[54] != 0 || b[55] != 0;
+		if(dt){
+			pw = b[56] | (b[58]&0xF0)<<4;
+			ph = b[59] | (b[61]&0xF0)<<4;
+		}else{
+			pw = b[21];
+			ph = b[22];
+		}
+	}
 	if(memcmp(s, "auto", 5) == 0){
-		/*
-		 * the panel's size from its edid; without one (a
-		 * laptop's video bios may not read it) the largest
-		 * mode the bios lists, which is the panel's own there
-		 */
 		d = 32;
-		memset(b, 0, 128);
-		if(vbe(0x4F15, 1, 0) != 0x4F || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0
-		|| (b[54] == 0 && b[55] == 0)){	/* no detailed timing first */
+		if(!dt){
 			w = h = 0xFFFF;
 			from = "the list";
 		}else{
-			w = b[56] | (b[58]&0xF0)<<4;
-			h = b[59] | (b[61]&0xF0)<<4;
+			w = pw;
+			h = ph;
 			from = "the edid";
 		}
 	}else{
@@ -613,6 +625,14 @@ vbeconf(void)
 		d = 32;
 		if(*s++ == 'x')
 			d = decval(&s);
+	}
+	/* bootaspect=w:h, the panel's shape, where neither says it */
+	if((a = getconf("bootaspect=", abuf)) != nil){
+		x = decval(&a);
+		if(*a++ == ':' && (y = decval(&a)) != 0 && x != 0){
+			pw = x;
+			ph = y;
+		}
 	}
 	if(w == 0 || h == 0 || (d != 16 && d != 24 && d != 32)){
 		vbewhy("no such size", w, h, d, nil);
@@ -635,14 +655,19 @@ vbeconf(void)
 	/* the mode of the size, or the largest that fits in it */
 	md = -1;
 	area = 0;
+	big = pw == 0;	/* no edid: the panel's shape from the list */
 	for(i=0; i<n; i++){
 		memset(b, 0, 256);
 		if(vbe(0x4F01, 0, mode[i]) != 0x4F)
 			continue;
-		if((b[0] & 0x91) != 0x91 || b[27] != 6 || b[25] != d)	/* supported, graphics, linear; direct colour */
-			continue;
 		x = b[18] | b[19]<<8;
 		y = b[20] | b[21]<<8;
+		if(big && (b[0] & 0x11) == 0x11 && x*y > pw*ph){	/* supported, graphics */
+			pw = x;
+			ph = y;
+		}
+		if((b[0] & 0x91) != 0x91 || b[27] != 6 || b[25] != d)	/* and linear; direct colour */
+			continue;
 		if(x <= w && y <= h && x*y > area){
 			area = x*y;
 			md = mode[i];
@@ -700,6 +725,14 @@ vbeconf(void)
 	confend += n;
 	addconfx(" 0x", 8, fb);
 	*confend++ = '\n';
+	/* a mode not of the panel's shape, which stretches it: the shape for the boot screen */
+	if(pw != 0 && ph != 0 && pw*h != ph*w){
+		memmove(confend, "*bootaspect=", 12);
+		confend = decfmt(confend+12, pw);
+		*confend++ = ':';
+		confend = decfmt(confend, ph);
+		*confend++ = '\n';
+	}
 	*confend = 0;
 }
 

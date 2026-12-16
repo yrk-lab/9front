@@ -66,6 +66,13 @@ linear framebuffer that fits in the size, passed on to the kernel as
 .BR *bootscreen= ;
 .IR vga (8)
 later sets the mode again with the card's own driver.
+When the mode is not of the panel's shape, from
+.BI bootaspect= w : h
+if the configuration has it, else the EDID or the largest mode
+listed, a panel stretches it to fill, and
+.BI *bootaspect= w : h
+passes the panel's shape on, so the boot screen draws its logo in
+true proportion.
 A line
 .B vbe:
 says which mode was set and where its size came from, or why
