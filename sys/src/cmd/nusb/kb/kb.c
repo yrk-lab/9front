@@ -735,7 +735,7 @@ enum {
 	Tstep	= (1<<30)/24,	/* two fingers' travel per scroll step */
 
 	/* pads */
-	Ttap	= 180,		/* ms a tap may last */
+	Ttap	= 250,		/* ms a tap may last */
 	Tslop	= (1<<30)/50,	/* travel a tap may have */
 	Tstill	= (1<<31)/200,	/* travel before a landed finger moves */
 	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
@@ -957,11 +957,11 @@ padmove(Hiddev *f, Touch *t, int dx, int dy)
 	t->rx -= px << 31;
 	t->ry -= py << 31;
 	a = (px < 0 ? -px : px) + (py < 0 ? -py : py);
-	if(a > 26)
-		a = 26;
+	if(a > 16)
+		a = 16;
 	if(a > 2){
-		px = px * (a+6) / 8;
-		py = py * (a+6) / 8;
+		px = px * (a+12) / 14;
+		py = py * (a+12) / 14;
 	}
 	if(px != 0 || py != 0)
 		mousein(f, 'm', px, py, t->b);
@@ -1015,7 +1015,8 @@ touchpad(Hiddev *f, Hidreport *p)
 	}
 	t->on = on;
 	if(debug)
-		fprint(2, "pad: %d fingers, click %d, down %d most %d b %d\n", n, click, t->down, t->most, t->b);
+		fprint(2, "pad: %lld ms %d fingers, click %d, down %d most %d b %d d %d %d\n",
+			now, n, click, t->down, t->most, t->b, dx, dy);
 
 	/* the pad's own button */
 	if(click && !t->click){
