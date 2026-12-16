@@ -64,6 +64,11 @@ struct Touch
 	int	x;	/* where one finger points */
 	int	y;
 	int	at;	/* x, y are set */
+	int	g;	/* fingers of the gesture going on, 0 if none */
+	int	gx;	/* its fingers' mean position when it began */
+	int	gy;
+	int	gdx;	/* their travel since */
+	int	gdy;
 	int	two;	/* sy, t2 are set */
 	vlong	t2;	/* when the second finger came, ms */
 	int	sy;	/* two fingers' mean y at the last scroll step */
@@ -717,6 +722,20 @@ enum {
 };
 
 static void
+gesture(Hiddev *f, Touch *t, int phase)
+{
+	char buf[64];
+
+	if(f->minfd < 0){
+		f->minfd = open("/dev/mousein", OWRITE);
+		if(f->minfd < 0)
+			hdfatal(f, "open /dev/mousein");
+	}
+	seprint(buf, buf+sizeof(buf), "g%d %c %d %d", t->g, phase, t->gdx, t->gdy);
+	write(f->minfd, buf, strlen(buf));
+}
+
+static void
 mousein(Hiddev *f, int c, int x, int y, int b)
 {
 	char buf[64];
@@ -736,8 +755,12 @@ mousein(Hiddev *f, int c, int x, int y, int b)
  * fingers dragged up or down turn the wheel; two fingers resting
  * for Thold press button 3 where the pointer is, then the first
  * finger moves the pointer, and lifting them all lets go (a menu
- * item is chosen).  Otherwise the pointer stays put while more
- * than one finger is down, and until all have left.
+ * item is chosen).  Three or more fingers make a gesture for
+ * the desktop (see mouse(3)): it begins when they are down,
+ * moves with their mean position, ends when one leaves, and is
+ * cancelled and begun again when another comes.  Otherwise the
+ * pointer stays put while more than one finger is down, and
+ * until all have left.
  */
 static void
 touchreport(Hiddev *f, Hidreport *p)
@@ -745,12 +768,13 @@ touchreport(Hiddev *f, Hidreport *p)
 	Touch *t;
 	Hidslot *s;
 	int i, n, y, dy;
-	vlong now;
+	vlong now, sx, sy;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
 	n = y = 0;
+	sx = sy = 0;
 	s = nil;
 	for(i = 0; i < p->ns; i++){
 		if(p->s[i].usage != 0x0D0022 || (p->s[i].abs & 3) != 3)
@@ -759,6 +783,8 @@ touchreport(Hiddev *f, Hidreport *p)
 			s = &p->s[i];
 		if(n < 2)
 			y += (uint)p->s[i].y/2;
+		sx += (uint)p->s[i].x;
+		sy += (uint)p->s[i].y;
 		n++;
 	}
 	if(debug)
@@ -767,6 +793,8 @@ touchreport(Hiddev *f, Hidreport *p)
 	if(n == 0){
 		if(!t->down)
 			return;
+		if(t->g > 0)
+			gesture(f, t, 'e');
 		if(t->most >= 2){
 			if(t->b != 0)
 				mousein(f, 'a', t->x, t->y, 0);
@@ -785,6 +813,38 @@ touchreport(Hiddev *f, Hidreport *p)
 	}
 	if(n > t->most)
 		t->most = n;
+
+	if(t->most >= 3){
+		if(t->b != 0){
+			t->b = 0;
+			mousein(f, 'a', t->x, t->y, 0);
+		}
+		if(t->g != 0 && n < t->g){
+			/* a finger left: the gesture is done */
+			gesture(f, t, 'e');
+			t->g = -1;
+		}
+		if(t->g < 0)
+			return;	/* until all have left */
+		if(n != t->g){
+			if(t->g != 0)
+				gesture(f, t, 'c');
+			t->g = n;
+			t->gx = sx/n;
+			t->gy = sy/n;
+			t->gdx = t->gdy = 0;
+			gesture(f, t, 'b');
+			return;
+		}
+		dy = sy/n - t->gy;
+		i = sx/n - t->gx;
+		if(i != t->gdx || dy != t->gdy){
+			t->gdx = i;
+			t->gdy = dy;
+			gesture(f, t, 'm');
+		}
+		return;
+	}
 
 	if(t->most == 1){
 		t->x = s->x;
