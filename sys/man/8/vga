@@ -335,7 +335,10 @@ when the connected displays change (and with plain
 if that fails, as when a chosen display was unplugged;
 termrc starts it for
 .B auto
-with or without a selector): it sleeps on
+with or without a selector, unless
+.B vgawatch=off
+is in
+.IR plan9.ini ): it sleeps on
 .B /dev/vgaevent
 (see
 .IR vga (3))
