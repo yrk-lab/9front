@@ -20,6 +20,16 @@ enum {
 
 typedef struct Mouseinfo	Mouseinfo;
 typedef struct Mousestate	Mousestate;
+typedef struct Gesture	Gesture;
+
+/* touch fingers moving together (see mouse(3)) */
+struct Gesture
+{
+	int	n;		/* fingers */
+	int	phase;		/* b, m, e or c */
+	Point	d;		/* travel since b, pixels */
+	ulong	msec;
+};
 
 struct Mousestate
 {
@@ -46,6 +56,10 @@ struct Mouseinfo
 	Mousestate	queue[16];	/* circular buffer of click events */
 	ulong	ri;		/* read index into queue */
 	ulong	wi;		/* write index into queue */
+	int	gestures;	/* the /dev/mouse reader takes gestures */
+	Gesture	gq[32];		/* circular buffer of gestures */
+	ulong	gri;
+	ulong	gwi;
 };
 
 enum
@@ -194,6 +208,8 @@ mouseopen(Chan *c, int omode)
 			error(Einuse);
 		mouse.lastcounter = mouse.counter;
 		mouse.resize = 0;
+		mouse.gestures = 0;
+		mouse.gri = mouse.gwi;
 		mousetime = seconds();
 		/* wet floor */
 	case Qcursor:
@@ -219,6 +235,7 @@ mouseclose(Chan *c)
 		c->aux = nil;
 		return;
 	case Qmouse:
+		mouse.gestures = 0;
 		mouse.open = 0;
 		mouseblankscreen(0);
 		/* wet floor */
@@ -238,6 +255,7 @@ mouseread(Chan *c, void *va, long n, vlong off)
 	ulong offset = off;
 	Cursor curs;
 	Mousestate m;
+	Gesture g;
 	int b;
 	char t;
 
@@ -274,6 +292,16 @@ mouseread(Chan *c, void *va, long n, vlong off)
 		mouseblankscreen(0);
 
 		ilock(&mouse);
+		if(mouse.ri == mouse.wi && mouse.gri != mouse.gwi){
+			g = mouse.gq[mouse.gri++ % nelem(mouse.gq)];
+			iunlock(&mouse);
+			snprint(buf, sizeof(buf), "g%c%10d %11d %11d %11lud ",
+				g.phase, g.n, g.d.x, g.d.y, g.msec);
+			if(n > 1+4*12)
+				n = 1+4*12;
+			memmove(va, buf, n);
+			return n;
+		}
 		if(mouse.ri != mouse.wi)
 			m = mouse.queue[mouse.ri++ % nelem(mouse.queue)];
 		else
@@ -363,6 +391,48 @@ setbuttonmap(char* map)
 }
 
 void scmousetrack(int, int, int, ulong);
+
+/*
+ * "n phase dx dy [msec]" from mousein: fingers, b, m, e or c,
+ * travel since b scaled to 0..2^31 over the absrect (or the
+ * screen) as 'a' input is; queued for a reader taking gestures.
+ */
+static void
+gesturein(char *s)
+{
+	Gesture g;
+	Rectangle r;
+	char *p;
+
+	g.n = strtol(s, &p, 0);
+	while(*p == ' ' || *p == '\t')
+		p++;
+	if(*p == 0)
+		error(Eshort);
+	g.phase = *p++;
+	if(strchr("bmec", g.phase) == nil)
+		error(Ebadarg);
+	g.d.x = strtol(p, &p, 0);
+	g.d.y = strtol(p, &p, 0);
+	g.msec = (ulong)strtoll(p, 0, 0);
+	if(g.msec == 0)
+		g.msec = TK2MS(MACHP(0)->ticks);
+	if(!mouse.gestures || gscreen == nil)
+		return;
+	r = absrect;
+	if(badrect(r))
+		r = gscreen->clipr;
+	g.d.x = ((vlong)g.d.x * Dx(r)) >> 31;
+	g.d.y = ((vlong)g.d.y * Dy(r)) >> 31;
+
+	ilock(&mouse);
+	if(mouse.gwi - mouse.gri < nelem(mouse.gq))
+		mouse.gq[mouse.gwi++ % nelem(mouse.gq)] = g;
+	else	/* full: the newest says where the fingers are now */
+		mouse.gq[(mouse.gwi-1) % nelem(mouse.gq)] = g;
+	iunlock(&mouse);
+	wakeup(&mouse.r);
+}
 
 static long
 mousewrite(Chan *c, void *va, long n, vlong)
@@ -467,6 +537,11 @@ mousewrite(Chan *c, void *va, long n, vlong)
 		memmove(buf, va, n);
 		buf[n] = 0;
 
+		if(buf[0] == 'g'){
+			gesturein(buf+1);
+			return n;
+		}
+
 		pt.x = strtol(buf+1, &p, 0);
 		if(*p == 0)
 			error(Eshort);
@@ -511,6 +586,14 @@ mousewrite(Chan *c, void *va, long n, vlong)
 		memmove(buf, va, n);
 		buf[n] = 0;
 
+		if(strncmp(buf, "gestures", 8) == 0){
+			mouse.gestures = 1;
+			return n;
+		}
+		if(strncmp(buf, "nogestures", 10) == 0){
+			mouse.gestures = 0;
+			return n;
+		}
 		pt.x = strtol(buf+1, &p, 0);
 		if(*p == 0)
 			error(Eshort);
@@ -862,7 +945,8 @@ mouseputc(Queue*, int c)
 int
 mousechanged(void*)
 {
-	return mouse.lastcounter != mouse.counter || mouse.resize != 0;
+	return mouse.lastcounter != mouse.counter || mouse.resize != 0
+		|| mouse.gri != mouse.gwi;
 }
 
 Point
