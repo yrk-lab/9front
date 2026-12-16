@@ -738,8 +738,27 @@ valstr(Graph *g, char *buf, int n)
 }
 
 /*
- * g's name in the label column, its value under it; or both in a
- * band over the graph; or the name in the well
+ * a name and a value in r: the value under the name if there is
+ * room, else beside it at r's right, if it fits
+ */
+void
+nameval(Rectangle r, Font *nf, char *name, char *val)
+{
+	int x;
+
+	string(screen, r.min, display->theme[DText], ZP, nf, name);
+	if(Dy(r) >= 2*font->height){
+		string(screen, Pt(r.min.x, r.min.y+font->height), display->theme[DTextdim], ZP, font, val);
+		return;
+	}
+	x = r.max.x-stringwidth(font, val);
+	if(x >= r.min.x+stringwidth(nf, name)+4)
+		string(screen, Pt(x, r.min.y), display->theme[DTextdim], ZP, font, val);
+}
+
+/*
+ * g's name and value in the label column or in a band over the
+ * graph; or the name alone in the well
  */
 void
 drawlab(Graph *g)
@@ -764,24 +783,14 @@ drawlab(Graph *g)
 	r = g->lab;
 	if(Dx(r) <= 0)
 		return;
+	valstr(g, buf, sizeof buf);
 	if(g->band){
 		draw(screen, r, wellbg, nil, ZP);
-		f = boldfont();
-		p = Pt(r.min.x+2, r.min.y+2);
-		string(screen, p, display->theme[DText], ZP, f, name);
-		valstr(g, buf, sizeof buf);
-		p.x = r.max.x-2-stringwidth(font, buf);
-		if(p.x > r.min.x+2+stringwidth(f, name)+4)
-			string(screen, Pt(p.x, r.min.y+2), display->theme[DTextdim], ZP, font, buf);
+		nameval(Rect(r.min.x+2, r.min.y+2, r.max.x-2, r.min.y+2+font->height), boldfont(), name, buf);
 		return;
 	}
 	draw(screen, r, display->theme[DBack], nil, ZP);
-	p = Pt(r.min.x+Labspace, r.min.y);
-	string(screen, p, display->theme[DText], ZP, font, name);
-	if(Dy(r) < 2*font->height)
-		return;
-	valstr(g, buf, sizeof buf);
-	string(screen, Pt(p.x, p.y+font->height), display->theme[DTextdim], ZP, font, buf);
+	nameval(Rect(r.min.x+Labspace, r.min.y, r.max.x-Labspace, r.max.y), font, name, buf);
 }
 
 /* round vmax such that ylabel's have at most 3 non-zero digits */
@@ -1585,7 +1594,7 @@ drawtitle(Machine *m)
 
 /* a graph's name without its padding: its width */
 int
-labwidth(char *l)
+labwidth(char *l, int one)
 {
 	char name[32], *e;
 	int w;
@@ -1593,17 +1602,55 @@ labwidth(char *l)
 	snprint(name, sizeof name, "%s", l);
 	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
 		e[-1] = 0;
-	/* the value under it as wide as 100°C at most */
+	/* the value beside it, or under it, as wide as 100°C at most */
 	w = stringwidth(font, "100°C");
+	if(one)
+		return stringwidth(font, name)+4+w;
 	if(stringwidth(font, name) > w)
 		w = stringwidth(font, name);
 	return w;
 }
 
+/* the j-th of n equal parts of r, across (side by side) or down; the last takes what is left */
+Rectangle
+split(Rectangle r, int n, int j, int across)
+{
+	int w;
+
+	if(across){
+		w = Dx(r)/n;
+		return Rect(r.min.x+j*w, r.min.y, j == n-1? r.max.x : r.min.x+(j+1)*w, r.max.y);
+	}
+	w = Dy(r)/n;
+	return Rect(r.min.x, r.min.y+j*w, r.max.x, j == n-1? r.max.y : r.min.y+(j+1)*w);
+}
+
+/*
+ * where g's name and value go, the same in a row or a column: in
+ * the label column, at lab, if there is one (col); else in a band
+ * over the graph, if it is high enough; else the name alone in the
+ * well
+ */
+void
+labcell(Graph *g, int col, Rectangle lab)
+{
+	g->lab = lab;
+	g->band = 0;
+	g->mark = 0;
+	if(col)
+		return;
+	if(2*Dy(g->r) >= 5*font->height){
+		g->lab = Rect(g->r.min.x+g->ir, g->r.min.y, g->r.max.x-g->ir, g->r.min.y+font->height+4);
+		g->r.min.y = g->lab.max.y;
+		g->band = 1;
+	}else
+		g->mark = 1;
+}
+
 void
 resize(void)
 {
-	int i, j, k, x, y, dx, dy, ondata, maxx, lw, w, gap, rad, fw, row;
+	int i, j, k, x, y, dx, dy, ondata, maxx, lw, w, gap, rad, fw, row, one;
 	Graph *g;
 	Rectangle area, machr, slot, r;
 	uvlong v, vmax;
@@ -1638,9 +1685,11 @@ resize(void)
 		y = screen->r.min.y;
 		dy = screen->r.max.y - y;
 	}
+	/* too low for the value under the name: beside it */
+	one = dy < 2*font->height+decor[Lwell][0];
 	lw = 0;
 	for(i=0; i<ngraph; i++)
-		if((w = labwidth(graph[i].label)) > lw)
+		if((w = labwidth(graph[i].label, one)) > lw)
 			lw = w;
 	lw += 2*Labspace+2;
 	if(row || (Dx(screen->r)-lw)/nmach < dy || dy < font->height+2)
@@ -1672,34 +1721,20 @@ resize(void)
 
 	area = Rect(labx, y, maxx, screen->r.max.y);
 	area = insetrect(area, gap/2);
-	dx = Dx(area)/nmach;
-	dy = Dy(area)/ngraph;
-	if(row)
-		dy = Dy(area);
 	for(i=0; i<nmach; i++){
-		machr = Rect(area.min.x+i*dx, area.min.y, area.min.x+(i+1)*dx, area.max.y);
-		if(i == nmach-1)
-			machr.max.x = area.max.x;
+		machr = split(area, nmach, i, 1);
 		if(look == Lplain && i > 0)
 			draw(screen, Rect(machr.min.x-1, machr.min.y, machr.min.x, machr.max.y), display->theme[DBorder], nil, ZP);
 		for(j=0; j<ngraph; j++){
 			g = &graph[i*ngraph+j];
-			if(row){
-				w = Dx(machr)/ngraph;
-				slot = Rect(machr.min.x+j*w, area.min.y, machr.min.x+(j+1)*w, area.max.y);
-				if(j == ngraph-1)
-					slot.max.x = machr.max.x;
-			}else{
-				slot = Rect(machr.min.x, area.min.y+j*dy, machr.max.x, area.min.y+(j+1)*dy);
-				if(j == ngraph-1)
-					slot.max.y = area.max.y;
-			}
+			slot = split(machr, ngraph, j, row);
 			if(look == Lplain){
+				/* a line between plain graphs */
 				g->well = slot;
-				if(j < ngraph-1 && !row)
-					g->well.max.y--;
 				if(j < ngraph-1 && row)
 					g->well.max.x--;
+				else if(j < ngraph-1)
+					g->well.max.y--;
 				g->r = g->well;
 			}else{
 				g->well = insetrect(slot, gap/2);
@@ -1722,18 +1757,7 @@ resize(void)
 			g->data = erealloc(g->data, g->ndata*sizeof(ulong));
 			if(g->ndata > ondata)
 				memset(g->data+ondata, 0, (g->ndata-ondata)*sizeof(ulong));
-			g->lab = ZR;
-			g->band = 0;
-			if(lw > 0 && i == 0)
-				g->lab = Rect(x, g->well.min.y, labx-1, g->well.max.y);
-			g->mark = lw == 0;
-			/* in a row, the name and value in a band over the graph, if it is high enough */
-			if(row && 2*Dy(g->r) >= 5*font->height){
-				g->lab = Rect(g->r.min.x+g->ir, g->r.min.y, g->r.max.x-g->ir, g->r.min.y+font->height+4);
-				g->r.min.y = g->lab.max.y;
-				g->band = 1;
-				g->mark = 0;
-			}
+			labcell(g, lw > 0, lw > 0 && i == 0? Rect(x, g->well.min.y, labx-1, g->well.max.y) : ZR);
 			if(g->fade == nil || g->fadeht != Dy(g->r) || g->fadegen != themegen){
 				freeimage(g->fade);
 				if(dark)
