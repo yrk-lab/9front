@@ -90,6 +90,8 @@ struct Touch
 	vlong	tc;	/* when the click last went down or up, ms */
 	int	fid;	/* the finger dragging while clicked, -1 if none yet */
 	int	acc[16];	/* each finger's travel since the click */
+	int	hx;	/* where it is, less its wobble */
+	int	hy;
 };
 
 typedef struct Hidreport Hidreport;
@@ -740,6 +742,7 @@ enum {
 	Ttap	= 250,		/* ms a tap may last */
 	Tslop	= (1<<30)/50,	/* travel a tap may have */
 	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
+	Twobble	= (1<<30)/320,	/* a clicked finger's wobble, 0.25 mm */
 	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
 	Padstep	= (1<<30)/16,	/* two fingers' travel per scroll step, 5 mm */
 	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
@@ -983,6 +986,22 @@ padmove(Hiddev *f, Touch *t, int dx, int dy)
 }
 
 /*
+ * Move *h to within Twobble of v; return how far it went.
+ */
+static int
+hyst(int *h, int v)
+{
+	int o;
+
+	o = *h;
+	if(v - o > Twobble)
+		*h = v - Twobble;
+	else if(o - v > Twobble)
+		*h = v + Twobble;
+	return *h - o;
+}
+
+/*
  * A pad moves the pointer by the travel of its fastest finger.
  * One finger points; a tap is button 1, a tap with two fingers
  * button 3, with three button 2.  The pad's own click is button
@@ -1064,8 +1083,14 @@ touchpad(Hiddev *f, Hidreport *p)
 		 * drag with one finger only, the first to travel
 		 * a little, not the one resting on the click
 		 */
-		if((dx|dy) == 0)
-			return;	/* still, or held */
+		if((dx|dy) == 0){
+			/* still, or held: what moved now is no drag */
+			if(t->fid >= 0){
+				t->hx = t->lx[t->fid];
+				t->hy = t->ly[t->fid];
+			}
+			return;
+		}
 		if(t->fid < 0 || (moved & 1<<t->fid) == 0){
 			t->fid = -1;
 			for(i = 0; i < 16; i++){
@@ -1073,12 +1098,19 @@ touchpad(Hiddev *f, Hidreport *p)
 					continue;
 				if(t->acc[i] < Tstill)
 					t->acc[i] += abs(fdx[i]) + abs(fdy[i]);
-				if(t->acc[i] >= Tstill && t->fid < 0)
+				if(t->acc[i] >= Tstill && t->fid < 0){
 					t->fid = i;
+					t->hx = t->lx[i];
+					t->hy = t->ly[i];
+				}
 			}
+			return;
 		}
-		if(t->fid >= 0)
-			padmove(f, t, fdx[t->fid], fdy[t->fid]);
+		/* follow it at Twobble behind, so wobble moves nothing */
+		dx = hyst(&t->hx, t->lx[t->fid]);
+		dy = hyst(&t->hy, t->ly[t->fid]);
+		if(dx|dy)
+			padmove(f, t, dx, dy);
 		return;
 	}
 
