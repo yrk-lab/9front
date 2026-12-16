@@ -873,13 +873,6 @@ touchreport(Hiddev *f, Hidreport *p)
 		t->two = 1;
 		t->sy = y;
 		t->t2 = now;
-		if(!t->at){
-			/* both came at once: point at the first */
-			t->x = s->x;
-			t->y = s->y;
-			t->at = 1;
-			mousein(f, 'a', t->x, t->y, 0);
-		}
 		return;
 	}
 	/* fingers moving up scroll down, as the page follows them */
@@ -889,6 +882,12 @@ touchreport(Hiddev *f, Hidreport *p)
 		t->scrolled = 1;
 	}
 	if(!t->scrolled && now - t->t2 >= Thold){
+		if(!t->at){
+			/* both came at once: the menu goes under the first */
+			t->x = s->x;
+			t->y = s->y;
+			t->at = 1;
+		}
 		t->b = 4;
 		mousein(f, 'a', t->x, t->y, t->b);
 	}
