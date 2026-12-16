@@ -725,7 +725,7 @@ piece(Memimage *dst, Rectangle clip, Rectangle d, Memimage *src, Point sp, Memim
  * edges a tile at a time; the middle is under the window.
  */
 static void
-drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
+shadowin(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
 {
 	int o, n, dy, k, t, x, y, w, l, r, u, b, top, bot;
 
@@ -760,6 +760,56 @@ drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
 		piece(dst, clip, Rect(R.min.x-o, y, R.min.x+l, y+w), s, Pt(-o, k+dy), memopaque, ZP, SoverD);
 		piece(dst, clip, Rect(R.max.x-r, y, R.max.x+o, y+w), s, Pt(n-r, k+dy), memopaque, ZP, SoverD);
 	}
+}
+
+/*
+ * the window covers its shadow but at its corners, where its mask
+ * lets it show: the shadow only round the window and in its corner
+ * squares, blended nowhere the window then hides
+ */
+static void
+drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
+{
+	Rectangle a[8], e;
+	int i, o;
+
+	o = -s->r.min.x + abs(s->r.min.y - s->r.min.x);
+	e = insetrect(R, -o);
+	a[0] = Rect(e.min.x, e.min.y, e.max.x, R.min.y);
+	a[1] = Rect(e.min.x, R.max.y, e.max.x, e.max.y);
+	a[2] = Rect(e.min.x, R.min.y, R.min.x, R.max.y);
+	a[3] = Rect(R.max.x, R.min.y, e.max.x, R.max.y);
+	a[4] = Rect(R.min.x, R.min.y, R.min.x+rc, R.min.y+rc);
+	a[5] = Rect(R.max.x-rc, R.min.y, R.max.x, R.min.y+rc);
+	a[6] = Rect(R.min.x, R.max.y-rc, R.min.x+rc, R.max.y);
+	a[7] = Rect(R.max.x-rc, R.max.y-rc, R.max.x, R.max.y);
+	for(i=0; i<nelem(a); i++)
+		if(rectclip(&a[i], clip))
+			shadowin(dst, a[i], R, s, rc);
+}
+
+/*
+ * whether l, drawn opaque, hides all of r: inside it but for its
+ * corner squares, which its mask may let through
+ */
+static int
+hides(Comp *c, Memimage *l, Rectangle r)
+{
+	Rectangle R;
+	int rc;
+
+	if(l->layer->save == nil)
+		return 0;
+	R = l->layer->screenr;
+	rc = 0;
+	switch(howof(c, l)){
+	case Shadow:
+	case Topshadow:
+		if(c->mask != nil)
+			rc = Dx(c->mask->image->r)/2;
+	}
+	return rectinrect(r, Rect(R.min.x+rc, R.min.y, R.max.x-rc, R.max.y))
+		|| rectinrect(r, Rect(R.min.x, R.min.y+rc, R.max.x, R.max.y-rc));
 }
 
 /*
@@ -823,24 +873,31 @@ static void
 composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 {
 	Memscreen *s;
-	Memimage *l, *m, *sh, *bsh;
+	Memimage *l, *f, *m, *sh, *bsh;
 	int how;
 
 	s = c->ds->screen;
 	if(!rectclip(&r, s->image->r) || !rectclip(&r, dst->r))
 		return;
-	piece(dst, r, r, s->fill!=nil? s->fill : memwhite, r.min, memopaque, ZP, S);
 	m = nil;
 	if(c->mask != nil)
 		m = c->mask->image;
 	bsh = nil;
 	if(c->shadow[Barshadow-Shadow] != nil && !nobar)
 		bsh = c->shadow[Barshadow-Shadow]->image;
-	if(bsh != nil)
-		for(l=s->rearmost; l!=nil; l=l->layer->front)
-			if(l != c->cover && l != skip && howof(c, l) == Barshadow)
-				barshadow(dst, r, l, bsh);
-	for(l=s->rearmost; l!=nil; l=l->layer->front){
+	/* from the frontmost window that hides all of r, if one does */
+	for(f=s->frontmost; f!=nil; f=f->layer->rear)
+		if(f != c->cover && f != skip && hides(c, f, r))
+			break;
+	if(f == nil){
+		piece(dst, r, r, s->fill!=nil? s->fill : memwhite, r.min, memopaque, ZP, S);
+		if(bsh != nil)
+			for(l=s->rearmost; l!=nil; l=l->layer->front)
+				if(l != c->cover && l != skip && howof(c, l) == Barshadow)
+					barshadow(dst, r, l, bsh);
+		f = s->rearmost;
+	}
+	for(l=f; l!=nil; l=l->layer->front){
 		if(l == c->cover || l == skip)
 			continue;
 		how = howof(c, l);
