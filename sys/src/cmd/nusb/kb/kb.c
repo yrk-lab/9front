@@ -79,6 +79,7 @@ struct Hidreport
 {
 	int	ns;
 	Hidslot	s[16];
+	int	lifted;	/* a touchscreen finger was not touching */
 
 	int	nk;
 	ushort	k[Nkey];
@@ -280,8 +281,9 @@ repparse1(uchar *d, uchar *e, int g[], int l[], int c,
 		case 0:	/* main item*/
 			switch(t){
 			case Collection:
+				/* the collection's usage is the one just given */
+				i = l[Usage];
 				memset(l, 0, Nl*sizeof(l[0]));
-				i = l[Nu] | g[UsagPg]<<16;
 				l[Usage] = i;
 				(*f)(t, v, g, l, c, a);
 
@@ -555,8 +557,11 @@ hidparse(int t, int f, int g[], int l[], int, void *a)
 		if(!s->valid || s->usage != l[Usage])
 			return;
 		/* if out of range or touchscreen finger not touching, ignore the slot */
-		if(s->oor || s->usage == 0x0D0022 && s->b == 0)
+		if(s->oor || s->usage == 0x0D0022 && s->b == 0){
+			if(s->usage == 0x0D0022)
+				p->lifted = 1;
 			s->valid = 0;
+		}
 		return;
 	default:
 		return;
@@ -730,6 +735,7 @@ readerproc(void* a)
 		p.o = 0;
 		p.e = p.p + c;
 		p.ns = 0;
+		p.lifted = 0;
 		memset(p.s, 0, sizeof(p.s[0]));
 		repparse(f->rep, f->rep+f->nrep, hidparse, &p);
 		if(p.s[p.ns].valid)
@@ -789,8 +795,19 @@ readerproc(void* a)
 		}
 
 		/* handle mouse/touchpad */
-		if(p.ns == 0)
+		if(p.ns == 0){
+			/* the last finger left the touchscreen: release the button */
+			if(p.lifted && (lastb & 1) != 0){
+				lastb &= ~1;
+				if(f->minfd < 0)
+					f->minfd = open("/dev/mousein", OWRITE);
+				if(f->minfd >= 0){
+					seprint(mbuf, mbuf+sizeof(mbuf), "m%11d %11d %11d", 0, 0, lastb);
+					write(f->minfd, mbuf, strlen(mbuf));
+				}
+			}
 			continue;
+		}
 
 		/* combine all the slots */
 		bpress = abs = x = y = z = b = 0;
