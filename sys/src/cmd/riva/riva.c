@@ -252,7 +252,7 @@ threadmain(int argc, char *argv[])
 
 	view = screen;
 	viewr = view->r;
-	mousectl = initmouse(nil, screen);
+	mousectl = initgmouse();
 	if(mousectl == nil)
 		error("can't find mouse");
 	mouse = mousectl;
@@ -717,10 +717,12 @@ mousethread(void*)
 		MReshape,
 		MMouse,
 		MCmd,
+		MGest,
 		NALT
 	};
 	static Alt alts[NALT+1];
 	ulong cmd;
+	Gest g;
 
 	threadsetname("mousethread");
 	sending = FALSE;
@@ -735,12 +737,18 @@ mousethread(void*)
 	alts[MCmd].c = cmdc;
 	alts[MCmd].v = &cmd;
 	alts[MCmd].op = CHANRCV;
+	alts[MGest].c = gestc;
+	alts[MGest].v = &g;
+	alts[MGest].op = CHANRCV;
 	alts[NALT].op = CHANEND;
 
 	for(;;)
 	    switch(alt(alts)){
 		case MReshape:
 			resized();
+			break;
+		case MGest:
+			gesture(&g);
 			break;
 		case MCmd:
 			runcmd(cmd);

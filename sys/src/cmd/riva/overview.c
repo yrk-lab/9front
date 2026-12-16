@@ -344,7 +344,8 @@ overview(void)
 	int i, d, n, cols, cw, sel, osel, super, moved, to;
 	char *s;
 	Rune c;
-	Alt alts[3];
+	Gest g;
+	Alt alts[4];
 
 	n = tiles(v, tr, &cols, &cw);
 	if(n == 0 && ndesk == 1)
@@ -370,11 +371,30 @@ overview(void)
 	alts[1].c = k;
 	alts[1].v = &s;
 	alts[1].op = CHANRCV;
-	alts[2].op = CHANEND;
+	alts[2].c = gestc;
+	alts[2].v = &g;
+	alts[2].op = CHANRCV;
+	alts[3].op = CHANEND;
 	pick = nil;
 	super = 0;
 	for(;;){
-		if(alt(alts) == 1){
+		switch(alt(alts)){
+		case 2:
+			/* three fingers: down leaves, sideways another desktop */
+			switch(gestend(&g)){
+			case 'd':
+				goto Out;
+			case 'n':
+				if(curdesk+1 < ndesk)
+					n = overviewdesk(o, curdesk+1, v, tr, &cols, &cw, &sel);
+				break;
+			case 'p':
+				if(curdesk > 0)
+					n = overviewdesk(o, curdesk-1, v, tr, &cols, &cw, &sel);
+				break;
+			}
+			continue;
+		case 1:
 			c = 0;
 			if(*s == 'c')
 				chartorune(&c, s+1);

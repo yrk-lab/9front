@@ -226,12 +226,57 @@ enum
  * taken again for the last frame, so that frame is what shows once
  * o goes.
  */
+/* one frame, in o through f: a dx over to dir's side, b come in after it */
+static void
+slideframe(Image *o, Image *f, Rectangle r, Image *a, Image *b, int dir, int dx, int shade)
+{
+	draw(f, r, a, nil, Pt(r.min.x+dir*dx, r.min.y));
+	if(dir > 0)
+		draw(f, Rect(r.max.x-dx, r.min.y, r.max.x, r.max.y), b, nil, r.min);
+	else
+		draw(f, Rect(r.min.x, r.min.y, r.min.x+dx, r.max.y), b, nil, Pt(r.max.x-dx, r.min.y));
+	if(shade)
+		barshade(f);
+	draw(o, r, f, nil, r.min);
+}
+
+/*
+ * from dx to dx1 by the clock, easing out, in the time the whole
+ * slide takes for that part of it; with fresh, b taken again for the
+ * last frame
+ */
+static void
+slideby(Image *o, Image *f, Rectangle r, Image *a, Image *b, int dir, int shade, int fresh, int dx, int dx1)
+{
+	vlong t0, ms;
+	int t, k, x;
+
+	ms = Slidetime*abs(dx1-dx)/Dx(r);
+	if(ms < 2*Slidestep)
+		ms = 2*Slidestep;
+	t0 = nsec();
+	for(;;){
+		t = (nsec()-t0)/(ms*1000LL);
+		if(t > 1000)
+			t = 1000;
+		k = 1000 - (1000-t)*(1000-t)/1000;
+		x = dx + (dx1-dx)*k/1000;
+		if(t == 1000 && fresh)
+			composeto(b, o, shade);
+		slideframe(o, f, r, a, b, dir, x, shade);
+		if(t == 0)
+			comphold(0);
+		flushimage(display, 1);
+		if(t == 1000)
+			break;
+		sleep(Slidestep);
+	}
+}
+
 void
 slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade, int fresh)
 {
 	Image *f;
-	vlong t0;
-	int t, k, dx;
 
 	f = allocimage(display, r, screen->chan, 0, DNofill);
 	if(f == nil){
@@ -240,87 +285,123 @@ slide(Image *o, Rectangle r, Image *a, Image *b, int dir, int shade, int fresh)
 		flushimage(display, 1);
 		return;
 	}
-	t0 = nsec();
-	for(;;){
-		t = (nsec()-t0)/(Slidetime*1000LL);
-		if(t > 1000)
-			t = 1000;
-		k = 1000 - (1000-t)*(1000-t)/1000;
-		dx = Dx(r)*k/1000;
-		if(t == 1000 && fresh)
-			composeto(b, o, shade);
-		draw(f, r, a, nil, Pt(r.min.x+dir*dx, r.min.y));
-		if(dir > 0)
-			draw(f, Rect(r.max.x-dx, r.min.y, r.max.x, r.max.y), b, nil, r.min);
-		else
-			draw(f, Rect(r.min.x, r.min.y, r.min.x+dx, r.max.y), b, nil, Pt(r.max.x-dx, r.min.y));
-		if(shade)
-			barshade(f);
-		draw(o, r, f, nil, r.min);
-		if(t == 0)
-			comphold(0);
-		flushimage(display, 1);
-		if(t == 1000)
-			break;
-		sleep(Slidestep);
-	}
+	slideby(o, f, r, a, b, dir, shade, fresh, 0, Dx(r));
 	freeimage(f);
+}
+
+/* a moment for the windows shown to paint */
+static void
+settle(void)
+{
+	Timer *tm;
+
+	tm = timerstart(3*Slidestep);
+	recv(tm->c, nil);
+	timerstop(tm);
+}
+
+static void
+slidefree(Slide *s)
+{
+	freeimage(s->a);
+	freeimage(s->b);
+	freeimage(s->f);
+	freeimage(s->o);
+	memset(s, 0, sizeof *s);
+}
+
+/*
+ * a slide to desktop d, held at its start: the pictures of both
+ * desktops taken, d's windows shown under window o, which shows the
+ * old one still.  0, the desktop not changed, if there is no
+ * compositor or no memory
+ */
+int
+slidestart(Slide *s, int d)
+{
+	memset(s, 0, sizeof *s);
+	if(d < 0 || d >= ndesk || d == curdesk || composing < 2)
+		return 0;
+	s->from = curdesk;
+	s->to = d;
+	s->full = fullshown();
+	s->r = s->full? curmon->r : deskr;
+	s->dir = d > curdesk? 1 : -1;
+	s->a = allocimage(display, screen->r, screen->chan, 0, DNofill);
+	s->b = allocimage(display, screen->r, screen->chan, 0, DNofill);
+	s->f = allocimage(display, curmon->r, screen->chan, 0, DNofill);
+	if(s->a == nil || s->b == nil || s->f == nil || composeto(s->a, nil, !s->full) < 0){
+		slidefree(s);
+		return 0;
+	}
+	comphold(1);
+	flushimage(display, 1);
+	s->c = deskgo1(d);
+	settle();
+	if(!s->full && fullshown()){
+		s->full = 1;
+		s->r = curmon->r;
+	}
+	composeto(s->b, nil, !s->full);
+	s->o = allocwindow(wscreen, s->r, Refbackup, DNofill);
+	if(s->o == nil){
+		deskgo1(s->from);
+		comphold(0);
+		flushimage(display, 1);
+		slidefree(s);
+		return 0;
+	}
+	if(!s->full)
+		topwindow(bar);
+	return 1;
+}
+
+/* the slide held dx along */
+void
+slideat(Slide *s, int dx)
+{
+	dx = dx < 0? 0 : dx > Dx(s->r)? Dx(s->r) : dx;
+	slideframe(s->o, s->f, s->r, s->a, s->b, s->dir, dx, !s->full);
+	comphold(0);
+	flushimage(display, 1);
+	s->dx = dx;
+}
+
+/* the slide finished from where it is held: on to d, or back */
+void
+slideend(Slide *s, int on)
+{
+	Window *c;
+
+	if(on){
+		slideby(s->o, s->f, s->r, s->a, s->b, s->dir, !s->full, 1, s->dx, Dx(s->r));
+		c = s->c;
+	}else{
+		slideby(s->o, s->f, s->r, s->a, s->b, s->dir, !s->full, 0, s->dx, 0);
+		/* under the old picture, the old desktop back */
+		c = deskgo1(s->from);
+		topwindow(s->o);
+		settle();
+	}
+	slidefree(s);
+	flushimage(display, 1);
+	if(c != nil && iswindow(c))
+		wmakecurrent(c);
 }
 
 void
 deskswitch(int d, int doslide)
 {
-	Image *a, *b, *f, *o;
-	Rectangle r;
-	Timer *tm;
+	Slide s;
 	Window *c;
-	int full, dir;
 
 	if(d < 0 || d >= ndesk || d == curdesk)
 		return;
-	a = b = f = o = nil;
-	full = fullshown();
-	r = full? curmon->r : deskr;
-	dir = d > curdesk? 1 : -1;
-	if(doslide && composing > 1){
-		a = allocimage(display, screen->r, screen->chan, 0, DNofill);
-		b = allocimage(display, screen->r, screen->chan, 0, DNofill);
-		f = allocimage(display, r, screen->chan, 0, DNofill);
+	if(doslide && slidestart(&s, d)){
+		slideend(&s, 1);
+		return;
 	}
-	if(a == nil || b == nil || f == nil || composeto(a, nil, !full) < 0){
-		c = deskgo1(d);
-		goto Out;
-	}
-	comphold(1);
-	flushimage(display, 1);
 	c = deskgo1(d);
-	/* let the windows shown paint before the picture */
-	tm = timerstart(3*Slidestep);
-	recv(tm->c, nil);
-	timerstop(tm);
-	if(!full && fullshown()){
-		full = 1;
-		r = curmon->r;
-		freeimage(f);
-		f = allocimage(display, r, screen->chan, 0, DNofill);
-	}
-	composeto(b, nil, !full);
-	if(f != nil)
-		o = allocwindow(wscreen, r, Refbackup, DNofill);
-	if(o == nil){
-		comphold(0);
-		flushimage(display, 1);
-		goto Out;
-	}
-	if(!full)
-		topwindow(bar);
-	slide(o, r, a, b, dir, !full, 1);
-	freeimage(o);
-	flushimage(display, 1);
-Out:
-	freeimage(a);
-	freeimage(b);
-	freeimage(f);
 	if(c != nil && iswindow(c))
 		wmakecurrent(c);
 }
