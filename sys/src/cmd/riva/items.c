@@ -684,9 +684,11 @@ itemproc(void*)
 	if(ncpu == 0)
 		ncpu = 1;
 	for(;;){
-		sample(ncpu);
-		wifi();
-		barchanged();
+		if(!quiet){
+			sample(ncpu);
+			wifi();
+			barchanged();
+		}
 		sleep(Sample);
 	}
 }

@@ -738,11 +738,11 @@ deskdelete(int d)
 	barchanged();
 }
 
-/* wsys/ctl: the desktop shown and how many, from 1, and bar or nobar */
+/* wsys/ctl: the desktop shown and how many, from 1, bar or nobar, and quiet */
 char*
 wsysctlread(void)
 {
-	return smprint("%d %d %s\n", curdesk+1, ndesk, nobar? "nobar" : "bar");
+	return smprint("%d %d %s%s\n", curdesk+1, ndesk, nobar? "nobar" : "bar", quiet? " quiet" : "");
 }
 
 static struct {
@@ -774,6 +774,15 @@ wsysctlwrite(char *s)
 	if(strcmp(f[0], "overview") == 0 && nf == 1){
 		if(!overviewing)
 			nbsendul(cmdc, Coverview);
+		return nil;
+	}
+	if(strcmp(f[0], "quiet") == 0 && nf == 1){
+		quiet = 1;
+		return nil;
+	}
+	if(strcmp(f[0], "noquiet") == 0 && nf == 1){
+		quiet = 0;
+		barchanged();
 		return nil;
 	}
 	if(strcmp(f[0], "nooverview") == 0 && nf == 1){
