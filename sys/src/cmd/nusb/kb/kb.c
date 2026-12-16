@@ -88,6 +88,8 @@ struct Touch
 	int	pdx;	/* the last travel, to smooth the next */
 	int	pdy;
 	vlong	tc;	/* when the click last went down or up, ms */
+	int	fid;	/* the finger dragging while clicked, -1 if none yet */
+	int	acc[16];	/* each finger's travel since the click */
 };
 
 typedef struct Hidreport Hidreport;
@@ -982,13 +984,14 @@ touchpad(Hiddev *f, Hidreport *p)
 {
 	Touch *t;
 	Hidslot *s;
-	int i, n, m, id, on, d, dd, dx, dy, click;
+	int i, n, m, id, on, moved, d, dd, dx, dy, click;
+	int fdx[16], fdy[16];
 	vlong now, sx, sy, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
-	n = m = on = d = dx = dy = click = 0;
+	n = m = on = moved = d = dx = dy = click = 0;
 	sx = sy = my = 0;
 	for(i = 0; i < p->ns; i++){
 		s = &p->s[i];
@@ -1001,6 +1004,9 @@ touchpad(Hiddev *f, Hidreport *p)
 		id = s->id & 15;
 		if(t->on & 1<<id){
 			dd = abs(s->x - t->lx[id]) + abs(s->y - t->ly[id]);
+			fdx[id] = s->x - t->lx[id];
+			fdy[id] = s->y - t->ly[id];
+			moved |= 1<<id;
 			my += s->y - t->ly[id];
 			m++;
 			if(dd > d){
@@ -1025,6 +1031,8 @@ touchpad(Hiddev *f, Hidreport *p)
 	if(click && !t->click){
 		t->click = 1;
 		t->tc = now;
+		t->fid = -1;
+		memset(t->acc, 0, sizeof(t->acc));
 		if(t->g > 0)
 			gesture(f, t, 'c');
 		t->g = -1;
@@ -1040,7 +1048,25 @@ touchpad(Hiddev *f, Hidreport *p)
 	if(t->tc != 0 && now - t->tc < Tfreeze)
 		dx = dy = 0;
 	if(t->click){
-		padmove(f, t, dx, dy);
+		/*
+		 * drag with one finger only, the first to travel
+		 * a little, not the one resting on the click
+		 */
+		if((dx|dy) == 0)
+			return;	/* still, or held */
+		if(t->fid < 0 || (moved & 1<<t->fid) == 0){
+			t->fid = -1;
+			for(i = 0; i < 16; i++){
+				if((moved & 1<<i) == 0)
+					continue;
+				if(t->acc[i] < Tstill)
+					t->acc[i] += abs(fdx[i]) + abs(fdy[i]);
+				if(t->acc[i] >= Tstill && t->fid < 0)
+					t->fid = i;
+			}
+		}
+		if(t->fid >= 0)
+			padmove(f, t, fdx[t->fid], fdy[t->fid]);
 		return;
 	}
 
