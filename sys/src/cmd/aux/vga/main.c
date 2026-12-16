@@ -441,6 +441,39 @@ finddisplay(Vga *vga, char *sel)
 	return 0;
 }
 
+/*
+ * Map touch input onto the part of the screen the touch panel
+ * shows: $touchdisplay names its monitor as a selector does.
+ * Anywhere else (one monitor, mirrored, not named, not shown)
+ * touch maps onto the whole screen.  Kernels without absrect
+ * just keep mapping onto the whole screen.
+ */
+static void
+touchmap(Vga *vga)
+{
+	char *sel, buf[64];
+	int t, fd;
+
+	t = 0;
+	if((sel = getenv("touchdisplay")) != nil){
+		t = finddisplay(vga, sel);
+		free(sel);
+	}
+	if(vga->extmode != nil && t != 0 && t == vga->display)
+		snprint(buf, sizeof buf, "absrect %d %d %d %d",
+			0, 0, vga->mode->x, vga->mode->y);
+	else if(vga->extmode != nil && t != 0 && t == vga->extend)
+		snprint(buf, sizeof buf, "absrect %d %d %d %d",
+			vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
+	else
+		snprint(buf, sizeof buf, "absrect");
+	if((fd = open("#m/mousectl", OWRITE)) < 0)
+		return;
+	trace("touchmap: %s\n", buf);
+	write(fd, buf, strlen(buf));
+	close(fd);
+}
+
 char*
 chanstr[32+1] = {
 [1]	"k1",
@@ -868,6 +901,7 @@ main(int argc, char** argv)
 					vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
 				vgactlw("display", buf);
 			}
+			touchmap(vga);
 
 			vgactlw("drawinit", "");
 
