@@ -13,7 +13,7 @@
 /*
  * Overview: the current desktop's windows as tiles in a grid,
  * the windows gliding to their tiles and back.  A click on a tile
- * makes it current; Esc or the tiles leave.  A click on a desktop on
+ * makes it current; Esc, Super-Down or the tiles leave.  A click on a desktop on
  * the bar, Super-Left, Super-Right or Super-1 on go to that desktop
  * and show its windows.
  * The keys pick too: Tab and Shift-Tab move the focus ring down and
@@ -401,6 +401,9 @@ overview(void)
 			else if(super && (*s == 'k' || *s == 'K') && utfrune(s+1, Kmod4) == nil)
 				c = '\n';	/* Super let go after Super-Tab */
 			free(s);
+			/* Super-Down leaves, as Super-Up came */
+			if(superdown && c == Kdown)
+				goto Out;
 			/* Super-Left, Super-Right and Super-1 on: another desktop */
 			d = -1;
 			if(superdown && c == Kleft)
