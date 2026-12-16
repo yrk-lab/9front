@@ -505,6 +505,17 @@ gpuidle(void)
 	return 0;
 }
 
+/*
+ * A batch's time from its start and end timestamps. The counter is
+ * 36 bits (about 92 minutes at 12.5 MHz): a batch across its wrap
+ * would count as 2^64 less a little, and gpubusy would go back.
+ */
+static uvlong
+tdiff(uvlong *t)
+{
+	return (t[1] - t[0]) & ((1ULL<<36) - 1);
+}
+
 /* wait for the slot's last batch, before filling it */
 static int
 slotfree(void)
@@ -515,7 +526,7 @@ slotfree(void)
 		return -1;
 	if(ig.pend[ig.slot]){
 		t = (uvlong*)((uchar*)gpage(Hws) + Tstamp + 16*ig.slot);
-		ig.busy += t[1] - t[0];
+		ig.busy += tdiff(t);
 		ig.pend[ig.slot] = 0;
 	}
 	return 0;
@@ -534,7 +545,7 @@ igfxbusy(void)
 	for(s = 0; s < Nslot; s++){
 		t = (uvlong*)((uchar*)h + Tstamp + 16*s);
 		if(ig.pend[s] && (int)(h[Seqno] - ig.slotseq[s]) >= 0)
-			b += t[1] - t[0];
+			b += tdiff(t);
 	}
 	return b*Tsns;
 }
