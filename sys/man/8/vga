@@ -234,6 +234,21 @@ lines in
 (see
 .IR vga (3))
 give each monitor's part; the area below the shorter one is not shown.
+.PP
+A touch panel's input lands on its own monitor's part when
+the environment variable
+.B touchdisplay
+names that monitor as a selector does, e.g.
+.BR touchdisplay=CL07-HDMI ;
+.I vga
+sets it with
+.B absrect
+in
+.B #m/mousectl
+(see
+.IR mouse (3))
+each time it loads a mode.
+Otherwise touch input spreads over the whole screen.
 .B igfx
 does this where it mirrors, Ironlake to Ivy Bridge and G45;
 mirror and extend do not mix.
