@@ -158,6 +158,8 @@ litinit(void)
 void
 wlight(Window *w)
 {
+	if(quiet)
+		return;
 	w->lit = 1;
 	w->litt = msec();
 	nbsendul(litc, 1);
@@ -871,7 +873,7 @@ barthread(void*)
 	threadsetname("barthread");
 	for(;;){
 		recvul(barc);
-		if(barheld)
+		if(barheld || quiet)
 			continue;
 		drawbars();
 		flushimage(display, 1);

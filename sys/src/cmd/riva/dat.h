@@ -502,6 +502,7 @@ int		barheight;	/* the status bar's, from the font */
 int		nobar;		/* the bar away, as over a fullscreen window */
 int		overviewing;	/* the overview up */
 int		barheld;	/* the bar not drawn: the theme changing */
+int		quiet;		/* nothing drawn on riva's own timers: wsys/ctl quiet */
 int		clockshort;	/* the bar's clock the time only */
 int		chipht;	/* its items', the font's and 4, even */
 int		nsnarf;

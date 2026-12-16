@@ -378,10 +378,13 @@ Riva's own control file is
 .BR /dev/wsys/ctl ,
 beside the windows' directories.
 Reading it gives the desktop shown and how many there are, fullscreen
-spaces counted, from 1, and
+spaces counted, from 1,
 .B bar
 or
-.BR nobar .
+.BR nobar ,
+and
+.B quiet
+while it is.
 Writing
 .I n
 shows desktop or space
@@ -416,6 +419,12 @@ that went up stay under it until moved.
 .B -B
 starts riva with
 .BR nobar .
+.B Quiet
+stops riva drawing on its own: the bar's clock, graphs and items are
+neither sampled nor drawn and a window made current is not lit;
+windows are served as ever, for timing a program alone on the screen.
+.B Noquiet
+starts it again and draws the bar.
 .B Redraw
 draws everything again as a change of theme does, keeping the
 theme: the backdrop, the bar and the windows' frames, and each
