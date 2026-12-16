@@ -839,68 +839,184 @@ layoutname(void)
 	return buf;
 }
 
-/* a piece of the plug: the bar's colour over the fill f, col off it */
-static void
-plug(Image *b, Rectangle r, Rectangle f, Image *col)
+/* the signed distance from (x, y) to a box about (cx, cy), half w by h, corners of radius r */
+static double
+boxdist(double x, double y, double cx, double cy, double w, double h, double r)
 {
-	draw(b, r, col, nil, ZP);
-	if(rectclip(&r, f))
-		draw(b, r, role[DBar], nil, ZP);
+	double qx, qy, o, i;
+
+	qx = fabs(x-cx) - (w-r);
+	qy = fabs(y-cy) - (h-r);
+	i = qx > qy? qx : qy;
+	if(i > 0)
+		i = 0;
+	if(qx < 0)
+		qx = 0;
+	if(qy < 0)
+		qy = 0;
+	o = sqrt(qx*qx + qy*qy);
+	return o + i - r;
+}
+
+/* the signed distance from (x, y) to the polygon of n points p, x then y */
+static double
+polydist(double x, double y, double *p, int n)
+{
+	double d, ex, ey, wx, wy, t, s;
+	int i, j, a, b, c;
+
+	d = (x-p[0])*(x-p[0]) + (y-p[1])*(y-p[1]);
+	s = 1;
+	for(i=0, j=n-1; i<n; j=i, i++){
+		ex = p[2*j]-p[2*i];
+		ey = p[2*j+1]-p[2*i+1];
+		wx = x-p[2*i];
+		wy = y-p[2*i+1];
+		t = (wx*ex + wy*ey)/(ex*ex + ey*ey);
+		if(t < 0)
+			t = 0;
+		if(t > 1)
+			t = 1;
+		wx -= ex*t;
+		wy -= ey*t;
+		if(wx*wx + wy*wy < d)
+			d = wx*wx + wy*wy;
+		a = y >= p[2*i+1];
+		b = y < p[2*j+1];
+		c = ex*(y-p[2*i+1]) > ey*(x-p[2*i]);
+		if(a && b && c || !a && !b && !c)
+			s = -s;
+	}
+	return s*sqrt(d);
+}
+
+/* coverage from a signed distance, in pixels */
+static double
+cover(double d)
+{
+	d = 0.5 - d;
+	if(d < 0)
+		return 0;
+	if(d > 1)
+		return 1;
+	return d;
 }
 
 /*
- * the battery in r: an outline with a tip and the charge filled in;
- * charging, a bolt over it in a cut of the bar's colour, notching
- * the outline; full on mains, a plug cut out of the fill
+ * the battery's two masks, for a bar h high, the body's left at 0:
+ * the icon's colour and the bolt's.  As drawn on a bar 29 high: a
+ * body 25 by 14, corners of 3.5, an outline 1.5 wide; a nub 1 to
+ * its right, 2 by 7, its outer corners of 1.5; the charge filled
+ * in 2.75 from the body's edge, corners of 1.  Charging, a bolt
+ * over it, a halo of 1.5 round it cut out; on mains, a plug cut out
+ * of the fill and drawn where the fill is not.  Bolt and plug as
+ * drawn on a body 12 high, scaled by 14/12 about its middle.
  */
-static void
-drawbattery(Image *b, Rectangle r, Image *col)
+static Image*
+batmask(int h, int pc, int state, Image **bolt)
 {
-	Point c, p[7];
-	int w, h, i, n;
-	Rectangle f;
+	static int mh = -1, mpc, mstate;
+	static Image *m, *mb;
+	static double pbolt[] = {
+		1.6, -7,  -3.2, 0.8,  -0.2, 0.8,  -1.6, 7,  3.2, -0.8,  0.2, -0.8,
+	};
+	double s, k, p[nelem(pbolt)], px, py, cx, cy, x0, y0, xl, ink, d, fill, pl, bd, a;
+	uchar *buf, *bbuf;
+	int i, w, x, y;
 
-	n = Dy(r);
-	c = Pt((r.min.x+r.max.x)/2, (r.min.y+r.max.y)/2);
-	border(b, r, 1, role[DTextdim], ZP);
-	draw(b, Rect(r.max.x, c.y-n/6, r.max.x+2, c.y-n/6+n/3+1), role[DTextdim], nil, ZP);
-	f = insetrect(r, 2);
-	w = Dx(f)*battery/100;
-	if(battery > 0 && w < 2)
-		w = 2;
-	f.max.x = f.min.x+w;
-	draw(b, f, col, nil, ZP);
-	switch(batstate){
-	case Bcharge:
-		/* a bolt a little higher than the body */
-		h = n/2+3;
-		w = h;
-		p[0] = Pt(c.x+w/4, c.y-h);
-		p[1] = Pt(c.x-w/2, c.y+1);
-		p[2] = Pt(c.x, c.y+1);
-		p[3] = Pt(c.x-w/4, c.y+h);
-		p[4] = Pt(c.x+w/2, c.y-1);
-		p[5] = Pt(c.x, c.y-1);
-		p[6] = p[0];
-		poly(b, p, 7, Endsquare, Endsquare, 1, role[DBar], ZP);
-		fillpoly(b, p, 7, 0, role[DBar], ZP);
-		for(i=0; i<7; i++)
-			p[i] = Pt(p[i].x+(c.x-p[i].x)/6, p[i].y+(c.y-p[i].y)/6);
-		fillpoly(b, p, 7, 0, role[DGood], ZP);
-		break;
-	case Bmains:
-		/*
-		 * the plug, a body and two prongs to the right: cut out
-		 * of the fill, and in the fill's colour where there is
-		 * none, as when the charge is held below full
-		 */
-		h = n/3;
-		plug(b, Rect(c.x-h, c.y-h/2-1, c.x+1, c.y+h/2+1), f, col);
-		plug(b, Rect(c.x+1, c.y-h/2, c.x+h, c.y-h/2+1), f, col);
-		plug(b, Rect(c.x+1, c.y+h/2-1, c.x+h, c.y+h/2), f, col);
-		plug(b, Rect(c.x-h-2, c.y, c.x-h, c.y+1), f, col);
-		break;
+	if(m != nil && mh == h && mpc == pc && mstate == state){
+		*bolt = mb;
+		return m;
 	}
+	freeimage(m);
+	freeimage(mb);
+	m = mb = nil;
+	mh = h;
+	mpc = pc;
+	mstate = state;
+	s = h/29.0;
+	k = s*14/12;
+	w = 28*s + 1;
+	x0 = 0;
+	y0 = floor((h-14*s)/2 + 0.5);
+	cx = x0 + 12.5*s;
+	cy = y0 + 7*s;
+	for(i=0; i<nelem(pbolt); i += 2){
+		p[i] = cx + pbolt[i]*k;
+		p[i+1] = cy + pbolt[i+1]*k;
+	}
+	/* the charge's right */
+	xl = x0+2.75*s + (25-5.5)*s*pc/100;
+	if(pc > 0 && xl < x0+4.25*s)
+		xl = x0+4.25*s;
+	buf = emalloc(w*h);
+	bbuf = emalloc(w*h);
+	for(y=0; y<h; y++)
+		for(x=0; x<w; x++){
+			px = x+0.5;
+			py = y+0.5;
+			/* the outline */
+			d = boxdist(px, py, cx, cy, 12.5*s, 7*s, 3.5*s);
+			ink = cover(fabs(d + 0.75*s) - 0.75*s);
+			/* the nub, round outside, square at the body */
+			d = boxdist(px, py, x0+27*s, cy, 1*s, 3.5*s, 1.5*s);
+			a = boxdist(px, py, x0+26.5*s, cy, 0.5*s, 3.5*s, 0);
+			if(a < d)
+				d = a;
+			if(cover(d) > ink)
+				ink = cover(d);
+			/* the charge */
+			d = boxdist(px, py, cx, cy, 9.75*s, 4.25*s, 1*s);
+			fill = cover(d);
+			if(cover(px - xl) < fill)
+				fill = cover(px - xl);
+			bd = 0;
+			switch(state){
+			case Bcharge:
+				if(fill > ink)
+					ink = fill;
+				d = polydist(px, py, p, nelem(p)/2) - 0.15*k;
+				bd = cover(d);
+				ink *= 1 - cover(d - 1.5*s);
+				break;
+			case Bmains:
+				/* the plug: body, prongs and cord */
+				d = boxdist(px, py, cx-0.25*k, cy, 2.25*k, 3*k, 1.4*k);
+				a = boxdist(px, py, cx+2.75*k, cy-1.35*k, 1.25*k, 0.65*k, 0.5*k);
+				if(a < d)
+					d = a;
+				a = boxdist(px, py, cx+2.75*k, cy+1.35*k, 1.25*k, 0.65*k, 0.5*k);
+				if(a < d)
+					d = a;
+				a = boxdist(px, py, cx-3.75*k, cy, 1.75*k, 0.65*k, 0.5*k);
+				if(a < d)
+					d = a;
+				pl = cover(d);
+				a = fill*(1-pl);
+				if(pl*(1-fill) > a)
+					a = pl*(1-fill);
+				if(a > ink)
+					ink = a;
+				break;
+			default:
+				if(fill > ink)
+					ink = fill;
+			}
+			buf[y*w+x] = ink*255 + 0.5;
+			bbuf[y*w+x] = bd*255 + 0.5;
+		}
+	m = allocimage(display, Rect(0, 0, w, h), GREY8, 0, DBlack);
+	if(m != nil)
+		loadimage(m, m->r, buf, w*h);
+	if(state == Bcharge){
+		mb = allocimage(display, Rect(0, 0, w, h), GREY8, 0, DBlack);
+		if(mb != nil)
+			loadimage(mb, mb->r, bbuf, w*h);
+	}
+	free(buf);
+	free(bbuf);
+	*bolt = mb;
+	return m;
 }
 
 /* the battery's panel under its item, in a menu's frame */
@@ -1096,26 +1212,32 @@ wifipanel(void)
  * bar's middle; the left end
  */
 int
-drawitems(Image *b, int x, int cy, Rectangle clock)
+drawitems(Image *b, int x, int, Rectangle clock)
 {
 	char buf[64], *s;
 	int i, k, n, v[Ngraph];
 	Rectangle r;
-	Image *col, *m;
+	Image *col, *m, *bolt;
 
 	clockr = clock;
 	if(battery >= 0){
 		/* low: the fill and the number red, on the battery only */
 		col = role[battery < 15 && batstate == Bdischarge? DAlert : DTextdim];
 		snprint(buf, sizeof buf, "%d%%", battery);
-		x -= stringwidth(font, buf);
+		batr = Rect(x-stringwidth(font, buf), bar->r.min.y, x, bar->r.max.y);
+		x = batr.min.x;
 		string(b, Pt(x, bartexty()), col, ZP, font, buf);
-		/* the body 1.2 by 0.55 chips, the tip a third of its height */
-		n = chipht*55/100;
-		r = Rect(x-6-chipht*12/10, cy-n/2, x-6, cy-n/2+n);
-		batr = Rect(r.min.x-4, bar->r.min.y, x+stringwidth(font, buf), bar->r.max.y);
-		drawbattery(b, r, col);
-		x = r.min.x - 14;
+		/* the body 6 left of the number, its nub in the gap */
+		if((m = batmask(Dy(bar->r), battery, batstate, &bolt)) != nil){
+			n = 25*Dy(bar->r)/29;
+			r = rectaddpt(m->r, Pt(x-6*Dy(bar->r)/29-n, bar->r.min.y));
+			draw(b, r, col, m, ZP);
+			if(bolt != nil)
+				draw(b, r, role[DGood], bolt, ZP);
+			x = r.min.x;
+		}
+		batr.min.x = x-4;
+		x -= 14;
 	}
 	/*
 	 * three arcs and a dot, unlit with no network; joined, the dot
