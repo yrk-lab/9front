@@ -63,7 +63,9 @@ struct Touch
 	int	b;	/* buttons pressed by touching */
 	int	x;	/* where one finger points */
 	int	y;
-	int	two;	/* sy is set */
+	int	at;	/* x, y are set */
+	int	two;	/* sy, t2 are set */
+	vlong	t2;	/* when the second finger came, ms */
 	int	sy;	/* two fingers' mean y at the last scroll step */
 	int	scrolled;
 	vlong	t0;	/* when the first finger came, ms */
@@ -710,7 +712,7 @@ keykey(ushort *a, ushort k, int n)
 
 enum {
 	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
-	Ttap	= 300,		/* ms two fingers may rest for a button 3 tap */
+	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
 	Tstep	= (1<<30)/24,	/* two fingers' travel per scroll step */
 };
 
@@ -730,10 +732,12 @@ mousein(Hiddev *f, int c, int x, int y, int b)
 
 /*
  * One finger points and holds button 1 (pressed after Tpress,
- * so a second finger coming just after makes no click); two
- * fingers tapped are a button 3 click, two fingers dragged up
- * or down turn the wheel.  The pointer stays put while more than
- * one finger is down, and until all have left.
+ * so a second finger coming just after makes no click).  Two
+ * fingers dragged up or down turn the wheel; two fingers resting
+ * for Thold press button 3 where the pointer is, then the first
+ * finger moves the pointer, and lifting them all lets go (a menu
+ * item is chosen).  Otherwise the pointer stays put while more
+ * than one finger is down, and until all have left.
  */
 static void
 touchreport(Hiddev *f, Hidreport *p)
@@ -764,10 +768,8 @@ touchreport(Hiddev *f, Hidreport *p)
 		if(!t->down)
 			return;
 		if(t->most >= 2){
-			if(!t->scrolled && now - t->t0 < Ttap){
-				mousein(f, 'a', t->x, t->y, 4);
+			if(t->b != 0)
 				mousein(f, 'a', t->x, t->y, 0);
-			}
 		}else if(t->b == 0){
 			/* a tap quicker than Tpress */
 			mousein(f, 'a', t->x, t->y, 1);
@@ -787,8 +789,16 @@ touchreport(Hiddev *f, Hidreport *p)
 	if(t->most == 1){
 		t->x = s->x;
 		t->y = s->y;
+		t->at = 1;
 		if(t->b == 0 && now - t->t0 >= Tpress)
 			t->b = 1;
+		mousein(f, 'a', t->x, t->y, t->b);
+		return;
+	}
+	if(t->b == 4){
+		/* button 3 held: the first finger moves the pointer */
+		t->x = s->x;
+		t->y = s->y;
 		mousein(f, 'a', t->x, t->y, t->b);
 		return;
 	}
@@ -802,6 +812,14 @@ touchreport(Hiddev *f, Hidreport *p)
 	if(!t->two){
 		t->two = 1;
 		t->sy = y;
+		t->t2 = now;
+		if(!t->at){
+			/* both came at once: point at the first */
+			t->x = s->x;
+			t->y = s->y;
+			t->at = 1;
+			mousein(f, 'a', t->x, t->y, 0);
+		}
 		return;
 	}
 	/* fingers moving up scroll down, as the page follows them */
@@ -809,6 +827,10 @@ touchreport(Hiddev *f, Hidreport *p)
 		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
 		t->sy += dy < 0 ? -Tstep : Tstep;
 		t->scrolled = 1;
+	}
+	if(!t->scrolled && now - t->t2 >= Thold){
+		t->b = 4;
+		mousein(f, 'a', t->x, t->y, t->b);
 	}
 }
 
