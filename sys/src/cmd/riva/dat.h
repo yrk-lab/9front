@@ -394,6 +394,38 @@ enum
  * status bar and desktops of its own.  The monitor worked on
  * is the one under the mouse, curmon; the names below are its.
  */
+/*
+ * a three-finger gesture from the touch screen, as /dev/mouse gives
+ * it: its phase (b begin, m move, e end, c cancelled), the fingers,
+ * the travel since b in pixels and the time
+ */
+typedef struct Gest Gest;
+struct Gest
+{
+	int	phase;
+	int	n;
+	Point	d;
+	ulong	msec;
+};
+Channel	*gestc;	/* Gest, from the mouse proc */
+
+/* one desktop sliding to another, held where the fingers are */
+typedef struct Slide Slide;
+struct Slide
+{
+	Image	*a;	/* the old desktop's picture */
+	Image	*b;	/* the new one's */
+	Image	*f;	/* a frame */
+	Image	*o;	/* the window it shows in */
+	Rectangle	r;
+	int	full;	/* all the screen slides */
+	int	dir;	/* 1: the new one comes in from the right */
+	int	from;
+	int	to;
+	int	dx;	/* where it is held */
+	Window	*c;	/* the new one's current window */
+};
+
 typedef struct Mon Mon;
 struct Mon
 {

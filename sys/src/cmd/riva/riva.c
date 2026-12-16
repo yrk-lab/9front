@@ -252,7 +252,7 @@ threadmain(int argc, char *argv[])
 
 	view = screen;
 	viewr = view->r;
-	mousectl = initmouse(nil, screen);
+	mousectl = initgmouse();
 	if(mousectl == nil)
 		error("can't find mouse");
 	mouse = mousectl;
@@ -717,10 +717,12 @@ mousethread(void*)
 		MReshape,
 		MMouse,
 		MCmd,
+		MGest,
 		NALT
 	};
 	static Alt alts[NALT+1];
 	ulong cmd;
+	Gest g;
 
 	threadsetname("mousethread");
 	sending = FALSE;
@@ -735,12 +737,18 @@ mousethread(void*)
 	alts[MCmd].c = cmdc;
 	alts[MCmd].v = &cmd;
 	alts[MCmd].op = CHANRCV;
+	alts[MGest].c = gestc;
+	alts[MGest].v = &g;
+	alts[MGest].op = CHANRCV;
 	alts[NALT].op = CHANEND;
 
 	for(;;)
 	    switch(alt(alts)){
 		case MReshape:
 			resized();
+			break;
+		case MGest:
+			gesture(&g);
 			break;
 		case MCmd:
 			runcmd(cmd);
@@ -1546,6 +1554,20 @@ latestmouse(void)
 		mousectl->Mouse = m;
 }
 
+/*
+ * on the bar, the outline of a window d big, held at dm, as small
+ * as on the desktops there
+ */
+Rectangle
+barsize(Point xy, Point dm, Point d)
+{
+	int h;
+
+	h = Dy(insetrect(minir[0], 3));
+	xy = subpt(xy, Pt(dm.x*h/Dy(deskr), dm.y*h/Dy(deskr)));
+	return Rect(xy.x, xy.y, xy.x+d.x*h/Dy(deskr)+1, xy.y+d.y*h/Dy(deskr)+1);
+}
+
 Image*
 drag(Window *w)
 {
@@ -1554,7 +1576,7 @@ drag(Window *w)
 	Pace pace;
 	Image *i;
 	vlong t0;
-	int live, moved;
+	int live, moved, to, onbar;
 
 	menuing = TRUE;
 	riosetcursor(&boxcursor);
@@ -1564,10 +1586,26 @@ drag(Window *w)
 	op = subpt(om, dm);
 	live = golive();
 	moved = 0;
+	onbar = 0;
 	memset(&pace, 0, sizeof pace);
 	if(!live)
 		drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
 	while(mouse->buttons==4){
+		/* on the bar: a drop on a desktop there sends it there */
+		bardrag(w, mouse->xy);
+		if(barunder(mouse->xy)){
+			drawborder(barsize(mouse->xy, dm, d), sizecol);
+			onbar = 1;
+			latestmouse();
+			continue;
+		}
+		if(onbar){
+			onbar = 0;
+			if(live)
+				drawborder(ZR, nil);
+			else
+				drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
+		}
 		p = subpt(mouse->xy, dm);
 		if(p.y < deskr.min.y)
 			p.y = deskr.min.y;
@@ -1588,10 +1626,20 @@ drag(Window *w)
 	}
 	r = Rect(op.x, op.y, op.x+d.x, op.y+d.y);
 	drawborder(r, nil);
+	to = mouse->buttons == 0 ? bardrag(w, mouse->xy) : -1;
+	bardrag(nil, ZP);
 	p = mouse->xy;
 	riosetcursor(inborder(r, p) ? corners[whichcorner(r, p)] : nil);
 	menuing = FALSE;
-	if(mouse->buttons!=0 || !goodrect(r) || eqrect(r, w->screenr)){
+	if(to >= 0){
+		/* to that desktop as it was */
+		if(moved)
+			originwindow(w->i, w->i->r.min, w->screenr.min);
+		deskdrop(w, to);
+		flushimage(display, 1);
+		return nil;
+	}
+	if(mouse->buttons!=0 || onbar || !goodrect(r) || eqrect(r, w->screenr)){
 		if(moved)
 			originwindow(w->i, w->i->r.min, w->screenr.min);
 		flushimage(display, 1);

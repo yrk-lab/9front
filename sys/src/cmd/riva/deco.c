@@ -1097,6 +1097,19 @@ barsink(void)
 	flushimage(display, 1);
 }
 
+/* the bar, away, down over the screen, floating */
+static void
+floatdown(void)
+{
+	floating = 1;
+	leftat = 0;
+	barat(-barheight);
+	compmark(bar, composing > 1? Kfloat : Kbar);
+	topwindow(bar);
+	drawbar();
+	barmove(-barheight, 0);
+}
+
 /* the mouse moved: 1 if the floating bar took it */
 int
 barfloat(Mouse *m)
@@ -1142,13 +1155,7 @@ barfloat(Mouse *m)
 	if(pushes < Pushes)
 		return 0;
 	pushes = 0;
-	floating = 1;
-	leftat = 0;
-	barat(-barheight);
-	compmark(bar, composing > 1? Kfloat : Kbar);
-	topwindow(bar);
-	drawbar();
-	barmove(-barheight, 0);
+	floatdown();
 	return 1;
 }
 
@@ -1191,6 +1198,75 @@ barmini(Point p)
 		if(ptinrect(p, minir[d]))
 			return d;
 	return -1;
+}
+
+/* p is on the bar, as shown or floating */
+int
+barunder(Point p)
+{
+	return bar != nil && (!away() || floating) && ptinrect(p, bar->r);
+}
+
+static Image	*popi;	/* the desktop popped under a drag */
+static int	popd = -1;
+
+/*
+ * a window w dragged to p, nil when the drag is over: on a desktop on
+ * the bar, that desktop popped half as big again, tinted and outlined
+ * in the focus colour; on +, + so.  The desktop a drop at p would
+ * send w to, ndesk for a new one, -1 for none: off the bar, on w's
+ * own desktop or on a fullscreen space.  With the bar away, a drag
+ * against the top of the screen brings it down as the mouse does
+ */
+int
+bardrag(Window *w, Point p)
+{
+	static Image *tint;
+	Rectangle m, r;
+	int d, dx, dy;
+
+	d = -1;
+	if(w != nil && bar != nil){
+		if(away() && !floating && p.y <= curmon->r.min.y)
+			floatdown();
+		if(barunder(p)){
+			d = barmini(p);
+			if(d >= 0 && (deskfrom[d] != 0 || d == w->desk || w->fullscreen))
+				d = -1;
+			else if(d < 0 && ptinrect(p, plusr) && !w->fullscreen)
+				d = ndesk;
+		}
+	}
+	if(d == popd)
+		return d;
+	freeimage(popi);
+	popi = nil;
+	popd = d;
+	if(d < 0){
+		flushimage(display, 1);
+		return d;
+	}
+	m = d < ndesk ? insetrect(minir[d], 3) : plusr;
+	dx = Dx(m)/4;
+	dy = Dy(m)/4;
+	r = Rect(m.min.x-dx, m.min.y-dy, m.max.x+dx, m.max.y+dy);
+	popi = allocwindow(wscreen, insetrect(r, -2), Refbackup, DNofill);
+	if(popi == nil)
+		return d;
+	if(tint == nil)
+		tint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x383838FF);
+	if(d < ndesk)
+		drawmini(popi, r, d);
+	else{
+		draw(popi, r, role[DBar], nil, ZP);
+		m = insetrect(r, Dx(r)/4);
+		draw(popi, Rect(m.min.x, (r.min.y+r.max.y)/2, m.max.x, (r.min.y+r.max.y)/2+2), role[DText], nil, ZP);
+		draw(popi, Rect((m.min.x+m.max.x)/2-1, m.min.y, (m.min.x+m.max.x)/2+1, m.max.y), role[DText], nil, ZP);
+	}
+	draw(popi, r, role[DFocus], tint, ZP);
+	border(popi, insetrect(r, -2), 2, role[DFocus], ZP);
+	flushimage(display, 1);
+	return d;
 }
 
 /* something the bar shows has changed */

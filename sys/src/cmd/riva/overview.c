@@ -340,10 +340,12 @@ overview(void)
 	Rectangle tr[Maxwin];
 	Image *o;
 	Channel *k;
-	int i, d, n, cols, cw, sel, osel, super;
+	Point p, dm, dw;
+	int i, d, n, cols, cw, sel, osel, super, moved, to;
 	char *s;
 	Rune c;
-	Alt alts[3];
+	Gest g;
+	Alt alts[4];
 
 	n = tiles(v, tr, &cols, &cw);
 	if(n == 0 && ndesk == 1)
@@ -369,11 +371,30 @@ overview(void)
 	alts[1].c = k;
 	alts[1].v = &s;
 	alts[1].op = CHANRCV;
-	alts[2].op = CHANEND;
+	alts[2].c = gestc;
+	alts[2].v = &g;
+	alts[2].op = CHANRCV;
+	alts[3].op = CHANEND;
 	pick = nil;
 	super = 0;
 	for(;;){
-		if(alt(alts) == 1){
+		switch(alt(alts)){
+		case 2:
+			/* three fingers: down leaves, sideways another desktop */
+			switch(gestend(&g)){
+			case 'd':
+				goto Out;
+			case 'n':
+				if(curdesk+1 < ndesk)
+					n = overviewdesk(o, curdesk+1, v, tr, &cols, &cw, &sel);
+				break;
+			case 'p':
+				if(curdesk > 0)
+					n = overviewdesk(o, curdesk-1, v, tr, &cols, &cw, &sel);
+				break;
+			}
+			continue;
+		case 1:
 			c = 0;
 			if(*s == 'c')
 				chartorune(&c, s+1);
@@ -450,10 +471,41 @@ overview(void)
 		for(i=0; i<n; i++)
 			if(ptinrect(mouse->xy, tr[i]))
 				break;
-		if(i < n){
+		if(i == n)
+			continue;
+		/* a click picks the tile; dragged to a desktop on the bar, it goes there */
+		p = mouse->xy;
+		moved = 0;
+		while(mouse->buttons & 1){
+			if(abs(mouse->xy.x-p.x)+abs(mouse->xy.y-p.y) > 4)
+				moved = 1;
+			if(moved){
+				bardrag(v[i], mouse->xy);
+				if(barunder(mouse->xy)){
+					/* held as the tile is, the window's size */
+					dw = subpt(v[i]->screenr.max, v[i]->screenr.min);
+					dm = subpt(p, tr[i].min);
+					dm = Pt(dm.x*dw.x/Dx(tr[i]), dm.y*dw.y/Dy(tr[i]));
+					drawborder(barsize(mouse->xy, dm, dw), sizecol);
+				}else
+					drawborder(rectaddpt(tr[i], subpt(mouse->xy, p)), sizecol);
+			}
+			readmouse(mousectl);
+		}
+		if(!moved){
 			pick = v[i];
 			break;
 		}
+		to = bardrag(v[i], mouse->xy);
+		bardrag(nil, ZP);
+		drawborder(ZR, nil);
+		if(to >= 0){
+			deskdrop(v[i], to);
+			n = tiles(v, tr, &cols, &cw);
+			sel = cursel(v, n);
+			canvas(o, v, tr, n, cw, sel);
+		}
+		flushimage(display, 1);
 	}
 Out:
 	kbdgrab = nil;
