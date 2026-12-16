@@ -1080,12 +1080,41 @@ ilog10(uvlong j)
 	return i;
 }
 
+/* rimport [flag] mach tree mtpt: 0 if it mounted */
+static int
+rimp(char *flag, char *mach, char *tree, char *mtpt)
+{
+	Waitmsg *w;
+	int pid, r;
+
+	pid = fork();
+	switch(pid){
+	case -1:
+		sysfatal("fork: %r");
+	case 0:
+		close(2), open("/dev/null", OWRITE);	/* >[2] /dev/null */
+		if(flag != nil)
+			execl("/bin/rimport", "rimport", flag, mach, tree, mtpt, nil);
+		else
+			execl("/bin/rimport", "rimport", mach, tree, mtpt, nil);
+		sysfatal("exec: %r");
+	}
+	while((w = wait()) != nil){
+		if(w->pid == pid)
+			break;
+		free(w);
+	}
+	r = w == nil || w->msg[0] != '\0';
+	free(w);
+	return r;
+}
+
 void
 initmach(Machine *m)
 {
 	int n, i, j, fd;
 	uvlong a[MAXNUM];
-	char *p, buf[256];
+	char *p, buf[256], dev[256];
 	Dir *d;
 	static char *batteries[] = {
 		"dev/battery",
@@ -1105,31 +1134,18 @@ initmach(Machine *m)
 	if(strcmp(p, mysysname) == 0)
 		strcpy(buf, "/");
 	else{
-		Waitmsg *w;
-		int pid;
-
 		rfork(RFNAMEG);
 
 		snprint(buf, sizeof buf, "/n/%s/", p);
-		pid = fork();
-		switch(pid){
-		case -1:
-			sysfatal("fork: %r");
-		case 0:
-			close(2), open("/dev/null", OWRITE);	/* >[2] /dev/null */
-			execl("/bin/rimport", "rimport", m->name, "/", buf, nil);
-			sysfatal("exec: %r");
-		}
-		while((w = wait()) != nil){
-			if(w->pid == pid)
-				break;
-			free(w);
-		}
-		if(w == nil || w->msg[0] != '\0'){
-			free(w);
+		if(rimp(nil, m->name, "/", buf))
 			exits("restart");	/* supervisor restarts */
-		}
-		free(w);
+		/*
+		 * the remote's namespace has only #c in its /dev: its
+		 * arch's (cputemp) and screen's (vgactl) devices after it
+		 */
+		snprint(dev, sizeof dev, "/n/%s/dev", p);
+		rimp("-a", m->name, "#P", dev);
+		rimp("-a", m->name, "#v", dev);
 	}
 	if(chdir(buf) < 0){
 		checkhung();
