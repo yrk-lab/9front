@@ -31,6 +31,7 @@ enum
 char user[] = "kb";
 
 typedef struct Hiddev Hiddev;
+typedef struct Touch Touch;
 struct Hiddev
 {
 	Dev*	dev;		/* usb device*/
@@ -51,6 +52,28 @@ struct Hiddev
 	 * wLength in control transfer reads.
 	 */
 	uchar	rep[1024-1];
+
+	Touch	*touch;		/* only for touch screens */
+};
+
+struct Touch
+{
+	int	down;	/* fingers on the screen since the first came */
+	int	most;	/* the most fingers at once */
+	int	b;	/* buttons pressed by touching */
+	int	x;	/* where one finger points */
+	int	y;
+	int	at;	/* x, y are set */
+	int	g;	/* fingers of the gesture going on, 0 if none */
+	int	gx;	/* its fingers' mean position when it began */
+	int	gy;
+	int	gdx;	/* their travel since */
+	int	gdy;
+	int	two;	/* sy, t2 are set */
+	vlong	t2;	/* when the second finger came, ms */
+	int	sy;	/* two fingers' mean y at the last scroll step */
+	int	scrolled;
+	vlong	t0;	/* when the first finger came, ms */
 };
 
 typedef struct Hidreport Hidreport;
@@ -79,7 +102,7 @@ struct Hidreport
 {
 	int	ns;
 	Hidslot	s[16];
-	int	lifted;	/* a touchscreen finger was not touching */
+	int	touch;	/* the report has touch screen fingers */
 
 	int	nk;
 	ushort	k[Nkey];
@@ -420,6 +443,7 @@ hdfree(Hiddev *f)
 		close(f->kinfd);
 	if(f->minfd >= 0)
 		close(f->minfd);
+	free(f->touch);
 	if(f->ep != nil)
 		closedev(f->ep);
 	if(f->dev != nil)
@@ -557,11 +581,10 @@ hidparse(int t, int f, int g[], int l[], int, void *a)
 		if(!s->valid || s->usage != l[Usage])
 			return;
 		/* if out of range or touchscreen finger not touching, ignore the slot */
-		if(s->oor || s->usage == 0x0D0022 && s->b == 0){
-			if(s->usage == 0x0D0022)
-				p->lifted = 1;
+		if(s->usage == 0x0D0022)
+			p->touch = 1;
+		if(s->oor || s->usage == 0x0D0022 && s->b == 0)
 			s->valid = 0;
-		}
 		return;
 	default:
 		return;
@@ -692,6 +715,184 @@ keykey(ushort *a, ushort k, int n)
 	return nil;
 }
 
+enum {
+	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
+	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
+	Tstep	= (1<<30)/24,	/* two fingers' travel per scroll step */
+};
+
+static void
+gesture(Hiddev *f, Touch *t, int phase)
+{
+	char buf[64];
+
+	if(f->minfd < 0){
+		f->minfd = open("/dev/mousein", OWRITE);
+		if(f->minfd < 0)
+			hdfatal(f, "open /dev/mousein");
+	}
+	seprint(buf, buf+sizeof(buf), "g%d %c %d %d", t->g, phase, t->gdx, t->gdy);
+	write(f->minfd, buf, strlen(buf));
+}
+
+static void
+mousein(Hiddev *f, int c, int x, int y, int b)
+{
+	char buf[64];
+
+	if(f->minfd < 0){
+		f->minfd = open("/dev/mousein", OWRITE);
+		if(f->minfd < 0)
+			hdfatal(f, "open /dev/mousein");
+	}
+	seprint(buf, buf+sizeof(buf), "%c%11d %11d %11d", c, x, y, b);
+	write(f->minfd, buf, strlen(buf));
+}
+
+/*
+ * One finger points and holds button 1 (pressed after Tpress,
+ * so a second finger coming just after makes no click).  Two
+ * fingers dragged up or down turn the wheel; two fingers resting
+ * for Thold press button 3 where the pointer is, then the first
+ * finger moves the pointer, and lifting them all lets go (a menu
+ * item is chosen).  Three or more fingers make a gesture for
+ * the desktop (see mouse(3)): it begins when they are down,
+ * moves with their mean position, ends when one leaves, and is
+ * cancelled and begun again when another comes.  Otherwise the
+ * pointer stays put while more than one finger is down, and
+ * until all have left.
+ */
+static void
+touchreport(Hiddev *f, Hidreport *p)
+{
+	Touch *t;
+	Hidslot *s;
+	int i, n, y, dy;
+	vlong now, sx, sy;
+
+	if((t = f->touch) == nil)
+		t = f->touch = emallocz(sizeof(Touch), 1);
+	now = nsec()/1000000;
+	n = y = 0;
+	sx = sy = 0;
+	s = nil;
+	for(i = 0; i < p->ns; i++){
+		if(p->s[i].usage != 0x0D0022 || (p->s[i].abs & 3) != 3)
+			continue;
+		if(s == nil)
+			s = &p->s[i];
+		if(n < 2)
+			y += (uint)p->s[i].y/2;
+		sx += (uint)p->s[i].x;
+		sy += (uint)p->s[i].y;
+		n++;
+	}
+	if(debug)
+		fprint(2, "touch: %d fingers, down %d most %d b %d\n", n, t->down, t->most, t->b);
+
+	if(n == 0){
+		if(!t->down)
+			return;
+		if(t->g > 0)
+			gesture(f, t, 'e');
+		if(t->most >= 2){
+			if(t->b != 0)
+				mousein(f, 'a', t->x, t->y, 0);
+		}else if(t->b == 0){
+			/* a tap quicker than Tpress */
+			mousein(f, 'a', t->x, t->y, 1);
+			mousein(f, 'a', t->x, t->y, 0);
+		}else
+			mousein(f, 'a', t->x, t->y, 0);
+		memset(t, 0, sizeof(*t));
+		return;
+	}
+	if(!t->down){
+		t->down = 1;
+		t->t0 = now;
+	}
+	if(n > t->most)
+		t->most = n;
+
+	if(t->most >= 3){
+		if(t->b != 0){
+			t->b = 0;
+			mousein(f, 'a', t->x, t->y, 0);
+		}
+		if(t->g != 0 && n < t->g){
+			/* a finger left: the gesture is done */
+			gesture(f, t, 'e');
+			t->g = -1;
+		}
+		if(t->g < 0)
+			return;	/* until all have left */
+		if(n != t->g){
+			if(t->g != 0)
+				gesture(f, t, 'c');
+			t->g = n;
+			t->gx = sx/n;
+			t->gy = sy/n;
+			t->gdx = t->gdy = 0;
+			gesture(f, t, 'b');
+			return;
+		}
+		dy = sy/n - t->gy;
+		i = sx/n - t->gx;
+		if(i != t->gdx || dy != t->gdy){
+			t->gdx = i;
+			t->gdy = dy;
+			gesture(f, t, 'm');
+		}
+		return;
+	}
+
+	if(t->most == 1){
+		t->x = s->x;
+		t->y = s->y;
+		t->at = 1;
+		if(t->b == 0 && now - t->t0 >= Tpress)
+			t->b = 1;
+		mousein(f, 'a', t->x, t->y, t->b);
+		return;
+	}
+	if(t->b == 4){
+		/* button 3 held: the first finger moves the pointer */
+		t->x = s->x;
+		t->y = s->y;
+		mousein(f, 'a', t->x, t->y, t->b);
+		return;
+	}
+	if(t->b != 0){
+		/* a second finger came after the press: let go */
+		t->b = 0;
+		mousein(f, 'a', t->x, t->y, 0);
+	}
+	if(n < 2)
+		return;
+	if(!t->two){
+		t->two = 1;
+		t->sy = y;
+		t->t2 = now;
+		return;
+	}
+	/* fingers moving up scroll down, as the page follows them */
+	for(dy = y - t->sy; dy >= Tstep || dy <= -Tstep; dy = y - t->sy){
+		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
+		t->sy += dy < 0 ? -Tstep : Tstep;
+		t->scrolled = 1;
+	}
+	if(!t->scrolled && now - t->t2 >= Thold){
+		if(!t->at){
+			/* both came at once: the menu goes under the first */
+			t->x = s->x;
+			t->y = s->y;
+			t->at = 1;
+		}
+		t->b = 4;
+		mousein(f, 'a', t->x, t->y, t->b);
+	}
+}
+
 static void
 readerproc(void* a)
 {
@@ -735,7 +936,7 @@ readerproc(void* a)
 		p.o = 0;
 		p.e = p.p + c;
 		p.ns = 0;
-		p.lifted = 0;
+		p.touch = 0;
 		memset(p.s, 0, sizeof(p.s[0]));
 		repparse(f->rep, f->rep+f->nrep, hidparse, &p);
 		if(p.s[p.ns].valid)
@@ -794,20 +995,15 @@ readerproc(void* a)
 			p.nk = 0;
 		}
 
-		/* handle mouse/touchpad */
-		if(p.ns == 0){
-			/* the last finger left the touchscreen: release the button */
-			if(p.lifted && (lastb & 1) != 0){
-				lastb &= ~1;
-				if(f->minfd < 0)
-					f->minfd = open("/dev/mousein", OWRITE);
-				if(f->minfd >= 0){
-					seprint(mbuf, mbuf+sizeof(mbuf), "m%11d %11d %11d", 0, 0, lastb);
-					write(f->minfd, mbuf, strlen(mbuf));
-				}
-			}
+		/* touch screen fingers make gestures */
+		if(p.touch){
+			touchreport(f, &p);
 			continue;
 		}
+
+		/* handle mouse/touchpad */
+		if(p.ns == 0)
+			continue;
 
 		/* combine all the slots */
 		bpress = abs = x = y = z = b = 0;
