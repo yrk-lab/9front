@@ -77,7 +77,7 @@ struct Touch
 	int	scrolled;
 	vlong	t0;	/* when the first finger came, ms */
 
-	/* pads only */
+	/* pads, and the screen's ly, on for scrolling */
 	int	lx[16];	/* each finger's last position, by contact id */
 	int	ly[16];
 	int	on;	/* contact ids in the last report */
@@ -734,7 +734,7 @@ keykey(ushort *a, ushort k, int n)
 enum {
 	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
 	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
-	Tstep	= (1<<30)/12,	/* two fingers' travel per scroll step */
+	Tstep	= (1<<30)/13,	/* two fingers' travel per scroll step, 5 mm on a 7" panel */
 
 	/* pads */
 	Ttap	= 250,		/* ms a tap may last */
@@ -828,26 +828,32 @@ touchscreen(Hiddev *f, Hidreport *p)
 {
 	Touch *t;
 	Hidslot *s;
-	int i, n, y, dy;
-	vlong now, sx, sy;
+	int i, n, m, id, on, dy;
+	vlong now, sx, sy, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
-	n = y = 0;
-	sx = sy = 0;
+	n = m = on = 0;
+	sx = sy = my = 0;
 	s = nil;
 	for(i = 0; i < p->ns; i++){
 		if(p->s[i].usage != 0x0D0022 || (p->s[i].abs & 3) != 3)
 			continue;
 		if(s == nil)
 			s = &p->s[i];
-		if(n < 2)
-			y += (uint)p->s[i].y/2;
+		id = p->s[i].id & 15;
+		if(t->on & 1<<id){
+			my += (int)((uint)p->s[i].y - (uint)t->ly[id]);
+			m++;
+		}
+		t->ly[id] = p->s[i].y;
+		on |= 1<<id;
 		sx += (uint)p->s[i].x;
 		sy += (uint)p->s[i].y;
 		n++;
 	}
+	t->on = on;
 	if(debug)
 		fprint(2, "touch: %d fingers, down %d most %d b %d\n", n, t->down, t->most, t->b);
 
@@ -914,7 +920,7 @@ touchscreen(Hiddev *f, Hidreport *p)
 		return;
 	if(!t->two){
 		t->two = 1;
-		t->sy = y;
+		t->sy = 0;
 		t->t2 = now;
 		if(!t->at){
 			/* both came at once: a click goes under the first */
@@ -924,10 +930,16 @@ touchscreen(Hiddev *f, Hidreport *p)
 		}
 		return;
 	}
-	/* fingers moving up scroll down, as the page follows them */
-	for(dy = y - t->sy; dy >= Tstep || dy <= -Tstep; dy = y - t->sy){
+	/*
+	 * the mean travel of the fingers in this report and the last,
+	 * so one coming or going moves nothing; fingers moving up
+	 * scroll down, as the page follows them
+	 */
+	if(m > 0)
+		t->sy += my/m;
+	for(dy = t->sy; dy >= Tstep || dy <= -Tstep; dy = t->sy){
 		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
-		t->sy += dy < 0 ? -Tstep : Tstep;
+		t->sy -= dy < 0 ? -Tstep : Tstep;
 		t->scrolled = 1;
 	}
 	if(!t->scrolled && now - t->t2 >= Thold){
