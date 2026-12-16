@@ -53,7 +53,9 @@ struct Hiddev
 	 */
 	uchar	rep[1024-1];
 
-	Touch	*touch;		/* only for touch screens */
+	Touch	*touch;		/* only for touch screens and pads */
+	int	pad;		/* fingers move the pointer relatively */
+	int	apple;		/* Apple trackpad in multitouch mode */
 };
 
 struct Touch
@@ -74,6 +76,22 @@ struct Touch
 	int	sy;	/* two fingers' mean y at the last scroll step */
 	int	scrolled;
 	vlong	t0;	/* when the first finger came, ms */
+
+	/* pads, and the screen's ly, on for scrolling */
+	int	lx[16];	/* each finger's last position, by contact id */
+	int	ly[16];
+	int	on;	/* contact ids in the last report */
+	int	click;	/* the pad's own button is down */
+	int	travel;	/* pointer travel since the first finger came */
+	vlong	rx;	/* pointer motion not yet sent, pad units * Padpx */
+	vlong	ry;
+	int	pdx;	/* the last travel, to smooth the next */
+	int	pdy;
+	vlong	tc;	/* when the click last went down or up, ms */
+	int	fid;	/* the finger dragging while clicked, -1 if none yet */
+	int	acc[16];	/* each finger's travel since the click */
+	int	hx;	/* where it is, less its wobble */
+	int	hy;
 };
 
 typedef struct Hidreport Hidreport;
@@ -109,7 +127,7 @@ struct Hidreport
 
 	int	o;
 	uchar	*e;
-	uchar	p[128];
+	uchar	p[192];
 };
 
 /*
@@ -718,7 +736,16 @@ keykey(ushort *a, ushort k, int n)
 enum {
 	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
 	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
-	Tstep	= (1<<30)/24,	/* two fingers' travel per scroll step */
+	Tstep	= (1<<30)/13,	/* two fingers' travel per scroll step, 5 mm on a 7" panel */
+
+	/* pads */
+	Ttap	= 250,		/* ms a tap may last */
+	Tslop	= (1<<30)/50,	/* travel a tap may have */
+	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
+	Twobble	= (1<<30)/320,	/* a clicked finger's wobble, 0.25 mm */
+	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
+	Padstep	= (1<<30)/16,	/* two fingers' travel per scroll step, 5 mm */
+	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
 };
 
 static void
@@ -750,10 +777,47 @@ mousein(Hiddev *f, int c, int x, int y, int b)
 }
 
 /*
+ * Three or more fingers (n of them, positions summed in sx, sy)
+ * make a gesture for the desktop: see touchscreen.
+ */
+static void
+fingers3(Hiddev *f, Touch *t, int n, vlong sx, vlong sy)
+{
+	int dx, dy;
+
+	if(t->g != 0 && n < t->g){
+		/* a finger left: the gesture is done */
+		gesture(f, t, 'e');
+		t->g = -1;
+	}
+	if(t->g < 0)
+		return;	/* until all have left */
+	if(n != t->g){
+		if(t->g != 0)
+			gesture(f, t, 'c');
+		t->g = n;
+		t->gx = sx/n;
+		t->gy = sy/n;
+		t->gdx = t->gdy = 0;
+		gesture(f, t, 'b');
+		return;
+	}
+	dx = sx/n - t->gx;
+	dy = sy/n - t->gy;
+	if(dx != t->gdx || dy != t->gdy){
+		t->gdx = dx;
+		t->gdy = dy;
+		gesture(f, t, 'm');
+	}
+}
+
+/*
  * One finger points and holds button 1 (pressed after Tpress,
  * so a second finger coming just after makes no click).  Two
- * fingers dragged up or down turn the wheel; two fingers resting
- * for Thold press button 3 where the pointer is, then the first
+ * fingers dragged up or down turn the wheel; two fingers tapped
+ * (lifted sooner than Thold, not scrolled) are a button 3 click
+ * under the first; two fingers resting for Thold press button 3
+ * where the pointer is, then the first
  * finger moves the pointer, and lifting them all lets go (a menu
  * item is chosen).  Three or more fingers make a gesture for
  * the desktop (see mouse(3)): it begins when they are down,
@@ -763,30 +827,36 @@ mousein(Hiddev *f, int c, int x, int y, int b)
  * until all have left.
  */
 static void
-touchreport(Hiddev *f, Hidreport *p)
+touchscreen(Hiddev *f, Hidreport *p)
 {
 	Touch *t;
 	Hidslot *s;
-	int i, n, y, dy;
-	vlong now, sx, sy;
+	int i, n, m, id, on, dy;
+	vlong now, sx, sy, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
-	n = y = 0;
-	sx = sy = 0;
+	n = m = on = 0;
+	sx = sy = my = 0;
 	s = nil;
 	for(i = 0; i < p->ns; i++){
 		if(p->s[i].usage != 0x0D0022 || (p->s[i].abs & 3) != 3)
 			continue;
 		if(s == nil)
 			s = &p->s[i];
-		if(n < 2)
-			y += (uint)p->s[i].y/2;
+		id = p->s[i].id & 15;
+		if(t->on & 1<<id){
+			my += (int)((uint)p->s[i].y - (uint)t->ly[id]);
+			m++;
+		}
+		t->ly[id] = p->s[i].y;
+		on |= 1<<id;
 		sx += (uint)p->s[i].x;
 		sy += (uint)p->s[i].y;
 		n++;
 	}
+	t->on = on;
 	if(debug)
 		fprint(2, "touch: %d fingers, down %d most %d b %d\n", n, t->down, t->most, t->b);
 
@@ -798,6 +868,11 @@ touchreport(Hiddev *f, Hidreport *p)
 		if(t->most >= 2){
 			if(t->b != 0)
 				mousein(f, 'a', t->x, t->y, 0);
+			else if(t->most == 2 && t->two && !t->scrolled){
+				/* two fingers tapped: a button 3 click */
+				mousein(f, 'a', t->x, t->y, 4);
+				mousein(f, 'a', t->x, t->y, 0);
+			}
 		}else if(t->b == 0){
 			/* a tap quicker than Tpress */
 			mousein(f, 'a', t->x, t->y, 1);
@@ -819,30 +894,7 @@ touchreport(Hiddev *f, Hidreport *p)
 			t->b = 0;
 			mousein(f, 'a', t->x, t->y, 0);
 		}
-		if(t->g != 0 && n < t->g){
-			/* a finger left: the gesture is done */
-			gesture(f, t, 'e');
-			t->g = -1;
-		}
-		if(t->g < 0)
-			return;	/* until all have left */
-		if(n != t->g){
-			if(t->g != 0)
-				gesture(f, t, 'c');
-			t->g = n;
-			t->gx = sx/n;
-			t->gy = sy/n;
-			t->gdx = t->gdy = 0;
-			gesture(f, t, 'b');
-			return;
-		}
-		dy = sy/n - t->gy;
-		i = sx/n - t->gx;
-		if(i != t->gdx || dy != t->gdy){
-			t->gdx = i;
-			t->gdy = dy;
-			gesture(f, t, 'm');
-		}
+		fingers3(f, t, n, sx, sy);
 		return;
 	}
 
@@ -871,26 +923,315 @@ touchreport(Hiddev *f, Hidreport *p)
 		return;
 	if(!t->two){
 		t->two = 1;
-		t->sy = y;
+		t->sy = 0;
 		t->t2 = now;
-		return;
-	}
-	/* fingers moving up scroll down, as the page follows them */
-	for(dy = y - t->sy; dy >= Tstep || dy <= -Tstep; dy = y - t->sy){
-		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
-		t->sy += dy < 0 ? -Tstep : Tstep;
-		t->scrolled = 1;
-	}
-	if(!t->scrolled && now - t->t2 >= Thold){
 		if(!t->at){
-			/* both came at once: the menu goes under the first */
+			/* both came at once: a click goes under the first */
 			t->x = s->x;
 			t->y = s->y;
 			t->at = 1;
 		}
+		return;
+	}
+	/*
+	 * the mean travel of the fingers in this report and the last,
+	 * so one coming or going moves nothing; fingers moving up
+	 * scroll down, as the page follows them
+	 */
+	if(m > 0)
+		t->sy += my/m;
+	for(dy = t->sy; dy >= Tstep || dy <= -Tstep; dy = t->sy){
+		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
+		t->sy -= dy < 0 ? -Tstep : Tstep;
+		t->scrolled = 1;
+	}
+	if(!t->scrolled && now - t->t2 >= Thold){
 		t->b = 4;
 		mousein(f, 'a', t->x, t->y, t->b);
 	}
+}
+
+/*
+ * Move the pointer by a pad finger's travel dx, dy (pad units),
+ * faster the faster it goes.
+ */
+static void
+padmove(Hiddev *f, Touch *t, int dx, int dy)
+{
+	vlong px, py;
+	int a;
+
+	/* the mean of two reports' travel steadies a finger */
+	a = dx;
+	dx = (dx + t->pdx) / 2;
+	t->pdx = a;
+	a = dy;
+	dy = (dy + t->pdy) / 2;
+	t->pdy = a;
+	t->rx += (vlong)dx * Padpx;
+	t->ry += (vlong)dy * Padpx;
+	px = t->rx / (1LL<<31);
+	py = t->ry / (1LL<<31);
+	t->rx -= px << 31;
+	t->ry -= py << 31;
+	a = (px < 0 ? -px : px) + (py < 0 ? -py : py);
+	if(a > 16)
+		a = 16;
+	if(a > 2){
+		px = px * (a+12) / 14;
+		py = py * (a+12) / 14;
+	}
+	if(px != 0 || py != 0)
+		mousein(f, 'm', px, py, t->b);
+}
+
+/*
+ * Move *h to within Twobble of v; return how far it went.
+ */
+static int
+hyst(int *h, int v)
+{
+	int o;
+
+	o = *h;
+	if(v - o > Twobble)
+		*h = v - Twobble;
+	else if(o - v > Twobble)
+		*h = v + Twobble;
+	return *h - o;
+}
+
+/*
+ * A pad moves the pointer by the travel of its fastest finger.
+ * One finger points; a tap is button 1, a tap with two fingers
+ * button 3, with three button 2.  The pad's own click is button
+ * 1, 3 or 2 the same way, by the fingers down when it clicks,
+ * and while it is held any finger drags.  Two fingers turn the
+ * wheel; three or more make a gesture for the desktop, as on a
+ * touch screen.
+ */
+static void
+touchpad(Hiddev *f, Hidreport *p)
+{
+	Touch *t;
+	Hidslot *s;
+	int i, n, m, id, on, moved, d, dd, dx, dy, click;
+	int fdx[16], fdy[16];
+	vlong now, sx, sy, my;
+
+	if((t = f->touch) == nil)
+		t = f->touch = emallocz(sizeof(Touch), 1);
+	now = nsec()/1000000;
+	n = m = on = moved = d = dx = dy = click = 0;
+	sx = sy = my = 0;
+	for(i = 0; i < p->ns; i++){
+		s = &p->s[i];
+		if(s->usage != 0x0D0022){
+			click |= s->b & 1;
+			continue;
+		}
+		if((s->abs & 3) != 3)
+			continue;
+		id = s->id & 15;
+		if(t->on & 1<<id){
+			dd = abs(s->x - t->lx[id]) + abs(s->y - t->ly[id]);
+			fdx[id] = s->x - t->lx[id];
+			fdy[id] = s->y - t->ly[id];
+			moved |= 1<<id;
+			my += s->y - t->ly[id];
+			m++;
+			if(dd > d){
+				d = dd;
+				dx = s->x - t->lx[id];
+				dy = s->y - t->ly[id];
+			}
+		}
+		t->lx[id] = s->x;
+		t->ly[id] = s->y;
+		on |= 1<<id;
+		sx += s->x;
+		sy += s->y;
+		n++;
+	}
+	t->on = on;
+	if(debug)
+		fprint(2, "pad: %lld ms %d fingers, click %d, down %d most %d b %d d %d %d\n",
+			now, n, click, t->down, t->most, t->b, dx, dy);
+
+	/* the pad's own button */
+	if(click && !t->click){
+		t->click = 1;
+		t->tc = now;
+		t->fid = -1;
+		memset(t->acc, 0, sizeof(t->acc));
+		if(t->g > 0)
+			gesture(f, t, 'c');
+		t->g = -1;
+		t->b = n >= 3 ? 2 : n == 2 ? 4 : 1;
+		mousein(f, 'm', 0, 0, t->b);
+	}else if(!click && t->click){
+		t->click = 0;
+		t->tc = now;
+		t->b = 0;
+		mousein(f, 'm', 0, 0, 0);
+	}
+	/* pressing the pad rolls the finger: hold the pointer */
+	if(t->tc != 0 && now - t->tc < Tfreeze)
+		dx = dy = 0;
+	if(t->click){
+		/*
+		 * drag with one finger only, the first to travel
+		 * a little, not the one resting on the click
+		 */
+		if((dx|dy) == 0){
+			/* still, or held: what moved now is no drag */
+			if(t->fid >= 0){
+				t->hx = t->lx[t->fid];
+				t->hy = t->ly[t->fid];
+			}
+			return;
+		}
+		if(t->fid < 0 || (moved & 1<<t->fid) == 0){
+			t->fid = -1;
+			for(i = 0; i < 16; i++){
+				if((moved & 1<<i) == 0)
+					continue;
+				if(t->acc[i] < Tstill)
+					t->acc[i] += abs(fdx[i]) + abs(fdy[i]);
+				if(t->acc[i] >= Tstill && t->fid < 0){
+					t->fid = i;
+					t->hx = t->lx[i];
+					t->hy = t->ly[i];
+				}
+			}
+			return;
+		}
+		/* follow it at Twobble behind, so wobble moves nothing */
+		dx = hyst(&t->hx, t->lx[t->fid]);
+		dy = hyst(&t->hy, t->ly[t->fid]);
+		if(dx|dy)
+			padmove(f, t, dx, dy);
+		return;
+	}
+
+	if(n == 0){
+		if(!t->down)
+			return;
+		if(t->g > 0)
+			gesture(f, t, 'e');
+		if(t->b == 0 && t->g == 0 && !t->scrolled
+		&& now - t->t0 < Ttap && t->travel < Tslop){
+			/* a tap */
+			i = t->most >= 3 ? 2 : t->most == 2 ? 4 : 1;
+			mousein(f, 'm', 0, 0, i);
+			mousein(f, 'm', 0, 0, 0);
+		}
+		memset(t, 0, sizeof(*t));
+		return;
+	}
+	if(!t->down){
+		t->down = 1;
+		t->t0 = now;
+	}
+	if(n > t->most)
+		t->most = n;
+	if(t->travel < Tslop)
+		t->travel += d;
+
+	if(t->most >= 3){
+		/* a tap is no gesture: wait for some travel */
+		if(t->g == 0 && t->travel < Tslop)
+			return;
+		fingers3(f, t, n, sx, sy);
+		return;
+	}
+	if(t->most == 1){
+		/* a landing finger wobbles: keep still till it means to move */
+		if(t->travel >= Tstill)
+			padmove(f, t, dx, dy);
+		return;
+	}
+	if(n < 2)
+		return;	/* the pointer stays until all have left */
+	/*
+	 * the mean travel of the fingers in this report and the last,
+	 * so one coming or going moves nothing; fingers moving up
+	 * scroll down, as the page follows them
+	 */
+	if(m > 0)
+		t->sy += my/m;
+	for(dy = t->sy; dy >= Padstep || dy <= -Padstep; dy = t->sy){
+		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
+		t->sy -= dy < 0 ? -Padstep : Padstep;
+		t->scrolled = 1;
+	}
+}
+
+static void
+touchreport(Hiddev *f, Hidreport *p)
+{
+	if(f->pad)
+		touchpad(f, p);
+	else
+		touchscreen(f, p);
+}
+
+/*
+ * Magic Trackpad 2 multitouch report: 12 bytes (report id 2,
+ * then the click in bit 0) and 9 bytes for each finger, with
+ * x, y in 13 bits each.  Make it slots as if parsed.
+ */
+enum {
+	Applex0	= -3678,
+	Applex1	= 3934,
+	Appley0	= -2478,
+	Appley1	= 2587,
+	Applew	= 1600,		/* the pad's size, 0.1 mm */
+	Appleh	= 1149,
+};
+
+static int
+applepad(Hidreport *p, int c)
+{
+	Hidslot *s;
+	uchar *t;
+	int x, y;
+
+	if(c < 12 || p->p[0] != 2 || (c - 12) % 9 != 0)
+		return 0;
+	s = p->s;
+	memset(s, 0, sizeof(*s));
+	s->valid = 1;
+	s->usage = 0x0D0005;
+	s->b = p->p[1] & 1;
+	p->ns = 1;
+	for(t = p->p+12; t+9 <= p->p+c && p->ns < nelem(p->s); t += 9){
+		if((t[3] & 0xC0) != 0x80)
+			continue;	/* not touching */
+		x = (int)((ulong)t[1]<<27 | (ulong)t[0]<<19) >> 19;
+		y = -((int)((ulong)t[3]<<30 | (ulong)t[2]<<22 | (ulong)t[1]<<14) >> 19);
+		if(x < Applex0)
+			x = Applex0;
+		if(x > Applex1)
+			x = Applex1;
+		if(y < Appley0)
+			y = Appley0;
+		if(y > Appley1)
+			y = Appley1;
+		s = &p->s[p->ns++];
+		memset(s, 0, sizeof(*s));
+		s->valid = 1;
+		s->usage = 0x0D0022;
+		s->id = t[8] & 15;
+		s->b = 1;
+		s->abs = 3;
+		/* both in units of the width, so a mm is a mm either way */
+		s->x = ((vlong)(x - Applex0) << 31) / (Applex1 - Applex0 + 1);
+		s->y = ((vlong)(y - Appley0) << 31) / (Appley1 - Appley0 + 1)
+			* Appleh / Applew;
+	}
+	p->touch = 1;
+	return 1;
 }
 
 static void
@@ -919,6 +1260,14 @@ readerproc(void* a)
 
 		memset(p.p, 0, sizeof(p.p));
 		c = read(f->ep->dfd, p.p, f->ep->maxpkt);
+		/* an Apple report longer than a packet comes in more reads */
+		while(f->apple && c > 0 && c % f->ep->maxpkt == 0
+		&& c + f->ep->maxpkt <= sizeof(p.p)){
+			i = read(f->ep->dfd, p.p+c, f->ep->maxpkt);
+			if(i <= 0)
+				break;
+			c += i;
+		}
 		if(c <= 0){
 			if(c < 0)
 				rerrstr(err, sizeof(err));
@@ -931,6 +1280,11 @@ readerproc(void* a)
 			devctl(f->dev, "reset");
 
 			hdfatal(f, err);
+		}
+
+		if(f->apple && applepad(&p, c)){
+			touchreport(f, &p);
+			continue;
 		}
 
 		p.o = 0;
@@ -1140,12 +1494,87 @@ gaomons620(Hiddev *f)
 	memmove(f->rep, descr, f->nrep = sizeof(descr));
 }
 
+/*
+ * Does the report descriptor have a touch pad
+ * (application collection 0x0D0005)?
+ */
+static int
+padrep(uchar *b, uchar *e)
+{
+	int i, n, v, page, usage;
+
+	page = 0;
+	usage = -1;
+	while(b < e){
+		if(b[0] == 0xFE){	/* long item */
+			if(b+1 >= e)
+				break;
+			b += 3 + b[1];
+			continue;
+		}
+		n = b[0] & 3;
+		if(n == 3)
+			n = 4;
+		if(b+n >= e)
+			break;
+		v = 0;
+		for(i = n; i > 0; i--)
+			v = v<<8 | b[i];
+		switch(b[0] & 0xFC){
+		case 0x04:	/* Usage Page */
+			page = v;
+			break;
+		case 0x08:	/* Usage */
+			usage = n == 4 ? v : page<<16 | v;
+			break;
+		case 0xA0:	/* Collection */
+			if(v == 1 && usage == 0x0D0005)
+				return 1;
+		case 0x80:	/* Input */
+		case 0x90:	/* Output */
+		case 0xB0:	/* Feature */
+			usage = -1;
+			break;
+		}
+		b += 1 + n;
+	}
+	return 0;
+}
+
+/*
+ * Magic Trackpad 2 sends fingers from its mouse
+ * interface after a feature report (as Linux does it).
+ */
 static void
-quirks(Hiddev *f)
+applemt(Hiddev *f, Iface *iface)
+{
+	static uchar mt[] = { 0x02, 0x01 };
+
+	if(iface->csp != PtrCSP)
+		return;
+	if(usbcmd(f->dev, Rh2d|Rclass|Riface, Setreport, 0x0300 | mt[0], iface->id,
+	    mt, sizeof(mt)) < 0){
+		fprint(2, "%s: %s: multitouch mode: %r\n", argv0, f->dev->dir);
+		return;
+	}
+	f->apple = 1;
+	f->pad = 1;
+}
+
+static void
+quirks(Hiddev *f, Iface *iface)
 {
 	Dev *d;
 	
 	d = f->dev;
+
+	if(padrep(f->rep, f->rep+f->nrep))
+		f->pad = 1;
+
+	if(d->usb->vid == 0x05ac && (d->usb->did == 0x0265 || d->usb->did == 0x0324)){
+		applemt(f, iface);
+		return;
+	}
 
 	if(d->usb->vid == 0x256c && d->usb->did == 0x006d){
 		gaomons620(f);
@@ -1209,7 +1638,7 @@ hdsetup(Dev *d, Ep *ep)
 		fprint(2, "%s: %s: opendevdata: %r\n", argv0, f->ep->dir);
 		goto Err;
 	}
-	quirks(f);
+	quirks(f, ep->iface);
 	procrfork(readerproc, f, Stack, RFNOTEG);
 	return 0;
 Err:
