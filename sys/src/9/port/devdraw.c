@@ -786,6 +786,19 @@ drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
 			shadowin(dst, a[i], R, s, rc);
 }
 
+/* the radius of l's corners, 0 if square */
+static int
+roundof(Comp *c, Memimage *l)
+{
+	switch(howof(c, l)){
+	case Shadow:
+	case Topshadow:
+		if(c->mask != nil)
+			return Dx(c->mask->image->r)/2;
+	}
+	return 0;
+}
+
 /*
  * whether l, drawn opaque, hides all of r: inside it but for its
  * corner squares, which its mask may let through
@@ -799,13 +812,7 @@ hides(Comp *c, Memimage *l, Rectangle r)
 	if(l->layer->save == nil)
 		return 0;
 	R = l->layer->screenr;
-	rc = 0;
-	switch(howof(c, l)){
-	case Shadow:
-	case Topshadow:
-		if(c->mask != nil)
-			rc = Dx(c->mask->image->r)/2;
-	}
+	rc = roundof(c, l);
 	return rectinrect(r, Rect(R.min.x+rc, R.min.y, R.max.x-rc, R.max.y))
 		|| rectinrect(r, Rect(R.min.x, R.min.y+rc, R.max.x, R.max.y-rc));
 }
@@ -868,14 +875,14 @@ barshadow(Memimage *dst, Rectangle clip, Memimage *l, Memimage *sh)
  * a floating bar's, over what is under it.
  */
 static void
-composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
+compose1(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 {
 	Memscreen *s;
 	Memimage *l, *f, *m, *sh, *bsh;
 	int how;
 
 	s = c->ds->screen;
-	if(!rectclip(&r, s->image->r) || !rectclip(&r, dst->r))
+	if(r.min.x >= r.max.x || r.min.y >= r.max.y)
 		return;
 	m = nil;
 	if(c->mask != nil)
@@ -916,6 +923,56 @@ composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 			drawshadow(dst, r, l->layer->screenr, sh, m!=nil? Dx(m->r)/2 : 0);
 		drawlayer(dst, r, l, m, edgeof(c, l));
 	}
+}
+
+static int
+min(int a, int b)
+{
+	return a < b? a : b;
+}
+
+static int
+max(int a, int b)
+{
+	return a > b? a : b;
+}
+
+/*
+ * r inside a round window but over its corner squares, as what a
+ * program draws in it inside its border is: the window's corners and
+ * the bands between them made apart, so all but the corners comes
+ * from the window alone
+ */
+static void
+composeinto(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
+{
+	Memscreen *s;
+	Memimage *f;
+	Rectangle R;
+	int rc, x0, x1, y0, y1;
+
+	s = c->ds->screen;
+	if(!rectclip(&r, s->image->r) || !rectclip(&r, dst->r))
+		return;
+	for(f=s->frontmost; f!=nil; f=f->layer->rear)
+		if(f != c->cover && f != skip && f->layer->save != nil && rectinrect(r, f->layer->screenr))
+			break;
+	if(f == nil || hides(c, f, r) || (rc = roundof(c, f)) == 0){
+		compose1(c, dst, r, skip, nobar);
+		return;
+	}
+	R = f->layer->screenr;
+	x0 = R.min.x+rc;
+	x1 = R.max.x-rc;
+	y0 = R.min.y+rc;
+	y1 = R.max.y-rc;
+	compose1(c, dst, Rect(r.min.x, max(r.min.y, y0), r.max.x, min(r.max.y, y1)), skip, nobar);
+	compose1(c, dst, Rect(max(r.min.x, x0), r.min.y, min(r.max.x, x1), min(r.max.y, y0)), skip, nobar);
+	compose1(c, dst, Rect(max(r.min.x, x0), max(r.min.y, y1), min(r.max.x, x1), r.max.y), skip, nobar);
+	compose1(c, dst, Rect(r.min.x, r.min.y, min(r.max.x, x0), min(r.max.y, y0)), skip, nobar);
+	compose1(c, dst, Rect(max(r.min.x, x1), r.min.y, r.max.x, min(r.max.y, y0)), skip, nobar);
+	compose1(c, dst, Rect(r.min.x, max(r.min.y, y1), min(r.max.x, x0), r.max.y), skip, nobar);
+	compose1(c, dst, Rect(max(r.min.x, x1), max(r.min.y, y1), r.max.x, r.max.y), skip, nobar);
 }
 
 static void
