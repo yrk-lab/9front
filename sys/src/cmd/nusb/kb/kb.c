@@ -734,7 +734,7 @@ keykey(ushort *a, ushort k, int n)
 enum {
 	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
 	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
-	Tstep	= (1<<30)/24,	/* two fingers' travel per scroll step */
+	Tstep	= (1<<30)/12,	/* two fingers' travel per scroll step */
 
 	/* pads */
 	Ttap	= 250,		/* ms a tap may last */
