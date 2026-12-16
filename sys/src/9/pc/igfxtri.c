@@ -173,6 +173,8 @@ struct Hw
 static struct {
 	int	init;	/* 1 ready, -1 off, 0 to start */
 	int	resets;	/* after a batch did not finish, each within Resetgap of the last */
+	int	maxthreads;	/* the pixel shader's on this part: 40 GT1, 80 GT2 */
+	int	disjoint;	/* the call being made is igfxcopy's */
 	uvlong	lastreset;	/* when the last was, in fastticks */
 	VGAscr	*scr;
 	u32int	*mmio;
@@ -578,7 +580,10 @@ igfxinit(void)
 	default:
 		return -1;
 	case 0x0102: case 0x0106: case 0x010a:	/* Sandy Bridge GT1 */
+		ig.maxthreads = 40;
+		break;
 	case 0x0112: case 0x0116: case 0x0122: case 0x0126:	/* GT2 */
+		ig.maxthreads = 80;
 		break;
 	}
 	ig.scr = scr;
@@ -1089,6 +1094,67 @@ igfxfreed(Memdata *md)
  * in the GPU's copy alone.
  */
 static int	igfxzclear(Zcopy*, u32int);
+static int	igfxtri(Memtriparam*, Rectangle, Point);
+
+enum {
+	Mincopy	= 256*256,	/* pixels: below, the CPU's copy is as fast */
+};
+
+/*
+ * gpudraw: a copy of an image the GPU drew on (a finished frame, at
+ * swap) to another, as two 1:1 triangles sampled at the nearest
+ * texel, which is exact. It is queued after the batches that drew
+ * the frame, with no wait. The triangles share no pixel, so the call
+ * takes every pixel shader thread (Call.disjoint); 0 leaves it to
+ * the CPU.
+ */
+static int
+igfxcopy(Memdrawparam *par)
+{
+	Memimage *src, *dst;
+	Memtriparam t;
+	Vertex v[6];
+	Point d;
+	Hw *h;
+	int i, r;
+	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
+
+	src = par->src;
+	dst = par->dst;
+	h = src->data->hw;
+	if(!hwaccel || ig.init <= 0 || h == nil || h->rt == nil)
+		return 0;	/* the GPU never drew on it */
+	if(src->chan != dst->chan || (src->flags & Frepl) != 0
+	|| (par->state & Fullmask) != Fullmask)
+		return 0;
+	if(par->op != S && !(par->op == SoverD && (src->flags & Falpha) == 0))
+		return 0;
+	d = subpt(par->r.max, par->r.min);
+	if(d.x*d.y < Mincopy || !eqpt(d, subpt(par->sr.max, par->sr.min)))
+		return 0;
+	memset(v, 0, sizeof v);
+	for(i = 0; i < 6; i++){
+		v[i].xy.x = (corner[i] & 1 ? par->r.max.x : par->r.min.x) << 4;
+		v[i].xy.y = (corner[i] & 2 ? par->r.max.y : par->r.min.y) << 4;
+		v[i].uv.x = (corner[i] & 1 ? d.x : 0) << 16;
+		v[i].uv.y = (corner[i] & 2 ? d.y : 0) << 16;
+		v[i].q = ~0;
+		v[i].c = ~0;
+	}
+	t.dst = dst;
+	t.zbuf = nil;
+	t.src = src;
+	t.sp = par->sr.min;
+	t.v = v;
+	t.n = 6;
+	t.mode = 0;
+	t.op = S;
+	t.r = par->r;
+	ig.disjoint = 1;
+	r = igfxtri(&t, par->r, ZP);
+	ig.disjoint = 0;
+	return r;
+}
 
 static int
 igfxdraw(Memdrawparam *par)
@@ -1120,6 +1186,8 @@ igfxdraw(Memdrawparam *par)
 		z->state = Zgpu;
 		return 1;
 	}
+	if(igfxcopy(par))
+		return 1;
 	/* what the CPU or the blitter draws waits for the batches using its images */
 	hwwait(dst->data->hw);
 	if(par->src != nil)
@@ -1445,6 +1513,7 @@ struct Call
 	Gmap	*gm[3];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
+	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
 };
 
 /* the state of a call, and its kernel */
@@ -1635,9 +1704,10 @@ mkbatch(Call *c, int n)
 	 * a batch lose colour writes now and then (a later one's write
 	 * lost or landing before an earlier one's) on this linear
 	 * target; a Y-tiled target loses none at 40 or 80. Frames are
-	 * as fast at 8.
+	 * as fast at 8. A call none of whose fragments share a pixel
+	 * (igfxcopy's) has nothing to order and takes every thread.
 	 */
-	b[i++] = (8-1)<<25		/* threads */
+	b[i++] = ((c->disjoint ? ig.maxthreads : 8)-1)<<25	/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
@@ -1713,6 +1783,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 1;
 	memset(&c, 0, sizeof c);
 	hs = nil;
+	c.disjoint = ig.disjoint;
 	c.op = p->op;
 	c.mode = p->mode;
 	c.smooth = (p->mode & Tsmooth) != 0;
