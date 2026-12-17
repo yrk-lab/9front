@@ -627,6 +627,10 @@ threadmain(int argc, char **argv)
 			edevaux[edevn] += 4;
 			edev[edevn] = mkideblk;
 			edevt[edevn] = "ide block";
+		}else if(strncmp(edevaux[edevn], "cd:", 3) == 0){
+			edevaux[edevn] += 3;
+			edev[edevn] = mkidecd;
+			edevt[edevn] = "ide cd-rom";
 		}else{
 			edev[edevn] = mkvioblk;
 			edevt[edevn] = "virtio block";

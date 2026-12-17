@@ -27,6 +27,7 @@ PCIBar *mkpcibar(PCIDev *, u8int, u32int, u32int, void *, void *);
 PCICap *mkpcicap(PCIDev *, u8int, u32int (*)(PCICap *, u8int), void(*)(PCICap *, u8int, u32int, u32int));
 u32int allocbdf(void);
 Region *regptr(u64int);
+Region *mkregion(u64int, u64int, int);
 void *gptr(u64int, u64int);
 void *gend(void *);
 uintptr gpa(void *);
@@ -37,6 +38,7 @@ void elcr(u16int);
 int mkvionet(char *);
 int mkvioblk(char *);
 int mkideblk(char *);
+int mkidecd(char *);
 char* rcflush(int);
 void i8042kick(void *);
 #define GET8(p,n) (*((u8int*)(p)+(n)))
