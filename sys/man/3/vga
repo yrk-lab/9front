@@ -58,7 +58,12 @@ and
 choose one;
 .B legend
 shows that Escape does it (see
-.IR kbdfs (8)).
+.IR kbdfs (8));
+.B all
+gives the console the whole screen, without the logo, from then on,
+as a panic does and
+.IR fshalt (8)
+asks.
 .B *bootcons=full
 in
 .IR plan9.ini (8)
