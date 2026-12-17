@@ -47,12 +47,10 @@ Run under a window system that has
 such as
 .IR riva (1),
 it first writes
-.B solo
-to its window's
-.B /dev/wctl
-and
-.B nokprint
-there, so the other windows go and the kernel's prints are seen.
+.B halt
+there and waits for the window system to go, then prints under the
+logo of the boot screen that is back, in its strip (see
+.IR vga (3)).
 .PP
 .I Reboot
 restarts the machine it is invoked on. If an optional

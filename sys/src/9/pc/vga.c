@@ -418,7 +418,8 @@ vgascreenputs(char* s, int n)
 
 /*
  * called with drawlock held, from devdraw, when the window system
- * on the screen is gone: the whole screen the console's again
+ * on the screen is gone: the boot screen again, as it was left,
+ * the strip under the logo unless Esc made it full
  */
 static void
 vgascreengone(void)
@@ -428,7 +429,6 @@ vgascreengone(void)
 	scr = &vgascreen[0];
 	if(scr->gscreen == nil || screenputs != vgascreenputs)
 		return;
-	full = 1;
 	lock(&vgascreenlock);
 	drawboot(scr);
 	flushmemscreen(scr->gscreen->clipr);

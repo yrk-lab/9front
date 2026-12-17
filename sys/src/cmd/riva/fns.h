@@ -36,6 +36,7 @@ Rectangle	grabrect(Rectangle);
 void	contour(Image*, Rectangle, int, Image*);
 void	contourg(Image*, Rectangle, int, Image*, int);
 void	bootglide(void);
+void	haltglide(void);
 ulong	rolecol(int);
 ulong	mixcol(ulong, ulong, int, int);
 void	roundfill(Image*, Rectangle, int, Image*, Point);

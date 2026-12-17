@@ -348,40 +348,74 @@ mixcol(ulong a, ulong b, int k, int n)
  * moment, then gliding to the backdrop's mark as the desk turns to
  * the theme's
  */
-void
-bootglide(void)
+enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
+
+/*
+ * frame k of Steps of the glide on i: the logo from the boot screen's
+ * place (k = 0) to the backdrop's mark (k = Steps), easing out, the
+ * desk and the logo's colour from the boot screen's to the theme's
+ */
+static int
+glideframe(Image *i, int k)
 {
-	enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
 	Point c, p0, p1, p;
 	Image *desk, *col;
-	ulong d1, m1;
-	int k;
 
-	if(logo == nil || background == role[DDesk])
-		return;
 	c = Pt((screen->r.min.x+screen->r.max.x)/2, screen->r.min.y + Dy(screen->r)*467/1000);
 	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
 	p1 = subpt(screen->r.max, subpt(logo->r.max, logo->r.min));
 	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
-	d1 = rolecol(DDesk);
-	m1 = rolecol(DDeskmark);
-	for(k=0; k<=Steps; k++){
-		desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, d1, k, Steps));
-		col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, m1, k, Steps));
-		if(desk == nil || col == nil){
-			freeimage(desk);
-			freeimage(col);
-			return;
-		}
-		/* ease out: most of the way early */
-		p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
-		p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
-		draw(screen, screen->r, desk, nil, ZP);
-		draw(screen, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
-		flushimage(display, 1);
+	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Steps));
+	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Steps));
+	if(desk == nil || col == nil){
 		freeimage(desk);
 		freeimage(col);
+		return -1;
+	}
+	p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
+	p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
+	draw(i, screen->r, desk, nil, ZP);
+	draw(i, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
+	flushimage(display, 1);
+	freeimage(desk);
+	freeimage(col);
+	return 0;
+}
+
+void
+bootglide(void)
+{
+	int k;
+
+	if(logo == nil || background == role[DDesk])
+		return;
+	for(k=0; k<=Steps; k++){
+		if(glideframe(screen, k) < 0)
+			return;
 		sleep(k == 0? Hold : Step);
+	}
+}
+
+/*
+ * riva's last frames, at fshalt (wsys/ctl halt): the windows and the
+ * bar gone under the backdrop, then the glide backwards, the logo back
+ * where the kernel's boot screen draws it, which takes over as riva goes
+ */
+void
+haltglide(void)
+{
+	Image *i;
+	int k;
+
+	if(logo == nil || background == role[DDesk])
+		return;
+	i = allocwindow(wscreen, screen->r, Refnone, DNofill);
+	if(i == nil)
+		return;
+	for(k=Steps; k>=0; k--){
+		if(glideframe(i, k) < 0)
+			break;
+		sleep(k == Steps? Hold/2 : Step);
 	}
 }
 
