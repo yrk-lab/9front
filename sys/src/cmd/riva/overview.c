@@ -336,7 +336,7 @@ overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, i
 void
 overview(void)
 {
-	Window *v[Maxwin], *pick;
+	Window *v[Maxwin], *pick, *was;
 	Rectangle tr[Maxwin];
 	Image *o;
 	Channel *k;
@@ -347,6 +347,7 @@ overview(void)
 	Gest g;
 	Alt alts[4];
 
+	was = topfull();
 	n = tiles(v, tr, &cols, &cw);
 	if(n == 0 && ndesk == 1)
 		return;
@@ -524,4 +525,5 @@ Out:
 	for(i=0; i<nwindow; i++)
 		if(window[i] == pick)
 			wmakecurrent(pick);
+	barpeek(was);
 }
