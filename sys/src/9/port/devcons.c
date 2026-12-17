@@ -16,6 +16,7 @@ ulong	kprintinuse;		/* test and set whether /dev/kprint is open */
 int	iprintscreenputs = 1;
 
 int	panicking;
+int	consdump;	/* a dump of the kernel's state is being printed: the screen is all the console's */
 
 char	*sysname;
 
@@ -231,6 +232,7 @@ panic(char *fmt, ...)
 	if(panicking)
 		for(;;);
 	panicking = 1;
+	consdump = 1;
 
 	s = splhi();
 	strcpy(buf, "panic: ");

@@ -828,6 +828,7 @@ extern	Queue*	kprintoq;
 extern	int	nsyscall;
 extern	Palloc	palloc;
 extern	int	panicking;
+extern	int	consdump;
 extern	Queue*	serialoq;
 extern	char*	statename[];
 extern	Image*	swapimage;

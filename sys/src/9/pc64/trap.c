@@ -187,6 +187,7 @@ out:
 void
 dumpregs(Ureg* ureg)
 {
+	consdump = 1;
 	if(up)
 		iprint("cpu%d: registers for %s %lud\n",
 			m->machno, up->text, up->pid);
@@ -251,6 +252,7 @@ _dumpstack(Ureg *ureg)
 		iprint("dumpstack disabled\n");
 		return;
 	}
+	consdump = 1;
 	iprint("dumpstack\n");
 
 	x = 0;

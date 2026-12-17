@@ -2097,6 +2097,9 @@ drawwrite(Chan *c, void *a, long n, vlong)
 
 	if(c->qid.type & QTDIR)
 		error(Eisdir);
+	/* a kernel dump has the screen: nothing drawn over it */
+	if(consdump)
+		error("kernel dump on the screen");
 	cl = drawclient(c);
 	dlock();
 	if(waserror()){
