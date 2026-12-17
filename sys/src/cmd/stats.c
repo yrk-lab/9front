@@ -1587,7 +1587,10 @@ drawtitle(Machine *m)
 
 	if(notitle)
 		return;
+	/* one machine: its name over the label column too, whole, from the left */
 	x = labx;
+	if(nmach == 1)
+		x = screen->r.min.x;
 	y = screen->r.min.y+Labspace+font->height+Labspace;
 	dx = (screen->r.max.x-x)/nmach;
 	x += (m-mach)*dx;
