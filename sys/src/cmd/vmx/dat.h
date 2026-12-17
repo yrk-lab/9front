@@ -88,7 +88,7 @@ enum {
 struct PCIDev {
 	u32int bdf, viddid, clrev, subid;
 	u16int ctrl;
-	u8int irqno, irqactive;
+	u8int irqno, irqactive, irqpin;
 	PCIBar bar[6];
 	PCIDev *next;
 	PCICap *cap;

@@ -54,9 +54,16 @@ ctl(char *fmt, ...)
 	va_list va;
 	int rc;
 	
+	char *s;
+
+	/* one write per message: vfprint would split long ones */
 	va_start(va, fmt);
-	rc = vfprint(ctlfd, fmt, va);
+	s = vsmprint(fmt, va);
 	va_end(va);
+	if(s == nil)
+		return -1;
+	rc = write(ctlfd, s, strlen(s));
+	free(s);
 	return rc;
 }
 

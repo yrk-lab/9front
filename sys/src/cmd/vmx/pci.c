@@ -5,6 +5,7 @@
 #include "fns.h"
 
 PCIDev *pcidevs;
+static PCIDev *findpcidev(u32int);
 PCIBar membars, iobars;
 
 PCIDev *
@@ -19,6 +20,7 @@ mkpcidev(u32int bdf, u32int viddid, u32int clrev, int needirq)
 	d->clrev = clrev;
 	d->next = pcidevs;
 	d->irqno = needirq ? 0 : 0xff;
+	d->irqpin = needirq != 0;
 	for(n = 0; n < nelem(d->bar); n++){
 		d->bar[n].d = d;
 		d->bar[n].busnext = &d->bar[n];
@@ -33,7 +35,9 @@ u32int
 allocbdf(void)
 {
 	static int dev = 1;
-	
+
+	while(findpcidev(BDF(0, dev, 0)) != nil)
+		dev++;
 	return BDF(0, dev++, 0);
 }
 
@@ -183,7 +187,7 @@ pciread(PCIDev *d, int addr)
 	case 0x30: return 0; /* Expansion ROM */
 	case 0x34: return d->cap != nil ? d->cap->addr : 0; /* Capabilities */
 	case 0x38: return 0; /* Reserved */
-	case 0x3c: return 1 << 8 | d->irqno; /* Max_Lat, Min_Gnt, IRQ Pin, IRQ Line */
+	case 0x3c: return d->irqpin << 8 | d->irqno; /* Max_Lat, Min_Gnt, IRQ Pin, IRQ Line */
 	}
 	c = findpcicap(d, addr);
 	if(c != nil){
@@ -220,7 +224,12 @@ pciwrite(PCIDev *d, int addr, u32int val, u32int mask)
 		updatebar(&d->bar[n]);
 		return;
 	case 0x30: return;
-	case 0x3c: d->irqno = (d->irqno & ~mask | val & mask) & 0xff; pciirqupdate(); return;
+	case 0x3c:
+		if(d->irqpin == 0)
+			return;
+		d->irqno = (d->irqno & ~mask | val & mask) & 0xff;
+		pciirqupdate();
+		return;
 	}
 	c = findpcicap(d, addr);
 	if(c != nil && c->write != nil){

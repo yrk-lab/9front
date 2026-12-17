@@ -36,18 +36,23 @@ biosregions(void)
 		biosreg = mkregion(0x100000000ULL - biossize, 0x100000000ULL, REGALLOC|REGRX);
 }
 
-static void
-realseg(char *s, u16int sel, int perm)
-{
-	char buf[16];
+/* rset keeps the register name, so the names must stay */
+static char *segreg[][4] = {
+	{"cs", "csbase", "cslimit", "csperm"},
+	{"ds", "dsbase", "dslimit", "dsperm"},
+	{"es", "esbase", "eslimit", "esperm"},
+	{"fs", "fsbase", "fslimit", "fsperm"},
+	{"gs", "gsbase", "gslimit", "gsperm"},
+	{"ss", "ssbase", "sslimit", "ssperm"},
+};
 
-	rset(s, sel);
-	snprint(buf, sizeof(buf), "%sbase", s);
-	rset(buf, sel << 4);
-	snprint(buf, sizeof(buf), "%slimit", s);
-	rset(buf, 0xffff);
-	snprint(buf, sizeof(buf), "%sperm", s);
-	rset(buf, perm);
+static void
+realseg(int s, u16int sel, int perm)
+{
+	rset(segreg[s][0], sel);
+	rset(segreg[s][1], sel << 4);
+	rset(segreg[s][2], 0xffff);
+	rset(segreg[s][3], perm);
 }
 
 static void fwcfge820(void);
@@ -57,7 +62,7 @@ loadbios(void)
 {
 	uchar *img, *p;
 	vlong low;
-	int fd;
+	int fd, i;
 
 	img = emalloc(biossize);
 	fd = open(biosfile, OREAD);
@@ -78,12 +83,9 @@ loadbios(void)
 	/* processor state after reset: real mode, at f000:fff0 */
 	rset("cr0real", 0);
 	rset("efer", 0);
-	realseg("cs", 0xf000, 0x9b);
-	realseg("ds", 0, 0x93);
-	realseg("es", 0, 0x93);
-	realseg("fs", 0, 0x93);
-	realseg("gs", 0, 0x93);
-	realseg("ss", 0, 0x93);
+	realseg(0, 0xf000, 0x9b);
+	for(i = 1; i < nelem(segreg); i++)
+		realseg(i, 0, 0x93);
 	rset("gdtrbase", 0);
 	rset("gdtrlimit", 0xffff);
 	rset("idtrbase", 0);
@@ -135,6 +137,14 @@ bioshostbridge(void)
 	d->subid = 0x11001af4;
 	d->cfgread = pamread;
 	d->cfgwrite = pamwrite;
+	/*
+	 * PIIX3 ISA bridge and IDE function, so that firmware and
+	 * operating systems find the IDE controller on PCI.
+	 * The IDE function is in legacy mode (ports 0x1f0/0x170,
+	 * irq 14/15) without bus mastering.
+	 */
+	mkpcidev(BDF(0,1,0), 0x70008086, 0x06010000, 0);
+	mkpcidev(BDF(0,1,1), 0x70108086, 0x01010000, 0);
 }
 
 /*
