@@ -245,6 +245,9 @@ pmmcinit(SDio *io)
 
 	pcienable(p);
 
+	/* the interrupt can be an msi, a memory write: needs bus mastering */
+	pcisetbme(p);
+
 	if(p->did == 0x1180 && p->vid == 0xe823){	/* Ricoh */
 		/* Enable SD2.0 mode. */
 		pcicfgw8(p, 0xf9, 0xfc);
