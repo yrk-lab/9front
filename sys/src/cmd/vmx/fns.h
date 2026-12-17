@@ -28,6 +28,7 @@ PCICap *mkpcicap(PCIDev *, u8int, u32int (*)(PCICap *, u8int), void(*)(PCICap *,
 u32int allocbdf(void);
 Region *regptr(u64int);
 Region *mkregion(u64int, u64int, int);
+void modregion(Region *);
 void *gptr(u64int, u64int);
 void *gend(void *);
 uintptr gpa(void *);

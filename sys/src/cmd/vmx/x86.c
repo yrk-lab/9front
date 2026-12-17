@@ -787,7 +787,7 @@ decmodrm(Oper *o, int sz)
 		case 0: o->addr = rget(RBX) + rget(RSI); break;
 		case 1: o->addr = rget(RBX) + rget(RDI); break;
 		case 2: o->addr = rget(RBP) + rget(RSI); break;
-		case 3: o->addr = rget(RBX) + rget(RDI); break;
+		case 3: o->addr = rget(RBP) + rget(RDI); break;
 		case 4: o->addr = rget(RSI); break;
 		case 5: o->addr = rget(RDI); break;
 		case 6: o->addr = mod == 0 ? 0 : rget(RBP); break;
@@ -1088,14 +1088,23 @@ x86step(void)
 	step.seg = -1;
 	step.pc = rget(RPC);
 	step.npc = step.pc;
-	step.mode = 4;
+	/*
+	 * code size: 16 bits in real and virtual 8086 mode and for 16 bit
+	 * code segments.  Long mode code is decoded as 32 bit code, as before.
+	 */
+	if((rget("cr0real") & 1) == 0 || (rget(RFLAGS) & 1<<17) != 0)
+		step.mode = 2;
+	else if((rget("csperm") & (1<<13|1<<14)) == 0)
+		step.mode = 2;
+	else
+		step.mode = 4;
 	step.asz = step.osz = step.mode;
 	if(grab() < 0 || parseoper() < 0)
 		return 0;
 //	print("flags=%#ux modrm=%#ux sib=%#ux disp=%#ullx imm=%#ullx\n", step.flags, step.modrm, step.sib, step.disp, step.imm);
 //	print("op0: type=%#ux addr=%#ullx val=%#ullx sz=%d\n", , );
 //	print("op1: type=%#ux addr=%#ullx val=%#ullx sz=%d\n", step.op[1].type, step.op[1].addr, step.op[1].val, step.op[1].sz);
-	print("%#.*p %s (%#ux,%d,%#ullx,%#ullx) (%#ux,%d,%#ullx,%#ullx) si %#llux di %#llux\n", 2*step.mode, step.pc, enumconv((u8int)step.inf,buf,onames), step.op[0].type, step.op[0].sz, (uvlong)step.op[0].addr, step.op[0].val, step.op[1].type, step.op[1].sz, (uvlong)step.op[1].addr, step.op[1].val, rget(RSI), rget(RDI));
+	vmdebug("%#.*p %s (%#ux,%d,%#ullx,%#ullx) (%#ux,%d,%#ullx,%#ullx) si %#llux di %#llux", 2*step.mode, step.pc, enumconv((u8int)step.inf,buf,onames), step.op[0].type, step.op[0].sz, (uvlong)step.op[0].addr, step.op[0].val, step.op[1].type, step.op[1].sz, (uvlong)step.op[1].addr, step.op[1].val, rget(RSI), rget(RDI));
 	switch((u8int)step.inf){
 	case OMOV:
 		if((step.flags & (INSREP|INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}

@@ -22,6 +22,9 @@ int novga;
 VgaMode textmode = {
 	.w 640, .h 400, .no 3
 };
+static VgaMode planarmode;	/* graphics through the vga registers, size from the crtc */
+static void vgagraphupd(void);
+static void drawplanar(int);
 
 static Image *img, *bg;
 static Mousectl *mc;
@@ -45,7 +48,11 @@ struct VGA {
 	u32int pal[256];
 	Image *col[256];
 	Image *acol[16];
-	u8int crtc[0x18];
+	u8int crtc[0x19];
+	u8int latch[4];
+	u8int *plane[4];	/* 4 x 64 KB video memory for graphics modes */
+	int dirty;
+	u8int retrace;
 	QLock;
 } vga = {
 	.miscout 1,
@@ -167,7 +174,7 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 		if((vga.aidx & 0x80) != 0){
 			vmdebug("vga: attribute write %#.2x = %#.2x", vga.aidx & 0x1f, val);
 			vga.attr[vga.aidx & 0x1f] = val;
-			qlock(&vga); newpal(0, 0); qunlock(&vga);
+			qlock(&vga); newpal(0, 0); vga.dirty = 1; qunlock(&vga);
 		}else
 			vga.aidx = val & 0x3f;
 		vga.aidx ^= 0x80;
@@ -177,7 +184,8 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x3c5:
 		switch(vga.sidx){
 		case 0: vga.seq[vga.sidx] = val & 3; return 0;
-		case 4: vga.seq[vga.sidx] = val & 0xe; return 0;
+		case 1: case 2: case 3: vga.seq[vga.sidx] = val; vgagraphupd(); return 0;
+		case 4: vga.seq[vga.sidx] = val & 0xe; vgagraphupd(); return 0;
 		default: vmdebug("vga: write to unknown sequencer register %#ux (val=%#ux)", vga.sidx, val); return 0;
 		}
 	case 0x3c6: return 0;
@@ -185,35 +193,40 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x3c8: vga.wdidx = val << 2; return 0;
 	case 0x3c9:
 		vga.pal[vga.wdidx >> 2] = vga.pal[vga.wdidx >> 2] & ~(0xff << (~vga.wdidx << 3 & 24)) | val << 2 + (~vga.wdidx << 3 & 24);
-		qlock(&vga); newpal(vga.wdidx >> 2, 1); qunlock(&vga);
+		qlock(&vga); newpal(vga.wdidx >> 2, 1); vga.dirty = 1; qunlock(&vga);
 		vga.wdidx = vga.wdidx + 1 + (vga.wdidx >> 1 & 1) & 0x3ff;
 		return 0;
 	case 0x3ce: vga.gidx = val; return 0;
 	case 0x3cf:
 		switch(vga.gidx){
 		case 4: vga.graph[vga.gidx] = val & 3; break;
-		case 8: vga.graph[vga.gidx] = val; break;
+		case 0: case 1: case 2: case 3: case 5: case 7: case 8:
+			vga.graph[vga.gidx] = val;
+			break;
+		case 6:
+			vga.graph[vga.gidx] = val;
+			vgagraphupd();
+			break;
 		default:
 			vmdebug("vga: write to unknown graphics register %#ux (val=%#ux)", vga.gidx, val);
 		}
 		return 0;
 	case 0x3d4: vga.cidx = val; return 0;
 	case 0x3d5:
-		switch(vga.cidx){
-		case 10: case 11: case 12: case 13: case 14: case 15:
+		if(vga.cidx < nelem(vga.crtc)){
 			vga.crtc[vga.cidx] = val;
+			if(vga.cidx < 10 || vga.cidx > 15)
+				vgagraphupd();
 			return 0;
-		default:
-			vmdebug("vga: write to unknown CRTC register %#ux (val=%#ux)", vga.cidx, val);
 		}
+		vmdebug("vga: write to unknown CRTC register %#ux (val=%#ux)", vga.cidx, val);
 		return 0;
 	case 0x103c0: return vga.aidx & 0x3f;
 	case 0x103c1: return vga.attr[vga.aidx & 0x1f];
 	case 0x103c4: return vga.sidx;
 	case 0x103c5:	
 		switch(vga.sidx){
-		case 0:
-		case 4:
+		case 0: case 1: case 2: case 3: case 4:
 			return vga.seq[vga.sidx];
 		default: vmdebug("vga: read from unknown sequencer register %#ux (val=%#ux)", vga.sidx, val); return 0;
 		}
@@ -228,8 +241,7 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x103ce: return vga.gidx;
 	case 0x103cf:
 		switch(vga.gidx){
-		case 4:
-		case 8:
+		case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8:
 			return vga.graph[vga.gidx];
 		default:
 			vmdebug("vga: read from unknown graphics register %#ux", vga.gidx);
@@ -237,17 +249,18 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 		}
 	case 0x103d4: return vga.cidx;
 	case 0x103d5:
-		switch(vga.cidx){
-		case 10: case 11: case 12: case 13: case 14: case 15:
+		if(vga.cidx < nelem(vga.crtc))
 			return vga.crtc[vga.cidx];
-		default:
-			vmdebug("vga: read from unknown CRTC register %#ux", vga.cidx);
-			return 0;
-		}
+		vmdebug("vga: read from unknown CRTC register %#ux", vga.cidx);
+		return 0;
 	case 0x103ca:
-	case 0x103da:
 		vga.aidx &= 0x7f;
 		return 0;
+	case 0x103da:
+		/* input status 1: let programs waiting for (vertical) retrace see it come and go */
+		vga.aidx &= 0x7f;
+		vga.retrace ^= 9;
+		return vga.retrace;
 	}
 	return iowhine(isin, port, val, sz, "vga");
 }
@@ -626,6 +639,8 @@ drawproc(void *)
 		}
 		if(curmode == &textmode)
 			drawtext();
+		else if(curmode == &planarmode)
+			drawplanar(event != 0);
 		else
 			drawfb(event != 0);
 		event = 0;
@@ -760,11 +775,14 @@ vgainit(int new)
 	if(curmode == nil) return;
 	nextmode = curmode;
 	nexthbytes = curhbytes;
+	for(i = 0; i < 4; i++)
+		vga.plane[i] = emalloc(0x10000);
 	tfb = gptr(0xb8000, 0x8000);
 	if(tfb == nil)
 		sysfatal("got nil ptr for text framebuffer");
 	for(i = 0; i < 0x8000; i += 2)
 		PUT16(tfb, i, 0x0720);
+	vgareg = regptr(0xa0000);
 	if(fbsz != 0){
 		fb = gptr(fbaddr, fbsz);
 		if(fb == nil)
@@ -787,4 +805,236 @@ vgainit(int new)
 		mkpcibar(d, BARMEM32 | BARPREF, fbaddr, fbsz, nil, nil);
 		vesainit();
 	}
+}
+
+/*
+ * VGA graphics modes (such as mode 12h, 640x480 in 16 colours):
+ * while the graphics controller is in graphics mode, guest accesses
+ * to the 64 KB window at 0xa0000 trap and go through the planes,
+ * latches, write modes and bit mask of a real VGA.  The rest of the
+ * 0xa0000-0xbffff region keeps working as memory.
+ */
+static Region *vgareg;
+static char *vgaregseg;
+
+static u8int
+vgaalu(u8int d, u8int l)
+{
+	switch(vga.graph[3] >> 3 & 3){
+	case 1: return d & l;
+	case 2: return d | l;
+	case 3: return d ^ l;
+	}
+	return d;
+}
+
+static void
+vgawrite(u32int off, u8int val)
+{
+	u8int v, d, l, bm, sr, esr, mask;
+	int p, rot;
+
+	if((vga.seq[4] & 8) != 0){	/* chain 4 */
+		p = off & 3;
+		if((vga.seq[2] >> p & 1) != 0)
+			vga.plane[p][off >> 2 & 0xffff] = val;
+		vga.dirty = 1;
+		return;
+	}
+	mask = vga.seq[2] & 0xf;
+	rot = vga.graph[3] & 7;
+	v = val >> rot | val << 8 - rot;
+	bm = vga.graph[8];
+	sr = vga.graph[0];
+	esr = vga.graph[1];
+	for(p = 0; p < 4; p++){
+		if((mask >> p & 1) == 0)
+			continue;
+		l = vga.latch[p];
+		switch(vga.graph[5] & 3){
+		default:
+			d = (esr >> p & 1) != 0 ? -(sr >> p & 1) : v;
+			d = vgaalu(d, l);
+			d = d & bm | l & ~bm;
+			break;
+		case 1:
+			d = l;
+			break;
+		case 2:
+			d = vgaalu(-(val >> p & 1), l);
+			d = d & bm | l & ~bm;
+			break;
+		case 3:
+			d = vgaalu(-(sr >> p & 1), l);
+			d = d & (v & bm) | l & ~(v & bm);
+			break;
+		}
+		vga.plane[p][off] = d;
+	}
+	vga.dirty = 1;
+}
+
+static u8int
+vgaread(u32int off)
+{
+	u8int r, cc, dc;
+	int p;
+
+	if((vga.seq[4] & 8) != 0)
+		return vga.plane[off & 3][off >> 2 & 0xffff];
+	for(p = 0; p < 4; p++)
+		vga.latch[p] = vga.plane[p][off];
+	if((vga.graph[5] & 8) == 0)
+		return vga.latch[vga.graph[4] & 3];
+	/* read mode 1: colour compare */
+	cc = vga.graph[2];
+	dc = vga.graph[7];
+	r = 0xff;
+	for(p = 0; p < 4; p++)
+		if((dc >> p & 1) != 0)
+			r &= ~(vga.latch[p] ^ -(cc >> p & 1));
+	return r;
+}
+
+static int
+vgammio(uintptr pa, void *val, int sz, int wr)
+{
+	u32int base, size, off;
+	uchar *v;
+	int i;
+
+	switch(vga.graph[6] >> 2 & 3){
+	case 0: base = 0xa0000; size = 0x20000; break;
+	case 1: base = 0xa0000; size = 0x10000; break;
+	case 2: base = 0xb0000; size = 0x8000; break;
+	default: base = 0xb8000; size = 0x8000; break;
+	}
+	v = val;
+	for(i = 0; i < sz; i++, pa++){
+		off = pa - base;
+		if(pa < base || off >= size){
+			/* not decoded by the vga: plain memory */
+			if(wr)
+				PUT8(vgareg->v, pa - vgareg->start, v[i]);
+			else
+				v[i] = GET8(vgareg->v, pa - vgareg->start);
+			continue;
+		}
+		off &= 0xffff;
+		if(wr)
+			vgawrite(off, v[i]);
+		else
+			v[i] = vgaread(off);
+	}
+	return 0;
+}
+
+/* the graphics controller changed: enter or leave graphics mode */
+static void
+vgagraphupd(void)
+{
+	int graphics, w, h, scan, resized;
+	VgaMode *m;
+
+	resized = 0;
+	if(vgareg == nil || curmode != &textmode && curmode != &planarmode)
+		return;
+	graphics = (vga.graph[6] & 1) != 0;
+	if(graphics != (vgareg->mmio != nil)){
+		if(graphics){
+			vgaregseg = vgareg->segname;
+			vgareg->segname = nil;
+			vgareg->mmio = vgammio;
+		}else{
+			vgareg->segname = vgaregseg;
+			vgareg->mmio = nil;
+		}
+		modregion(vgareg);
+	}
+	m = &textmode;
+	if(graphics){
+		w = (vga.crtc[1] + 1) * 8;
+		h = (vga.crtc[0x12] | (vga.crtc[7] & 2) << 7 | (vga.crtc[7] & 0x40) << 3) + 1;
+		scan = (vga.crtc[9] & 0x1f) + 1;
+		if((vga.crtc[9] & 0x80) != 0)
+			scan *= 2;
+		h /= scan;
+		if((vga.seq[4] & 8) != 0)
+			w /= 2;
+		if(w > 0 && h > 0 && w <= 1024 && h <= 1024){
+			resized = planarmode.w != w || planarmode.h != h;
+			planarmode.w = w;
+			planarmode.h = h;
+			planarmode.chan = XRGB32;
+			planarmode.hbytes = w * 4;
+			planarmode.sz = w * h * 4;
+			m = &planarmode;
+		}
+	}
+	qlock(&vga);
+	if(nextmode != m || resized){
+		nextmode = m;
+		nexthbytes = m->hbytes;
+		/* drawproc only notices a change of mode or of bytes per line */
+		if(curmode == m)
+			curhbytes = -1;
+	}
+	vga.dirty = 1;
+	qunlock(&vga);
+}
+
+static u32int
+vgaattrcol(int i)
+{
+	int x;
+
+	x = vga.attr[i & 0xf] & 0x3f;
+	if((vga.attr[0x10] & 0x80) != 0)
+		x = x & 0xf | (vga.attr[0x14] & 3) << 4;
+	x |= (vga.attr[0x14] & 0xc) << 4;
+	return vga.pal[x] >> 8;
+}
+
+static void
+drawplanar(int redraw)
+{
+	static u32int *buf;
+	static int bufsz;
+	u32int *bp, start, stride, a;
+	int x, y, w, h, i, c;
+
+	if(!vga.dirty && !redraw)
+		return;
+	vga.dirty = 0;
+	w = curmode->w;
+	h = curmode->h;
+	if(bufsz < w * h){
+		free(buf);
+		bufsz = w * h;
+		buf = emalloc(bufsz * 4);
+	}
+	start = vga.crtc[12] << 8 | vga.crtc[13];
+	stride = vga.crtc[0x13] * 2;
+	bp = buf;
+	if((vga.seq[4] & 8) != 0){
+		/* 256 colours, chain 4: four pixels per address, one in each plane */
+		for(y = 0; y < h; y++){
+			a = start * 4 + y * stride * 4;
+			for(x = 0; x < w; x++, a++)
+				*bp++ = vga.pal[vga.plane[a & 3][a >> 2 & 0xffff]] >> 8;
+		}
+	}else{
+		for(y = 0; y < h; y++){
+			a = start + y * stride;
+			for(x = 0; x < w; x++){
+				c = 0;
+				for(i = 0; i < 4; i++)
+					c |= (vga.plane[i][(a + (x >> 3)) & 0xffff] >> (7 - (x & 7)) & 1) << i;
+				*bp++ = vgaattrcol(c & vga.attr[0x12]);
+			}
+		}
+	}
+	loadimage(img, Rect(0, 0, w, h), (uchar*)buf, w * h * 4);
+	draw(screen, picr, img, nil, ZP);
+	flushimage(display, 1);
 }
