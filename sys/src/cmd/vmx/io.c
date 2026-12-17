@@ -92,7 +92,7 @@ rtcio(int isin, u16int port, u32int val, int sz, void *)
 	if(sz != 1) vmerror("rtc: access size %d != 1", sz);
 	val = (u8int) val;
 	switch(isin << 16 | port){
-	case 0x70: addr = val; return 0;
+	case 0x70: addr = val & 0x7f; return 0;	/* bit 7 is the NMI mask */
 	case 0x71:
 		switch(addr){
 		case 0xa: cmos[addr] = val & 0x7f; rtcset(); break;

@@ -102,6 +102,8 @@ newpal(int l, int n)
 	int x;
 
 	assert(l >= 0 && n + l <= 256);
+	if(display == nil)	/* no -v: the VGA registers work, nothing is drawn */
+		return;
 	for(; n-- > 0; l++){
 		freeimage(vga.col[l]);
 		vga.col[l] = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, vga.pal[l]);

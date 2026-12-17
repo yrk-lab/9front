@@ -564,7 +564,8 @@ fetch32(int acc)
 	if(r1 = fetch8(acc), r1 < 0) return -1;
 	if(r2 = fetch8(acc), r2 < 0) return -1;
 	if(r3 = fetch8(acc), r3 < 0) return -1;
-	return r0 | r1 << 8 | r2 << 16 | r3 << 24;
+	/* unsigned: a top byte >= 0x80 must not read as the error value */
+	return (u32int)(r0 | r1 << 8 | r2 << 16 | (u32int)r3 << 24);
 }
 
 static int

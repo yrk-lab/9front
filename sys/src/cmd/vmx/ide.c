@@ -933,10 +933,16 @@ idecmd(IDE *d, u8int cmd)
 		}
 		d->stat = IDEDRDY|IDEDSC;
 		break;
+	case 0xa1: /* identify packet device: not a packet device */
+		d->stat = IDEDRDY|IDEDSC|IDEERR;
+		d->err = IDEABRT;
+		ideirq(d, 1);
+		break;
 	default:
 		vmerror("ide%zd: unknown command %#ux", d-ide, cmd);
 		d->stat = IDEDRDY|IDEDSC|IDEERR;
 		d->err = IDEABRT;
+		ideirq(d, 1);
 	}
 }
 
