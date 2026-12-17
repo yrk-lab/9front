@@ -166,6 +166,14 @@ for LCD light level (default is 5) and
 .I -v
 for volume (default is 3).  Values can be negative to essentially swap
 the decrement and increment keys.
+.PP
+.I Shortcuts
+acts on the volume and mute keys of any keyboard and works with any
+.IR audio (3)
+driver, so other machines with such keys can run it too.
+Where the driver has no mute switch of its own,
+mute sets the volume to 0 and unmute (or a volume key)
+brings back the old level.
 .SH SOURCE
 .B /sys/src/cmd/reform
 .SH SEE ALSO

@@ -5,6 +5,8 @@
 
 static int lightstep = 5, volstep = 3;
 static int light, vol, actl;
+static int muted, unmute[2];
+static char *volname;
 
 static void
 aplumb(char *s)
@@ -14,6 +16,89 @@ aplumb(char *s)
 	if((f = plumbopen("send", OWRITE)) >= 0){
 		plumbsendtext(f, "shortcuts", "audio", "/", s);
 		close(f);
+	}
+}
+
+/*
+ * read the "mix" volume, or "master" if there is no mixer.
+ * steps are done here: not every driver takes "+3" or "-3".
+ */
+static int
+getvol(int v[2])
+{
+	char b[1024], *l, *e, *f[4];
+	int n, nf;
+
+	if((n = pread(vol, b, sizeof(b)-1, 0)) <= 0)
+		return -1;
+	b[n] = 0;
+	volname = nil;
+	for(l = b; l < b+n; l = e+1){
+		if((e = strchr(l, '\n')) == nil)
+			e = b+n;
+		*e = 0;
+		if((nf = tokenize(l, f, nelem(f))) < 2)
+			continue;
+		if(strcmp(f[0], "mix") == 0 || strcmp(f[0], "master") == 0 && volname == nil){
+			volname = strcmp(f[0], "mix") == 0 ? "mix" : "master";
+			v[0] = atoi(f[1]);
+			v[1] = nf > 2 ? atoi(f[2]) : v[0];
+		}
+	}
+	return volname != nil ? 0 : -1;
+}
+
+static void
+setvol(int v[2])
+{
+	int i;
+
+	for(i = 0; i < 2; i++){
+		if(v[i] < 0)
+			v[i] = 0;
+		if(v[i] > 100)
+			v[i] = 100;
+	}
+	fprint(vol, "%s %d %d", volname, v[0], v[1]);
+}
+
+static void
+stepvol(int d)
+{
+	int v[2];
+
+	if(getvol(v) < 0)
+		return;
+	if(muted){
+		v[0] = unmute[0];
+		v[1] = unmute[1];
+		muted = 0;
+	}
+	v[0] += d;
+	v[1] += d;
+	setvol(v);
+}
+
+static void
+togglemute(void)
+{
+	int v[2];
+
+	/* audio drivers with a mute switch of their own */
+	if(fprint(actl, "master toggle") > 0)
+		return;
+
+	if(getvol(v) < 0)
+		return;
+	if(muted){
+		muted = 0;
+		setvol(unmute);
+	}else{
+		muted = 1;
+		unmute[0] = v[0];
+		unmute[1] = v[1];
+		v[0] = v[1] = 0;
+		setvol(v);
 	}
 }
 
@@ -43,20 +128,18 @@ process(char *s)
 			else if(r == Kbrtup)
 				fprint(light, "lcd %+d", lightstep);
 			else if(r == Kmute)
-				fprint(actl, "master toggle");
+				togglemute();
 			else if(r == Ksbwd)
 				aplumb("key <");
 			else if(r == Ksfwd)
 				aplumb("key >");
 			else if(r == Kpause)
 				aplumb("key p");
-			else if(r == Kvoldn){
-				if(fprint(vol, "mix %+d", -volstep) < 0)
-					fprint(vol, "master %+d", -volstep);
-			}else if(r == Kvolup){
-				if(fprint(vol, "mix %+d", volstep) < 0)
-					fprint(vol, "master %+d", volstep);
-			}else{
+			else if(r == Kvoldn)
+				stepvol(-volstep);
+			else if(r == Kvolup)
+				stepvol(volstep);
+			else{
 				skip = 0;
 			}
 		}
@@ -101,7 +184,7 @@ main(int argc, char **argv)
 	}ARGEND
 
 	light = open("/dev/light", OWRITE);
-	vol = open("/dev/volume", OWRITE);
+	vol = open("/dev/volume", ORDWR);
 	actl = open("/dev/audioctl", OWRITE);
 	for(i = 0;;){
 		if((n = read(0, b+i, sizeof(b)-i)) <= 0)
@@ -114,7 +197,7 @@ main(int argc, char **argv)
 			}
 		}
 		memmove(b, b+i, j-i);
-		i -= j;
+		i = j-i;
 	}
 
 	exits(nil);
