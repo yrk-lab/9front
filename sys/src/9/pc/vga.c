@@ -23,7 +23,9 @@
  * strip does, in the text colour on the window background, with the
  * logo moved up and, if it must, made smaller to stay clear of them;
  * *bootcons=full starts that way.  "bootcons legend" shows the key
- * that does it.
+ * that does it.  A dump of the kernel's state (panic, registers,
+ * stack) takes the whole screen, a window system's too: its lines and
+ * the ones before them over all of it, no logo, nothing drawn after.
  */
 enum
 {
@@ -31,8 +33,8 @@ enum
 	Text	= 0xE8E8E6FF,
 	Back	= 0x1E1E21FF,
 
-	Nline	= 64,		/* lines kept */
-	Linelen	= 160,
+	Nline	= 128,		/* lines kept */
+	Linelen	= 256,
 	Nstrip	= 4,
 	Nfull	= 24,
 	Margin	= 40,
@@ -41,6 +43,7 @@ enum
 
 static char	conl[Nline][Linelen];	/* the last is being written */
 static int	full;
+static int	big;	/* a kernel dump: the whole screen */
 static int	legend;
 static Memimage	*logo;
 static int	logogen;	/* counts the logos made */
@@ -175,6 +178,8 @@ consr(VGAscr *scr, int f)
 
 	s = scr->gscreen->clipr;
 	h = scr->memdefont->height;
+	if(big)
+		return Rect(s.min.x+h, s.min.y+h/2, s.max.x-h, s.max.y-h/2);
 	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
 	r.min.y = r.max.y - (f? Nfull : Nstrip)*h;
 	if(r.min.y < s.min.y+Margin)
@@ -268,10 +273,10 @@ drawcons(VGAscr *scr)
 
 	r = consr(scr, full);
 	h = scr->memdefont->height;
-	memimagedraw(scr->gscreen, r, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	memimagedraw(scr->gscreen, r, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
 	o = conl[Nline-1][0] == 0;	/* an empty line being written takes no room */
 	n = Dy(r)/h;
-	if(!full && n > Nstrip)
+	if(!full && !big && n > Nstrip)
 		n = Nstrip;
 	if(n > Nline-o)
 		n = Nline-o;
@@ -280,11 +285,11 @@ drawcons(VGAscr *scr)
 		p.y -= h;
 		s = conl[Nline-1-o-i];
 		c = col[Nstrip+2];
-		if(!full)
+		if(!full && !big)
 			c = col[i];
 		memimagestring(scr->gscreen, p, c, ZP, scr->memdefont, s);
 	}
-	if(legend){
+	if(legend && !big){
 		s = full? "Esc  back" : "Esc  console";
 		p = memsubfontwidth(scr->memdefont, s);
 		p = Pt(scr->gscreen->clipr.max.x-Margin-p.x, r.max.y-h);
@@ -299,8 +304,8 @@ drawboot(VGAscr *scr)
 	Memimage *l;
 
 	s = scr->gscreen->clipr;
-	memimagedraw(scr->gscreen, s, col[full? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
-	if((l = logoat(scr, &r)) != nil)
+	memimagedraw(scr->gscreen, s, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	if(!big && (l = logoat(scr, &r)) != nil)
 		memimagedraw(scr->gscreen, r, col[Nstrip+2], ZP, l, l->r.min, SoverD);
 	drawcons(scr);
 }
@@ -379,6 +384,11 @@ vgascreenputs(char* s, int n)
 	 */
 	gotdraw = canqlock(&drawlock);
 
+	if(consdump && !big){
+		big = 1;
+		drawboot(scr);
+		flushmemscreen(scr->gscreen->clipr);
+	}
 	r = consr(scr, full);
 	wid = Dx(r);
 	e = s + n;

@@ -240,6 +240,7 @@ dumpregs2(Ureg* ureg)
 void
 dumpregs(Ureg* ureg)
 {
+	consdump = 1;
 	dumpregs2(ureg);
 
 	/*
@@ -285,6 +286,7 @@ _dumpstack(Ureg *ureg)
 		iprint("dumpstack disabled\n");
 		return;
 	}
+	consdump = 1;
 	iprint("dumpstack\n");
 
 	x = 0;
