@@ -2308,14 +2308,17 @@ drawmesg(Client *client, void *av, int n)
 				 * composed, a new window paints nothing on the
 				 * screen: it is filled behind the cover, and
 				 * shows when the screen is next composed, not
-				 * while a hold keeps what the screen shows
+				 * while a hold keeps what the screen shows.  It
+				 * is put there by relinking: the cover put back
+				 * over it would read the screen under it into
+				 * its backing store, slow from a framebuffer.
 				 */
 				cp = compof(scrn);
 				l = memlalloc(scrn, r, reffn, 0, cp != nil? DNofill : value);
 				if(l == 0)
 					error(Edrawmem);
 				if(cp != nil){
-					memltofront(cp->cover);
+					compbehind(cp, &l, 1);
 					if(value != DNofill)
 						compfill(l, value);
 					compdamage(cp, l->layer->screenr);
