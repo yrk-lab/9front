@@ -178,7 +178,13 @@ pciread(PCIDev *d, int addr)
 	case 0x00: return d->viddid;
 	case 0x04: return 0xa00000 | (d->cap != nil ? 1<<20 : 0) | d->ctrl;
 	case 0x08: return d->clrev;
-	case 0x0c: return 0; /* BIST, Header Type, Latency Timer, Cache Size */
+	case 0x0c: /* BIST, Header Type, Latency Timer, Cache Size */
+		/* function 0 of a device with more functions: multifunction bit */
+		if((d->bdf & 0x700) == 0)
+			for(n = 1; n < 8; n++)
+				if(findpcidev(d->bdf | n << 8) != nil)
+					return 0x800000;
+		return 0;
 	case 0x10: case 0x14: case 0x18: case 0x1c: case 0x20: case 0x24:
 		n = addr - 0x10 >> 2;
 		return d->bar[n].addr | d->bar[n].type;

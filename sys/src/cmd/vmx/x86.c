@@ -1077,8 +1077,8 @@ opcstack(void)
 	return 1;
 }
 
-int
-x86step(void)
+static int
+x86step0(void)
 {
 	uvlong val, valb;
 	uvlong rflags;
@@ -1131,4 +1131,19 @@ x86step(void)
 		giveup();
 		return 0;
 	}
+}
+
+/*
+ * Emulate the instruction at pc and move pc past it.
+ * The exit's instruction length is not defined for EPT violations.
+ */
+int
+x86step(void)
+{
+	int rc;
+
+	rc = x86step0();
+	if(rc > 0)
+		rset(RPC, step.npc);
+	return rc;
 }

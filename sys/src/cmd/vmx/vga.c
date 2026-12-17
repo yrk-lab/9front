@@ -23,6 +23,8 @@ VgaMode textmode = {
 	.w 640, .h 400, .no 3
 };
 static VgaMode planarmode;	/* graphics through the vga registers, size from the crtc */
+static Region *vgareg;	/* 0xa0000-0xbffff */
+static char *vgaregseg;
 static void vgagraphupd(void);
 static void drawplanar(int);
 
@@ -814,8 +816,6 @@ vgainit(int new)
  * latches, write modes and bit mask of a real VGA.  The rest of the
  * 0xa0000-0xbffff region keeps working as memory.
  */
-static Region *vgareg;
-static char *vgaregseg;
 
 static u8int
 vgaalu(u8int d, u8int l)
