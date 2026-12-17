@@ -1068,21 +1068,23 @@ bartop(void)
  * Over a fullscreen window the bar is away, under it; with nobar it
  * is away above the screen.  Pushing the
  * mouse on against the top of the screen, Pushes moves there in a
- * row, each within Pushtime of the last and not going across, brings
- * it down over the window, floating, its shadow over the window;
- * there it works as ever.  A second after the mouse leaves it, it
- * goes back up.
+ * row, each within Pushtime of the last and not going across, for
+ * Pushhold at least, brings it down over the window, floating, its
+ * shadow over the window: touching the top on the way to a window's
+ * tag does not.  There it works as ever.  A second after the mouse
+ * leaves it, it goes back up.
  */
 enum
 {
-	Pushes	= 4,
-	Pushtime	= 400,	/* ms */
+	Pushes	= 8,
+	Pushtime	= 200,	/* ms */
+	Pushhold	= 300,	/* ms */
 	Barhold	= 1000,	/* ms */
 	Floattime	= 120,	/* ms, coming down or going up */
 };
 
 static int	pushes;
-static vlong	lastpush;
+static vlong	firstpush, lastpush;
 static Point	lastxy;
 static vlong	leftat;	/* ms, when the mouse left the floating bar; 0 if on it */
 
@@ -1215,11 +1217,13 @@ barfloat(Mouse *m)
 	}
 	if(pushes > 0 && now-lastpush < Pushtime && abs(m->xy.x-lastxy.x) <= 2)
 		pushes++;
-	else
+	else{
 		pushes = 1;
+		firstpush = now;
+	}
 	lastpush = now;
 	lastxy = m->xy;
-	if(pushes < Pushes)
+	if(pushes < Pushes || now-firstpush < Pushhold)
 		return 0;
 	pushes = 0;
 	floatdown();
