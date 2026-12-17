@@ -1205,6 +1205,17 @@ fdcio(int isin, u16int port, u32int val, int sz, void *)
 	return iowhine(isin, port, val, sz, "fdc");
 }
 
+/* system control port a: a20 is always enabled */
+static u32int
+sysctlio(int isin, u16int, u32int val, int, void *)
+{
+	if(isin)
+		return 2;
+	if((val & 1) != 0)
+		vmerror("port 0x92: reset not supported");
+	return 0;
+}
+
 static u32int
 nopio(int, u16int, u32int, int, void *)
 {
@@ -1246,6 +1257,7 @@ IOHandler handlers[] = {
 	0x3c0, 0x3df, vgaio, nil,
 	0x3f8, 0x3ff, uartio, nil,
 	0x4d0, 0x4d1, picio, nil,
+	0x92, 0x92, sysctlio, nil,
 	0xcf8, 0xcff, pciio, nil,
 	0xfee0, 0xfeef, vesaio, nil,
 	0x510, 0x511, fwcfgio, nil, /* firmware configuration */
