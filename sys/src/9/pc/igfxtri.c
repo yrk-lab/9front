@@ -173,6 +173,8 @@ struct Hw
 	Gmap	*rt, *tex;	/* its pages, as a target and as a texture */
 	Zcopy	*z;	/* a depth buffer's copy */
 	u32int	seq;	/* the last batch that drew on or with the image */
+	uchar	disc;	/* discards' look at the texels, plus 1; 0 not looked */
+	Rectangle	discr;	/* of this rectangle of them */
 };
 
 static struct {
@@ -907,27 +909,17 @@ alphazero(u32int t)
 	return (t & 0xFF) == 0 ? (t == 0 ? Kkill : Kadd) : Kclear;
 }
 
+/* the rule for the texels of src alone: a plain loop over words */
 static int
-discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+texdiscards(Memimage *src)
 {
-	int i, x, y, k, r, sh, w;
+	int x, y, r, sh, w;
 	u32int t, *p;
 
 	r = Kclear;
-	for(i = 0; i < n; i++)
-		if((k = alphazero(v[i].c)) > r)
-			r = k;
-	if(plain){
-		if((k = alphazero(srgba)) > r)
-			r = k;
-		return r;
-	}
-	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32)
-		return r;
-	/* every call scans the texture: keep it a plain loop over words */
 	sh = src->chan == RGBA32 ? 0 : 24;
 	w = Dx(src->r);
-	for(y = src->r.min.y; y < src->r.max.y && r != Kadd; y++){
+	for(y = src->r.min.y; y < src->r.max.y; y++){
 		p = (u32int*)byteaddr(src, Pt(src->r.min.x, y));
 		for(x = 0; x < w; x++){
 			t = p[x];
@@ -938,6 +930,41 @@ discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 		}
 	}
 	return r;
+}
+
+static int
+discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
+{
+	int i, k, r;
+	Hw *h;
+
+	r = Kclear;
+	for(i = 0; i < n; i++)
+		if((k = alphazero(v[i].c)) > r)
+			r = k;
+	if(plain){
+		if((k = alphazero(srgba)) > r)
+			r = k;
+		return r;
+	}
+	if(src->depth != 32 || src->chan == XRGB32 || src->chan == XBGR32 || r == Kadd)
+		return r;
+	/*
+	 * Looking at every texel takes long for a big texture drawn
+	 * often (Warzone 2100's take a whole CPU): the answer is kept
+	 * with the image until it is drawn on (igfxsync, or by the GPU).
+	 */
+	h = ishwimage(src) ? nil : gethw(src->data);
+	if(h != nil && h->disc != 0 && eqrect(h->discr, src->r))
+		k = h->disc - 1;
+	else{
+		k = texdiscards(src);
+		if(h != nil){
+			h->disc = k + 1;
+			h->discr = src->r;
+		}
+	}
+	return k > r ? k : r;
 }
 
 /*
@@ -1069,6 +1096,8 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	if(ishwimage(i))
 		igfxbltwait();	/* the blits, on the screen */
 	hwwait(i->data->hw);
+	if(mode != Mread && i->data->hw != nil)
+		((Hw*)i->data->hw)->disc = 0;	/* the CPU draws on it */
 	z = zof(i->data);
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
@@ -2049,6 +2078,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		gstamp(c.gm[k]);
 	if(i > 0){
 		hd->seq = ig.seq;
+		hd->disc = 0;
 		if(c.m.tex)
 			hs->seq = ig.seq;
 		if(z != nil)
