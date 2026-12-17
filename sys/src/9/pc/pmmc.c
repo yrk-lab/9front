@@ -185,12 +185,39 @@ mmcinterrupt(Ureg*, void *arg)
 	iunlock(c);
 }
 
+/*
+ * On Ricoh R5C832 multi-function chips the proprietary
+ * MMC function (1180/0843) takes the card away from the
+ * SDHCI function.  Disable it through the firewire function,
+ * as Linux does.  The functions after it move down by one.
+ */
+static void
+ricohmmcoff(void)
+{
+	Pcidev *p;
+	int e, b;
+
+	p = nil;
+	while((p = pcimatch(p, 0x1180, 0x0832)) != nil){
+		if(BUSFNO(p->tbdf) != 0)
+			continue;
+		b = pcicfgr8(p, 0xcb);
+		if(b & 2)
+			continue;
+		e = pcicfgr8(p, 0xca);
+		pcicfgw8(p, 0xca, 0x57);
+		pcicfgw8(p, 0xcb, b | 2);
+		pcicfgw8(p, 0xca, e);
+	}
+}
+
 static int
 pmmcinit(SDio *io)
 {
 	static Pcidev *p;
 	Ctlr *c;
 
+	ricohmmcoff();
 	while((p = pcimatch(p, 0, 0)) != nil){
 		if(p->mem[0].size < 256 || (p->mem[0].bar & 1) != 0)
 			continue;
