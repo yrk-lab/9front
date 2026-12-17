@@ -90,7 +90,7 @@ idereset(IDE *d)
 		qunlock(&d->io);
 		d->stat = IDEDRDY | IDEDSC;
 		d->err = 1;
-		d->flags &= IDEPRESENT | IDEKEEPFEAT;
+		d->flags &= IDEPRESENT | IDEKEEPFEAT | IDEATAPI;
 		d->sec = d->cnt = 1;
 		d->cyl = 0;
 		d->head = 0xa0;
