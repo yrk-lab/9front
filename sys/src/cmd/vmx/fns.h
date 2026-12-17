@@ -56,3 +56,8 @@ int x86access(int, uintptr, int, uvlong*, int, int, TLB *);
 u32int io(int, u16int, u32int, int);
 int x86step(void);
 uvlong nanosec(void);
+extern char *biosfile;
+void biosregions(void);
+void loadbios(void);
+void bioshostbridge(void);
+void fwcfgfile(char *);

@@ -195,6 +195,8 @@ pciread(PCIDev *d, int addr)
 		}
 		return val;
 	}
+	if(d->cfgread != nil && d->cfgread(d, addr, &val))
+		return val;
 	vmdebug("pcidev %.6ux: ignoring read from addr %#ux", d->bdf, addr);
 	return 0;
 }
@@ -225,6 +227,8 @@ pciwrite(PCIDev *d, int addr, u32int val, u32int mask)
 		c->write(c, addr - c->addr, val, mask);
 		return;
 	}
+	if(d->cfgwrite != nil && d->cfgwrite(d, addr, val, mask))
+		return;
 	vmdebug("pcidev %.6ux: ignoring write to addr %#ux, val %#ux", d->bdf, addr, val);
 }
 
@@ -266,7 +270,10 @@ pciinit(void)
 	iobars.busprev = &iobars;
 	membars.busprev = &membars;
 	membars.busnext = &membars;
-	mkpcidev(BDF(0,0,0), 0x01008086, 0x06000000, 0);
+	if(biosfile != nil)
+		bioshostbridge();
+	else
+		mkpcidev(BDF(0,0,0), 0x01008086, 0x06000000, 0);
 }
 
 void

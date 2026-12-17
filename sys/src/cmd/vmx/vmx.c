@@ -573,6 +573,7 @@ usage(void)
 		*p = ' ';
 	fprint(2, "usage: %s [ -M mem ] [ -c com1rd[,com1wr] ] [ -C com2rd[,com2r] ] [ -n nic ]\n", argv0);
 	fprint(2, "       %s [ -d blockfile ] [ -m module ] [ -v|-w vga ] [ -9 srv ] kernel [ args ... ]\n", blanks);
+	fprint(2, "       %s [ -d blockfile ] [ -v|-w vga ] [ -f name=file ] -b bios\n", blanks);
 	threadexitsall("usage");
 }
 
@@ -632,6 +633,12 @@ threadmain(int argc, char **argv)
 		}
 		edevn++;
 		break;
+	case 'b':
+		biosfile = strdup(EARGF(usage()));
+		break;
+	case 'f':
+		fwcfgfile(EARGF(usage()));
+		break;
 	case 'D':
 		debug++;
 		break;
@@ -654,9 +661,13 @@ threadmain(int argc, char **argv)
 	default:
 		usage();
 	} ARGEND;
-	if(argc < 1) usage();
-	cmdlinen = argc - 1;
-	cmdlinev = argv + 1;
+	if(biosfile != nil){
+		if(argc != 0) usage();
+	}else{
+		if(argc < 1) usage();
+		cmdlinen = argc - 1;
+		cmdlinev = argv + 1;
+	}
 	
 	if(gmemsz < 1<<20) sysfatal("640 KB of RAM is not enough for everyone");
 	mkregion(0, 0xa0000, REGALLOC|REGFREE|REGRWX);
@@ -672,9 +683,14 @@ threadmain(int argc, char **argv)
 		if(fbaddr != (u32int) fbaddr || (u32int)(fbaddr+fbsz) < fbaddr) sysfatal("framebuffer must be within first 4 GB");
 		mkregion(fbaddr, fbaddr+fbsz, REGALLOC|REGRWX);
 	}
+	if(biosfile != nil)
+		biosregions();
 	vmxsetup();
 	mksegment(segname);
-	loadkernel(argv[0]);
+	if(biosfile != nil)
+		loadbios();
+	else
+		loadkernel(argv[0]);
 	pciinit();
 
 	vgainit(newwin);

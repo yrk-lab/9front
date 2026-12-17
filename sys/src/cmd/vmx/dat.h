@@ -93,6 +93,9 @@ struct PCIDev {
 	PCIDev *next;
 	PCICap *cap;
 	u8int capalloc;
+	/* device specific registers outside the capability list */
+	int (*cfgread)(PCIDev *, u8int, u32int *);
+	int (*cfgwrite)(PCIDev *, u8int, u32int, u32int);
 };
 
 struct PCICap {

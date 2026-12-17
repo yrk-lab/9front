@@ -1232,6 +1232,7 @@ u32int vgaio(int, u16int, u32int, int, void *);
 u32int pciio(int, u16int, u32int, int, void *);
 u32int vesaio(int, u16int, u32int, int, void *);
 u32int ideio(int, u16int, u32int, int, void *);
+u32int fwcfgio(int, u16int, u32int, int, void *);
 IOHandler handlers[] = {
 	0x20, 0x21, picio, nil,
 	0x40, 0x43, pitio, nil,
@@ -1247,6 +1248,7 @@ IOHandler handlers[] = {
 	0x4d0, 0x4d1, picio, nil,
 	0xcf8, 0xcff, pciio, nil,
 	0xfee0, 0xfeef, vesaio, nil,
+	0x510, 0x511, fwcfgio, nil, /* firmware configuration */
 
 	0x170, 0x177, ideio, nil, /* ide secondary */
 	0x376, 0x376, ideio, nil, /* ide secondary (aux) */
