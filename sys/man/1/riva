@@ -430,14 +430,13 @@ draws everything again as a change of theme does, keeping the
 theme: the backdrop, the bar and the windows' frames, and each
 window gets a new image, as after a resize, for its program to
 redraw.
-.IR Fshalt (8)
-writes
-.B nokprint
-there and
-.B solo
-to its window's
-.BR wctl ,
-so its last prints are seen.
+.B Halt
+ends riva as its start began, backwards: the windows and the bar go
+under the backdrop, its logo glides back to where the kernel's boot
+screen has it as the desk turns to the boot screen's, and riva exits,
+the boot screen taking over;
+.IR fshalt (8)
+writes it.
 .PP
 The bar's items are files too: each is a directory in
 .BR /dev/wsys/bar ,

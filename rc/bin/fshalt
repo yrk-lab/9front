@@ -20,14 +20,17 @@ if(~ $reboot yes && ~ $#* 1){
 		bootf=`{builtin pwd}^/$bootf
 }
 
-# riva goes first, out of its windows' note groups so as not to go
-# with them; then the boot screen is back, the logo and the console's
-# last lines under it, and all that follows prints there
+# riva goes first, gliding its logo back to the boot screen's, with
+# fshalt out of its windows' note groups so as not to go with them;
+# then the boot screen is back, the logo and the console's last lines
+# under it, and all that follows prints there
 if(test -e /dev/wsys/ctl && ! ~ $fshaltcons 1){
 	rfork s
+	echo halt >/dev/wsys/ctl
+	for(i in 1 2 3 4 5 6 7 8 9 10)
+		if(ps | grep -s ' riva$')
+			sleep 0.5
 	kill riva | rc
-	while(ps | grep -s ' riva$')
-		sleep 1
 	echo bootcons strip >'#v/vgactl' >[2]/dev/null
 	fshaltcons=1 exec /bin/rc /rc/bin/fshalt $args </dev/null >'#c/cons' >[2=1]
 }

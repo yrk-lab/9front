@@ -496,6 +496,10 @@ runcmd(int c)
 	case Cnokprint:
 		kprintstop();
 		break;
+	case Chalt:
+		haltglide();
+		send(exitchan, nil);
+		break;
 	case Credraw:
 		themeto(theme);
 		break;

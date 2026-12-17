@@ -799,6 +799,7 @@ static struct {
 	"redraw",	Credraw,
 	"bar",	Cbar,
 	"nobar",	Cnobar,
+	"halt",	Chalt,
 };
 
 char*

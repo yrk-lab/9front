@@ -385,6 +385,7 @@ enum
 	Credraw,	/* everything drawn again, as at a theme switch */
 	Cbar,		/* the bar in its strip */
 	Cnobar,		/* the bar away, the strip the windows' */
+	Chalt,		/* the logo back to the boot screen's, and riva gone (fshalt) */
 	Cdesk	= 16,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
