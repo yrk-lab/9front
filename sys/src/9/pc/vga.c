@@ -44,6 +44,7 @@ enum
 static char	conl[Nline][Linelen];	/* the last is being written */
 static int	full;
 static int	big;	/* a kernel dump: the whole screen */
+static int	fresh = Nline;	/* lines since a window system went: the strip shows none older */
 static int	legend;
 static Memimage	*logo;
 static int	logogen;	/* counts the logos made */
@@ -278,6 +279,8 @@ drawcons(VGAscr *scr)
 	n = Dy(r)/h;
 	if(!full && !big && n > Nstrip)
 		n = Nstrip;
+	if(!full && !big && n > fresh+!o)
+		n = fresh+!o;
 	if(n > Nline-o)
 		n = Nline-o;
 	p = Pt(r.min.x, r.max.y);
@@ -315,6 +318,8 @@ newline(void)
 {
 	memmove(conl[0], conl[1], (Nline-1)*Linelen);
 	conl[Nline-1][0] = 0;
+	if(fresh < Nline)
+		fresh++;
 }
 
 static void
@@ -419,7 +424,8 @@ vgascreenputs(char* s, int n)
 /*
  * called with drawlock held, from devdraw, when the window system
  * on the screen is gone: the boot screen again, as it was left,
- * the strip under the logo unless Esc made it full
+ * the strip under the logo unless Esc made it full; the strip empty,
+ * for what comes now (fshalt's prints), the older lines kept for Esc
  */
 static void
 vgascreengone(void)
@@ -430,6 +436,9 @@ vgascreengone(void)
 	if(scr->gscreen == nil || screenputs != vgascreenputs)
 		return;
 	lock(&vgascreenlock);
+	if(conl[Nline-1][0] != 0)
+		newline();
+	fresh = 0;
 	drawboot(scr);
 	flushmemscreen(scr->gscreen->clipr);
 	unlock(&vgascreenlock);
