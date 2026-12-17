@@ -1844,6 +1844,25 @@ loadtrans(Igfx *igfx, Trans *t)
 }
 
 static void
+loadplanes(Igfx *igfx, Pipe *p)
+{
+	/* program plane */
+	loadreg(igfx, p->dsp->cntr);
+	loadreg(igfx, p->dsp->linoff);
+	loadreg(igfx, p->dsp->stride);
+	loadreg(igfx, p->dsp->tileoff);
+	loadreg(igfx, p->dsp->size);
+	loadreg(igfx, p->dsp->pos);
+	loadreg(igfx, p->dsp->surf);	/* arm */
+	loadreg(igfx, p->dsp->leftsurf);
+
+	/* program cursor */
+	loadreg(igfx, p->cur->cntr);
+	loadreg(igfx, p->cur->pos);
+	loadreg(igfx, p->cur->base);	/* arm */
+}
+
+static void
 enablepipe(Igfx *igfx, int x)
 {
 	int i;
@@ -1893,20 +1912,7 @@ enablepipe(Igfx *igfx, int x)
 	/* enable cpu pipe */
 	loadtrans(igfx, p);
 
-	/* program plane */
-	loadreg(igfx, p->dsp->cntr);
-	loadreg(igfx, p->dsp->linoff);
-	loadreg(igfx, p->dsp->stride);
-	loadreg(igfx, p->dsp->tileoff);
-	loadreg(igfx, p->dsp->size);
-	loadreg(igfx, p->dsp->pos);
-	loadreg(igfx, p->dsp->surf);	/* arm */
-	loadreg(igfx, p->dsp->leftsurf);
-
-	/* program cursor */
-	loadreg(igfx, p->cur->cntr);
-	loadreg(igfx, p->cur->pos);
-	loadreg(igfx, p->cur->base);	/* arm */
+	loadplanes(igfx, p);
 
 	/* enable planes */
 	if(igfx->type == TypeG45) {
@@ -2144,14 +2150,112 @@ err:
 	trace("%s: checkgtt: %r\n", igfx->ctlr->name);
 }
 
+/* the hardware holds r's value already, but for the bits in m */
+static int
+samereg(Igfx *igfx, Reg r, u32int m)
+{
+	u32int v;
+
+	if(r.a == 0)
+		return 1;
+	v = rr(igfx, r.a);
+	if(((v ^ r.v) & ~m) == 0)
+		return 1;
+	trace("%s: %#ux is %#ux, not %#ux\n", igfx->ctlr->name, r.a, v, r.v);
+	return 0;
+}
+
+static int
+sametrans(Igfx *igfx, Trans *t)
+{
+	int i;
+
+	for(i=0; i<2; i++)
+		if(!samereg(igfx, t->dm[i], 0) || !samereg(igfx, t->dn[i], 0)
+		|| !samereg(igfx, t->lm[i], 0) || !samereg(igfx, t->ln[i], 0))
+			return 0;
+	if(t->dpll != nil)
+		if(!samereg(igfx, t->dpll->ctrl, 0) || !samereg(igfx, t->dpll->fp0, 0)
+		|| !samereg(igfx, t->dpll->fp1, 0))
+			return 0;
+	return samereg(igfx, t->ht, 0) && samereg(igfx, t->hb, 0)
+		&& samereg(igfx, t->hs, 0) && samereg(igfx, t->vt, 0)
+		&& samereg(igfx, t->vb, 0) && samereg(igfx, t->vs, 0)
+		&& samereg(igfx, t->vss, 0) && samereg(igfx, t->dpctl, 0)
+		&& samereg(igfx, t->conf, 1<<30);	/* state */
+}
+
+static int
+samepipe(Igfx *igfx, Pipe *p)
+{
+	Fdi *f;
+
+	if(!samereg(igfx, p->conf, 1<<30))
+		return 0;
+	if((p->conf.v & 1<<31) == 0)
+		return 1;	/* off and stays off */
+	if(!sametrans(igfx, p) || !samereg(igfx, p->src, 0) || !samereg(igfx, p->clksel, 0))
+		return 0;
+	if(p->pfit != nil)
+		if(!samereg(igfx, p->pfit->ctrl, 0) || !samereg(igfx, p->pfit->winpos, 0)
+		|| !samereg(igfx, p->pfit->winsize, 0))
+			return 0;
+	f = p->fdi;
+	if(f->rxctl.a == 0)
+		return 1;
+	/* the fdi link up as init wants it: lanes, bpc, framing */
+	return (f->txctl.v & f->rxctl.v & 1<<31) != 0
+		&& samereg(igfx, f->txctl, 0) && samereg(igfx, f->rxctl, 0)
+		&& samereg(igfx, f->rxtu[0], 0) && samereg(igfx, f->rxtu[1], 0)
+		&& samereg(igfx, f->rxmisc, 0) && sametrans(igfx, f);
+}
+
+/*
+ * The hardware runs the mode init made already, as after a
+ * kexec: the pipes and ports can stay on, no blank.
+ * DisplayPort links and Haswell's DDIs are always set up again.
+ */
+static int
+samemode(Igfx *igfx)
+{
+	int x;
+
+	if(igfx->type == TypeHSW)
+		return 0;
+	for(x = 0; x < nelem(igfx->dp); x++)
+		if(igfx->dp[x].ctl.v & 1<<31)
+			return 0;
+	for(x = 0; x < nelem(igfx->hdmi); x++)
+		if(!samereg(igfx, igfx->hdmi[x].ctl, 0))
+			return 0;
+	for(x = 0; x < nelem(igfx->dpllsel); x++)
+		if(!samereg(igfx, igfx->dpllsel[x], 0))
+			return 0;
+	for(x = 0; x < igfx->npipe; x++)
+		if(!samepipe(igfx, &igfx->pipe[x]))
+			return 0;
+	return samereg(igfx, igfx->ppcontrol, 0xFFFF0000)	/* unlock key */
+		&& samereg(igfx, igfx->lvds, 0) && samereg(igfx, igfx->adpa, 0)
+		&& samereg(igfx, igfx->sdvob, 0) && samereg(igfx, igfx->sdvoc, 0)
+		&& samereg(igfx, igfx->drefctl, 0) && samereg(igfx, igfx->rawclkfreq, 0)
+		&& samereg(igfx, igfx->vgacntrl, 0);
+}
+
 static void
 load(Vga* vga, Ctlr* ctlr)
 {
 	Igfx *igfx;
 	Mode box;
-	int x, y;
+	int x, y, keep;
 
 	igfx = vga->private;
+
+	/* the mode is set already: leave the pipes and ports on */
+	keep = samemode(igfx);
+	if(keep){
+		trace("%s: mode already set\n", ctlr->name);
+		goto Mem;
+	}
 
 	/* power lcd off */
 	if(igfx->ppcontrol.a != 0){
@@ -2191,11 +2295,21 @@ load(Vga* vga, Ctlr* ctlr)
 	for(x = 0; x < igfx->npipe; x++)
 		disablepipe(igfx, x);
 
+Mem:
 	/* check if enough memory has been mapped for requested mode */
 	box = *vga->mode;
 	box.x = vga->virtx;
 	box.y = vga->virty;
 	checkgtt(igfx, &box);
+
+	if(keep){
+		/* only point the planes at the framebuffer */
+		for(x = 0; x < igfx->npipe; x++)
+			if(igfx->pipe[x].conf.v & 1<<31)
+				loadplanes(igfx, &igfx->pipe[x]);
+		ctlr->flag |= Fload;
+		return;
+	}
 
 	if(igfx->type == TypeG45){
 		/* toggle dsp a on and off (from enable sequence) */
