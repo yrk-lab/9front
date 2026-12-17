@@ -100,7 +100,7 @@ fn x {
 
 	# turn off disk drives
 	for(i in $s)
-		echo config spec $i switch off >>'#S/sdctl'
+		echo config spec $i switch off >>'#S/sdctl' >[2]/dev/null
 
 	if(~ $reboot yes){
 		echo rebooting...
