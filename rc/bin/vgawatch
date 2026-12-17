@@ -20,11 +20,14 @@ if(~ $#last 0)
 while(){
 	# sleep on the hotplug interrupt; poll where there is none
 	# one read takes one whole event; read(1) would take a byte of each
+	# a sleep that fails too: the file system is gone, as at fshalt
 	if(! dd -if /dev/vgaevent -bs 64 -count 1 >/dev/null >[2]/dev/null)
-		sleep 2
+		if(! sleep 2 >[2]/dev/null)
+			exit
 	# let the connector settle, and gather what else comes
-	sleep 1
-	now=`{displays}
+	if(! sleep 1 >[2]/dev/null)
+		exit
+	now=`{displays >[2]/dev/null}
 	if(! ~ $"now $"last){
 		# the mode last set by aux/vga -l, by hand too, if any
 		if(test -r '#ec/vgasize'){
