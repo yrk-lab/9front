@@ -21,14 +21,14 @@ if(~ $reboot yes && ~ $#* 1){
 }
 
 # riva goes first, out of its windows' note groups so as not to go
-# with them; then the console has the whole screen, and all that
-# follows prints there
+# with them; then the boot screen is back, the logo and the console's
+# last lines under it, and all that follows prints there
 if(test -e /dev/wsys/ctl && ! ~ $fshaltcons 1){
 	rfork s
 	kill riva | rc
 	while(ps | grep -s ' riva$')
 		sleep 1
-	echo bootcons all >'#v/vgactl' >[2]/dev/null
+	echo bootcons strip >'#v/vgactl' >[2]/dev/null
 	fshaltcons=1 exec /bin/rc /rc/bin/fshalt $args </dev/null >'#c/cons' >[2=1]
 }
 

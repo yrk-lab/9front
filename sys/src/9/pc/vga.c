@@ -26,8 +26,6 @@
  * that does it.  A dump of the kernel's state (panic, registers,
  * stack) takes the whole screen, a window system's too: its lines and
  * the ones before them over all of it, no logo, nothing drawn after.
- * "bootcons all", which fshalt writes, gives the console the whole
- * screen the same way, for good.
  */
 enum
 {
@@ -500,8 +498,6 @@ vgabootcons(VGAscr *scr, char *how)
 		full = 0;
 	else if(strcmp(how, "legend") == 0)
 		legend = 1;
-	else if(strcmp(how, "all") == 0)
-		big = 1;
 	else
 		error(Ebadarg);
 	lock(&vgascreenlock);
