@@ -2,6 +2,7 @@
 # fshalt [-r [kernel]] - sync (flush) and, if possible, halt all file servers
 #	and optionally reboot
 rfork en
+args=($*)
 reboot=no
 bootf=()
 if(~ $1 -r){
@@ -19,10 +20,16 @@ if(~ $reboot yes && ~ $#* 1){
 		bootf=`{builtin pwd}^/$bootf
 }
 
-# a window system's other windows go, its kernel prints to the screen
-if(test -e /dev/wsys/ctl){
-	echo solo >/dev/wctl >[2]/dev/null
-	echo nokprint >/dev/wsys/ctl >[2]/dev/null
+# riva goes first, out of its windows' note groups so as not to go
+# with them; then the console has the whole screen, and all that
+# follows prints there
+if(test -e /dev/wsys/ctl && ! ~ $fshaltcons 1){
+	rfork s
+	kill riva | rc
+	while(ps | grep -s ' riva$')
+		sleep 1
+	echo bootcons all >'#v/vgactl' >[2]/dev/null
+	fshaltcons=1 exec /bin/rc /rc/bin/fshalt $args </dev/null >'#c/cons' >[2=1]
 }
 
 path=(/bin)
