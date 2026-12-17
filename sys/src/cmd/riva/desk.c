@@ -129,12 +129,13 @@ frame(Rectangle r, int wid, Image *col)
 void
 cycle(int back)
 {
-	Window *v[Maxwin], *t;
+	Window *v[Maxwin], *t, *was;
 	Channel *k;
 	char *s;
 	Rune c;
 	int i, n, done;
 
+	was = topfull();
 	n = deskwins(v, Shown, curdesk);
 	if(n == 0)
 		return;
@@ -180,8 +181,13 @@ cycle(int back)
 		free(s);
 	chanfree(k);
 	frame(ZR, 0, nil);
-	if(done > 0 && iswindow(v[i]))
+	if(done > 0 && iswindow(v[i])){
+		/* back on the window it began from: lit again all the same */
+		if(v[i] == input)
+			wlit(v[i]);
 		wmakecurrent(v[i]);
+		barpeek(was);
+	}
 }
 
 /* the top window shown is fullscreen */
@@ -409,7 +415,11 @@ deskswitch(int d, int doslide)
 void
 deskgo(int d)
 {
+	Window *t;
+
+	t = topfull();
 	deskswitch(d, 1);
+	barpeek(t);
 }
 
 /*
@@ -673,14 +683,49 @@ deskmove(Window *w, int d)
 	return nil;
 }
 
+/* w out of fullscreen at once, back at its size on the desktop it came from */
+static void
+fullquit(Window *w)
+{
+	Image *i;
+	Rectangle r;
+
+	fullout(w);
+	w->fullscreen = 0;
+	r = w->normr;
+	if(Dx(w->screenr) > 0)
+		i = allocwindow(wscreen, r, Refbackup, DNofill);
+	else{
+		i = allocimage(display, r, w->i->chan, 0, DNofill);
+		r = ZR;
+	}
+	if(i == nil)
+		return;
+	incref(w);
+	wsendctlmesg(w, Reshaped, r, i);
+	/* as it is now, before it is hidden or shown again */
+	waitdrawn(w, i);
+	wclose(w);
+}
+
 /*
  * w dropped on desktop d on the bar, ndesk for a new one: w goes
- * there as it is, the desktop shown stays
+ * there as it is, a fullscreen one out of fullscreen; the desktop
+ * shown stays
  */
 void
 deskdrop(Window *w, int d)
 {
+	int sp;
+
 	setmon(w->mon);
+	if(w->fullscreen){
+		/* its space goes: the desktops after it move down one */
+		sp = deskfrom[w->desk] != 0? w->desk : ndesk;
+		fullquit(w);
+		if(d > sp)
+			d--;
+	}
 	if(d == ndesk){
 		if(ndesk >= Maxdesk)
 			return;

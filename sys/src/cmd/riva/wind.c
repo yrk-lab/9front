@@ -78,8 +78,6 @@ wtop(Point pt)
 	return w;
 }
 
-static void	wlit(Window*);
-
 void
 wcurrent(Window *w)
 {
@@ -111,7 +109,7 @@ wcurrent(Window *w)
  * w is the new input: its border has focus marks now. The caller
  * may be w's own winctl, so don't wait if its queue is full.
  */
-static void
+void
 wlit(Window *w)
 {
 	Wctlmesg wcm;

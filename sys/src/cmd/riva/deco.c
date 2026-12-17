@@ -977,7 +977,7 @@ drawbars(void)
  * unless the window on top is fullscreen
  */
 /* the top window shown, if it is fullscreen */
-static Window*
+Window*
 topfull(void)
 {
 	Window *w, *t;
@@ -1193,6 +1193,27 @@ barfloat(Mouse *m)
 }
 
 /*
+ * a switch from was, the fullscreen window on top before it, nil if
+ * none: if it brought another fullscreen window up, the bar comes down
+ * over it as when the mouse is pushed against the top, its labels
+ * saying which window it is, and goes up as after the mouse leaves it
+ */
+void
+barpeek(Window *was)
+{
+	Window *t;
+
+	t = topfull();
+	if(bar == nil || floating || t == nil || t == was)
+		return;
+	floatdown();
+	if(!ptinrect(mouse->xy, bar->r)){
+		leftat = nsec()/1000000;
+		proccreate(sinkproc, nil, 1024);
+	}
+}
+
+/*
  * the bar in its strip, or away as over a fullscreen window, the
  * strip the windows': none of them moves
  */
@@ -1233,11 +1254,11 @@ barmini(Point p)
 	return -1;
 }
 
-/* p is on the bar, as shown or floating */
+/* p is on the bar, as shown, floating or over Overview */
 int
 barunder(Point p)
 {
-	return bar != nil && (!away() || floating) && ptinrect(p, bar->r);
+	return bar != nil && (!away() || floating || overviewing) && ptinrect(p, bar->r);
 }
 
 static Image	*popi;	/* the desktop popped under a drag */
@@ -1260,13 +1281,13 @@ bardrag(Window *w, Point p)
 
 	d = -1;
 	if(w != nil && bar != nil){
-		if(away() && !floating && p.y <= curmon->r.min.y)
+		if(away() && !floating && !overviewing && p.y <= curmon->r.min.y)
 			floatdown();
 		if(barunder(p)){
 			d = barmini(p);
-			if(d >= 0 && (deskfrom[d] != 0 || d == w->desk || w->fullscreen))
+			if(d >= 0 && (deskfrom[d] != 0 || d == w->desk))
 				d = -1;
-			else if(d < 0 && ptinrect(p, plusr) && !w->fullscreen)
+			else if(d < 0 && ptinrect(p, plusr))
 				d = ndesk;
 		}
 	}

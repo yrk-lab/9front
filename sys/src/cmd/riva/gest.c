@@ -171,6 +171,7 @@ gestdone(void)
 void
 gesture(Gest *g)
 {
+	Window *t;
 	int ax, ay;
 
 	if(g->n != 3)
@@ -220,7 +221,9 @@ gesture(Gest *g)
 	/* e */
 	switch(gs.state){
 	case Gslide:
+		t = topfull();
 		slideend(&gs.s, goeson(g));
+		barpeek(t);
 		break;
 	case Gjump:
 		if(goeson(g))
