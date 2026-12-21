@@ -5,6 +5,8 @@
 #include <u.h>
 #include <libc.h>
 #include <ip.h>
+#include <bio.h>
+#include <ndb.h>
 #include "dns.h"
 
 enum
@@ -222,7 +224,7 @@ mdnsquery(DN *dp, int type, Request *req)
 		endms = timems() + Mdnswait;
 		for(;;){
 			ms = (long)(endms - timems());
-			if(ms < 1)
+			if(ms < 1 || ms > Mdnswait)	/* or the clock was set */
 				break;
 			alarm(ms);
 			n = read(fd, pkt, Udphdrsize+Maxudp);
@@ -273,7 +275,10 @@ mdnsquery(DN *dp, int type, Request *req)
 enum
 {
 	Hostttl=	120,
+	Svcttl=	4500,	/* records without host names */
 	Legacyttl=	10,
+	Svccheck=	10*1000,	/* ms between looks at listeners */
+	Maxsvc=	16,
 	Probewait=	250,
 	Announcewait=	1000,
 	Maxwait=	1000,	/* refresh check */
@@ -284,6 +289,18 @@ enum
 };
 
 int	mdnsrefresh;
+
+/*
+ *  a dns-sd service (rfc6763): an ndb tcp service named by
+ *  mdns= in our entry, published while its port listens.
+ */
+typedef struct Svc Svc;
+struct Svc
+{
+	char	name[32];	/* ssh */
+	int	port;
+	int	up;
+};
 
 static struct {
 	Lock;
@@ -297,7 +314,12 @@ static struct {
 	int	fd;
 	int	ctl;
 	int	refresh;
+	Svc	svc[Maxsvc];
+	int	nsvc;
+	uvlong	svcnext;	/* ms of next look at listeners */
 } me;
+
+static char metaname[] = "_services._dns-sd._udp.local";
 
 static void
 revname(char *buf, int n, uchar *ip)
@@ -348,6 +370,73 @@ mkrr(char *owner, int type, ulong ttl)
  *  our records for name and type on interface ifc (all if nil),
  *  host address records first.  me must be locked.
  */
+static ulong
+svcttl(ulong ttl)
+{
+	return ttl == Hostttl? Svcttl: ttl;
+}
+
+static void
+svcnames(Svc *s, char *stype, char *inst)
+{
+	char host[Domlen], *p;
+
+	strecpy(host, host+sizeof host, me.name);
+	if((p = strrchr(host, '.')) != nil)
+		*p = 0;
+	snprint(stype, Domlen, "_%s._tcp.local", s->name);
+	snprint(inst, Domlen, "%s.%s", host, stype);
+}
+
+/*
+ *  the records of our listening services for name and type
+ */
+static RR*
+svcrr(char *name, int type, ulong ttl)
+{
+	char stype[Domlen], inst[Domlen];
+	RR *first, **l, *rp;
+	Txt *t;
+	Svc *s;
+	int i;
+
+	first = nil;
+	l = &first;
+	for(i = 0; i < me.nsvc; i++){
+		s = &me.svc[i];
+		if(!s->up)
+			continue;
+		svcnames(s, stype, inst);
+		if(cistrcmp(name, metaname) == 0 && (type == Tptr || type == Tall)){
+			*l = rp = mkrr(metaname, Tptr, svcttl(ttl));
+			rp->ptr = dnlookup(stype, Cin, 1);
+			l = &rp->next;
+		}
+		if(cistrcmp(name, stype) == 0 && (type == Tptr || type == Tall)){
+			*l = rp = mkrr(stype, Tptr, svcttl(ttl));
+			rp->ptr = dnlookup(inst, Cin, 1);
+			l = &rp->next;
+		}
+		if(cistrcmp(name, inst) != 0)
+			continue;
+		if(type == Tsrv || type == Tall){
+			*l = rp = mkrr(inst, Tsrv, ttl);
+			rp->host = dnlookup(me.name, Cin, 1);
+			rp->port = s->port;
+			l = &rp->next;
+		}
+		if(type == Ttxt || type == Tall){
+			*l = rp = mkrr(inst, Ttxt, svcttl(ttl));
+			t = emalloc(sizeof *t);
+			t->data = emalloc(1);
+			t->dlen = 0;
+			rp->txt = t;
+			l = &rp->next;
+		}
+	}
+	return first;
+}
+
 static RR*
 ownrr(char *name, int type, Ipifc *ifc, ulong ttl)
 {
@@ -386,12 +475,42 @@ ownrr(char *name, int type, Ipifc *ifc, ulong ttl)
 			}
 		}
 	}
+	*l = svcrr(name, type, ttl);
 	return first;
 }
 
 /*
- *  all our records on ifc: the name's addresses and their
- *  reverse names.
+ *  all records of the listening services
+ */
+static RR*
+svcall(ulong ttl)
+{
+	char stype[Domlen], inst[Domlen];
+	RR *first, **l;
+	int i;
+
+	first = nil;
+	l = &first;
+	for(i = 0; i < me.nsvc; i++){
+		if(!me.svc[i].up)
+			continue;
+		svcnames(&me.svc[i], stype, inst);
+		*l = svcrr(stype, Tptr, ttl);
+		while(*l != nil)
+			l = &(*l)->next;
+		*l = svcrr(inst, Tall, ttl);
+		while(*l != nil)
+			l = &(*l)->next;
+	}
+	if(first != nil){
+		*l = svcrr(metaname, Tptr, ttl);
+	}
+	return first;
+}
+
+/*
+ *  all our records on ifc: the name's addresses, their
+ *  reverse names and the services.
  */
 static RR*
 allrr(Ipifc *ifc, ulong ttl)
@@ -411,14 +530,25 @@ allrr(Ipifc *ifc, ulong ttl)
 		while(*l != nil)
 			l = &(*l)->next;
 	}
+	*l = svcall(ttl);
 	return first;
+}
+
+/*
+ *  shared records (rfc6762 2) have many owners: the
+ *  service pointers.  the rest are ours alone.
+ */
+static int
+isshared(RR *rp)
+{
+	return rp->type == Tptr && rp->owner->name[0] == '_';
 }
 
 static void
 setflush(RR *rp)
 {
 	for(; rp != nil; rp = rp->next)
-		rp->cflush = 1;
+		rp->cflush = !isshared(rp);
 }
 
 /*
@@ -585,10 +715,44 @@ probelost(RR *theirs)
 	return lost;
 }
 
-static void
-mdnsanswer(DNSmsg *m, Udphdr *uh)
+static int
+inlist(RR *l, RR *rp)
 {
-	DNSmsg r;
+	for(; l != nil; l = l->next)
+		if(l->owner == rp->owner && l->type == rp->type
+		&& l->arg0 == rp->arg0 && l->arg1 == rp->arg1)
+			return 1;
+	return 0;
+}
+
+/*
+ *  add records in more to *l that are not in have or *l
+ */
+static void
+addnew(RR **l, RR *have, RR *more)
+{
+	RR *rp;
+
+	for(; more != nil; more = rp){
+		rp = more->next;
+		more->next = nil;
+		if(inlist(have, more) || inlist(*l, more)){
+			rrfreelist(more);
+			continue;
+		}
+		while(*l != nil)
+			l = &(*l)->next;
+		*l = more;
+	}
+}
+
+/*
+ *  make the answer to query m in r; return the address and port
+ *  to send it to, or 0 for none.  me must be locked.
+ */
+static int
+mdnsanswer(DNSmsg *m, Udphdr *uh, DNSmsg *r, uchar *dst, int *port)
+{
 	RR *q, *rp, **l, *ka;
 	Ipifc *ifc;
 	int legacy, unicast;
@@ -599,8 +763,8 @@ mdnsanswer(DNSmsg *m, Udphdr *uh)
 	ifc = ifcof(me.ifcs, uh->ifcaddr);
 	ttl = legacy? Legacyttl: Hostttl;
 
-	memset(&r, 0, sizeof r);
-	l = &r.an;
+	memset(r, 0, sizeof *r);
+	l = &r->an;
 	for(q = m->qd; q != nil; q = q->next){
 		if(q->cflush)
 			unicast = 1;
@@ -608,9 +772,7 @@ mdnsanswer(DNSmsg *m, Udphdr *uh)
 		while(*l != nil){
 			/* known-answer suppression (rfc6762 7.1) */
 			for(ka = m->an; ka != nil; ka = ka->next)
-				if(ka->owner == (*l)->owner && ka->type == (*l)->type
-				&& ka->arg0 == (*l)->arg0 && ka->arg1 == (*l)->arg1
-				&& ka->ttl >= ttl/2)
+				if(inlist(ka, *l) && ka->ttl >= (*l)->ttl/2)
 					break;
 			if(ka != nil){
 				rp = *l;
@@ -619,36 +781,54 @@ mdnsanswer(DNSmsg *m, Udphdr *uh)
 				rrfreelist(rp);
 				continue;
 			}
-			if(!legacy)
-				(*l)->cflush = 1;
 			l = &(*l)->next;
 		}
 	}
-	if(r.an == nil)
-		return;
-	r.flags = Fresp|Fauth|Oquery;
-	if(legacy){
-		r.id = m->id;
-		r.qd = m->qd;
-		m->qd = nil;
-		for(q = r.qd; q != nil; q = q->next)
-			q->cflush = 0;
+	if(r->an == nil)
+		return 0;
+
+	/* additional records (rfc6763 12) */
+	for(rp = r->an; rp != nil; rp = rp->next){
+		if(isshared(rp) && rp->ptr->name[0] != '_')
+			addnew(&r->ar, r->an, ownrr(rp->ptr->name, Tall, ifc, ttl));
+		if(rp->type == Tsrv)
+			addnew(&r->ar, r->an, ownrr(me.name, Tall, ifc, ttl));
 	}
-	if(unicast)
-		mdnssend(&r, uh->raddr, nhgets(uh->rport), uh->ifcaddr);
-	else
-		mdnssend(&r, mdnsgroup(uh->ifcaddr), Mdnsport, uh->ifcaddr);
-	freeanswers(&r);
+	for(rp = r->ar; rp != nil; rp = rp->next)
+		if(rp->type == Tsrv)
+			addnew(&r->ar, r->an, ownrr(me.name, Tall, ifc, ttl));
+
+	r->flags = Fresp|Fauth|Oquery;
+	if(legacy){
+		r->id = m->id;
+		r->qd = m->qd;
+		m->qd = nil;
+		for(q = r->qd; q != nil; q = q->next)
+			q->cflush = 0;
+	} else {
+		setflush(r->an);
+		setflush(r->ar);
+	}
+	if(unicast){
+		ipmove(dst, uh->raddr);
+		*port = nhgets(uh->rport);
+	} else {
+		ipmove(dst, mdnsgroup(uh->ifcaddr));
+		*port = Mdnsport;
+	}
+	return 1;
 }
 
 static void
 mdnsin(uchar *pkt, int n)
 {
 	Udphdr *uh;
-	DNSmsg m;
+	DNSmsg m, r;
 	DN *dp;
 	RR *rp;
 	char *err;
+	uchar dst[IPaddrlen];
+	int send, port;
 
 	uh = (Udphdr*)pkt;
 	if(!onlink(me.ifcs, uh->raddr) || ifcof(me.ifcs, uh->raddr) != nil)
@@ -668,6 +848,7 @@ mdnsin(uchar *pkt, int n)
 				break;
 			}
 	} else if((m.flags & Omask) == Oquery){
+		send = 0;
 		lock(&me);
 		if(me.state == Sprobe){
 			for(rp = m.ns; rp != nil; rp = rp->next)
@@ -676,8 +857,18 @@ mdnsin(uchar *pkt, int n)
 					break;
 				}
 		} else
-			mdnsanswer(&m, uh);
+			send = mdnsanswer(&m, uh, &r, dst, &port);
 		unlock(&me);
+		if(send){
+			/* shared answers wait for others' (rfc6762 6) */
+			for(rp = r.an; rp != nil; rp = rp->next)
+				if(isshared(rp)){
+					sleep(20 + nrand(100));
+					break;
+				}
+			mdnssend(&r, dst, port, uh->ifcaddr);
+			freeanswers(&r);
+		}
 	}
 	freeanswers(&m);
 }
@@ -761,6 +952,155 @@ rescan(void)
 	startprobe(nrand(Probewait));
 }
 
+/*
+ *  the services named by mdns= in our ndb entry.
+ *  me must be locked.
+ */
+static void
+loadsvcs(void)
+{
+	Ndbtuple *t, *nt;
+	Svc *s;
+	int i, port;
+
+	t = lookupinfo("mdns");
+	me.nsvc = 0;
+	for(nt = t; nt != nil && me.nsvc < Maxsvc; nt = nt->entry){
+		if(strcmp(nt->attr, "mdns") != 0)
+			continue;
+		if((port = lookupport(nt->val)) <= 0){
+			dnslog("mdns: no tcp port for %s", nt->val);
+			continue;
+		}
+		for(i = 0; i < me.nsvc; i++)
+			if(me.svc[i].port == port)
+				break;
+		if(i < me.nsvc)
+			continue;
+		s = &me.svc[me.nsvc++];
+		strecpy(s->name, s->name+sizeof s->name, nt->val);
+		s->port = port;
+		s->up = 0;
+	}
+	ndbfree(t);
+	me.svcnext = 0;
+}
+
+static int
+readstr(char *file, char *buf, int n)
+{
+	int fd;
+
+	if((fd = open(file, OREAD)) < 0)
+		return -1;
+	n = read(fd, buf, n-1);
+	close(fd);
+	if(n < 0)
+		return -1;
+	buf[n] = 0;
+	return n;
+}
+
+/*
+ *  announce a service that started listening, or say goodbye
+ *  for one that stopped.  me must be locked.
+ */
+static void
+svcsend(Svc *s, ulong ttl)
+{
+	char stype[Domlen], inst[Domlen];
+	Ipifc *ifc;
+	Iplifc *lifc;
+	DNSmsg m;
+	RR **l;
+	int i, up[Maxsvc];
+
+	/* svcrr looks at the up services: just this one */
+	for(i = 0; i < me.nsvc; i++){
+		up[i] = me.svc[i].up;
+		me.svc[i].up = &me.svc[i] == s;
+	}
+	svcnames(s, stype, inst);
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next){
+			if(!mdnsaddr(lifc) || !firstaddr(ifc, lifc))
+				continue;
+			memset(&m, 0, sizeof m);
+			m.flags = Fresp|Fauth|Oquery;
+			l = &m.an;
+			*l = svcrr(metaname, Tptr, ttl);
+			while(*l != nil)
+				l = &(*l)->next;
+			*l = svcrr(stype, Tptr, ttl);
+			while(*l != nil)
+				l = &(*l)->next;
+			*l = svcrr(inst, Tall, ttl);
+			setflush(m.an);
+			mdnssend(&m, mdnsgroup(lifc->ip), Mdnsport, lifc->ip);
+			freeanswers(&m);
+		}
+	for(i = 0; i < me.nsvc; i++)
+		me.svc[i].up = up[i];
+}
+
+/*
+ *  which services listen: a tcp conversation in Listen
+ *  on the port.  me must be locked.
+ */
+static void
+checksvcs(void)
+{
+	char buf[128], *p;
+	int fd, n, i, j, port, up[Maxsvc];
+	Dir *d;
+
+	if(me.nsvc == 0)
+		return;
+	memset(up, 0, sizeof up);
+	snprint(buf, sizeof buf, "%s/tcp", mntpt);
+	if((fd = open(buf, OREAD)) < 0)
+		return;
+	n = dirreadall(fd, &d);
+	close(fd);
+	for(i = 0; i < n; i++){
+		if(d[i].name[0] < '0' || d[i].name[0] > '9')
+			continue;
+		snprint(buf, sizeof buf, "%s/tcp/%s/status", mntpt, d[i].name);
+		if(readstr(buf, buf, sizeof buf) < 0
+		|| strncmp(buf, "Listen", 6) != 0)
+			continue;
+		snprint(buf, sizeof buf, "%s/tcp/%s/local", mntpt, d[i].name);
+		if(readstr(buf, buf, sizeof buf) < 0
+		|| (p = strrchr(buf, '!')) == nil)
+			continue;
+		port = atoi(p+1);
+		for(j = 0; j < me.nsvc; j++)
+			if(me.svc[j].port == port)
+				up[j] = 1;
+	}
+	free(d);
+	for(j = 0; j < me.nsvc; j++){
+		if(up[j] == me.svc[j].up)
+			continue;
+		if(me.state == Sdone)
+			svcsend(&me.svc[j], up[j]? Hostttl: 0);
+		me.svc[j].up = up[j];
+	}
+}
+
+/*
+ *  is a deadline due?  the clock may be set back: a deadline
+ *  further away than it could be is due.
+ */
+static int
+due(uvlong t, long max)
+{
+	long ms;
+
+	ms = (long)(t - timems());
+	return ms <= 0 || ms > max;
+}
+
 static void
 mdnstimer(void)
 {
@@ -768,14 +1108,19 @@ mdnstimer(void)
 	if(me.refresh != mdnsrefresh){
 		me.refresh = mdnsrefresh;
 		rescan();
+		loadsvcs();
 	}
-	if(me.state != Sdone && (long)(me.next - timems()) <= 0){
+	if(due(me.svcnext, Svccheck)){
+		checksvcs();
+		me.svcnext = nowms + Svccheck;
+	}
+	if(me.state != Sdone && due(me.next, Announcewait)){
 		switch(me.state){
 		case Sprobe:
 			if(me.count < 3){
 				mdnsall(1, Hostttl);
 				me.count++;
-				me.next += Probewait;
+				me.next = timems() + Probewait;
 				break;
 			}
 			me.state = Sannounce;
@@ -848,6 +1193,8 @@ mdnsserver(void)
 	setname();
 	me.ifcs = readipifc(mntpt, nil, -1);
 	me.refresh = mdnsrefresh;
+	loadsvcs();
+	checksvcs();
 	if(mdnsopen() < 0){
 		dnslog("mdns: can't announce: %r");
 		_exits(0);
@@ -858,8 +1205,11 @@ mdnsserver(void)
 	memset(&req, 0, sizeof req);
 	for(;;){
 		ms = Maxwait;
-		if(me.state != Sdone && (long)(me.next - timems()) < ms)
+		if(me.state != Sdone && !due(me.next, Announcewait)
+		&& (long)(me.next - nowms) < ms)
 			ms = (long)(me.next - nowms);
+		else if(me.state != Sdone)
+			ms = 0;
 		n = 0;
 		if(ms > 0){
 			alarm(ms);
