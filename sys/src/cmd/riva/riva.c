@@ -609,10 +609,13 @@ keyboardtap(void*)
 Rectangle
 grabrect(Rectangle r)
 {
-	Rectangle g;
+	Rectangle g, d;
 
 	g = insetrect(r, -Grabout);
-	if(!rectclip(&g, deskr))
+	d = deskr;
+	if(r.min.y < d.min.y)	/* fullscreen: over the bar's strip too */
+		d.min.y = r.min.y;
+	if(!rectclip(&g, d))
 		return r;
 	return g;
 }

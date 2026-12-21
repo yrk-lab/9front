@@ -779,7 +779,7 @@ barclick(Mouse *m)
 {
 	int d, b;
 
-	if(bar == nil || nobar && !floating || !ptinrect(m->xy, bar->r))
+	if(!barunder(m->xy))
 		return 0;
 	b = m->buttons;
 	if(ptinrect(m->xy, tilesr)){
