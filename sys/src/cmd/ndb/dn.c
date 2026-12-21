@@ -245,7 +245,8 @@ idnlookup(char *name, int class, int enter)
 {
 	char dom[Domlen];
 
-	if(utf2idn(name, dom, sizeof dom) >= 0)
+	/* multicast dns names are utf-8 on the wire (rfc6762 16) */
+	if(!mdnsname(name) && utf2idn(name, dom, sizeof dom) >= 0)
 		name = dom;
 	return dnlookup(name, class, enter);
 }
