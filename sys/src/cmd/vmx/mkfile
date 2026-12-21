@@ -15,6 +15,8 @@ OFILES=\
 	virtio.$O \
 	vesa.$O \
 	bios.$O \
+	acpi.$O \
+	dsdt.$O \
 	9p.$O \
 	x86.$O \
 	nanosec.$O \
