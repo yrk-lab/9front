@@ -1680,6 +1680,8 @@ mirrormode(Vga *vga, int port, Mode *m, int scale)
 	return cvtmode(m);
 }
 
+static int	samemode(Igfx*);
+
 static void
 init(Vga* vga, Ctlr* ctlr)
 {
@@ -1805,6 +1807,10 @@ init(Vga* vga, Ctlr* ctlr)
 		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
 		setpipe(igfx, vga, x, port2, m2, m2, bpc, m->x * (m->z/8));
 	}
+
+	/* -iv: whether load would keep the mode, and the register in the way */
+	if(vflag)
+		trace("%s: mode %s\n", ctlr->name, samemode(igfx)? "set already": "to be set");
 
 	ctlr->flag |= Finit;
 }
