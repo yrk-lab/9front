@@ -261,6 +261,29 @@ bootxdpi(int dy)
 	return dy*h*x / (w*y);
 }
 
+/*
+ * the dpi the kernel draws the boot screen's logo at: the screen's
+ * if the kernel knows it (vgactl's dpi line), else memlogo's own, not
+ * libdraw's guess; off the console (no #v), the screen's
+ */
+static int
+logody(void)
+{
+	char buf[1024], *p;
+	int fd, n;
+
+	if((fd = open("#v/vgactl", OREAD)) < 0)
+		return display->dpi;
+	n = read(fd, buf, sizeof buf-1);
+	close(fd);
+	if(n <= 0)
+		return Logodpi;
+	buf[n] = 0;
+	if((p = strstr(buf, "\ndpi ")) != nil && atoi(p+5) > 0)
+		return atoi(p+5);
+	return Logodpi;
+}
+
 static Image*
 readlogo(char *file)
 {
@@ -280,7 +303,7 @@ readlogo(char *file)
 	if(s == nil)
 		return nil;
 	memimageinit();
-	dy = display->dpi > 0? display->dpi : Logodpi;
+	dy = logody();
 	m = memlogo(s, n, bootxdpi(dy), dy);
 	free(s);
 	if(m == nil)
