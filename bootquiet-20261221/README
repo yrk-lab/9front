@@ -1,0 +1,5 @@
+9boot from a CD in QEMU (std VGA), the last text-mode frame before the
+kernel's boot screen:
+bootquiet0.png      bootquiet=0: memory map, plan9.ini lines, loading
+bootquiet1.png      bootquiet=1: nothing after the BIOS's own lines
+bootquiet1-then.png bootquiet=1, 2.6 s later: the kernel's boot screen
