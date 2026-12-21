@@ -233,7 +233,8 @@ enum { Logomax = 64*1024, Logodpi = 125 };
 /*
  * the dpi across for dy down: the same, but on a screen in a mode
  * the loader set not of the panel's shape (*bootaspect=w:h), which
- * the panel stretches, as the kernel draws the boot screen
+ * the panel stretches, as the kernel draws the boot screen; of the
+ * first monitor, where the boot screen is, on an extended screen
  */
 static int
 bootxdpi(int dy)
@@ -253,8 +254,8 @@ bootxdpi(int dy)
 	if(*p++ != ':')
 		return dy;
 	h = strtol(p, nil, 10);
-	x = Dx(display->image->r);
-	y = Dy(display->image->r);
+	x = Dx(mon[0].r);
+	y = Dy(mon[0].r);
 	if(w <= 0 || h <= 0 || x <= 0 || y <= 0)
 		return dy;
 	return dy*h*x / (w*y);
@@ -358,12 +359,15 @@ enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Ste
 static int
 glideframe(Image *i, int k)
 {
+	Rectangle s;
 	Point c, p0, p1, p;
 	Image *desk, *col;
 
-	c = Pt((screen->r.min.x+screen->r.max.x)/2, screen->r.min.y + Dy(screen->r)*467/1000);
+	/* on the first monitor, as the boot screen */
+	s = mon[0].r;
+	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
 	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
-	p1 = subpt(screen->r.max, subpt(logo->r.max, logo->r.min));
+	p1 = subpt(s.max, subpt(logo->r.max, logo->r.min));
 	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
 	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Steps));
 	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Steps));

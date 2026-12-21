@@ -17,7 +17,8 @@
  * desktop's: the logo centred, a little above the middle, when the
  * kernel carries one (/lib/riva/logo as the boot file rivalogo), and
  * under it the console as a strip of its last four lines, from the
- * left of a centred box, each older one fainter.
+ * left of a centred box, each older one fainter.  On a screen extended
+ * over several monitors both go on the first one, the rest left dark.
  * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
  * the console in full instead: its last 24 lines, ending where the
  * strip does, in the text colour on the window background, with the
@@ -107,6 +108,22 @@ mkcolors(Memimage *screen)
 }
 
 /*
+ * the part of the screen the logo and the console go on: all of it,
+ * or on a screen extended over several monitors the first one's
+ */
+static Rectangle
+bootr(VGAscr *scr)
+{
+	Rectangle s, d;
+
+	s = scr->gscreen->clipr;
+	d = scr->disp[0];
+	if(scr->ndisp > 0 && rectclip(&d, s))
+		return d;
+	return s;
+}
+
+/*
  * the dpi across for dy down: the same, but when the loader set a
  * mode not of the panel's shape, which *bootaspect=w:h gives, and the
  * panel stretches it to fill; then the pixels are not square
@@ -114,6 +131,7 @@ mkcolors(Memimage *screen)
 static int
 xdpi(VGAscr *scr, int dy)
 {
+	Rectangle s;
 	char *p;
 	vlong w, h, x, y;
 
@@ -123,8 +141,9 @@ xdpi(VGAscr *scr, int dy)
 	if(*p++ != ':')
 		return dy;
 	h = strtol(p, nil, 10);
-	x = Dx(scr->gscreen->r);
-	y = Dy(scr->gscreen->r);
+	s = bootr(scr);
+	x = Dx(s);
+	y = Dy(s);
 	if(w <= 0 || h <= 0 || x <= 0 || y <= 0)
 		return dy;
 	return dy*h*x / (w*y);
@@ -167,9 +186,9 @@ logor(Rectangle s)
 
 /*
  * where the console's lines go, in full (f) or as the strip: a box
- * two thirds of the screen wide, centred, its bottom Margin above the
- * screen's, Nfull or Nstrip lines high, fewer if the screen is too
- * small; lines wrap at its width
+ * two thirds of bootr wide, centred, its bottom Margin above bootr's,
+ * Nfull or Nstrip lines high, fewer if the screen is too small; lines
+ * wrap at its width.  A dump takes the whole screen
  */
 static Rectangle
 consr(VGAscr *scr, int f)
@@ -181,6 +200,7 @@ consr(VGAscr *scr, int f)
 	h = scr->memdefont->height;
 	if(big)
 		return Rect(s.min.x+h, s.min.y+h/2, s.max.x-h, s.max.y-h/2);
+	s = bootr(scr);
 	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
 	r.min.y = r.max.y - (f? Nfull : Nstrip)*h;
 	if(r.min.y < s.min.y+Margin)
@@ -196,7 +216,7 @@ logoroom(VGAscr *scr)
 {
 	Rectangle s;
 
-	s = scr->gscreen->clipr;
+	s = bootr(scr);
 	return Rect(s.min.x, s.min.y+Margin, s.max.x, consr(scr, 1).min.y-Margin);
 }
 
@@ -244,7 +264,7 @@ logoat(VGAscr *scr, Rectangle *rp)
 {
 	Rectangle s, r, room;
 
-	s = scr->gscreen->clipr;
+	s = bootr(scr);
 	r = logor(s);
 	*rp = r;
 	if(logo == nil || !full)
@@ -295,7 +315,7 @@ drawcons(VGAscr *scr)
 	if(legend && !big){
 		s = full? "Esc  back" : "Esc  console";
 		p = memsubfontwidth(scr->memdefont, s);
-		p = Pt(scr->gscreen->clipr.max.x-Margin-p.x, r.max.y-h);
+		p = Pt(bootr(scr).max.x-Margin-p.x, r.max.y-h);
 		memimagestring(scr->gscreen, p, col[Nstrip-1], ZP, scr->memdefont, s);
 	}
 }
