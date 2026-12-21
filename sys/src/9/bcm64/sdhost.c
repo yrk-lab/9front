@@ -91,7 +91,7 @@ sdhostclk(uint freq)
 	uint div, ext;
 
 	ext = getclkrate(ClkCore);
-	div = freq / ext;
+	div = ext / freq;
 	if(div < 2)
 		div = 2;
 	if((ext / div) > freq)
