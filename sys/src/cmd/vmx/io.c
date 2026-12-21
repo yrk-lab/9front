@@ -715,12 +715,13 @@ kbdcmd(u8int val)
 		kbd.actcmd = 0;
 		break;
 	case 0xed: /* set leds */
+	case 0xf3: /* set typematic rate and delay */
 		keyputc(0xfa);
 		kbd.actcmd = 0;
 		break;
 	default:
 		switch(val){
-		case 0xed: case 0xf0: kbd.actcmd = val; keyputc(0xfa); break;
+		case 0xed: case 0xf0: case 0xf3: kbd.actcmd = val; keyputc(0xfa); break;
 
 		case 0xff: keyputc(0xfa); keyputc(0xaa); break; /* reset */
 		case 0xf5: kbd.quiet = 1; keyputc(0xfa); break; /* disable scanning */

@@ -128,6 +128,44 @@ pamwrite(PCIDev *, u8int addr, u32int val, u32int mask)
 	return 1;
 }
 
+/*
+ * The device specific registers of the PIIX3 functions (0x40-0xff),
+ * kept so that what is written reads back.  SeaBIOS sets IDETIM
+ * (0x40, 0x42; bit 15 is IDE decode enable) and the PIRQ routing
+ * (0x60-0x63; bit 7 set is routing disabled) and an operating system
+ * reads them back: Windows XP's PIIX IDE driver reads IDETIM to see
+ * whether a channel is enabled.  Without storage they all read zero:
+ * both channels off, PIRQs routed to irq 0.  The reset values are
+ * those of QEMU's PIIX3.
+ */
+static u8int piixisacfg[256], piixidecfg[256];
+
+static int
+piixcfgread(PCIDev *d, u8int addr, u32int *val)
+{
+	u8int *r;
+
+	if(addr < 0x40)
+		return 0;
+	r = (d->bdf & 0x700) == 0 ? piixisacfg : piixidecfg;
+	*val = GET32(r, addr & 0xfc);
+	return 1;
+}
+
+static int
+piixcfgwrite(PCIDev *d, u8int addr, u32int val, u32int mask)
+{
+	u8int *r;
+	u32int v;
+
+	if(addr < 0x40)
+		return 0;
+	r = (d->bdf & 0x700) == 0 ? piixisacfg : piixidecfg;
+	v = GET32(r, addr & 0xfc);
+	PUT32(r, addr & 0xfc, v & ~mask | val & mask);
+	return 1;
+}
+
 void
 bioshostbridge(void)
 {
@@ -143,8 +181,20 @@ bioshostbridge(void)
 	 * The IDE function is in legacy mode (ports 0x1f0/0x170,
 	 * irq 14/15) with bus master dma.
 	 */
-	mkpcidev(BDF(0,1,0), 0x70008086, 0x06010000, 0);
+	memset(piixisacfg + 0x60, 0x80, 4);	/* PIRQRC A-D: routing disabled */
+	piixisacfg[0x69] = 0x02;	/* TOM: top of memory 1 MB */
+	piixisacfg[0x70] = 0x80;	/* MBIRQ0: disabled */
+	piixisacfg[0x76] = 0x0c;	/* MBDMA0, 1: disabled */
+	piixisacfg[0x77] = 0x0c;
+	piixisacfg[0x78] = 0x02;	/* PCSC */
+	piixisacfg[0xa0] = 0x08;	/* SMICNTL */
+	piixisacfg[0xa8] = 0x0f;	/* SMIREQ */
+	d = mkpcidev(BDF(0,1,0), 0x70008086, 0x06010000, 0);
+	d->cfgread = piixcfgread;
+	d->cfgwrite = piixcfgwrite;
 	d = mkpcidev(BDF(0,1,1), 0x70108086, 0x01018000, 0);
+	d->cfgread = piixcfgread;
+	d->cfgwrite = piixcfgwrite;
 	mkpcibar(d, 1, 0, 16, idebmio, nil);
 	/* the bus master registers are bar 4 */
 	d->bar[4] = d->bar[0];
