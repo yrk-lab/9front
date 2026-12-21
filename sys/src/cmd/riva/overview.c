@@ -12,7 +12,8 @@
 
 /*
  * Overview: the current desktop's windows as tiles in a grid,
- * the windows gliding to their tiles and back.  A click on a tile
+ * the windows gliding to their tiles and back; over them a row of
+ * the desktops and fullscreen spaces in little.  A click on a tile
  * makes it current; Esc, Super-Down or the tiles leave.  A click on a desktop on
  * the bar, Super-Left, Super-Right or Super-1 on go to that desktop
  * and show its windows.
@@ -133,11 +134,11 @@ unring(Image *o, Rectangle r)
 }
 
 /*
- * w's label, centred under its tile, bright on the dimmed backdrop,
+ * a label, centred under its tile, bright on the dimmed backdrop,
  * brightest for the current tile
  */
 static void
-label(Image *o, Window *w, Rectangle r, int cw, int cur)
+label(Image *o, char *s, Rectangle r, int cw, int cur)
 {
 	static Image *col[2][2];	/* [theme][cur] */
 	static ulong want[2][2] = {
@@ -147,7 +148,6 @@ label(Image *o, Window *w, Rectangle r, int cw, int cur)
 	Image *c, *b;
 	Font *f;
 	Rectangle lr;
-	char *s;
 	int len, x, t;
 
 	t = theme != 0;
@@ -165,7 +165,6 @@ label(Image *o, Window *w, Rectangle r, int cw, int cur)
 		draw(o, lr, b, nil, lr.min);
 		freeimage(b);
 	}
-	s = w->label;
 	len = strlen(s);
 	while(len > 0 && stringnwidth(f, s, len) > cw-16)
 		len--;
@@ -211,8 +210,126 @@ glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 }
 
 /*
+ * The desktops and the fullscreen spaces in a row over the tiles,
+ * each a picture of it in little, the current one ringed; a click
+ * on one goes there, a tile dropped on a desktop moves its window.
+ */
+enum
+{
+	Rowgap	= 20,	/* between the pictures */
+	Rowtop	= 16,	/* the desktop's top to theirs */
+	Rowht	= 110,	/* their height at most */
+};
+
+static Rectangle	rowr;		/* the row, labels and all */
+static Rectangle	deskm[Maxdesk];	/* the pictures */
+static int	rowcw;			/* their labels' width */
+
+static void
+rowlayout(void)
+{
+	int d, n, tw, th, x, y;
+
+	n = ndesk;
+	th = min(Dy(deskr)/8, Rowht);
+	tw = th*Dx(deskr)/Dy(deskr);
+	if(n*tw + (n-1)*Rowgap > Dx(deskr)-48){
+		tw = (Dx(deskr)-48 - (n-1)*Rowgap)/n;
+		th = tw*Dy(deskr)/Dx(deskr);
+	}
+	x = deskr.min.x + (Dx(deskr) - n*tw - (n-1)*Rowgap)/2;
+	y = deskr.min.y + Rowtop;
+	for(d=0; d<n; d++)
+		deskm[d] = Rect(x+d*(tw+Rowgap), y, x+d*(tw+Rowgap)+tw, y+th);
+	rowcw = tw+Rowgap;
+	rowr = Rect(deskr.min.x, deskr.min.y, deskr.max.x, y+th+Labelgap+labelfont()->height+8);
+}
+
+/* the fullscreen window of space d, nil if d is a desktop */
+static Window*
+spacewin(int d)
+{
+	Window *w;
+	int i;
+
+	if(deskfrom[d] == 0)
+		return nil;
+	for(i=0; i<nwindow; i++){
+		w = window[i];
+		if(!w->deleted && w->fullscreen && w->desk == d && onmon(w))
+			return w;
+	}
+	return nil;
+}
+
+/* desktop d in little in m: the backdrop and its windows, as they look */
+static void
+deskpict(Image *o, Rectangle m, int d)
+{
+	Window *v[Maxwin], *w;
+	Rectangle r;
+	int i, n;
+
+	shrink(o, m, background, deskr);
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++){
+		w = window[i];
+		if(w->deleted || w == wkeyboard || w->desk != d || !onmon(w) || w->i == nil)
+			continue;
+		if(d == curdesk ? Dx(w->screenr) > 0 : w->deskaway)
+			v[n++] = w;
+	}
+	qsort(v, n, sizeof v[0], wtopcmp);
+	for(i=0; i<n; i++){
+		w = v[i];
+		r = Dx(w->screenr) > 0 ? w->screenr : w->i->r;
+		if(w->fullscreen)
+			shrink(o, m, w->i, r);
+		else
+			shrink(o, minirect(m, r), w->i, r);
+	}
+}
+
+/* the row: each desktop and space with its name, the current one ringed */
+static void
+deskrow(Image *o)
+{
+	Window *w;
+	char buf[32], *s;
+	int d, k;
+
+	k = 0;
+	for(d=0; d<ndesk; d++){
+		deskpict(o, deskm[d], d);
+		border(o, insetrect(deskm[d], -1), 1, role[DBorder], ZP);
+		if(deskfrom[d] == 0){
+			snprint(buf, sizeof buf, "Desktop %d", ++k);
+			s = buf;
+		}else if((w = spacewin(d)) != nil)
+			s = w->label;
+		else
+			s = "";
+		label(o, s, deskm[d], rowcw, d == curdesk);
+		if(d == curdesk)
+			ring(o, deskm[d], role[DFocus]);
+	}
+}
+
+/* the desktop or space whose picture p is on, -1 if none */
+static int
+rowpick(Point p)
+{
+	int d;
+
+	for(d=0; d<ndesk; d++)
+		if(ptinrect(p, insetrect(deskm[d], -4)))
+			return d;
+	return -1;
+}
+
+/*
  * the tiles for the windows shown on the desktop, v bottom first,
- * in a grid of *cols columns *cw wide; their number
+ * in a grid of *cols columns *cw wide under the row; their number
  */
 static int
 tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
@@ -222,6 +339,7 @@ tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
 	Point p;
 	int i, n, cols, rows, cw, ch, dw, dh, sw, sh;
 
+	rowlayout();
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++){
 		w = window[i];
@@ -233,6 +351,7 @@ tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
 		;
 	rows = n > 0? (n+cols-1)/cols : 1;
 	a = insetrect(deskr, 24);
+	a.min.y = rowr.max.y;
 	cw = Dx(a)/cols;
 	ch = Dy(a)/rows;
 	for(i=0; i<n; i++){
@@ -268,10 +387,11 @@ canvas(Image *o, Window **v, Rectangle *tr, int n, int cw, int sel)
 	int i;
 
 	overviewback(o, 1000);
+	deskrow(o);
 	for(i=0; i<n; i++){
 		shrink(o, tr[i], v[i]->i, v[i]->screenr);
 		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
-		label(o, v[i], tr[i], cw, i == sel);
+		label(o, v[i]->label, tr[i], cw, i == sel);
 	}
 	if(n > 0)
 		ring(o, tr[sel], role[DFocus]);
@@ -324,8 +444,10 @@ overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, i
 		comphold(0);
 		flushimage(display, 1);
 	}else{
+		/* the row stays, its ring moved; the tiles under it slide */
 		canvas(b, v, tr, n, *cwp, *selp);
-		slide(o, deskr, a, b, dir, 0, 0);
+		draw(o, rowr, b, nil, rowr.min);
+		slide(o, Rect(deskr.min.x, rowr.max.y, deskr.max.x, deskr.max.y), a, b, dir, 0, 0);
 	}
 	freeimage(a);
 	freeimage(b);
@@ -453,9 +575,9 @@ overview(void)
 			}
 			if(sel != osel){
 				unring(o, tr[osel]);
-				label(o, v[osel], tr[osel], cw, 0);
+				label(o, v[osel]->label, tr[osel], cw, 0);
 				ring(o, tr[sel], role[DFocus]);
-				label(o, v[sel], tr[sel], cw, 1);
+				label(o, v[sel]->label, tr[sel], cw, 1);
 				flushimage(display, 1);
 			}
 			continue;
@@ -464,8 +586,8 @@ overview(void)
 			continue;
 		if(ptinrect(mouse->xy, tilesr))
 			break;
-		/* a desktop on the bar: its windows */
-		if((d = barmini(mouse->xy)) >= 0){
+		/* a desktop on the bar or in the row: its windows */
+		if((d = barmini(mouse->xy)) >= 0 || (d = rowpick(mouse->xy)) >= 0){
 			if(d != curdesk)
 				n = overviewdesk(o, d, v, tr, &cols, &cw, &sel);
 			while(mouse->buttons)
@@ -502,6 +624,9 @@ overview(void)
 		}
 		to = bardrag(v[i], mouse->xy);
 		bardrag(nil, ZP);
+		/* or on another desktop in the row */
+		if(to < 0 && (d = rowpick(mouse->xy)) >= 0 && d != curdesk && deskfrom[d] == 0)
+			to = d;
 		drawborder(ZR, nil);
 		if(to >= 0){
 			deskdrop(v[i], to);

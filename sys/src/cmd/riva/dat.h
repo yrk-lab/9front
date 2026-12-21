@@ -386,7 +386,8 @@ enum
 	Cbar,		/* the bar in its strip */
 	Cnobar,		/* the bar away, the strip the windows' */
 	Chalt,		/* the logo back to the boot screen's, and riva gone (fshalt) */
-	Cdesk	= 16,	/* + n: go to desktop n */
+	Cbardel,	/* Delete on the bar: the graph, desktop or space under the pointer goes */
+	Cdesk	= 24,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
 

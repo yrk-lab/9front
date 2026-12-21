@@ -174,6 +174,9 @@ and
 button 3 on them is the menu of
 .IR stats (8),
 which adds and drops graphs.
+Delete with the mouse on a graph drops it; on a desktop's miniature
+the desktop goes, its windows to its neighbour's, unless it is the
+last; on a fullscreen space's, its window leaves fullscreen.
 Windows are not placed, swept, moved or resized over it.
 .PP
 There are two desktops to start with and up to eight, fullscreen
@@ -220,8 +223,11 @@ Button 1 on the tiles shows the desktop
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
 Button 1 on one makes it current; Escape or the tiles again leaves.
-Button 1 on a desktop's miniature, Super-Left, Super-Right or
-Super-1 on go to that desktop and show its windows.
+Over them is a row of the desktops and fullscreen spaces, each a
+picture of it with its name under it, the current one ringed.
+Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
+Super-1 on go to that desktop and show its windows; a tile dragged to
+a desktop in the row or on the bar moves its window there.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return

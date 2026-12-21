@@ -419,6 +419,16 @@ killprocs(void)
  * previous and next desktop, 1 to 4 to that one, N makes a new
  * one, Up is Overview, F is fullscreen and back
  */
+/* the first rune of s */
+static Rune
+runeat(char *s)
+{
+	Rune r;
+
+	chartorune(&r, s);
+	return r;
+}
+
 static int
 superkey(char *s)
 {
@@ -500,6 +510,9 @@ runcmd(int c)
 		haltglide();
 		send(exitchan, nil);
 		break;
+	case Cbardel:
+		bardelete(mouse->xy);
+		break;
 	case Credraw:
 		themeto(theme);
 		break;
@@ -551,6 +564,12 @@ keyboardtap(void*)
 				break;
 			}
 			if(*s == 'c' && superkey(s+1)){
+				free(s);
+				break;
+			}
+			/* Delete with the pointer on a graph, desktop or space on the bar: that goes */
+			if(*s == 'c' && runeat(s+1) == Kdel && !superdown && barhover(mouse->xy)){
+				nbsendul(cmdc, Cbardel);
 				free(s);
 				break;
 			}

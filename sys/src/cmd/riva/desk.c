@@ -592,6 +592,33 @@ fullin(Window *w)
 	barchanged();
 }
 
+/*
+ * space d's window out of fullscreen, back on the desktop it came
+ * from: shown first, if d is away, for wfullscreen works on what
+ * is on the screen
+ */
+void
+spaceleave(int d)
+{
+	Window *w, *v;
+	int i;
+
+	if(d < 0 || d >= ndesk || deskfrom[d] == 0)
+		return;
+	w = nil;
+	for(i=0; i<nwindow && w == nil; i++){
+		v = window[i];
+		if(!v->deleted && v->fullscreen && v->desk == d && onmon(v))
+			w = v;
+	}
+	if(w == nil)
+		return;
+	deskswitch(d, 0);
+	for(i=0; i<20 && Dx(w->screenr) <= 0; i++)
+		settle();
+	wfullscreen(w);
+}
+
 /* w back on the desktop it came from, its space gone */
 void
 fullout(Window *w)
