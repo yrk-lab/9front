@@ -29,6 +29,7 @@ struct Slider
 	int		clamplow;
 	int		horizontal;
 	int		lastbut;
+	int		hasfocus;
 };
 
 enum{
@@ -83,6 +84,21 @@ sliderfree(Control *c)
 	_putctlimage(s->indicatorcolor);
 }
 
+/* r's corners cut round to bg */
+static void
+roundoff(Image *b, Rectangle r, Image *bg)
+{
+	Point p;
+
+	if(Dx(r) < 4 || Dy(r) < 4)
+		return;
+	p = bg->r.min;
+	draw(b, Rect(r.min.x, r.min.y, r.min.x+1, r.min.y+1), bg, nil, p);
+	draw(b, Rect(r.max.x-1, r.min.y, r.max.x, r.min.y+1), bg, nil, p);
+	draw(b, Rect(r.min.x, r.max.y-1, r.min.x+1, r.max.y), bg, nil, p);
+	draw(b, Rect(r.max.x-1, r.max.y-1, r.max.x, r.max.y), bg, nil, p);
+}
+
 static void
 slidershow(Slider *s)
 {
@@ -115,22 +131,25 @@ slidershow(Slider *s)
 		h = d;
 	/*
 	 * as a scroll bar: a rule along the middle, the part from a
-	 * clamped end to the value filled in the indicator colour, and
-	 * a thumb at the value, or over the part when it has a size
+	 * clamped end to the value a rounded bar in the indicator
+	 * colour, and a thumb at the value, or over the part when it
+	 * has a size, ringed in the focus colour while keys come to it
 	 */
 	t = r;
 	if(s->horizontal){
 		m = (r.min.y+r.max.y)/2;
 		draw(s->screen, Rect(r.min.x, m, r.max.x, m+1), display->theme[DBorder], nil, ZP);
-		f = Rect(r.min.x+l, m-1, r.min.x+h, m+2);
+		f = Rect(r.min.x+l, m-2, r.min.x+h, m+3);
 	}else{
 		m = (r.min.x+r.max.x)/2;
 		draw(s->screen, Rect(m, r.min.y, m+1, r.max.y), display->theme[DBorder], nil, ZP);
-		f = Rect(m-1, r.min.y+l, m+2, r.min.y+h);
+		f = Rect(m-2, r.min.y+l, m+3, r.min.y+h);
 	}
 	if(s->clamplow || s->clamphigh){
-		if(rectclip(&f, t))
+		if(rectclip(&f, t)){
 			draw(s->screen, f, s->indicatorcolor->image, nil, s->indicatorcolor->image->r.min);
+			roundoff(s->screen, f, s->image->image);
+		}
 		if(s->clamplow && s->clamphigh)
 			goto Flush;
 		v = s->clamplow? h : l;
@@ -145,8 +164,15 @@ slidershow(Slider *s)
 		f.min.x = r.min.x+1;
 		f.max.x = r.max.x-1;
 	}
-	if(rectclip(&f, t))
+	if(rectclip(&f, t)){
 		drawthumb(s->screen, f, s->image->image, Lit);
+		if(s->hasfocus){
+			f = insetrect(f, -1);
+			rectclip(&f, t);
+			border(s->screen, f, 1, display->theme[DFocus], ZP);
+			roundoff(s->screen, f, s->image->image);
+		}
+	}
 Flush:
 	flushimage(display, 1);
 }
@@ -188,7 +214,11 @@ sliderctl(Control *c, CParse *cp)
 			ctlerror("%q: unrecognized clamp: %s", s->name, cp->str);
 		break;
 	case EFocus:
-		/* ignore focus change */
+		_ctlargcount(s, cp, 2);
+		prev = s->hasfocus;
+		s->hasfocus = cp->iargs[1];
+		if(s->hasfocus != prev)
+			slidershow(s);
 		break;
 	case EFormat:
 		_ctlargcount(s, cp, 2);
@@ -337,6 +367,57 @@ slidermouse(Control *c, Mouse *m)
 	}
 }
 
+/*
+ * with the focus, the arrow keys along it move the value a step
+ * (vis, or a twentieth of max), Home and End to its ends
+ */
+static void
+sliderkeys(Control *c, Rune *rp)
+{
+	Slider *s;
+	int l, step;
+
+	s = (Slider*)c;
+	step = s->vis;
+	if(step <= 0)
+		step = (s->max+19)/20;
+	l = s->value;
+	for(; *rp != L'\0'; rp++)
+		switch(*rp){
+		case Kleft:
+			if(s->horizontal)
+				l -= step;
+			break;
+		case Kright:
+			if(s->horizontal)
+				l += step;
+			break;
+		case Kup:
+			if(!s->horizontal)
+				l -= step;
+			break;
+		case Kdown:
+			if(!s->horizontal)
+				l += step;
+			break;
+		case Khome:
+			l = 0;
+			break;
+		case Kend:
+			l = s->max;
+			break;
+		}
+	if(l < 0)
+		l = 0;
+	if(l > s->max)
+		l = s->max;
+	if(l != s->value){
+		s->value = l;
+		chanprint(s->event, s->format, s->name, s->value);
+		slidershow(s);
+	}
+}
+
 Control*
 createslider(Controlset *cs, char *name)
 {
@@ -350,6 +431,7 @@ createslider(Controlset *cs, char *name)
 	s->format = ctlstrdup("%q: value %d");
 	s->border = 0;
 	s->mouse = slidermouse;
+	s->key = sliderkeys;
 	s->ctl = sliderctl;
 	s->exit = sliderfree;
 	return (Control*)s;
