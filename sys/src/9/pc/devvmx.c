@@ -17,6 +17,12 @@ extern int invept(u32int, uvlong, uvlong);
 extern int invvpid(u32int, uvlong, uvlong);
 
 static int gotvmx;
+/*
+ * EPT pointer flags: 4-level walk, and the memory type of the EPT
+ * paging structures, write-back where offered (KVM's nested VMX offers
+ * nothing else), else uncached
+ */
+static uvlong eptpflags = 3<<3;
 static vlong procb_ctls, pinb_ctls;
 
 enum {
@@ -37,6 +43,7 @@ enum {
 	VMX_TRUE_EXIT_CTLS_MSR = 0x48F,
 	VMX_TRUE_ENTRY_CTLS_MSR = 0x490,
 	VMX_VMFUNC_MSR = 0x491,
+	VMX_EPT_VPID_CAP_MSR = 0x48C,
 	
 	PINB_CTLS = 0x4000,
 	PINB_EXITIRQ = 1<<0,
@@ -928,6 +935,8 @@ vmxreset(void)
 		return;
 	if((msr >> 32 & PROCB_EPT) == 0 || (msr >> 32 & PROCB_VPID) == 0)
 		return;
+	if(rdmsr(VMX_EPT_VPID_CAP_MSR, &msr) >= 0 && (msr & 1<<14) != 0)
+		eptpflags |= 6;
 	for(i = 0; i < conf.nmach; i++){
 		MACHP(i)->vmx = mallocalign(sizeof(VmxMach), 4096, 0, 0);
 		if(vmxmachp(i) == nil)
@@ -1103,7 +1112,7 @@ vmcsinit(Vmx *vmx)
 	vmcswrite(GUEST_TRLIMIT, 0xffff);
 	vmcswrite(GUEST_TRPERM, (SEGTSS|SEGPL(0)|SEGP) >> 8 | 2);
 
-	vmcswrite(VM_EPTP, PADDR(vmx->pml4) | 3<<3);
+	vmcswrite(VM_EPTP, PADDR(vmx->pml4) | eptpflags);
 	vmx->vpid = 1;
 	vmcswrite(VM_VPID, vmx->vpid);
 	
@@ -1817,7 +1826,7 @@ vmxproc(void *vmxp)
 				vmx->onentry &= ~FLUSHVPID;
 			}
 			if((vmx->onentry & FLUSHEPT) != 0){
-				if(invept(INVLOCAL, PADDR(vmx->pml4) | 3<<3, 0) < 0)
+				if(invept(INVLOCAL, PADDR(vmx->pml4) | eptpflags, 0) < 0)
 					error("invept failed");
 				vmx->onentry &= ~FLUSHEPT;
 			}
