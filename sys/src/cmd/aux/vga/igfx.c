@@ -3104,6 +3104,7 @@ gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
 	u32int x, y;
 	int n, t;
 
+	x = 0;
 	wr(igfx, igfx->gmbus[GMBUSCP].a, port);
 	wr(igfx, igfx->gmbus[GMBUSIX].a, 0);
 
