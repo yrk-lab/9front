@@ -348,13 +348,15 @@ Cursor boxcursor = {
  * The colours follow the theme.  Green is abaco's mark, so its
  * tags keep a hint of their pale green in either theme; the rest
  * are acme's treatment.  The buttons are made again on resize,
- * after a theme switch.
+ * after a theme switch, and pages turned over in a dark theme
+ * (pagecolor).
  */
 void
 iconinit(void)
 {
 	Rectangle r;
 
+	pagetheme();
 	if(tagcols[BACK] == nil){
 		tagcols[BACK] = thememix(display, DPalegreen, DBackalt, DHint);
 		tagcols[HIGH] = thememix(display, DDarkgreen, DBackalt, DSelblend);

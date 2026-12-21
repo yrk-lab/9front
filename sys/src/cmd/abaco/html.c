@@ -226,7 +226,7 @@ drawtext(Box *b, Page *p, Image *im)
 			r1.max.x = r1.min.x + runestringnwidth(f, i->s+q0, q1-q0);
 		draw(im, r1, textcols[HIGH], nil, ZP);
 	}
-	c = getcolor(i->fg);
+	c = pagecolor(i->fg);
 	runestringbg(im, r.min, c, ZP, f, i->s, im, addpt(r.min, im->r.min));
 
 	if(i->ul == ULnone)
@@ -252,7 +252,7 @@ drawrule(Box *b, Page *p, Image *im)
 	r = rectsubpt(b->r, p->pos);
 	r.min.y += Space;
 	r.max.y -=Space;
-	draw(im, r, getcolor(i->color), nil, ZP);
+	draw(im, r, pagecolor(i->color), nil, ZP);
 }
 
 static
@@ -283,9 +283,9 @@ drawimage(Box *b, Page *p, Image *im)
 
 	if(i->border){
 		if(i->anchorid >= 0)
-			c = getcolor(p->doc->link);
+			c = pagecolor(p->doc->link);
 		else
-			c = display->black;
+			c = pagecolor(0x000000);
 
 		border(im, r, i->border, c, ZP);
 	}
@@ -301,7 +301,7 @@ drawtextfield(Image *im, Rectangle r, Iformfield *i)
 	Font *f;
 
 	r = insetrect(r, Space);
-	colarray(c, getcolor(Dark), getcolor(Light), display->white, 1);
+	colarray(c, pagecolor(Dark), pagecolor(Light), pagecolor(0xFFFFFF), 1);
 	rect3d(im, r, Border, c, ZP);
 	r = insetrect(r, Border+Margin);
 
@@ -336,9 +336,9 @@ drawcheck(Image *im, Rectangle r, Formfield *f)
 	int n;
 
 	if(f->flags & FFchecked)
-		colarray(c, getcolor(Dark), getcolor(Light), getcolor(Red), TRUE);
+		colarray(c, pagecolor(Dark), pagecolor(Light), pagecolor(Red), TRUE);
 	else
-		colarray(c, getcolor(Dark), getcolor(Light), getcolor(Back), FALSE);
+		colarray(c, pagecolor(Dark), pagecolor(Light), pagecolor(Back), FALSE);
 
 	if(f->ftype == Fradio){
 		n = Boxsize/2-1;
@@ -354,11 +354,11 @@ drawbutton(Image *im, Rectangle r, Formfield *f, int checked)
 	Image *c[3];
 
 	r = insetrect(r, Space);
-	colarray(c, getcolor(Dark), getcolor(Light), getcolor(Back), checked);
+	colarray(c, pagecolor(Dark), pagecolor(Light), pagecolor(Back), checked);
 	rect3d(im, r, Border, c, ZP);
 	r.min.x += Border + Margin;
 	r.min.y += Border + Margin;
-	runestringbg(im, r.min, display->black, ZP,  getfont(WFont), f->value, c[2], ZP);
+	runestringbg(im, r.min, pagecolor(0x000000), ZP,  getfont(WFont), f->value, c[2], ZP);
 }
 
 void
@@ -371,7 +371,7 @@ drawselect(Image *im, Rectangle r,	Iformfield *i)
 	if(f->options == nil)
 		return;
 	r = insetrect(r, Space);
-	colarray(c, getcolor(Dark), getcolor(Light), display->white, 1);
+	colarray(c, pagecolor(Dark), pagecolor(Light), pagecolor(0xFFFFFF), 1);
 	rect3d(im, r, Border, c, ZP);
 	r = insetrect(r, Border+Margin);
 	draw(im, r, textcols[HIGH], nil, ZP);
@@ -379,7 +379,7 @@ drawselect(Image *im, Rectangle r,	Iformfield *i)
 		i->aux = f->options->display;
 		i->formfield->value = erunestrdup(f->options->value);
 	}
-	runestring(im, r.min, display->black, ZP,  getfont(WFont), i->aux);
+	runestring(im, r.min, pagecolor(0x000000), ZP,  getfont(WFont), i->aux);
 }
 
 /* Formfields are a special case */
