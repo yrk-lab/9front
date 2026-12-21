@@ -50,10 +50,18 @@ struct IDE {
 	uchar *abuf;
 	int alen, apos, aend, amax, acap;
 	u8int skey, asc, ascq;
+	/* bus master dma */
+	int dmapend, dmawr, dmacnt;
+	vlong dmaaddr;
 } ide[4];
+
+/* PIIX bus master registers, one set per channel */
+static u8int bmcmd[2], bmstat[2] = {0x60, 0x60};
+static u32int bmprd[2];
 
 uchar ideint13[4*12];
 static void atapisig(IDE *);
+static void idedmarun(int);
 static void atapicmd(IDE *, u8int);
 static void atapiwr(IDE *, u16int);
 static u16int atapird(IDE *);
@@ -250,44 +258,6 @@ idesecwdone(void *dp)
 	qunlock(&d->io);
 }
 
-typedef struct Sector Sector;
-struct Sector {
-	uchar data[512];
-	vlong addr;
-	Sector *next;
-};
-Sector *sectors;
-
-static int
-getsector(vlong a, uchar *p)
-{
-	Sector *s;
-	
-	for(s = sectors; s != nil; s = s->next)
-		if(s->addr == a){
-			vmdebug("reading updated sector %lld", a);
-			memmove(p, s->data, 512);
-			return 0;
-		}
-	return -1;
-}
-
-static void
-putsector(vlong a, uchar *dp)
-{
-	Sector *s, **p;
-	
-	for(p = &sectors; s = *p, s != nil; p = &s->next)
-		if(s->addr == a){
-			memmove(s->data, dp, 512);
-			return;
-		}
-	s = emalloc(sizeof(Sector));
-	s->addr = a;
-	memmove(s->data, dp, 512);
-	*p = s;
-}
-
 static void
 ideioproc(void *dp)
 {
@@ -323,7 +293,6 @@ ideioproc(void *dp)
 				qunlock(io);
 				if(pwrite(d->fd, p, 512, (a+i)*512) < 512)
 					vmerror("ide%zd: write: %r", d - ide);
-				putsector(a+i, p);
 				qlock(io);
 				if(io->wbufwp == (u16int)(io->wbufrp + sizeof(io->wbuf)))
 					sendnotif(idesecwdone, d);
@@ -342,7 +311,7 @@ ideioproc(void *dp)
 				p = io->rbuf + (io->rbufwp & sizeof(io->rbuf) - 1);
 				qunlock(io);
 				werrstr("eof");
-				if(getsector(a+i, p) < 0 && pread(d->fd, p, 512, (a+i)*512) < 512){
+				if(pread(d->fd, p, 512, (a+i)*512) < 512){
 					vmerror("ide%zd: read: %r", d - ide);
 					qlock(io);
 					io->err = IDEUNC;
@@ -852,6 +821,20 @@ idecmd(IDE *d, u8int cmd)
 		return;
 	}
 	switch(cmd){
+	case 0xc8: case 0xc9: case 0xca: case 0xcb: /* read/write dma */
+		d->dmaaddr = getlba(d);
+		if(d->dmaaddr < 0){
+			d->stat = IDEDRDY|IDEDSC|IDEERR;
+			d->err = IDEIDNF;
+			ideirq(d, 1);
+			break;
+		}
+		d->dmacnt = (d->cnt - 1 & 0xff) + 1;
+		d->dmawr = cmd >= 0xca;
+		d->dmapend = 1;
+		d->stat = IDEDRDY|IDEDSC|IDEDRQ;
+		idedmarun((d - ide) / 2);
+		break;
 	case 0x20: case 0x21: /* read (pio) */
 		idegoio(d, 0);
 		break;
@@ -913,6 +896,14 @@ idecmd(IDE *d, u8int cmd)
 		}
 		PUT32(p, 120, d->size >= (u32int)-1 ? -1 : d->size);
 		PUT16(p, 160, 7);
+		PUT16(p, 98, 0x300);	/* lba, dma */
+		PUT16(p, 106, GET16(p, 106) | 2);	/* words 64-70 valid */
+		PUT16(p, 126, 0x0407);	/* multiword dma 0-2, 2 selected */
+		PUT16(p, 128, 0x0003);	/* pio 3, 4 */
+		PUT16(p, 130, 120);
+		PUT16(p, 132, 120);
+		PUT16(p, 134, 120);
+		PUT16(p, 136, 120);
 		qunlock(&d->io);
 		d->stat = IDEDRDY|IDEDSC|IDEDRQ;
 		ideirq(d, 1);
@@ -1103,9 +1094,120 @@ mkideblk(char *fn)
 	PUT16(p, 10, 1);
 	d->flags |= IDEPRESENT;
 	d->fd = fd;
+	d->dmapend = 0;
 	idereset(&ide[idediskno]);
 	idediskno++;
 	proccreate(ideioproc, d, 8192);
 	return 0;
 
+}
+
+/*
+ * PIIX bus master DMA: the driver gives the drive a dma command and
+ * starts the channel's engine, in either order; the whole transfer then
+ * happens at once, between the image and guest memory, through the
+ * physical region descriptor table.
+ */
+static void
+idedmarun(int c)
+{
+	IDE *d;
+	uchar *prd, *m;
+	u32int a, n, flags;
+	vlong off, left;
+	int i;
+
+	if((bmcmd[c] & 1) == 0)
+		return;
+	d = &ide[2 * c];
+	d += d->head >> 4 & 1;
+	if(!d->dmapend)
+		return;
+	d->dmapend = 0;
+	off = d->dmaaddr * 512;
+	left = (vlong)d->dmacnt * 512;
+	for(i = 0; left > 0 && i < 8192; i++){
+		prd = gptr(bmprd[c] + i * 8, 8);
+		if(prd == nil)
+			goto err;
+		a = GET32(prd, 0);
+		n = GET16(prd, 4);
+		flags = GET16(prd, 6);
+		if(n == 0)
+			n = 0x10000;
+		if(n > left)
+			n = left;
+		m = gptr(a, n);
+		if(m == nil)
+			goto err;
+		if(d->dmawr){
+			if(pwrite(d->fd, m, n, off) != n)
+				goto ioerr;
+		}else{
+			if(pread(d->fd, m, n, off) != n)
+				goto ioerr;
+		}
+		off += n;
+		left -= n;
+		if((flags & 0x8000) != 0)
+			break;
+	}
+	bmstat[c] = bmstat[c] & ~1 | 4;
+	d->stat = IDEDRDY|IDEDSC;
+	ideirq(d, 1);
+	return;
+ioerr:
+	vmerror("ide%zd: dma: %r", d - ide);
+	d->stat = IDEDRDY|IDEDSC|IDEERR;
+	d->err = IDEUNC;
+	bmstat[c] = bmstat[c] & ~1 | 4;
+	ideirq(d, 1);
+	return;
+err:
+	vmerror("ide%zd: dma: bad descriptor table at %#ux", d - ide, bmprd[c]);
+	d->stat = IDEDRDY|IDEDSC|IDEERR;
+	d->err = IDEABRT;
+	bmstat[c] = bmstat[c] & ~1 | 6;
+	ideirq(d, 1);
+}
+
+/* the bus master function's i/o bar: 8 ports per channel */
+u32int
+idebmio(int isin, u16int port, u32int val, int sz, void *)
+{
+	int c;
+
+	c = port >> 3 & 1;
+	switch(isin << 16 | port & 7){
+	case 0:
+		if((val & 1) != 0 && (bmcmd[c] & 1) == 0){
+			bmcmd[c] = val & 9;
+			bmstat[c] |= 1;
+			idedmarun(c);
+		}else{
+			bmcmd[c] = val & 9;
+			if((val & 1) == 0)
+				bmstat[c] &= ~1;
+		}
+		return 0;
+	case 2:
+		bmstat[c] = bmstat[c] & ~(val & 6) & ~0x60 | val & 0x60;
+		return 0;
+	case 4:
+		if(sz == 4)
+			bmprd[c] = val & ~3;
+		else
+			bmprd[c] = bmprd[c] & ~(0xff << 8 * (port & 3)) | (val & 0xff) << 8 * (port & 3);
+		return 0;
+	case 5: case 6: case 7:
+		bmprd[c] = bmprd[c] & ~(0xff << 8 * (port & 3)) | (val & 0xff) << 8 * (port & 3);
+		return 0;
+	case 0x10000: return bmcmd[c];
+	case 0x10002: return bmstat[c];
+	case 0x10004:
+		return sz == 4 ? bmprd[c] : bmprd[c] >> 8 * (port & 3);
+	case 0x10005: case 0x10006: case 0x10007:
+		return bmprd[c] >> 8 * (port & 3);
+	}
+	return iowhine(isin, port, val, sz, "ide bus master");
 }

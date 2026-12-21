@@ -141,10 +141,17 @@ bioshostbridge(void)
 	 * PIIX3 ISA bridge and IDE function, so that firmware and
 	 * operating systems find the IDE controller on PCI.
 	 * The IDE function is in legacy mode (ports 0x1f0/0x170,
-	 * irq 14/15) without bus mastering.
+	 * irq 14/15) with bus master dma.
 	 */
 	mkpcidev(BDF(0,1,0), 0x70008086, 0x06010000, 0);
-	mkpcidev(BDF(0,1,1), 0x70108086, 0x01010000, 0);
+	d = mkpcidev(BDF(0,1,1), 0x70108086, 0x01018000, 0);
+	mkpcibar(d, 1, 0, 16, idebmio, nil);
+	/* the bus master registers are bar 4 */
+	d->bar[4] = d->bar[0];
+	d->bar[4].busnext = d->bar[4].busprev = &d->bar[4];
+	memset(&d->bar[0], 0, sizeof(PCIBar));
+	d->bar[0].d = d;
+	d->bar[0].busnext = d->bar[0].busprev = &d->bar[0];
 }
 
 /*
