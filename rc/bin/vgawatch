@@ -9,9 +9,10 @@ if(~ $"mode '' text none)
 	exit
 bind -a '#v' /dev >[2]/dev/null
 
-# connected displays: number, connector, monitor name
+# connected displays: number and connector; not the EDID's name or
+# mode, which come and go where DDC is unreliable
 fn displays {
-	aux/vga -D | awk '$3 == "connected" {print $1, $2, $NF}'
+	aux/vga -D | awk '$3 == "connected" {print $1, $2}'
 }
 
 last=`{displays}
@@ -28,6 +29,14 @@ while(){
 	if(! sleep 1 >[2]/dev/null)
 		exit
 	now=`{displays >[2]/dev/null}
+	# a change only if it holds a moment later too
+	if(! ~ $"now $"last){
+		if(! sleep 2 >[2]/dev/null)
+			exit
+		again=`{displays >[2]/dev/null}
+		if(! ~ $"now $"again)
+			now=$last
+	}
 	if(! ~ $"now $"last){
 		# the mode last set by aux/vga -l, by hand too, if any
 		if(test -r '#ec/vgasize'){
