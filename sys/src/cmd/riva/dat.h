@@ -356,6 +356,7 @@ enum	/* the bar's items as files */
 {
 	Bbattery,
 	Bclock,
+	Bdisplays,
 	Blayout,
 	Bload,
 	Btheme,
@@ -387,6 +388,7 @@ enum
 	Cnobar,		/* the bar away, the strip the windows' */
 	Chalt,		/* the logo back to the boot screen's, and riva gone (fshalt) */
 	Cbardel,	/* Delete on the bar: the graph, desktop or space under the pointer goes */
+	Cdisplays,	/* Super-P: the displays panel */
 	Cdesk	= 24,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };

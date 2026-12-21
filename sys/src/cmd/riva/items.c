@@ -165,7 +165,7 @@ static Rectangle	layoutr;
 
 static Rectangle	clockr;
 
-static char*
+char*
 readfile(char *f, char *buf, int n)
 {
 	int fd, m;
@@ -705,6 +705,7 @@ iteminit(void)
 	graphset(Gload, 1);
 	graphset(Gmem, 1);
 	proccreate(itemproc, nil, STACK);
+	dispinit();
 }
 
 /*
@@ -842,7 +843,7 @@ layoutname(void)
 }
 
 /* the signed distance from (x, y) to a box about (cx, cy), half w by h, corners of radius r */
-static double
+double
 boxdist(double x, double y, double cx, double cy, double w, double h, double r)
 {
 	double qx, qy, o, i;
@@ -893,7 +894,7 @@ polydist(double x, double y, double *p, int n)
 }
 
 /* coverage from a signed distance, in pixels */
-static double
+double
 cover(double d)
 {
 	d = 0.5 - d;
@@ -1254,6 +1255,7 @@ drawitems(Image *b, int x, int, Rectangle clock)
 		wifir = Rect(r.min.x, bar->r.min.y, r.max.x, bar->r.max.y);
 		x = r.min.x - 6;
 	}
+	x = dispdraw(b, x);
 	s = layoutname();
 	n = stringwidth(font, s) + 2*(chipht/5);
 	if(n < chipht*16/10)
@@ -1449,6 +1451,11 @@ itemclick(Mouse *m)
 			wifipanel();
 		return 1;
 	}
+	if(dispat(m->xy)){
+		if(m->buttons & 1)
+			dispanel();
+		return 1;
+	}
 	if(ptinrect(m->xy, clockr)){
 		if(m->buttons & 1)
 			calendar();
@@ -1483,10 +1490,12 @@ itemclick(Mouse *m)
  *		next
  *	load	add temp, drop mem	a graph, by stats(1)'s name
  *	theme	dark, light, toggle
+ *	displays	mirror, extend, only, panel
  */
 char *baritems[] = {
 	[Bbattery]	"battery",
 	[Bclock]	"clock",
+	[Bdisplays]	"displays",
 	[Blayout]	"layout",
 	[Bload]	"load",
 	[Btheme]	"theme",
@@ -1541,6 +1550,9 @@ itemread(int i)
 	case Btheme:
 		fmtprint(&f, "%s\n", themes[theme]);
 		break;
+	case Bdisplays:
+		free(fmtstrflush(&f));
+		return dispread();
 	case Bwifi:
 		lock(&wifilk);
 		if(joined)
@@ -1564,6 +1576,10 @@ itemwrite(int i, char *s)
 	switch(i){
 	default:
 		return "read only";
+	case Bdisplays:
+		if(nf != 1)
+			return "bad displays control";
+		return dispwrite(f[0]);
 	case Bclock:
 		if(nf != 1 || strcmp(f[0], "long") != 0 && strcmp(f[0], "short") != 0)
 			return "bad clock control";

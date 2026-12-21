@@ -456,6 +456,10 @@ superkey(char *s)
 	case 'F':
 		nbsendul(cmdc, Cfull);
 		return 1;
+	case 'p':
+	case 'P':
+		nbsendul(cmdc, Cdisplays);
+		return 1;
 	case '\t':
 		nbsendul(cmdc, shiftdown? Ccycleback : Ccycle);
 		return 1;
@@ -513,6 +517,9 @@ runcmd(int c)
 		break;
 	case Cbardel:
 		bardelete(mouse->xy);
+		break;
+	case Cdisplays:
+		dispanel();
 		break;
 	case Credraw:
 		themeto(theme);
@@ -935,6 +942,7 @@ resized(void)
 		oldr[0] = viewr;
 	memmove(old, mon, sizeof old);
 	moninit();
+	dispresized();
 	monlost(old, oldn, oldr);
 	backdrop();
 	/* the new screen before the old goes, so the kernel's console stays off */
