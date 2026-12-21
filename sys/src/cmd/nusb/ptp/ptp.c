@@ -1028,14 +1028,16 @@ threadmain(int argc, char **argv)
 		sysfatal("opendev: %r");
 	if(findendpoints(d, &epin, &epout, &epint)  < 0)
 		sysfatal("findendpoints: %r");
-
-	usbep[In] = openep(usbep[Setup] = d, epin);
+	usbep[Setup] = d;
+	if((usbep[In] = openep(d, epin)) == nil)
+		sysfatal("openep: %r");
 	if(epin == epout){
 		incref(usbep[In]);
 		usbep[Out] = usbep[In];
 		opendevdata(usbep[In], ORDWR);
 	} else {
-		usbep[Out] = openep(d, epout);
+		if((usbep[Out] = openep(d, epout)) == nil)
+			sysfatal("openep: %r");
 		opendevdata(usbep[In], OREAD);
 		opendevdata(usbep[Out], OWRITE);
 	}

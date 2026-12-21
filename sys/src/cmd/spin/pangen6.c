@@ -12,7 +12,7 @@
 extern Ordered	 *all_names;
 extern FSM_use   *use_free;
 extern FSM_state **fsm_tbl;
-extern FSM_state *fsmx;
+extern FSM_state *fsm;
 extern int	 verbose, o_max;
 
 static FSM_trans *cur_t;
@@ -194,15 +194,8 @@ def_use(Lextok *now, int code)
 	case SET_P:
 	case GET_P:
 	case ASSERT:
-		def_use(now->lft, USE|code);
-		break;
-
 	case EVAL:
-		if (now->lft->ntyp == ',')
-		{	def_use(now->lft->lft, USE|code);
-		} else
-		{	def_use(now->lft, USE|code);
-		}
+		def_use(now->lft, USE|code);
 		break;
 
 	case LEN:
@@ -264,25 +257,18 @@ def_use(Lextok *now, int code)
 		def_use(now->lft, DEREF_DEF|DEREF_USE|USE|code);
 		for (v = now->rgt; v; v = v->rgt)
 		{	if (v->lft->ntyp == EVAL)
-			{	if (v->lft->ntyp == ',')
-				{	def_use(v->lft->lft, code);	/* will add USE */
-				} else
-				{	def_use(v->lft, code);	/* will add USE */
-				}
-			} else if (v->lft->ntyp != CONST)
-			{	def_use(v->lft, DEF|code);
-		}	}
+				def_use(v->lft, code);	/* will add USE */
+			else if (v->lft->ntyp != CONST)
+				def_use(v->lft, DEF|code);
+		}
 		break;
 
 	case 'R':
 		def_use(now->lft, DEREF_USE|USE|code);
 		for (v = now->rgt; v; v = v->rgt)
 		{	if (v->lft->ntyp == EVAL)
-			{	if (v->lft->ntyp == ',')
-				{	def_use(v->lft->lft, code); /* will add USE */
-				} else
-				{	def_use(v->lft, code); /* will add USE */
-		}	}	}
+				def_use(v->lft, code); /* will add USE */
+		}
 		break;
 
 	case '?':
@@ -1074,11 +1060,7 @@ AST_track(Lextok *now, int code)	/* called from main.c */
 		break;
 
 	case EVAL:
-		if (now->lft->ntyp == ',')
-		{	AST_track(now->lft->lft, USE|(code&(~DEF)));
-		} else
-		{	AST_track(now->lft, USE|(code&(~DEF)));
-		}
+		AST_track(now->lft, USE|(code&(~DEF)));
 		break;
 
 	case NAME:
@@ -1741,11 +1723,11 @@ AST_store(ProcList *p, int start_state)
 		n_ast->p = p;
 		n_ast->i_st = start_state;
 		n_ast->relevant = 0;
-		n_ast->fsm = fsmx;
+		n_ast->fsm = fsm;
 		n_ast->nxt = ast;
 		ast = n_ast;
 	}
-	fsmx = (FSM_state *) 0;	/* hide it from FSM_DEL */
+	fsm = (FSM_state *) 0;	/* hide it from FSM_DEL */
 }
 
 static void

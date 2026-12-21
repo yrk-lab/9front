@@ -10,8 +10,8 @@
 #include "y.tab.h"
 #include <assert.h>
 
-extern FILE	*fd_th, *fd_tc;
-extern int	eventmapnr, old_priority_rules, in_settr;
+extern FILE	*th, *tc;
+extern int	eventmapnr, old_priority_rules;
 
 typedef struct SRC {
 	int ln, st;	/* linenr, statenr */
@@ -28,17 +28,16 @@ static SRC	*skip = (SRC *) 0;
 
 extern int	ltl_mode;
 
-extern void	sr_mesg(FILE *, int, int, const char *);
-extern Lextok	**find_mtype_list(const char *);
+extern void	sr_mesg(FILE *, int, int);
 
 static void
 putnr(int n)
 {
 	if (col++ == 8)
-	{	fprintf(fd_tc, "\n\t");	/* was th */
+	{	fprintf(tc, "\n\t");	/* was th */
 		col = 1;
 	}
-	fprintf(fd_tc, "%3d, ", n);	/* was th */
+	fprintf(tc, "%3d, ", n);	/* was th */
 }
 
 static void
@@ -48,7 +47,7 @@ putfnm(int j, Symbol *s)
 		return;
 
 	if (lastfnm)
-		fprintf(fd_tc, "{ \"%s\", %d, %d },\n\t",	/* was th */
+		fprintf(tc, "{ \"%s\", %d, %d },\n\t",	/* was th */
 			lastfnm->name,
 			lastfrom,
 			j-1);
@@ -60,7 +59,7 @@ static void
 putfnm_flush(int j)
 {
 	if (lastfnm)
-		fprintf(fd_tc, "{ \"%s\", %d, %d }\n",	/* was th */
+		fprintf(tc, "{ \"%s\", %d, %d }\n",	/* was th */
 			lastfnm->name,
 			lastfrom, j);
 }
@@ -162,7 +161,7 @@ putsrc(Element *e)	/* match states to source lines */
 static void
 dumpskip(int n, int m)
 {	SRC *tmp, *lst;
-	FILE *tz = fd_tc;	/* was fd_th */
+	FILE *tz = tc;	/* was th */
 	int j;
 
 	fprintf(tz, "uchar reached%d [] = {\n\t", m);
@@ -191,7 +190,7 @@ dumpskip(int n, int m)
 	fprintf(tz, "uchar *loopstate%d;\n", m);
 
 	if (m == eventmapnr)
-		fprintf(fd_th, "#define reached_event	reached%d\n", m);
+		fprintf(th, "#define reached_event	reached%d\n", m);
 
 	skip = (SRC *) 0;
 }
@@ -201,7 +200,7 @@ dumpsrc(int n, int m)
 {	SRC *tmp, *lst;
 	int j;
 	static int did_claim = 0;
-	FILE *tz = fd_tc;	/* was fd_th */
+	FILE *tz = tc;	/* was th */
 
 	fprintf(tz, "\nshort src_ln%d [] = {\n\t", m);
 	tmp = frst;
@@ -250,7 +249,7 @@ dumpsrc(int n, int m)
 		did_claim++;
 	}
 	if (m == eventmapnr)
-		fprintf(fd_th, "#define src_event	src_ln%d\n", m);
+		fprintf(th, "#define src_event	src_ln%d\n", m);
 
 	frst = (SRC *) 0;
 	dumpskip(n, m);
@@ -264,40 +263,26 @@ dumpsrc(int n, int m)
 
 static int
 symbolic(FILE *fd, Lextok *tv)
-{	Lextok *n, *Mtype;
+{	Lextok *n; extern Lextok *Mtype;
 	int cnt = 1;
 
 	if (tv->ismtyp)
-	{	char *s = "_unnamed_";
-		if (tv->sym && tv->sym->mtype_name)
-		{	s = tv->sym->mtype_name->name;
+	for (n = Mtype; n; n = n->rgt, cnt++)
+		if (cnt == tv->val)
+		{	fprintf(fd, "%s", n->lft->sym->name);
+			return 1;
 		}
-		Mtype = *find_mtype_list(s);
-		for (n = Mtype; n; n = n->rgt, cnt++)
-		{	if (cnt == tv->val)
-			{	fprintf(fd, "%s", n->lft->sym->name);
-				return 1;
-	}	}	}
-
 	return 0;
 }
 
 static void
 comwork(FILE *fd, Lextok *now, int m)
 {	Lextok *v;
-	char *s = 0;
 	int i, j;
 
 	if (!now) { fprintf(fd, "0"); return; }
 	switch (now->ntyp) {
-	case CONST:	if (now->ismtyp
-			&&  now->sym
-			&&  now->sym->mtype_name)
-			{	s = now->sym->mtype_name->name;
-			}
-			sr_mesg(fd, now->val, now->ismtyp, s);
-			break;
-
+	case CONST:	sr_mesg(fd, now->val, now->ismtyp); break;
 	case '!':	Cat3("!(", now->lft, ")"); break;
 	case UMIN:	Cat3("-(", now->lft, ")"); break;
 	case '~':	Cat3("~(", now->lft, ")"); break;
@@ -412,11 +397,7 @@ comwork(FILE *fd, Lextok *now, int m)
 			}
 			break;
 
-	case EVAL:	if (now->lft->ntyp == ',')
-			{	Cat3("eval(", now->lft->lft, ")");
-			} else
-			{	Cat3("eval(", now->lft, ")");
-			}
+	case EVAL:	Cat3("eval(", now->lft, ")");
 			break;
 
 	case NONPROGRESS:
@@ -466,28 +447,8 @@ comwork(FILE *fd, Lextok *now, int m)
 			fprintf(fd, ")");
 			break;
 	case PRINTM:	fprintf(fd, "printm(");
-			{ char *s = 0;
-		  	  if (now->lft->sym
-		  	  &&  now->lft->sym->mtype_name)
-		  	  {	s = now->lft->sym->mtype_name->name;
-		  	  }
-
-			  if (now->lft && now->lft->ismtyp)
-			  {	fprintf(fd, "%d", now->lft->val);
-			  } else
-			  {	comwork(fd, now->lft, m);
-			  }
-
-			  if (s)
-			  {	if (in_settr)
-				{	fprintf(fd, ", '%s')", s);
-				} else
-				{	fprintf(fd, ", \"%s\")", s);
-				}
-			  } else
-			  {	fprintf(fd, ", 0)");
-			  }
-			}
+			comwork(fd, now->lft, m);
+			fprintf(fd, ")");
 			break;
 	case NAME:
 			putname(fd, "", now, m, "");

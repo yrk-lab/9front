@@ -24,8 +24,7 @@ static UType *Unames = 0;
 static UType *Pnames = 0;
 
 static Lextok	*cpnn(Lextok *, int, int, int);
-extern void	sr_mesg(FILE *, int, int, const char *);
-extern void	Done_case(char *, Symbol *);
+extern void	sr_mesg(FILE *, int, int);
 
 void
 setuname(Lextok *n)
@@ -102,8 +101,7 @@ setutype(Lextok *p, Symbol *t, Lextok *vis)	/* user-defined types */
 	{	lineno = n->ln;
 		Fname = n->fn;
 		if (n->sym->type)
-		{	fatal("redeclaration of '%s'", n->sym->name);
-		}
+			fatal("redeclaration of '%s'", n->sym->name);
 
 		if (n->sym->nbits > 0)
 			non_fatal("(%s) only an unsigned can have width-field",
@@ -239,18 +237,12 @@ Cnt_flds(Lextok *m)
 {	Lextok *fp, *tl, *n;
 	int cnt = 0;
 
-	if (!m)
-	{	return 0;
-	}
-
 	if (m->ntyp == ',')
 	{	n = m;
 		goto is_lst;
 	}
-	if (!m->sym
-	||  m->ntyp != STRUCT)
-	{	return 1;
-	}
+	if (!m->sym || m->ntyp != STRUCT)
+		return 1;
 
 	n = getuname(m->sym);
 is_lst:
@@ -321,7 +313,7 @@ ini_struct(Symbol *s)
 
 static Lextok *
 cpnn(Lextok *s, int L, int R, int S)
-{	Lextok *d; extern int Nid_nr;
+{	Lextok *d; extern int Nid;
 
 	if (!s) return ZN;
 
@@ -339,7 +331,7 @@ cpnn(Lextok *s, int L, int R, int S)
 	{	d->sym = (Symbol *) emalloc(sizeof(Symbol));
 		memcpy(d->sym, s->sym, sizeof(Symbol));
 		if (d->sym->type == CHAN)
-			d->sym->Nid = ++Nid_nr;
+			d->sym->Nid = ++Nid;
 	}
 	if (s->sq || s->sl)
 		fatal("cannot happen cpnn", (char *) 0);
@@ -412,16 +404,16 @@ struct_name(Lextok *n, Symbol *v, int xinit, char *buf)
 void
 walk2_struct(char *s, Symbol *z)
 {	Lextok *fp, *tl;
-	char eprefix[512];
+	char eprefix[128];
 	int ix;
+	extern void Done_case(char *, Symbol *);
 
-	memset(eprefix, 0, sizeof(eprefix));
 	ini_struct(z);
 	if (z->nel == 1 && z->isarray == 0)
-		snprintf(eprefix, sizeof(eprefix)-1, "%s%s.", s, z->name);
+		sprintf(eprefix, "%s%s.", s, z->name);
 	for (ix = 0; ix < z->nel; ix++)
 	{	if (z->nel > 1 || z->isarray == 1)
-			snprintf(eprefix, sizeof(eprefix)-1, "%s%s[%d].", s, z->name, ix);
+			sprintf(eprefix, "%s%s[%d].", s, z->name, ix);
 		for (fp = z->Sval[ix]; fp; fp = fp->rgt)
 		for (tl = fp->lft; tl; tl = tl->rgt)
 		{	if (tl->sym->type == STRUCT)
@@ -434,16 +426,15 @@ walk2_struct(char *s, Symbol *z)
 void
 walk_struct(FILE *ofd, int dowhat, char *s, Symbol *z, char *a, char *b, char *c)
 {	Lextok *fp, *tl;
-	char eprefix[512];
+	char eprefix[128];
 	int ix;
 
-	memset(eprefix, 0, sizeof(eprefix));
 	ini_struct(z);
 	if (z->nel == 1 && z->isarray == 0)
-		snprintf(eprefix, sizeof(eprefix)-1, "%s%s.", s, z->name);
+		sprintf(eprefix, "%s%s.", s, z->name);
 	for (ix = 0; ix < z->nel; ix++)
 	{	if (z->nel > 1 || z->isarray == 1)
-			snprintf(eprefix, sizeof(eprefix)-1, "%s%s[%d].", s, z->name, ix);
+			sprintf(eprefix, "%s%s[%d].", s, z->name, ix);
 		for (fp = z->Sval[ix]; fp; fp = fp->rgt)
 		for (tl = fp->lft; tl; tl = tl->rgt)
 		{	if (tl->sym->type == STRUCT)
@@ -456,7 +447,7 @@ walk_struct(FILE *ofd, int dowhat, char *s, Symbol *z, char *a, char *b, char *c
 void
 c_struct(FILE *fd, char *ipref, Symbol *z)
 {	Lextok *fp, *tl;
-	char pref[512], eprefix[300];
+	char pref[256], eprefix[300];
 	int ix;
 
 	ini_struct(z);
@@ -483,7 +474,7 @@ c_struct(FILE *fd, char *ipref, Symbol *z)
 void
 dump_struct(Symbol *z, char *prefix, RunList *r)
 {	Lextok *fp, *tl;
-	char eprefix[512];
+	char eprefix[256];
 	int ix, jx;
 
 	ini_struct(z);
@@ -507,22 +498,15 @@ dump_struct(Symbol *z, char *prefix, RunList *r)
 			{	if (tl->sym->type == CHAN)
 					doq(tl->sym, jx, r);
 				else
-				{	char *s = 0;
-					printf("\t\t");
+				{	printf("\t\t");
 					if (r)
 					printf("%s(%d):", r->n->name, r->pid);
 					printf("%s.%s", eprefix, tl->sym->name);
 					if (tl->sym->nel > 1 || tl->sym->isarray == 1)
 						printf("[%d]", jx);
 					printf(" = ");
-
-					if (tl->sym->type == MTYPE
-					&&  tl->sym->mtype_name)
-					{	s = tl->sym->mtype_name->name;
-					}
-
 					sr_mesg(stdout, tl->sym->val[jx],
-						tl->sym->type == MTYPE, s);
+						tl->sym->type == MTYPE);
 					printf("\n");
 		}	}	}
 	}

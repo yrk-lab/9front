@@ -322,8 +322,7 @@ repparse1(uchar *d, uchar *e, int g[], int l[], int c,
 		case 0:	/* main item*/
 			switch(t){
 			case Collection:
-				/* the collection's usage is the one just given */
-				i = l[Usage];
+				i = l[UsgCnt] > 0 ? l[Nl] : g[UsagPg]<<16;
 				memset(l, 0, Nl*sizeof(l[0]));
 				l[Usage] = i;
 				(*f)(t, v, g, l, c, a);
@@ -1736,7 +1735,7 @@ threadmain(int argc, char* argv[])
 	for(i = n = 0; i < nelem(ud->ep); i++){
 		if((ep = ud->ep[i]) == nil)
 			continue;
-		if(ep->type != Eintr || ep->dir != Ein)
+		if(ep->type != Eintr || (ep->dir != Ein && ep->dir != Eboth))
 			continue;
 		switch(ep->iface->csp){
 		case KbdCSP:

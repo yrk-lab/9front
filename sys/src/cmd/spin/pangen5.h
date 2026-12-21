@@ -27,7 +27,7 @@ static const char *Xpt[] = {
 	"}",
 	"",
 	"static void",
-	"wclose(int fd)",
+	"wclose(fd)",
 	"{",
 	"	if (wcnt > 0)",
 	"		write(fd, wbuf, wcnt);",

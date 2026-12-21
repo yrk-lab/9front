@@ -445,6 +445,12 @@ shrcreate(Chan *c, char *name, int omode, ulong perm)
 			cclose(nc);
 			nexterror();
 		}
+		nc = cunique(nc);
+		poperror();
+		if(waserror()){
+			cclose(nc);
+			nexterror();
+		}
 		nc = devtab[nc->type]->create(nc, name, omode, perm);
 		poperror();
 		cclose(c);
@@ -498,7 +504,7 @@ shrcreate(Chan *c, char *name, int omode, ulong perm)
 			error(Etoolong);
 
 		/* get a dummy file to put until it gets mounted */
-		nc = namec("#c/mordor", Aopen, OREAD, 0);
+		nc = namec("#c/mordor", Amount, 0, 0);
 		if(waserror()){
 			cclose(nc);
 			nexterror();
