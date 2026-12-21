@@ -1097,6 +1097,10 @@ mkideblk(char *fn)
 		werrstr("disk file too small");
 		return -1;
 	}
+	/* the current CHS translation starts as the default one, as on a real drive */
+	d->lcyl = d->pcyl;
+	d->lhead = d->phead;
+	d->lsec = d->psec;
 	if(idediskno < 2){
 		cmos[0x12] |= 0xf << (1-idediskno) * 4;
 		cmos[0x19 + idediskno] = 47;
