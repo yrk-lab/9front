@@ -72,6 +72,7 @@ struct PCIBar {
 	PCIDev *d;
 	u8int type;
 	u32int addr, length;
+	u32int fixaddr;	/* memory BARs: where the region is */
 	PCIBar *busnext, *busprev;
 	u32int (*io)(int, u16int, u32int, int, void *);
 	void *aux;
@@ -88,11 +89,14 @@ enum {
 struct PCIDev {
 	u32int bdf, viddid, clrev, subid;
 	u16int ctrl;
-	u8int irqno, irqactive;
+	u8int irqno, irqactive, irqpin;
 	PCIBar bar[6];
 	PCIDev *next;
 	PCICap *cap;
 	u8int capalloc;
+	/* device specific registers outside the capability list */
+	int (*cfgread)(PCIDev *, u8int, u32int *);
+	int (*cfgwrite)(PCIDev *, u8int, u32int, u32int);
 };
 
 struct PCICap {

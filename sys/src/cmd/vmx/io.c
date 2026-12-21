@@ -92,7 +92,7 @@ rtcio(int isin, u16int port, u32int val, int sz, void *)
 	if(sz != 1) vmerror("rtc: access size %d != 1", sz);
 	val = (u8int) val;
 	switch(isin << 16 | port){
-	case 0x70: addr = val; return 0;
+	case 0x70: addr = val & 0x7f; return 0;	/* bit 7 is the NMI mask */
 	case 0x71:
 		switch(addr){
 		case 0xa: cmos[addr] = val & 0x7f; rtcset(); break;
@@ -715,12 +715,13 @@ kbdcmd(u8int val)
 		kbd.actcmd = 0;
 		break;
 	case 0xed: /* set leds */
+	case 0xf3: /* set typematic rate and delay */
 		keyputc(0xfa);
 		kbd.actcmd = 0;
 		break;
 	default:
 		switch(val){
-		case 0xed: case 0xf0: kbd.actcmd = val; keyputc(0xfa); break;
+		case 0xed: case 0xf0: case 0xf3: kbd.actcmd = val; keyputc(0xfa); break;
 
 		case 0xff: keyputc(0xfa); keyputc(0xaa); break; /* reset */
 		case 0xf5: kbd.quiet = 1; keyputc(0xfa); break; /* disable scanning */
@@ -903,7 +904,17 @@ i8042io(int isin, u16int port, u32int val, int sz, void *)
 			break;
 		case 0xd2: i8042putbuf(0x100 | val); break;
 		case 0xd3: i8042putbuf(0x200 | val); break;
-		case 0xd4: mousecmd(val); break;
+		case 0xd4:
+			/*
+			 * a byte for the aux device enables its port, as on
+			 * most real controllers: Windows XP resets the mouse
+			 * with the port still disabled and gives up on it
+			 * when the reply doesn't come
+			 */
+			i8042.cfg &= ~(1<<5);
+			mouseactive = 1;
+			mousecmd(val);
+			break;
 		case -1: kbdcmd(val); break;
 		}
 		i8042.cmd = -1;
@@ -931,7 +942,7 @@ i8042io(int isin, u16int port, u32int val, int sz, void *)
 			return 0;
 		case 0xf0: case 0xf2: case 0xf4: case 0xf6: /* pulse reset line */
 		case 0xf8: case 0xfa: case 0xfc: case 0xfe:
-			sysfatal("i8042: system reset");
+			vmreset();
 		case 0xf1: case 0xf3: case 0xf5: case 0xf7: /* no-op */
 		case 0xf9: case 0xfb: case 0xfd: case 0xff:
 			return 0;
@@ -1205,6 +1216,33 @@ fdcio(int isin, u16int port, u32int val, int sz, void *)
 	return iowhine(isin, port, val, sz, "fdc");
 }
 
+/* system control port a: a20 is always enabled */
+static u32int
+sysctlio(int isin, u16int, u32int val, int, void *)
+{
+	if(isin)
+		return 2;
+	if((val & 1) != 0)
+		vmreset();
+	return 0;
+}
+
+/* reset control register */
+static u32int
+rstctlio(int isin, u16int port, u32int val, int sz, void *)
+{
+	static u8int rc;
+
+	if(sz != 1)
+		return iowhine(isin, port, val, sz, "reset control");
+	if(isin)
+		return rc;
+	if((val & 4) != 0 && (rc & 4) == 0 || (val & 6) == 6)
+		vmreset();
+	rc = val & 0xa;
+	return 0;
+}
+
 static u32int
 nopio(int, u16int, u32int, int, void *)
 {
@@ -1231,7 +1269,9 @@ struct IOHandler {
 u32int vgaio(int, u16int, u32int, int, void *);
 u32int pciio(int, u16int, u32int, int, void *);
 u32int vesaio(int, u16int, u32int, int, void *);
+u32int dispiio(int, u16int, u32int, int, void *);
 u32int ideio(int, u16int, u32int, int, void *);
+u32int fwcfgio(int, u16int, u32int, int, void *);
 IOHandler handlers[] = {
 	0x20, 0x21, picio, nil,
 	0x40, 0x43, pitio, nil,
@@ -1241,12 +1281,16 @@ IOHandler handlers[] = {
 	0x61, 0x61, pitio, nil, /* pc speaker */
 	0x64, 0x64, i8042io, nil,
 	0x2f8, 0x2ff, uartio, nil,
+	0x1ce, 0x1d0, dispiio, nil, /* bochs dispi */
 	0x3b0, 0x3bb, vgaio, nil,
 	0x3c0, 0x3df, vgaio, nil,
 	0x3f8, 0x3ff, uartio, nil,
 	0x4d0, 0x4d1, picio, nil,
+	0x92, 0x92, sysctlio, nil,
+	0xcf9, 0xcf9, rstctlio, nil,
 	0xcf8, 0xcff, pciio, nil,
 	0xfee0, 0xfeef, vesaio, nil,
+	0x510, 0x511, fwcfgio, nil, /* firmware configuration */
 
 	0x170, 0x177, ideio, nil, /* ide secondary */
 	0x376, 0x376, ideio, nil, /* ide secondary (aux) */

@@ -232,6 +232,17 @@ x86access(int seg, uintptr addr0, int asz, uvlong *val, int sz, int acc, TLB *tl
 			szmax = (1ULL<<48) - addr;
 		else
 			szmax = -addr;
+	}else if((rget(RFLAGS) & 1<<17) != 0){
+		/*
+		 * virtual 8086 mode: every segment 64K at its selector times
+		 * 16, readable, writable and executable (VT-x keeps cs with
+		 * data access rights there, so the checks below would refuse
+		 * an instruction fetch)
+		 */
+		if((u64int)addr + sz - 1 > 0xffff)
+			goto limfault;
+		szmax = 0x10000 - addr;
+		addr = (u32int)(addr + rget(baser[seg]));
 	}else{
 		limit = rget(limitr[seg]);
 		perm = rget(permr[seg]);
@@ -261,6 +272,8 @@ x86access(int seg, uintptr addr0, int asz, uvlong *val, int sz, int acc, TLB *tl
 		addr = (u32int)(addr + base);
 	}
 	cpl = rget("cs") & 3;
+	if((rget(RFLAGS) & 1<<17) != 0)
+		cpl = 3;	/* virtual 8086 mode runs at cpl 3 */
 	wp = (rget("cr0real") & 1<<16) != 0;
 	for(i = 0; i < sz; ){
 		pperm = 0;
@@ -564,7 +577,8 @@ fetch32(int acc)
 	if(r1 = fetch8(acc), r1 < 0) return -1;
 	if(r2 = fetch8(acc), r2 < 0) return -1;
 	if(r3 = fetch8(acc), r3 < 0) return -1;
-	return r0 | r1 << 8 | r2 << 16 | r3 << 24;
+	/* unsigned: a top byte >= 0x80 must not read as the error value */
+	return (u32int)(r0 | r1 << 8 | r2 << 16 | (u32int)r3 << 24);
 }
 
 static int
@@ -787,7 +801,7 @@ decmodrm(Oper *o, int sz)
 		case 0: o->addr = rget(RBX) + rget(RSI); break;
 		case 1: o->addr = rget(RBX) + rget(RDI); break;
 		case 2: o->addr = rget(RBP) + rget(RSI); break;
-		case 3: o->addr = rget(RBX) + rget(RDI); break;
+		case 3: o->addr = rget(RBP) + rget(RDI); break;
 		case 4: o->addr = rget(RSI); break;
 		case 5: o->addr = rget(RDI); break;
 		case 6: o->addr = mod == 0 ? 0 : rget(RBP); break;
@@ -1077,8 +1091,8 @@ opcstack(void)
 	return 1;
 }
 
-int
-x86step(void)
+static int
+x86step0(void)
 {
 	uvlong val, valb;
 	uvlong rflags;
@@ -1088,14 +1102,23 @@ x86step(void)
 	step.seg = -1;
 	step.pc = rget(RPC);
 	step.npc = step.pc;
-	step.mode = 4;
+	/*
+	 * code size: 16 bits in real and virtual 8086 mode and for 16 bit
+	 * code segments.  Long mode code is decoded as 32 bit code, as before.
+	 */
+	if((rget("cr0real") & 1) == 0 || (rget(RFLAGS) & 1<<17) != 0)
+		step.mode = 2;
+	else if((rget("csperm") & (1<<13|1<<14)) == 0)
+		step.mode = 2;
+	else
+		step.mode = 4;
 	step.asz = step.osz = step.mode;
 	if(grab() < 0 || parseoper() < 0)
 		return 0;
 //	print("flags=%#ux modrm=%#ux sib=%#ux disp=%#ullx imm=%#ullx\n", step.flags, step.modrm, step.sib, step.disp, step.imm);
 //	print("op0: type=%#ux addr=%#ullx val=%#ullx sz=%d\n", , );
 //	print("op1: type=%#ux addr=%#ullx val=%#ullx sz=%d\n", step.op[1].type, step.op[1].addr, step.op[1].val, step.op[1].sz);
-	print("%#.*p %s (%#ux,%d,%#ullx,%#ullx) (%#ux,%d,%#ullx,%#ullx) si %#llux di %#llux\n", 2*step.mode, step.pc, enumconv((u8int)step.inf,buf,onames), step.op[0].type, step.op[0].sz, (uvlong)step.op[0].addr, step.op[0].val, step.op[1].type, step.op[1].sz, (uvlong)step.op[1].addr, step.op[1].val, rget(RSI), rget(RDI));
+	vmdebug("%#.*p %s (%#ux,%d,%#ullx,%#ullx) (%#ux,%d,%#ullx,%#ullx) si %#llux di %#llux", 2*step.mode, step.pc, enumconv((u8int)step.inf,buf,onames), step.op[0].type, step.op[0].sz, (uvlong)step.op[0].addr, step.op[0].val, step.op[1].type, step.op[1].sz, (uvlong)step.op[1].addr, step.op[1].val, rget(RSI), rget(RDI));
 	switch((u8int)step.inf){
 	case OMOV:
 		if((step.flags & (INSREP|INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}
@@ -1122,4 +1145,19 @@ x86step(void)
 		giveup();
 		return 0;
 	}
+}
+
+/*
+ * Emulate the instruction at pc and move pc past it.
+ * The exit's instruction length is not defined for EPT violations.
+ */
+int
+x86step(void)
+{
+	int rc;
+
+	rc = x86step0();
+	if(rc > 0)
+		rset(RPC, step.npc);
+	return rc;
 }

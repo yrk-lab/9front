@@ -109,10 +109,17 @@ defaultmmio(int op, uvlong addr, uvlong val)
 }
 
 static void
+triplef(ExitInfo *)
+{
+	vmerror("triple fault");
+	vmreset();
+}
+
+static void
 eptfault(ExitInfo *ei)
 {
-	if(x86step() > 0)
-		skipinstr(ei);
+	USED(ei);
+	x86step();
 }
 
 typedef struct CPUID CPUID;
@@ -461,6 +468,7 @@ static ExitType etypes[] = {
 	{".cpuid", cpuid},
 	{".hlt", hlt},
 	{"eptfault", eptfault},
+	{"triplef", triplef},
 	{"*ack", irqackhand},
 	{".rdmsr", rdwrmsr},
 	{".wrmsr", rdwrmsr},
@@ -481,6 +489,8 @@ processexit(char *msg)
 	ExitInfo ei;
 	extern int getexit;
 
+	if(debug > 1)
+		vmerror("exit: %s", msg);
 	strcpy(msgc, msg);
 	nf = tokenize(msgc, f, nelem(f));
 	if(nf < 2) sysfatal("invalid wait message: %s", msg);

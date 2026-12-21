@@ -5,6 +5,7 @@
 #include "fns.h"
 
 PCIDev *pcidevs;
+static PCIDev *findpcidev(u32int);
 PCIBar membars, iobars;
 
 PCIDev *
@@ -19,6 +20,7 @@ mkpcidev(u32int bdf, u32int viddid, u32int clrev, int needirq)
 	d->clrev = clrev;
 	d->next = pcidevs;
 	d->irqno = needirq ? 0 : 0xff;
+	d->irqpin = needirq != 0;
 	for(n = 0; n < nelem(d->bar); n++){
 		d->bar[n].d = d;
 		d->bar[n].busnext = &d->bar[n];
@@ -33,7 +35,9 @@ u32int
 allocbdf(void)
 {
 	static int dev = 1;
-	
+
+	while(findpcidev(BDF(0, dev, 0)) != nil)
+		dev++;
 	return BDF(0, dev++, 0);
 }
 
@@ -66,6 +70,7 @@ mkpcibar(PCIDev *d, u8int t, u32int a, u32int l, void *fn, void *aux)
 	if(b == d->bar + nelem(d->bar))
 		sysfatal("pci bdf %6ux: too many bars", d->bdf);
 	b->addr = a;
+	b->fixaddr = a;
 	b->type = t;
 	b->length = l;
 	b->busnext = b;
@@ -174,7 +179,13 @@ pciread(PCIDev *d, int addr)
 	case 0x00: return d->viddid;
 	case 0x04: return 0xa00000 | (d->cap != nil ? 1<<20 : 0) | d->ctrl;
 	case 0x08: return d->clrev;
-	case 0x0c: return 0; /* BIST, Header Type, Latency Timer, Cache Size */
+	case 0x0c: /* BIST, Header Type, Latency Timer, Cache Size */
+		/* function 0 of a device with more functions: multifunction bit */
+		if((d->bdf & 0x700) == 0)
+			for(n = 1; n < 8; n++)
+				if(findpcidev(d->bdf | n << 8) != nil)
+					return 0x800000;
+		return 0;
 	case 0x10: case 0x14: case 0x18: case 0x1c: case 0x20: case 0x24:
 		n = addr - 0x10 >> 2;
 		return d->bar[n].addr | d->bar[n].type;
@@ -183,7 +194,7 @@ pciread(PCIDev *d, int addr)
 	case 0x30: return 0; /* Expansion ROM */
 	case 0x34: return d->cap != nil ? d->cap->addr : 0; /* Capabilities */
 	case 0x38: return 0; /* Reserved */
-	case 0x3c: return 1 << 8 | d->irqno; /* Max_Lat, Min_Gnt, IRQ Pin, IRQ Line */
+	case 0x3c: return d->irqpin << 8 | d->irqno; /* Max_Lat, Min_Gnt, IRQ Pin, IRQ Line */
 	}
 	c = findpcicap(d, addr);
 	if(c != nil){
@@ -195,6 +206,8 @@ pciread(PCIDev *d, int addr)
 		}
 		return val;
 	}
+	if(d->cfgread != nil && d->cfgread(d, addr, &val))
+		return val;
 	vmdebug("pcidev %.6ux: ignoring read from addr %#ux", d->bdf, addr);
 	return 0;
 }
@@ -215,16 +228,29 @@ pciwrite(PCIDev *d, int addr, u32int val, u32int mask)
 		n = addr - 0x10 >> 2;
 		val &= (d->bar[n].type & 1) != 0 ? ~15 : ~3;
 		d->bar[n].addr = (d->bar[n].addr & ~mask | val & mask) & ~(d->bar[n].length - 1);
+		/*
+		 * memory BARs are backed by a fixed region (the framebuffer):
+		 * sizing works, any other address goes back to the region's
+		 */
+		if((d->bar[n].type & 1) == 0 && d->bar[n].addr != ~(d->bar[n].length - 1))
+			d->bar[n].addr = d->bar[n].fixaddr;
 		updatebar(&d->bar[n]);
 		return;
 	case 0x30: return;
-	case 0x3c: d->irqno = (d->irqno & ~mask | val & mask) & 0xff; pciirqupdate(); return;
+	case 0x3c:
+		if(d->irqpin == 0)
+			return;
+		d->irqno = (d->irqno & ~mask | val & mask) & 0xff;
+		pciirqupdate();
+		return;
 	}
 	c = findpcicap(d, addr);
 	if(c != nil && c->write != nil){
 		c->write(c, addr - c->addr, val, mask);
 		return;
 	}
+	if(d->cfgwrite != nil && d->cfgwrite(d, addr, val, mask))
+		return;
 	vmdebug("pcidev %.6ux: ignoring write to addr %#ux, val %#ux", d->bdf, addr, val);
 }
 
@@ -266,7 +292,10 @@ pciinit(void)
 	iobars.busprev = &iobars;
 	membars.busprev = &membars;
 	membars.busnext = &membars;
-	mkpcidev(BDF(0,0,0), 0x01008086, 0x06000000, 0);
+	if(biosfile != nil)
+		bioshostbridge();
+	else
+		mkpcidev(BDF(0,0,0), 0x01008086, 0x06000000, 0);
 }
 
 void
