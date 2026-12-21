@@ -26,6 +26,8 @@ static VgaMode planarmode;	/* graphics through the vga registers, size from the 
 static Region *vgareg;	/* 0xa0000-0xbffff */
 static char *vgaregseg;
 static void vgagraphupd(void);
+static int dacshift(void);
+static int dispion(void);
 static u32int vgaattrcol(int);
 static void drawplanar(int);
 
@@ -197,7 +199,7 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x3c7: vga.rdidx = val << 2; return 0;
 	case 0x3c8: vga.wdidx = val << 2; return 0;
 	case 0x3c9:
-		vga.pal[vga.wdidx >> 2] = vga.pal[vga.wdidx >> 2] & ~(0xff << (~vga.wdidx << 3 & 24)) | val << 2 + (~vga.wdidx << 3 & 24);
+		vga.pal[vga.wdidx >> 2] = vga.pal[vga.wdidx >> 2] & ~(0xff << (~vga.wdidx << 3 & 24)) | (val & 0xff) << dacshift() + (~vga.wdidx << 3 & 24);
 		qlock(&vga); newpal(vga.wdidx >> 2, 1); vga.dirty = 1; qunlock(&vga);
 		vga.wdidx = vga.wdidx + 1 + (vga.wdidx >> 1 & 1) & 0x3ff;
 		return 0;
@@ -239,7 +241,7 @@ vgaio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x103c7: return vga.rdidx >> 2;
 	case 0x103c8: return vga.wdidx >> 2;
 	case 0x103c9:
-		m = vga.pal[vga.rdidx >> 2] >> (~vga.rdidx << 3 & 24) + 2;
+		m = vga.pal[vga.rdidx >> 2] >> (~vga.rdidx << 3 & 24) + dacshift() & 0xff >> dacshift();
 		vga.rdidx = vga.rdidx + 1 + (vga.rdidx >> 1 & 1) & 0x3ff;
 		return m;
 	case 0x103cc: return vga.miscout;
@@ -876,7 +878,17 @@ vgainit(int new)
 	proccreate(mousethread, nil, 4096);
 	proccreate(keyproc, nil, 4096);
 	proccreate(drawproc, nil, 4096);
-	if(vesamode){
+	if(vesamode && biosfile != nil){
+		/*
+		 * the guest's firmware brings a VGA BIOS for this card
+		 * (SeaVGABIOS built for bochs/stdvga): it reads the
+		 * framebuffer address from BAR0 and sets modes through
+		 * the DISPI registers (dispiio)
+		 */
+		d = mkpcidev(allocbdf(), 0x11111234, 0x03000000, 0);
+		d->subid = 0x11001af4;
+		mkpcibar(d, BARMEM32 | BARPREF, fbaddr, fbsz, nil, nil);
+	}else if(vesamode){
 		d = mkpcidev(allocbdf(), 0x06660666, 0x03000000, 0);
 		mkpcibar(d, BARMEM32 | BARPREF, fbaddr, fbsz, nil, nil);
 		vesainit();
@@ -1011,7 +1023,7 @@ vgagraphupd(void)
 	VgaMode *m;
 
 	resized = 0;
-	if(vgareg == nil || curmode != &textmode && curmode != &planarmode)
+	if(vgareg == nil || dispion())
 		return;
 	graphics = (vga.graph[6] & 1) != 0;
 	if(graphics != (vgareg->mmio != nil)){
@@ -1111,4 +1123,202 @@ drawplanar(int redraw)
 	loadimage(img, Rect(0, 0, w, h), (uchar*)buf, w * h * 4);
 	draw(screen, picr, img, nil, ZP);
 	flushimage(display, 1);
+}
+
+/*
+ * Bochs DISPI registers (ports 0x1ce index, 0x1cf data), as QEMU's
+ * stdvga has them: the VBE modes of SeaVGABIOS' bochs driver set the
+ * resolution and depth here and draw into the framebuffer at fbaddr.
+ */
+enum {
+	DispiID,
+	DispiXres,
+	DispiYres,
+	DispiBpp,
+	DispiEnable,
+	DispiBank,
+	DispiVirtw,
+	DispiVirth,
+	DispiXoff,
+	DispiYoff,
+	DispiMem64k,
+	DispiNreg,
+
+	DispiOn = 0x01,
+	DispiCaps = 0x02,
+	Dispi8dac = 0x20,
+	DispiLfb = 0x40,
+	DispiNoclear = 0x80,
+
+	DispiMaxbpp = 32,
+};
+static struct {
+	u16int idx;
+	u16int reg[DispiNreg];
+} dispi = {
+	.reg { [DispiID] 0xb0c5, [DispiXres] 640, [DispiYres] 480, [DispiBpp] 8 },
+};
+static VgaMode dispimode;
+
+static int
+dispion(void)
+{
+	return (dispi.reg[DispiEnable] & DispiOn) != 0;
+}
+
+static int
+dacshift(void)
+{
+	return dispion() && (dispi.reg[DispiEnable] & Dispi8dac) != 0 ? 0 : 2;
+}
+
+static int
+dispibytes(void)
+{
+	return (dispi.reg[DispiBpp] + 7) / 8;
+}
+
+static u32int
+dispichan(int bpp)
+{
+	switch(bpp){
+	case 8: return CMAP8;
+	case 15: return RGB15;
+	case 16: return RGB16;
+	case 24: return RGB24;
+	case 32: return XRGB32;
+	}
+	return 0;
+}
+
+/* make dispimode match the registers; called with vga locked */
+static void
+dispimodeupd(void)
+{
+	int vhb, h;
+
+	if(!dispion())
+		return;
+	vhb = dispi.reg[DispiVirtw] * dispibytes();
+	h = dispi.reg[DispiYres];
+	if(vhb <= 0 || h <= 0)
+		return;
+	if((uvlong)vhb * h > fbsz)
+		h = fbsz / vhb;
+	dispimode.no = 0;
+	dispimode.w = dispi.reg[DispiXres];
+	dispimode.h = h;
+	dispimode.chan = dispichan(dispi.reg[DispiBpp]);
+	dispimode.hbytes = dispimode.w * dispibytes();
+	dispimode.sz = vhb * h;
+	nextmode = &dispimode;
+	nexthbytes = vhb;
+	/* drawproc only notices a change of mode or of bytes per line */
+	if(curmode == &dispimode)
+		curhbytes = -1;
+	vga.dirty = 1;
+}
+
+static void
+dispienable(u16int val)
+{
+	int was;
+
+	was = dispion();
+	if((val & DispiOn) != 0 && dispichan(dispi.reg[DispiBpp]) == 0){
+		vmerror("vga: dispi: unsupported depth %d", dispi.reg[DispiBpp]);
+		val &= ~DispiOn;
+	}
+	if((val & DispiOn) != 0 && dispi.reg[DispiXres] * dispibytes() * dispi.reg[DispiYres] > fbsz){
+		vmerror("vga: dispi: %dx%dx%d does not fit in the framebuffer",
+			dispi.reg[DispiXres], dispi.reg[DispiYres], dispi.reg[DispiBpp]);
+		val &= ~DispiOn;
+	}
+	qlock(&vga);
+	dispi.reg[DispiEnable] = val;
+	if((val & DispiOn) != 0 && !was){
+		dispi.reg[DispiVirtw] = dispi.reg[DispiXres];
+		dispi.reg[DispiVirth] = dispi.reg[DispiYres];
+		dispi.reg[DispiXoff] = 0;
+		dispi.reg[DispiYoff] = 0;
+		if((val & DispiNoclear) == 0)
+			memset(fb, 0, fbsz);
+	}
+	dispimodeupd();
+	qunlock(&vga);
+	if((val & DispiOn) == 0 && was){
+		/* back to whatever the VGA registers say */
+		vgagraphupd();
+	}
+}
+
+static u16int
+dispiread(int i)
+{
+	if((dispi.reg[DispiEnable] & DispiCaps) != 0)
+		switch(i){
+		case DispiXres: return maxw;
+		case DispiYres: return maxh;
+		case DispiBpp: return DispiMaxbpp;
+		}
+	switch(i){
+	case DispiMem64k:
+		return fbsz >> 16;
+	case DispiVirth:
+		if(dispi.reg[DispiVirtw] == 0)
+			return 0;
+		return fbsz / (dispi.reg[DispiVirtw] * dispibytes());
+	}
+	return dispi.reg[i];
+}
+
+static void
+dispiwrite(int i, u16int val)
+{
+	switch(i){
+	case DispiID:
+		if(val >= 0xb0c0 && val <= 0xb0c5)
+			dispi.reg[i] = val;
+		return;
+	case DispiXres: case DispiYres: case DispiBpp:
+		if(dispion())
+			return;
+		if(i == DispiBpp && val == 0)
+			val = 8;
+		dispi.reg[i] = val;
+		return;
+	case DispiEnable:
+		dispienable(val);
+		return;
+	case DispiVirtw:
+		qlock(&vga);
+		dispi.reg[i] = val < dispi.reg[DispiXres] ? dispi.reg[DispiXres] : val;
+		dispimodeupd();
+		qunlock(&vga);
+		return;
+	case DispiBank: case DispiXoff: case DispiYoff:
+		/* banked window and panning: not used by the guests so far */
+		dispi.reg[i] = val;
+		return;
+	}
+}
+
+u32int
+dispiio(int isin, u16int port, u32int val, int sz, void *)
+{
+	if(fbsz == 0 || biosfile == nil || sz == 4)
+		return iowhine(isin, port, val, sz, "dispi");
+	switch(isin << 16 | port){
+	case 0x1ce: dispi.idx = val; return 0;
+	case 0x101ce: return dispi.idx;
+	case 0x1cf: case 0x1d0:
+		if(dispi.idx < DispiNreg)
+			dispiwrite(dispi.idx, val);
+		return 0;
+	case 0x101cf: case 0x101d0:
+		if(dispi.idx < DispiNreg)
+			return dispiread(dispi.idx);
+		return 0xffff;
+	}
+	return iowhine(isin, port, val, sz, "dispi");
 }

@@ -72,6 +72,7 @@ struct PCIBar {
 	PCIDev *d;
 	u8int type;
 	u32int addr, length;
+	u32int fixaddr;	/* memory BARs: where the region is */
 	PCIBar *busnext, *busprev;
 	u32int (*io)(int, u16int, u32int, int, void *);
 	void *aux;

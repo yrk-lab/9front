@@ -1258,6 +1258,7 @@ struct IOHandler {
 u32int vgaio(int, u16int, u32int, int, void *);
 u32int pciio(int, u16int, u32int, int, void *);
 u32int vesaio(int, u16int, u32int, int, void *);
+u32int dispiio(int, u16int, u32int, int, void *);
 u32int ideio(int, u16int, u32int, int, void *);
 u32int fwcfgio(int, u16int, u32int, int, void *);
 IOHandler handlers[] = {
@@ -1269,6 +1270,7 @@ IOHandler handlers[] = {
 	0x61, 0x61, pitio, nil, /* pc speaker */
 	0x64, 0x64, i8042io, nil,
 	0x2f8, 0x2ff, uartio, nil,
+	0x1ce, 0x1d0, dispiio, nil, /* bochs dispi */
 	0x3b0, 0x3bb, vgaio, nil,
 	0x3c0, 0x3df, vgaio, nil,
 	0x3f8, 0x3ff, uartio, nil,

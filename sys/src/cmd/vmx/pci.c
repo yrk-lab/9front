@@ -70,6 +70,7 @@ mkpcibar(PCIDev *d, u8int t, u32int a, u32int l, void *fn, void *aux)
 	if(b == d->bar + nelem(d->bar))
 		sysfatal("pci bdf %6ux: too many bars", d->bdf);
 	b->addr = a;
+	b->fixaddr = a;
 	b->type = t;
 	b->length = l;
 	b->busnext = b;
@@ -227,6 +228,12 @@ pciwrite(PCIDev *d, int addr, u32int val, u32int mask)
 		n = addr - 0x10 >> 2;
 		val &= (d->bar[n].type & 1) != 0 ? ~15 : ~3;
 		d->bar[n].addr = (d->bar[n].addr & ~mask | val & mask) & ~(d->bar[n].length - 1);
+		/*
+		 * memory BARs are backed by a fixed region (the framebuffer):
+		 * sizing works, any other address goes back to the region's
+		 */
+		if((d->bar[n].type & 1) == 0 && d->bar[n].addr != ~(d->bar[n].length - 1))
+			d->bar[n].addr = d->bar[n].fixaddr;
 		updatebar(&d->bar[n]);
 		return;
 	case 0x30: return;
