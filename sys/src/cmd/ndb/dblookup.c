@@ -1221,3 +1221,27 @@ createptrs(void)
 	createv4ptrs();
 	createv6ptrs();
 }
+
+/*
+ *  the port of tcp service svc (tcp=ssh port=22)
+ */
+int
+lookupport(char *svc)
+{
+	Ndbs s;
+	char *p;
+	int port;
+
+	qlock(&dblock);
+	if(opendatabase() < 0){
+		qunlock(&dblock);
+		return -1;
+	}
+	p = ndbgetvalue(db, &s, "tcp", svc, "port", nil);
+	qunlock(&dblock);
+	if(p == nil)
+		return -1;
+	port = atoi(p);
+	free(p);
+	return port;
+}

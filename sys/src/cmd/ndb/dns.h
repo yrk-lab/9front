@@ -509,6 +509,10 @@ char*	walkup(char*);
 void	logreply(int, char*, uchar*, DNSmsg*);
 void	logrequest(int, int, char*, uchar*, char*, char*, int);
 
+/* dblookup.c, for mdns.c */
+Ndbtuple*	lookupinfo(char*);
+int	lookupport(char*);
+
 /* mdns.c */
 extern int	mdnsrefresh;
 int	mdnsname(char*);
