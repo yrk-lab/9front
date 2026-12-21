@@ -232,6 +232,17 @@ x86access(int seg, uintptr addr0, int asz, uvlong *val, int sz, int acc, TLB *tl
 			szmax = (1ULL<<48) - addr;
 		else
 			szmax = -addr;
+	}else if((rget(RFLAGS) & 1<<17) != 0){
+		/*
+		 * virtual 8086 mode: every segment 64K at its selector times
+		 * 16, readable, writable and executable (VT-x keeps cs with
+		 * data access rights there, so the checks below would refuse
+		 * an instruction fetch)
+		 */
+		if((u64int)addr + sz - 1 > 0xffff)
+			goto limfault;
+		szmax = 0x10000 - addr;
+		addr = (u32int)(addr + rget(baser[seg]));
 	}else{
 		limit = rget(limitr[seg]);
 		perm = rget(permr[seg]);
@@ -261,6 +272,8 @@ x86access(int seg, uintptr addr0, int asz, uvlong *val, int sz, int acc, TLB *tl
 		addr = (u32int)(addr + base);
 	}
 	cpl = rget("cs") & 3;
+	if((rget(RFLAGS) & 1<<17) != 0)
+		cpl = 3;	/* virtual 8086 mode runs at cpl 3 */
 	wp = (rget("cr0real") & 1<<16) != 0;
 	for(i = 0; i < sz; ){
 		pperm = 0;
