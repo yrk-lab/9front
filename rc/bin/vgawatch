@@ -10,14 +10,15 @@ if(~ $"mode '' text none)
 bind -a '#v' /dev >[2]/dev/null
 
 # connected displays: number and connector; not the EDID's name or
-# mode, which come and go where DDC is unreliable
+# mode, which come and go where DDC is unreliable, nor a built-in
+# panel, which is always there though its EDID read may fail
 fn displays {
-	aux/vga -D | awk '$3 == "connected" {print $1, $2}'
+	aux/vga -D | awk '$3 == "connected" && $2 !~ /^(lvds|edp)$/ {print $1, $2}'
 }
 
-last=`{displays}
-if(~ $#last 0)
+if(~ `{aux/vga -D >[2]/dev/null | wc -l} 0)
 	exit	# the driver names no connectors
+last=`{displays}
 while(){
 	# sleep on the hotplug interrupt; poll where there is none
 	# one read takes one whole event; read(1) would take a byte of each
