@@ -933,6 +933,11 @@ idecmd(IDE *d, u8int cmd)
 		}
 		d->stat = IDEDRDY|IDEDSC;
 		break;
+	case 0xe0: case 0xe1: case 0xe2: case 0xe3: /* standby, idle */
+	case 0xe7: case 0xea: /* flush cache (ext): writes go straight to the file */
+		d->stat = IDEDRDY|IDEDSC;
+		ideirq(d, 1);
+		break;
 	case 0xa1: /* identify packet device: not a packet device */
 		d->stat = IDEDRDY|IDEDSC|IDEERR;
 		d->err = IDEABRT;

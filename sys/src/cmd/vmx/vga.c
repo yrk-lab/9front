@@ -723,8 +723,9 @@ vgafbparse(char *fbstring)
 
 	if(strcmp(fbstring, "text") == 0){
 		curmode = &textmode;
+		/* room for the VGA graphics modes up to 640x480 */
 		maxw = 640;
-		maxh = 400;
+		maxh = 480;
 		return;
 	}else if(strncmp(fbstring, "vesa:", 5) == 0){
 		vesamode = 1;
