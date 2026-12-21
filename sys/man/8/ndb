@@ -506,6 +506,11 @@ conversation listens on the port, as
 or
 .I listen1
 do.
+Like avahi,
+.I dns
+also publishes the host as
+.BR "term [08:00:69:02:22:f0]._workstation._tcp.local" ,
+port 9, with the address of its first Ethernet.
 .IR Dnsquery
 finds them:
 .IP

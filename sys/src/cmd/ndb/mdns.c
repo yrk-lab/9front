@@ -292,13 +292,16 @@ int	mdnsrefresh;
 
 /*
  *  a dns-sd service (rfc6763): an ndb tcp service named by
- *  mdns= in our entry, published while its port listens.
+ *  mdns= in our entry, published while its port listens,
+ *  and _workstation._tcp, always published, as avahi does.
  */
 typedef struct Svc Svc;
 struct Svc
 {
 	char	name[32];	/* ssh */
+	char	tag[24];	/* after the host in the instance name */
 	int	port;
+	int	fixed;		/* published without a listener */
 	int	up;
 };
 
@@ -320,6 +323,8 @@ static struct {
 } me;
 
 static char metaname[] = "_services._dns-sd._udp.local";
+
+static int	readstr(char*, char*, int);
 
 static void
 revname(char *buf, int n, uchar *ip)
@@ -385,7 +390,7 @@ svcnames(Svc *s, char *stype, char *inst)
 	if((p = strrchr(host, '.')) != nil)
 		*p = 0;
 	snprint(stype, Domlen, "_%s._tcp.local", s->name);
-	snprint(inst, Domlen, "%s.%s", host, stype);
+	snprint(inst, Domlen, "%s%s.%s", host, s->tag, stype);
 }
 
 /*
@@ -958,6 +963,30 @@ rescan(void)
 }
 
 /*
+ *  " [mac]" of our first ethernet, the tag of avahi's
+ *  workstation instance names.  me must be locked.
+ */
+static int
+etheraddr(char *tag, int n)
+{
+	char buf[Domlen];
+	uchar ea[6];
+	Ipifc *ifc;
+
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next){
+		if(ifc->lifc == nil)
+			continue;
+		snprint(buf, sizeof buf, "%s/addr", ifc->dev);
+		if(readstr(buf, buf, sizeof buf) < 12 || parseether(ea, buf) < 0)
+			continue;
+		snprint(tag, n, " [%.2x:%.2x:%.2x:%.2x:%.2x:%.2x]",
+			ea[0], ea[1], ea[2], ea[3], ea[4], ea[5]);
+		return 0;
+	}
+	return -1;
+}
+
+/*
  *  the services named by mdns= in our ndb entry.
  *  me must be locked.
  */
@@ -968,8 +997,16 @@ loadsvcs(void)
 	Svc *s;
 	int i, port;
 
-	t = lookupinfo("mdns");
 	me.nsvc = 0;
+	s = &me.svc[0];
+	memset(s, 0, sizeof *s);
+	if(etheraddr(s->tag, sizeof s->tag) >= 0){
+		strcpy(s->name, "workstation");
+		s->port = 9;	/* discard */
+		s->fixed = 1;
+		me.nsvc++;
+	}
+	t = lookupinfo("mdns");
 	for(nt = t; nt != nil && me.nsvc < Maxsvc; nt = nt->entry){
 		if(strcmp(nt->attr, "mdns") != 0)
 			continue;
@@ -983,9 +1020,9 @@ loadsvcs(void)
 		if(i < me.nsvc)
 			continue;
 		s = &me.svc[me.nsvc++];
+		memset(s, 0, sizeof *s);
 		strecpy(s->name, s->name+sizeof s->name, nt->val);
 		s->port = port;
-		s->up = 0;
 	}
 	ndbfree(t);
 	me.svcnext = 0;
@@ -1061,12 +1098,15 @@ checksvcs(void)
 
 	if(me.nsvc == 0)
 		return;
-	memset(up, 0, sizeof up);
+	for(j = 0; j < me.nsvc; j++)
+		up[j] = me.svc[j].fixed;
 	snprint(buf, sizeof buf, "%s/tcp", mntpt);
-	if((fd = open(buf, OREAD)) < 0)
-		return;
-	n = dirreadall(fd, &d);
-	close(fd);
+	d = nil;
+	n = 0;
+	if((fd = open(buf, OREAD)) >= 0){
+		n = dirreadall(fd, &d);
+		close(fd);
+	}
 	for(i = 0; i < n; i++){
 		if(d[i].name[0] < '0' || d[i].name[0] > '9')
 			continue;
