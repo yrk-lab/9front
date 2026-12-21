@@ -77,6 +77,7 @@ enum
 
 	/* class queries (all class types are also queries) */
 	Call=	255,	/* all classes */
+	Cflush=	0x8000,	/* mdns: top bit of class, rfc6762 10.2 and 5.4 */
 
 	/* opcodes */
 	Oquery=		0<<11,		/* normal query */
@@ -273,6 +274,7 @@ struct RR
 	uchar	auth;		/* flag: authoritative */
 	uchar	db;		/* flag: from database */
 	uchar	cached;		/* flag: rr in cache */
+	uchar	cflush;		/* flag: mdns cache-flush, or unicast reply wanted */
 	uchar	negative;	/* flag: this is a cached negative response */
 
 	union {			/* discriminated by negative & type */
@@ -506,6 +508,10 @@ int	opendatabase(void);
 char*	walkup(char*);
 void	logreply(int, char*, uchar*, DNSmsg*);
 void	logrequest(int, int, char*, uchar*, char*, char*, int);
+
+/* mdns.c */
+int	mdnsname(char*);
+void	mdnsquery(DN*, int, Request*);
 
 /* dnresolve.c */
 RR*	dnresolve(char*, int, int, Request*, RR**, int, int, int, int*);

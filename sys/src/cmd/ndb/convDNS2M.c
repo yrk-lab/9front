@@ -206,7 +206,7 @@ convRR2M(RR *rp, uchar *p, uchar *ep, Dict *dp)
 			ttl = rp->ttl;
 		if(ttl < 0)
 			ttl = 0;
-		USHORT(rp->owner->class);
+		USHORT(rp->owner->class | (rp->cflush? Cflush: 0));
 		ULONG(ttl);
 	}
 	lp = p;			/* leave room for the rdata length */
@@ -326,7 +326,7 @@ convQ2M(RR *rp, uchar *p, uchar *ep, Dict *dp)
 {
 	NAME(rp->owner->name);
 	USHORT(rp->type);
-	USHORT(rp->owner->class);
+	USHORT(rp->owner->class | (rp->cflush? Cflush: 0));
 	return p;
 }
 

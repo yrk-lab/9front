@@ -699,7 +699,7 @@ query:
 	/*
 	 *  break up request (into a name and a type)
 	 */
-	atype = strchr(job->request.data, ' ');
+	atype = strrchr(job->request.data, ' ');
 	if(atype == 0){
 		snprint(errbuf, sizeof errbuf, "illegal request %s",
 			job->request.data);
