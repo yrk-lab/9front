@@ -14,10 +14,14 @@
  * The displays item, on the bar with two displays connected: an
  * icon for how they are used, and a panel to choose Mirror, Extend
  * or This screen only.  What is connected and lit comes from
- * aux/vga -D, run when the panel opens and after a resize, never
- * polled; two displays lit is extend if vgactl has two display
- * lines then, else a mirror.  A choice is aux/vga -l, run in a proc of
- * its own; the new screen comes as a resize.
+ * aux/vga -D, run in a proc at start, when the panel opens and after
+ * a resize, never polled; the panel shows what was last read and
+ * never waits for it.  A built-in panel counts as connected though
+ * its EDID read fails, as it does while another aux/vga reads DDC,
+ * and a -D that reads nothing changes nothing.  Two displays lit is
+ * extend if vgactl has two display lines then, else a mirror.  A
+ * choice is aux/vga -l, run in a proc of its own; the new screen
+ * comes as a resize.
  */
 
 enum
@@ -105,6 +109,12 @@ runvga(char **argv, char *out, int nout)
 	return ok;
 }
 
+static int
+builtin(char *name)
+{
+	return strcmp(name, "lvds") == 0 || strcmp(name, "edp") == 0;
+}
+
 /* aux/vga -D's lines: number, connector, connected, on, the monitor's mode */
 static void
 dispscan(void)
@@ -125,7 +135,8 @@ dispscan(void)
 			continue;
 		memset(&d[n], 0, sizeof d[n]);
 		snprint(d[n].name, sizeof d[n].name, "%s", f[1]);
-		d[n].conn = strcmp(f[2], "connected") == 0;
+		/* a built-in panel is there though its EDID read failed */
+		d[n].conn = strcmp(f[2], "connected") == 0 || builtin(f[1]);
 		d[n].on = strcmp(f[3], "on") == 0;
 		if(nf > 4 && (x = strchr(f[4], 'x')) != nil && strstr(f[4], "cm") == nil){
 			d[n].dx = atoi(f[4]);
@@ -133,9 +144,11 @@ dispscan(void)
 		}
 		n++;
 	}
+	if(n == 0)
+		return;	/* aux/vga failed this time: keep what was known */
 	p = o = -1;
 	for(i=0; i<n; i++)
-		if(d[i].conn && (strcmp(d[i].name, "lvds") == 0 || strcmp(d[i].name, "edp") == 0)){
+		if(d[i].conn && builtin(d[i].name)){
 			p = i;
 			break;
 		}
@@ -166,6 +179,7 @@ dispproc(void*)
 {
 	char buf[1024], *argv[4], *l, *e;
 	Dreq *q;
+	int o;
 
 	threadsetname("dispproc");
 	for(;;){
@@ -191,7 +205,13 @@ dispproc(void*)
 				unlock(&displk);
 			}
 		}
+		o = dother;
 		dispscan();
+		if(o >= 0 && dother < 0){
+			/* gone, or a DDC read that clashed: ask again */
+			sleep(1500);
+			dispscan();
+		}
 		barchanged();
 		if(q->done != nil)
 			sendul(q->done, 0);
@@ -521,7 +541,8 @@ nextrow(Dpanel *p, int i, int d)
 }
 
 /*
- * the panel under the item, with what is connected read again:
+ * the panel under the item, with what was last read; with no other
+ * display, only to say so:
  * a click on a row, or Return on the row the keys moved to, chooses
  */
 void
@@ -529,27 +550,32 @@ dispanel(void)
 {
 	Dpanel p;
 	Disp pd, od;
-	Channel *done, *k;
+	Channel *k;
 	Alt alts[3];
 	char sel[64], buf[64], *s;
-	int i, w, rh, ih, hit, lit, kb, pick, but;
+	int i, w, x, rh, ih, hit, lit, kb, pick, but;
 	Rune ch;
 	Rectangle r;
 
-	done = chancreate(sizeof(ulong), 0);
-	dispreq(nil, done);
-	recvul(done);
-	chanfree(done);
-
+	/* what was last read: aux/vga -D again in the background */
+	dispreq(nil, nil);
 	memset(&p, 0, sizeof p);
 	lock(&displk);
+	p.cur = dispmode();
 	if(dpanel < 0 || dother < 0){
+		snprint(p.hdr, sizeof p.hdr, "%s", dpanel >= 0? disp[dpanel].name : "");
+		for(i=0; i<Nmode; i++){
+			p.gone[i] = i != Monly;
+			snprint(p.why[i], 64, "no other display connected");
+		}
+		snprint(p.why[Monly], 64, "%s", dpanel >= 0? "the only one" : "aux/vga -D names none");
+		snprint(p.foot, sizeof p.foot, "%s", disperr[0]? disperr : "plug a display in to choose");
+		p.alert = disperr[0] != 0;
 		unlock(&displk);
-		return;
+		goto Show;
 	}
 	pd = disp[dpanel];
 	od = disp[dother];
-	p.cur = dispmode();
 	snprint(p.hdr, sizeof p.hdr, "%s · %s", pd.name, od.name);
 	if(pd.dx > 0)
 		snprint(p.why[Mmirror], 64, "both show %d×%d", pd.dx, pd.dy);
@@ -558,6 +584,9 @@ dispanel(void)
 	if(toowide(buf, sizeof buf) != nil){
 		snprint(p.why[Mextend], 64, "%s", buf);
 		p.gone[Mextend] = p.cur != Mextend;
+	}else if(od.dx == 0 && p.cur != Mextend){
+		snprint(p.why[Mextend], 64, "%s: no mode from its EDID", od.name);
+		p.gone[Mextend] = 1;
 	}else if(pd.dx > 0 && od.dx > 0)
 		snprint(p.why[Mextend], 64, "%s to the right: %d×%d", od.name,
 			pd.dx+od.dx, pd.dy > od.dy? pd.dy : od.dy);
@@ -571,6 +600,7 @@ dispanel(void)
 		snprint(p.foot, sizeof p.foot, "aux/vga -l %s", dispsel(p.cur, sel, sizeof sel));
 	unlock(&displk);
 
+Show:
 	ih = 2*font->height;
 	rh = ih+12;
 	w = stringwidth(font, "Displays")+24+stringwidth(font, p.hdr);
@@ -582,7 +612,10 @@ dispanel(void)
 		w = stringwidth(font, p.foot);
 	w += 32;
 	r = Rect(0, 0, w, 10+font->height+8+1+6+Nmode*(rh+4)+6+1+8+font->height+10);
-	r = rectaddpt(r, Pt(dispr.max.x-Dx(r), curmon->r.min.y+barheight+4));
+	x = dispr.max.x;
+	if(Dx(dispr) == 0)
+		x = curmon->r.max.x-4;	/* no icon: Super-P */
+	r = rectaddpt(r, Pt(x-Dx(r), curmon->r.min.y+barheight+4));
 	if(r.max.x > curmon->r.max.x-4)
 		r = rectaddpt(r, Pt(curmon->r.max.x-4-r.max.x, 0));
 	if(r.min.x < curmon->r.min.x)
