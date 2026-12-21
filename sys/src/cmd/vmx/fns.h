@@ -65,3 +65,4 @@ void biosregions(void);
 void loadbios(void);
 void bioshostbridge(void);
 void fwcfgfile(char *);
+void vmreset(void);

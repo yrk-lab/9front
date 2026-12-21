@@ -109,6 +109,13 @@ defaultmmio(int op, uvlong addr, uvlong val)
 }
 
 static void
+triplef(ExitInfo *)
+{
+	vmerror("triple fault");
+	vmreset();
+}
+
+static void
 eptfault(ExitInfo *ei)
 {
 	USED(ei);
@@ -461,6 +468,7 @@ static ExitType etypes[] = {
 	{".cpuid", cpuid},
 	{".hlt", hlt},
 	{"eptfault", eptfault},
+	{"triplef", triplef},
 	{"*ack", irqackhand},
 	{".rdmsr", rdwrmsr},
 	{".wrmsr", rdwrmsr},

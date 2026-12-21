@@ -931,7 +931,7 @@ i8042io(int isin, u16int port, u32int val, int sz, void *)
 			return 0;
 		case 0xf0: case 0xf2: case 0xf4: case 0xf6: /* pulse reset line */
 		case 0xf8: case 0xfa: case 0xfc: case 0xfe:
-			sysfatal("i8042: system reset");
+			vmreset();
 		case 0xf1: case 0xf3: case 0xf5: case 0xf7: /* no-op */
 		case 0xf9: case 0xfb: case 0xfd: case 0xff:
 			return 0;
@@ -1212,7 +1212,23 @@ sysctlio(int isin, u16int, u32int val, int, void *)
 	if(isin)
 		return 2;
 	if((val & 1) != 0)
-		vmerror("port 0x92: reset not supported");
+		vmreset();
+	return 0;
+}
+
+/* reset control register */
+static u32int
+rstctlio(int isin, u16int port, u32int val, int sz, void *)
+{
+	static u8int rc;
+
+	if(sz != 1)
+		return iowhine(isin, port, val, sz, "reset control");
+	if(isin)
+		return rc;
+	if((val & 4) != 0 && (rc & 4) == 0 || (val & 6) == 6)
+		vmreset();
+	rc = val & 0xa;
 	return 0;
 }
 
@@ -1258,6 +1274,7 @@ IOHandler handlers[] = {
 	0x3f8, 0x3ff, uartio, nil,
 	0x4d0, 0x4d1, picio, nil,
 	0x92, 0x92, sysctlio, nil,
+	0xcf9, 0xcf9, rstctlio, nil,
 	0xcf8, 0xcff, pciio, nil,
 	0xfee0, 0xfeef, vesaio, nil,
 	0x510, 0x511, fwcfgio, nil, /* firmware configuration */

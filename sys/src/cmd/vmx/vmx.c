@@ -586,6 +586,18 @@ usage(void)
 
 void (*kconfig)(void);
 
+/*
+ * The guest reset the machine.  vmx exits with status "reset";
+ * a loop around it starts the machine again, for example
+ *	while(vmx -b bios ... >[2]/dev/null; ~ $status *reset) ;
+ */
+void
+vmreset(void)
+{
+	vmerror("system reset");
+	threadexitsall("reset");
+}
+
 void
 threadmain(int argc, char **argv)
 {
