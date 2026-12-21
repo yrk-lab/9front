@@ -67,6 +67,7 @@ static void atapiwr(IDE *, u16int);
 static u16int atapird(IDE *);
 int idediskno;
 enum {
+	Rdchunk = 128,	/* sectors per pread when reading */
 	/* ctrl */
 	IDESRST = 4,
 	IDENIEN = 2,
@@ -264,12 +265,13 @@ ideioproc(void *dp)
 	IDE *d;
 	IDEIO *io;
 	vlong a;
-	uchar *p;
-	int i, n;
+	uchar *p, *cbuf;
+	int i, n, cbase, ccnt, r;
 	
 	d = dp;
 	io = &d->io;
 	threadsetname("ide");
+	cbuf = emalloc(Rdchunk * 512);
 	for(;;){
 		qlock(io);
 		io->state = IIOIDLE;
@@ -300,7 +302,30 @@ ideioproc(void *dp)
 				qunlock(io);
 			}
 		}else{
+			/*
+			 * Read the command's sectors in chunks: one pread per
+			 * sector is slow on devices with a high per-request cost
+			 * (USB disks, remote files).
+			 */
+			cbase = ccnt = 0;
 			for(i = 0; i < n; i++){
+				if(i >= cbase + ccnt){
+					cbase = i;
+					ccnt = n - i;
+					if(ccnt > Rdchunk)
+						ccnt = Rdchunk;
+					werrstr("eof");
+					r = pread(d->fd, cbuf, ccnt * 512, (a+i)*512);
+					if(r < 512){
+						vmerror("ide%zd: read: %r", d - ide);
+						qlock(io);
+						io->err = IDEUNC;
+						qunlock(io);
+						sendnotif(idesecrdone, d);
+						break;
+					}
+					ccnt = r / 512;
+				}
 				qlock(io);
 				while(!io->scratched && io->rbufwp == (u16int)((io->rbufrp & ~511) + sizeof(io->rbuf)))
 					rsleep(io);
@@ -309,17 +334,7 @@ ideioproc(void *dp)
 					break;
 				}
 				p = io->rbuf + (io->rbufwp & sizeof(io->rbuf) - 1);
-				qunlock(io);
-				werrstr("eof");
-				if(pread(d->fd, p, 512, (a+i)*512) < 512){
-					vmerror("ide%zd: read: %r", d - ide);
-					qlock(io);
-					io->err = IDEUNC;
-					qunlock(io);
-					sendnotif(idesecrdone, d);
-					break;
-				}
-				qlock(io);
+				memmove(p, cbuf + (i - cbase) * 512, 512);
 				if(io->rbufrp == io->rbufwp)
 					sendnotif(idesecrdone, d);
 				io->rbufwp += 512;
