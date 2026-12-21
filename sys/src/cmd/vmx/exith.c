@@ -211,12 +211,13 @@ cpuid(ExitInfo *ei)
 		/* some features removed, hypervisor added */
 		cx = cp.cx & 0x76de3217 | 0x80000000UL;
 		dx = cp.dx & 0x0f8aa579 | 1<<9 | cp.dx & 1<<11;	/* local APIC (apic.c), SEP */
-		if(leaf1.cx & 1<<27){
-			if(rget("cr4real") & Cr4Osxsave)
-				cx |= 1<<27;
-		}else{
-			cx &= ~0x1c000000;
-		}
+		dx |= cp.dx & (1<<12 | 1<<16 | 1<<17);	/* MTRR, PAT, PSE36 */
+		/*
+		 * No XSAVE, OSXSAVE, AVX: the guest's extended state is not
+		 * kept across host context switches, and the Windows boot
+		 * manager crashed now and then after enabling AVX.
+		 */
+		cx &= ~0x1c000000;
 		break;
 	case 0x02: goto literal; /* cache stuff */
 	case 0x03: goto zero; /* processor serial number */
@@ -228,8 +229,7 @@ cpuid(ExitInfo *ei)
 			ax = 0;
 			bx = cp.bx & 0x2369;
 			cx = 0;
-			if((leaf1.cx & 1<<27) == 0)
-				bx &= ~0xdc230020;
+			bx &= ~0xdc230020;	/* AVX family: no XSAVE (leaf 1) */
 		}else{
 			goto zero;
 		}
@@ -240,6 +240,7 @@ cpuid(ExitInfo *ei)
 	case 0x0b: goto zero; /* extended topology */
 	case 0x0c: goto zero;
 	case 0x0d: /* extended state */
+		goto zero;	/* XSAVE not offered (leaf 1) */
 		if((leaf1.cx & 1<<27) == 0)
 			goto zero;
 		if(cx == 0){ /* main leaf */
@@ -343,6 +344,12 @@ rdwrmsr(ExitInfo *ei)
 		break;
 	case 0x1B: /* IA32_APIC_BASE */
 		val = apicbase(!rd, val);
+		break;
+	case 0xFE: /* IA32_MTRRCAP: no variable ranges, no fixed ones */
+		if(rd) val = 0;
+		break;
+	case 0x2FF: /* IA32_MTRR_DEF_TYPE: enabled, write-back */
+		if(rd) val = 0xc06;
 		break;
 	case 0x1A0: /* IA32_MISC_ENABLE */
 		if(rd) val = msr.miscen;
