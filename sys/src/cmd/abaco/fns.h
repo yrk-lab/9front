@@ -53,6 +53,8 @@ Image* getbg(Page *);
 Rune* getbase(Page *);
 Image* eallocimage(Display *, Rectangle, ulong, int, int);
 Image* getcolor(int);
+Image* pagecolor(int);
+void	pagetheme(void);
 void freecolors(void);
 Font* getfont(int);
 void freefonts(void);

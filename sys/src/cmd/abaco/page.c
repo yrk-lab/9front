@@ -344,7 +344,7 @@ pageload(Page *p, Url *u, int dohist)
 {
 	if(p->parent == nil)
 		textset(&p->w->url, u->src.r, u->src.nr);
-	draw(p->b, p->all, display->white, nil, ZP);
+	draw(p->b, p->all, pagecolor(0xFFFFFF), nil, ZP);
 	pageload1(p, u, dohist);
 }
 
@@ -425,7 +425,7 @@ renderchilds(Page *p)
 	Page *c;
 	int i, j, x, y, *w, *h;
 
-	draw(p->b, p->all, display->white, nil, ZP);
+	draw(p->b, p->all, pagecolor(0xFFFFFF), nil, ZP);
 	r = p->all;
 	y = r.min.y;
 	c = p->child;
@@ -486,7 +486,7 @@ pageredraw(Page *p)
 
 	r = p->lay->r;
 	if(Dx(r)==0 || Dy(r)==0){
-		draw(p->b, p->r, display->white, nil, ZP);
+		draw(p->b, p->r, pagecolor(0xFFFFFF), nil, ZP);
 		return;
 	}
 	if(tmp == nil)

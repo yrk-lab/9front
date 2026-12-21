@@ -355,9 +355,9 @@ getbg(Page *p)
 				getimage(ci, d->backgrounditem->altrep);
 			bg = ci->i;
 		}else
-			bg = display->white;
+			bg = pagecolor(0xFFFFFF);
 	}else
-		bg = getcolor(d->background.color);
+		bg = pagecolor(d->background.color);
 
 	return bg;
 }
@@ -518,6 +518,65 @@ getcolor(int rgb)
 	colortab[h] = c;
 
 	return c->i;
+}
+
+static int	darkpage;	/* the theme is dark: pages are turned over */
+static int	backy, texty;	/* its background's and text's lightness */
+
+static int
+rolelight(int r)
+{
+	uchar b[4];
+
+	if(display->theme[r] == nil || unloadimage(display->theme[r], Rect(0,0,1,1), b, 3) != 3)
+		return -1;
+	return (114*b[0] + 587*b[1] + 299*b[2])/1000;
+}
+
+/* called at start and on resize, after a theme switch too */
+void
+pagetheme(void)
+{
+	backy = rolelight(DBack);
+	texty = rolelight(DText);
+	darkpage = backy >= 0 && texty > backy;
+}
+
+static int
+clamp(int c)
+{
+	if(c < 0)
+		return 0;
+	if(c > 0xFF)
+		return 0xFF;
+	return c;
+}
+
+/*
+ * a page's colour as shown.  In a dark theme its lightness is turned
+ * over, the hue kept: white paper is the theme's background, black
+ * ink its text, the usual blue of links the theme's link colour,
+ * others in between.  Pictures are left as they are.
+ */
+Image *
+pagecolor(int rgb)
+{
+	int r, g, b, y, d;
+
+	if(!darkpage)
+		return getcolor(rgb);
+	if(rgb == 0xFFFFFF)
+		return display->theme[DBack];
+	if(rgb == 0x000000)
+		return display->theme[DText];
+	if(rgb == 0x0000CC)
+		return display->theme[DLink];
+	r = rgb>>16 & 0xFF;
+	g = rgb>>8 & 0xFF;
+	b = rgb & 0xFF;
+	y = (299*r + 587*g + 114*b)/1000;
+	d = backy + (texty-backy)*(255-y)/255 - y;
+	return getcolor(clamp(r+d)<<16 | clamp(g+d)<<8 | clamp(b+d));
 }
 
 int

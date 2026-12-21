@@ -21,15 +21,15 @@ drawtable(Box *b, Page *p, Image *im)
 
 	t = ((Itable *)b->i)->table;
 	r = rectsubpt(b->r, p->pos);
-	draw(im, r, getcolor(t->background.color), nil, ZP);
+	draw(im, r, pagecolor(t->background.color), nil, ZP);
 	if(t->border)
-		border(im, r, t->border, display->black, ZP);
+		border(im, r, t->border, pagecolor(0x000000), ZP);
 	for(c=t->cells; c!=nil; c=c->next){
 		cr = rectsubpt(c->lay->r, p->pos);
 		if(c->background.color != t->background.color)
-			draw(im, cr, getcolor(c->background.color), nil, ZP);
+			draw(im, cr, pagecolor(c->background.color), nil, ZP);
 		if(t->border)
-			border(im, cr, t->border, display->black, ZP);
+			border(im, cr, t->border, pagecolor(0x000000), ZP);
 		laydraw(p, im,  c->lay);
 	}
 }
