@@ -3,3 +3,7 @@ riva in a VM (1280x800), 2x crops.
 menu-old-*, menu-new-*: a libdraw menu of 40 items (menuhit), so it
 scrolls, before and after its scroll bar became the windows' one
 (drawscroll): -open as it opens, -lit with the mouse on the bar.
+
+abaco-dark, abaco-light: abaco on abaco-colors.html (served over http
+to the VM) in each theme, after pages followed the theme; before, the
+dark theme showed the page as in the light one.
