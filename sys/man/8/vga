@@ -75,7 +75,10 @@ its index
 its name, whether a monitor answers on it
 .RB ( connected
 or
-.BR none ),
+.BR none ;
+.B igfx
+also finds a VGA monitor that gives no EDID, by the DAC's load
+detection, from the 945 on),
 whether it is lit now
 .RB ( on
 or

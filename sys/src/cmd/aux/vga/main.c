@@ -189,7 +189,9 @@ automirror(Vga *vga)
 
 	p = o = -1;
 	for(i=0; i<nelem(vga->edid); i++){
-		if(vga->edid[i] == nil || (n = vga->dspname[i]) == nil)
+		if((n = vga->dspname[i]) == nil)
+			continue;
+		if(vga->edid[i] == nil && (vga->dspfound & 1<<i) == 0)
 			continue;
 		if(strcmp(n, "lvds") == 0 || strcmp(n, "edp") == 0){
 			if(p < 0)
@@ -325,7 +327,7 @@ listdisplays(Vga *vga)
 			continue;
 		Bprint(&stdout, "%d %s %s %s", i+1,
 			vga->dspname[i] != nil ? vga->dspname[i] : "-",
-			e != nil ? "connected" : "none",
+			e != nil || vga->dspfound & 1<<i ? "connected" : "none",
 			vga->dspon & 1<<i ? "on" : "off");
 		if(e != nil){
 			if((l = e->modelist) != nil)

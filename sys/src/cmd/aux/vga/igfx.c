@@ -444,6 +444,26 @@ static int enabledp(Igfx*, Dp*);
  * Name each connector the chip has, and note the ones lit now,
  * for aux/vga -D and the #name display selector.
  */
+/*
+ * a monitor on the VGA port that gives no EDID (no DDC wired): the
+ * DAC's load detection, forced, on the G45 type (945 on)
+ */
+static int
+crtdetect(Igfx *igfx)
+{
+	u32int en, st;
+	int i;
+
+	en = rr(igfx, 0x61110);		/* PORT_HOTPLUG_EN */
+	wr(igfx, 0x61110, en | 1<<3);	/* CRT force detect */
+	for(i=0; i<100 && (rr(igfx, 0x61110) & 1<<3) != 0; i++)
+		sleep(10);
+	st = rr(igfx, 0x61114);		/* PORT_HOTPLUG_STAT */
+	wr(igfx, 0x61114, 1<<11);	/* CRT interrupt status, cleared */
+	wr(igfx, 0x61110, en & ~(1<<3));
+	return (st & 3<<8) != 0;	/* monitor: colour or mono */
+}
+
 static void
 dspinfo(Vga *vga, Igfx *igfx)
 {
@@ -456,6 +476,8 @@ dspinfo(Vga *vga, Igfx *igfx)
 		vga->dspname[PortVGA] = "vga";
 		if(igfx->adpa.v & 1<<31)
 			vga->dspon |= 1<<PortVGA;
+		if(vga->edid[PortVGA] == nil && igfx->type == TypeG45 && crtdetect(igfx))
+			vga->dspfound |= 1<<PortVGA;
 	}
 	if(igfx->lvds.a != 0){
 		vga->dspname[PortLCD] = "lvds";
