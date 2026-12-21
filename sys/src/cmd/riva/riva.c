@@ -1865,41 +1865,91 @@ bandsize(Window *w)
 	return i;
 }
 
-Window*
-pointto(int wait)
+/* the desktop on the bar at p, -1 if none or the bar is not there */
+static int
+deskunder(Point p)
+{
+	if(!barunder(p))
+		return -1;
+	return barmini(p);
+}
+
+/*
+ * the window clicked with button 3; with d not nil, a click on a
+ * desktop on the bar sets *d to it instead
+ */
+static Window*
+pointat(int wait, int *d)
 {
 	Window *w;
+	int e;
 
 	menuing = TRUE;
 	riosetcursor(&sightcursor);
 	while(mouse->buttons == 0)
 		readmouse(mousectl);
-	if(mouse->buttons == 4)
-		w = wpointto(mouse->xy);
-	else
-		w = nil;
+	w = nil;
+	e = -1;
+	if(mouse->buttons == 4){
+		if(d != nil)
+			e = deskunder(mouse->xy);
+		if(e < 0)
+			w = wpointto(mouse->xy);
+	}
 	if(wait){
 		while(mouse->buttons){
-			if(mouse->buttons!=4 && w !=nil){	/* cancel */
+			if(mouse->buttons!=4 && (w!=nil || e>=0)){	/* cancel */
 				riosetcursor(nil);
 				w = nil;
+				e = -1;
 			}
 			readmouse(mousectl);
 		}
 		if(w != nil && wpointto(mouse->xy) != w)
 			w = nil;
+		if(e >= 0 && deskunder(mouse->xy) != e)
+			e = -1;
 	}
 	riosetcursor(nil);
 	menuing = FALSE;
+	if(d != nil)
+		*d = e;
 	return w;
 }
 
+Window*
+pointto(int wait)
+{
+	return pointat(wait, nil);
+}
+
+/*
+ * Delete: the window clicked goes.  A desktop clicked on the bar
+ * goes as wsys/ctl's delete does, its windows to its neighbour's,
+ * unless it is the last; a fullscreen space's window goes as the
+ * window would
+ */
 void
 delete(void)
 {
-	Window *w;
+	Window *w, *v;
+	int d, i, n;
 
-	w = pointto(TRUE);
+	w = pointat(TRUE, &d);
+	if(d >= 0 && deskfrom[d] != 0){
+		for(i=0; i<nwindow && w == nil; i++){
+			v = window[i];
+			if(!v->deleted && v->fullscreen && v->desk == d && onmon(v))
+				w = v;
+		}
+	}else if(d >= 0){
+		n = 0;
+		for(i=0; i<ndesk; i++)
+			if(deskfrom[i] == 0)
+				n++;
+		if(n > 1)
+			deskdelete(d);
+	}
 	if(w!=nil)
 		wsendctlmesg(w, Deleted, ZR, nil);
 }
