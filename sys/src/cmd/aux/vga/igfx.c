@@ -2288,6 +2288,16 @@ load(Vga* vga, Ctlr* ctlr)
 	keep = samemode(igfx);
 	if(keep){
 		trace("%s: mode already set\n", ctlr->name);
+		/*
+		 * a CRT on the DAC may not have taken the picture up across a
+		 * reboot that kept it running: off a moment and on again, so
+		 * it syncs anew.  The panel is left alone.
+		 */
+		if(igfx->adpa.a != 0 && (igfx->adpa.v & 1<<31) != 0){
+			csr(igfx, igfx->adpa.a, 1<<31, 0);
+			sleep(500);
+			csr(igfx, igfx->adpa.a, 0, 1<<31);
+		}
 		goto Mem;
 	}
 
