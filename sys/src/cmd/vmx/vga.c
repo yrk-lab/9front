@@ -26,6 +26,7 @@ static VgaMode planarmode;	/* graphics through the vga registers, size from the 
 static Region *vgareg;	/* 0xa0000-0xbffff */
 static char *vgaregseg;
 static void vgagraphupd(void);
+static u32int vgaattrcol(int);
 static void drawplanar(int);
 
 static Image *img, *bg;
@@ -500,6 +501,69 @@ static Rune cp437[256] = {
 	0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248, 0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0, 
 };
 
+/*
+ * Text mode with the guest's own font: the VGA BIOS (or the guest)
+ * loads the font into plane 2, which in text mode is ordinary memory
+ * at 0xa0000, 32 bytes per character.  Without a loaded font (a kernel
+ * booted directly) fall back to drawing runes with the Plan 9 font.
+ */
+static uchar *fontmem;
+static Image *timg;
+
+static int
+drawtextfont(uchar *p, u16int sa)
+{
+	static u32int buf[640*400];
+	uchar *g, attr, bits;
+	u32int fg, bgc, *bp;
+	int x, y, r, i, cs, ce, bgmask;
+	u16int cp;
+
+	if(fontmem == nil)
+		return 0;
+	g = fontmem + 'A' * 32;
+	for(i = 0; i < 16 && g[i] == 0; i++)
+		;
+	if(i == 16)
+		return 0;
+	if(timg == nil){
+		timg = allocimage(display, Rect(0, 0, 640, 400), XRGB32, 0, 0);
+		if(timg == nil)
+			return 0;
+	}
+	bgmask = (vga.attr[0x10] & 8) != 0 ? 7 : 15;	/* bit 7: blink, not background */
+	for(y = 0; y < 25; y++)
+		for(x = 0; x < 80; x++){
+			g = fontmem + p[y * 160 + 2 * x] * 32;
+			attr = p[y * 160 + 2 * x + 1];
+			fg = vgaattrcol(attr & 15);
+			bgc = vgaattrcol(attr >> 4 & bgmask);
+			for(r = 0; r < 16; r++){
+				bits = g[r];
+				bp = buf + (y * 16 + r) * 640 + x * 8;
+				for(i = 0; i < 8; i++)
+					bp[i] = (bits >> 7 - i & 1) != 0 ? fg : bgc;
+			}
+		}
+	cp = vga.crtc[14] << 8 | vga.crtc[15];
+	if(cp >= sa && cp < sa + 80*25 && (vga.crtc[10] & 0x20) == 0 && nanosec() / 500000000 % 2 == 0){
+		x = (cp - sa) % 80;
+		y = (cp - sa) / 80;
+		fg = vgaattrcol(p[(cp - sa) * 2 + 1] & 15);
+		cs = vga.crtc[10] & 0x1f;
+		ce = vga.crtc[11] & 0x1f;
+		for(r = cs; r <= ce && r < 16; r++){
+			bp = buf + (y * 16 + r) * 640 + x * 8;
+			for(i = 0; i < 8; i++)
+				bp[i] = fg;
+		}
+	}
+	loadimage(timg, Rect(0, 0, 640, 400), (uchar*)buf, sizeof(buf));
+	draw(screen, picr, timg, nil, ZP);
+	flushimage(display, 1);
+	return 1;
+}
+
 static void
 drawtext(void)
 {
@@ -518,6 +582,8 @@ drawtext(void)
 		p = rbuf;
 	}else
 		p = tfb + sa * 2;
+	if(drawtextfont(p, sa))
+		return;
 	for(y = 0; y < 25; y++){
 		for(x = 0; x < 80; x++)
 			buf[x] = cp437[p[2*x]];
@@ -788,6 +854,7 @@ vgainit(int new)
 	for(i = 0; i < 0x8000; i += 2)
 		PUT16(tfb, i, 0x0720);
 	vgareg = regptr(0xa0000);
+	fontmem = gptr(0xa0000, 256 * 32);
 	if(fbsz != 0){
 		fb = gptr(fbaddr, fbsz);
 		if(fb == nil)
