@@ -16,9 +16,9 @@
  * or This screen only.  What is connected and lit comes from
  * aux/vga -D, run in a proc at start, when the panel opens and after
  * a resize, never polled; the panel shows what was last read and
- * never waits for it.  A built-in panel counts as connected though
- * its EDID read fails, as it does while another aux/vga reads DDC,
- * and a -D that reads nothing changes nothing.  Two displays lit is
+ * never waits for it.  A lit built-in panel counts as connected
+ * though its EDID read fails, as it does while another aux/vga
+ * reads DDC, and a -D that reads nothing changes nothing.  Two displays lit is
  * extend if vgactl has two display lines then, else a mirror.  A
  * choice is aux/vga -l, run in a proc of its own; the new screen
  * comes as a resize.
@@ -135,9 +135,13 @@ dispscan(void)
 			continue;
 		memset(&d[n], 0, sizeof d[n]);
 		snprint(d[n].name, sizeof d[n].name, "%s", f[1]);
-		/* a built-in panel is there though its EDID read failed */
-		d[n].conn = strcmp(f[2], "connected") == 0 || builtin(f[1]);
+		/*
+		 * a built-in panel that is lit is there though its EDID
+		 * read failed; one that is dark and says none is a
+		 * connector with no panel on it, as edp on an lvds laptop
+		 */
 		d[n].on = strcmp(f[3], "on") == 0;
+		d[n].conn = strcmp(f[2], "connected") == 0 || (builtin(f[1]) && d[n].on);
 		if(nf > 4 && (x = strchr(f[4], 'x')) != nil && strstr(f[4], "cm") == nil){
 			d[n].dx = atoi(f[4]);
 			d[n].dy = atoi(x+1);
