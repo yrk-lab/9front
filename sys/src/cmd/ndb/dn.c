@@ -715,6 +715,44 @@ rrattach(RR *rp, int auth)
 	unlock(&dnlock);
 }
 
+/*
+ *  attach multicast dns records (rfc6762 10): they keep their
+ *  ttl; a cache-flush record replaces the cached records of
+ *  its name and type older than a second; a goodbye (ttl 0)
+ *  removes its match.  dismembers the list.
+ */
+void
+mdnsattach(RR *rp)
+{
+	RR *next, *x, **l;
+
+	lock(&dnlock);
+	for(; rp != nil; rp = next){
+		next = rp->next;
+		rp->next = nil;
+		if(rp->type == Tall || rp->type == Topt || !rrsupported(rp->type)){
+			rrfree(rp);
+			continue;
+		}
+		for(l = &rp->owner->rr; (x = *l) != nil;){
+			if(x->type == rp->type && !x->db
+			&& (rrequiv(x, rp)
+			 || rp->cflush && (long)(now - (x->expire - x->ttl)) >= 1)){
+				rrdelhead(l);
+				continue;
+			}
+			l = &x->next;
+		}
+		if(rp->ttl == 0){
+			rrfree(rp);
+			continue;
+		}
+		rrattach1(rp, Authoritative);
+		rp->expire = now + rp->ttl;
+	}
+	unlock(&dnlock);
+}
+
 RR**
 rrcopy(RR *rp, RR **last)
 {

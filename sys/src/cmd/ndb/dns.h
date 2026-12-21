@@ -515,6 +515,7 @@ int	lookupport(char*);
 
 /* mdns.c */
 extern int	mdnsrefresh;
+void	mdnsattach(RR*);
 int	mdnsname(char*);
 void	mdnsquery(DN*, int, Request*);
 RR*	mdnslocal(DN*, int);
