@@ -251,9 +251,9 @@ mdnsquery(DN *dp, int type, Request *req)
 				if(rp->owner == dp
 				&& (type == Tall || rp->type == type))
 					got = 1;
-			rrattach(m.an, Authoritative);
+			mdnsattach(m.an);
 			m.an = nil;
-			rrattach(m.ar, Notauthoritative);
+			mdnsattach(m.ar);
 			m.ar = nil;
 			freeanswers(&m);
 			/* shared records come from many responders */
@@ -847,6 +847,11 @@ mdnsin(uchar *pkt, int n)
 				conflict(rp);
 				break;
 			}
+		/* what others announce and answer (rfc6762 10) */
+		mdnsattach(m.an);
+		m.an = nil;
+		mdnsattach(m.ar);
+		m.ar = nil;
 	} else if((m.flags & Omask) == Oquery){
 		send = 0;
 		lock(&me);

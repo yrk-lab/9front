@@ -403,6 +403,9 @@ dnresolve1(char *name, int class, int type, Request *req, int depth, int recurse
 	if(mdnsname(dp->name)){
 		if((rp = mdnslocal(dp, type)) != nil)
 			return rp;
+		/* responders give a cname with the answer */
+		if(type == Tcname)
+			return nil;
 		mdnsquery(dp, type, req);
 		return rrlookup(dp, type, NOneg);
 	}
