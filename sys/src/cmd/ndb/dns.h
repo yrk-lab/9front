@@ -510,8 +510,11 @@ void	logreply(int, char*, uchar*, DNSmsg*);
 void	logrequest(int, int, char*, uchar*, char*, char*, int);
 
 /* mdns.c */
+extern int	mdnsrefresh;
 int	mdnsname(char*);
 void	mdnsquery(DN*, int, Request*);
+RR*	mdnslocal(DN*, int);
+void	mdnsserver(void);
 
 /* dnresolve.c */
 RR*	dnresolve(char*, int, int, Request*, RR**, int, int, int, int*);

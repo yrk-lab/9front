@@ -263,3 +263,615 @@ mdnsquery(DN *dp, int type, Request *req)
 	close(fd);
 	freeifcs(ifcs);
 }
+
+/*
+ *  the responder (ndb/dns -m): answers for sysname.local and
+ *  the reverse names of our addresses, after probing that the
+ *  name is ours (rfc6762 8, 9).  names are kept as strings,
+ *  as domain names may be collected between events.
+ */
+enum
+{
+	Hostttl=	120,
+	Legacyttl=	10,
+	Probewait=	250,
+	Announcewait=	1000,
+	Maxwait=	1000,	/* refresh check */
+
+	Sprobe=	0,
+	Sannounce,
+	Sdone,
+};
+
+int	mdnsrefresh;
+
+static struct {
+	Lock;
+	char	base[Domlen];	/* sysname */
+	char	name[Domlen];	/* name.local we answer for */
+	int	n;		/* renames */
+	int	state;
+	int	count;		/* sends in state */
+	uvlong	next;		/* ms of next send */
+	Ipifc	*ifcs;
+	int	fd;
+	int	ctl;
+	int	refresh;
+} me;
+
+static void
+revname(char *buf, int n, uchar *ip)
+{
+	char *p, *e;
+	int i;
+
+	if(isv4(ip)){
+		snprint(buf, n, "%d.%d.%d.%d.in-addr.arpa",
+			ip[15], ip[14], ip[13], ip[12]);
+		return;
+	}
+	p = buf;
+	e = buf + n;
+	for(i = IPaddrlen-1; i >= 0; i--)
+		p = seprint(p, e, "%x.%x.", ip[i]&0xf, ip[i]>>4);
+	seprint(p, e, "ip6.arpa");
+}
+
+static Ipifc*
+ifcof(Ipifc *ifcs, uchar *ip)
+{
+	Ipifc *ifc;
+	Iplifc *lifc;
+
+	for(ifc = ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(ipcmp(lifc->ip, ip) == 0)
+				return ifc;
+	return nil;
+}
+
+static RR*
+mkrr(char *owner, int type, ulong ttl)
+{
+	RR *rp;
+
+	rp = rralloc(type);
+	rp->owner = dnlookup(owner, Cin, 1);
+	rp->ttl = ttl;
+	rp->expire = now + ttl;
+	rp->db = 1;
+	rp->auth = 1;
+	return rp;
+}
+
+/*
+ *  our records for name and type on interface ifc (all if nil),
+ *  host address records first.  me must be locked.
+ */
+static RR*
+ownrr(char *name, int type, Ipifc *ifc, ulong ttl)
+{
+	char buf[Domlen];
+	Ipifc *i;
+	Iplifc *lifc;
+	RR *first, **l, *rp;
+	int t;
+
+	first = nil;
+	l = &first;
+	for(i = me.ifcs; i != nil; i = i->next){
+		if(ifc != nil && i != ifc)
+			continue;
+		for(lifc = i->lifc; lifc != nil; lifc = lifc->next){
+			if(!mdnsaddr(lifc))
+				continue;
+			t = isv4(lifc->ip)? Ta: Taaaa;
+			rp = nil;
+			if(cistrcmp(name, me.name) == 0){
+				if(type == t || type == Tall){
+					rp = mkrr(me.name, t, ttl);
+					snprint(buf, sizeof buf, "%I", lifc->ip);
+					rp->ip = dnlookup(buf, Cin, 1);
+				}
+			} else if(type == Tptr || type == Tall){
+				revname(buf, sizeof buf, lifc->ip);
+				if(cistrcmp(name, buf) == 0){
+					rp = mkrr(buf, Tptr, ttl);
+					rp->ptr = dnlookup(me.name, Cin, 1);
+				}
+			}
+			if(rp != nil){
+				*l = rp;
+				l = &rp->next;
+			}
+		}
+	}
+	return first;
+}
+
+/*
+ *  all our records on ifc: the name's addresses and their
+ *  reverse names.
+ */
+static RR*
+allrr(Ipifc *ifc, ulong ttl)
+{
+	char buf[Domlen];
+	Iplifc *lifc;
+	RR *first, **l;
+
+	first = ownrr(me.name, Tall, ifc, ttl);
+	for(l = &first; *l != nil; l = &(*l)->next)
+		;
+	for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next){
+		if(!mdnsaddr(lifc))
+			continue;
+		revname(buf, sizeof buf, lifc->ip);
+		*l = ownrr(buf, Tptr, ifc, ttl);
+		while(*l != nil)
+			l = &(*l)->next;
+	}
+	return first;
+}
+
+static void
+setflush(RR *rp)
+{
+	for(; rp != nil; rp = rp->next)
+		rp->cflush = 1;
+}
+
+/*
+ *  our records for the resolver: the cache never holds them.
+ */
+RR*
+mdnslocal(DN *dp, int type)
+{
+	RR *rp;
+
+	if(me.ifcs == nil)
+		return nil;
+	lock(&me);
+	rp = nil;
+	if(me.state == Sdone)
+		rp = ownrr(dp->name, type, nil, Hostttl);
+	unlock(&me);
+	return rp;
+}
+
+static void
+mdnssend(DNSmsg *m, uchar *dst, int port, uchar *src)
+{
+	uchar *pkt;
+	Udphdr *uh;
+	int len;
+
+	pkt = emalloc(Udphdrsize+Maxudp);
+	uh = (Udphdr*)pkt;
+	ipmove(uh->raddr, dst);
+	if(src != nil && isv4(src) == isv4(dst)){
+		ipmove(uh->laddr, src);
+		ipmove(uh->ifcaddr, src);
+	}
+	hnputs(uh->rport, port);
+	len = convDNS2M(m, pkt+Udphdrsize, Maxudp);
+	if(write(me.fd, pkt, Udphdrsize+len) < 0)
+		dnslog("mdns: send to %I: %r", dst);
+	free(pkt);
+}
+
+/*
+ *  send to the group on every interface: a probe (question
+ *  with our records as authority) or an announcement.
+ */
+/*
+ *  the first address of each family on ifc that speaks
+ *  multicast dns: one send per interface and family.
+ */
+static int
+firstaddr(Ipifc *ifc, Iplifc *lifc)
+{
+	Iplifc *l;
+
+	for(l = ifc->lifc; l != lifc; l = l->next)
+		if(mdnsaddr(l) && isv4(l->ip) == isv4(lifc->ip))
+			return 0;
+	return 1;
+}
+
+static void
+mdnsall(int probe, ulong ttl)
+{
+	Ipifc *ifc;
+	Iplifc *lifc;
+	DNSmsg m;
+	RR *rp;
+
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next){
+			if(!mdnsaddr(lifc) || !firstaddr(ifc, lifc))
+				continue;
+			memset(&m, 0, sizeof m);
+			rp = ownrr(me.name, Tall, ifc, ttl);
+			if(rp == nil)
+				continue;
+			setflush(rp);
+			if(probe){
+				m.flags = Oquery;
+				m.qd = rralloc(Tall);
+				m.qd->owner = dnlookup(me.name, Cin, 1);
+				m.qd->cflush = 1;	/* unicast reply */
+				m.ns = rp;
+				for(; rp != nil; rp = rp->next)
+					rp->cflush = 0;
+			} else {
+				rrfreelist(rp);
+				m.flags = Fresp|Fauth|Oquery;
+				m.an = allrr(ifc, ttl);
+				setflush(m.an);
+			}
+			mdnssend(&m, mdnsgroup(lifc->ip), Mdnsport, lifc->ip);
+			freeanswers(&m);
+		}
+}
+
+static void
+setname(void)
+{
+	if(me.n == 0)
+		snprint(me.name, sizeof me.name, "%s.local", me.base);
+	else
+		snprint(me.name, sizeof me.name, "%s-%d.local", me.base, me.n+1);
+}
+
+static void
+startprobe(int wait)
+{
+	me.state = Sprobe;
+	me.count = 0;
+	me.next = timems() + wait;
+}
+
+/*
+ *  another host has our name: take the next one (rfc6762 9)
+ */
+static void
+conflict(RR *rp)
+{
+	lock(&me);
+	dnslog("mdns: %s is taken by %R", me.name, rp);
+	me.n++;
+	setname();
+	startprobe(0);
+	unlock(&me);
+}
+
+static int
+isours(RR *rp)
+{
+	Ipifc *ifc;
+	Iplifc *lifc;
+	uchar ip[IPaddrlen];
+
+	if(rp->type != Ta && rp->type != Taaaa)
+		return 1;
+	if(parseip(ip, rp->ip->name) == -1)
+		return 0;
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(ipcmp(ip, lifc->ip) == 0)
+				return 1;
+	return 0;
+}
+
+/*
+ *  simultaneous probes (rfc6762 8.2): the host whose
+ *  records sort later keeps the name; compare first records.
+ */
+static int
+probelost(RR *theirs)
+{
+	RR *ours;
+	uchar a[IPaddrlen], b[IPaddrlen];
+	int lost;
+
+	ours = ownrr(me.name, theirs->type, nil, Hostttl);
+	lost = 0;
+	if(ours != nil
+	&& parseip(a, ours->ip->name) != -1
+	&& parseip(b, theirs->ip->name) != -1)
+		lost = memcmp(b, a, IPaddrlen) > 0;
+	rrfreelist(ours);
+	return lost;
+}
+
+static void
+mdnsanswer(DNSmsg *m, Udphdr *uh)
+{
+	DNSmsg r;
+	RR *q, *rp, **l, *ka;
+	Ipifc *ifc;
+	int legacy, unicast;
+	ulong ttl;
+
+	legacy = nhgets(uh->rport) != Mdnsport;
+	unicast = legacy;
+	ifc = ifcof(me.ifcs, uh->ifcaddr);
+	ttl = legacy? Legacyttl: Hostttl;
+
+	memset(&r, 0, sizeof r);
+	l = &r.an;
+	for(q = m->qd; q != nil; q = q->next){
+		if(q->cflush)
+			unicast = 1;
+		*l = ownrr(q->owner->name, q->type, ifc, ttl);
+		while(*l != nil){
+			/* known-answer suppression (rfc6762 7.1) */
+			for(ka = m->an; ka != nil; ka = ka->next)
+				if(ka->owner == (*l)->owner && ka->type == (*l)->type
+				&& ka->arg0 == (*l)->arg0 && ka->arg1 == (*l)->arg1
+				&& ka->ttl >= ttl/2)
+					break;
+			if(ka != nil){
+				rp = *l;
+				*l = rp->next;
+				rp->next = nil;
+				rrfreelist(rp);
+				continue;
+			}
+			if(!legacy)
+				(*l)->cflush = 1;
+			l = &(*l)->next;
+		}
+	}
+	if(r.an == nil)
+		return;
+	r.flags = Fresp|Fauth|Oquery;
+	if(legacy){
+		r.id = m->id;
+		r.qd = m->qd;
+		m->qd = nil;
+		for(q = r.qd; q != nil; q = q->next)
+			q->cflush = 0;
+	}
+	if(unicast)
+		mdnssend(&r, uh->raddr, nhgets(uh->rport), uh->ifcaddr);
+	else
+		mdnssend(&r, mdnsgroup(uh->ifcaddr), Mdnsport, uh->ifcaddr);
+	freeanswers(&r);
+}
+
+static void
+mdnsin(uchar *pkt, int n)
+{
+	Udphdr *uh;
+	DNSmsg m;
+	DN *dp;
+	RR *rp;
+	char *err;
+
+	uh = (Udphdr*)pkt;
+	if(!onlink(me.ifcs, uh->raddr) || ifcof(me.ifcs, uh->raddr) != nil)
+		return;		/* not from the link, or our own */
+	memset(&m, 0, sizeof m);
+	err = convM2DNS(pkt+Udphdrsize, n-Udphdrsize, &m, nil);
+	if(err != nil){
+		free(err);
+		freeanswers(&m);
+		return;
+	}
+	dp = dnlookup(me.name, Cin, 1);
+	if(m.flags & Fresp){
+		for(rp = m.an; rp != nil; rp = rp->next)
+			if(rp->owner == dp && rp->ttl > 0 && !isours(rp)){
+				conflict(rp);
+				break;
+			}
+	} else if((m.flags & Omask) == Oquery){
+		lock(&me);
+		if(me.state == Sprobe){
+			for(rp = m.ns; rp != nil; rp = rp->next)
+				if(rp->owner == dp && !isours(rp) && probelost(rp)){
+					startprobe(1000);
+					break;
+				}
+		} else
+			mdnsanswer(&m, uh);
+		unlock(&me);
+	}
+	freeanswers(&m);
+}
+
+static int
+sameaddrs(Ipifc *a, Ipifc *b)
+{
+	Ipifc *ifc;
+	Iplifc *lifc;
+	int na, nb;
+
+	na = nb = 0;
+	for(ifc = a; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(mdnsaddr(lifc)){
+				na++;
+				if(ifcof(b, lifc->ip) == nil)
+					return 0;
+			}
+	for(ifc = b; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(mdnsaddr(lifc))
+				nb++;
+	return na == nb;
+}
+
+/*
+ *  goodbye (rfc6762 10.1) for the records of addresses
+ *  that are gone.  me must be locked.
+ */
+static void
+goodbye(Ipifc *ifcs)
+{
+	char buf[Domlen];
+	Ipifc *ifc;
+	Iplifc *lifc;
+	DNSmsg m;
+	RR *rp;
+
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next){
+			if(!mdnsaddr(lifc) || ifcof(ifcs, lifc->ip) != nil)
+				continue;
+			memset(&m, 0, sizeof m);
+			m.flags = Fresp|Fauth|Oquery;
+			m.an = rp = mkrr(me.name, isv4(lifc->ip)? Ta: Taaaa, 0);
+			snprint(buf, sizeof buf, "%I", lifc->ip);
+			rp->ip = dnlookup(buf, Cin, 1);
+			revname(buf, sizeof buf, lifc->ip);
+			rp->next = mkrr(buf, Tptr, 0);
+			rp->next->ptr = dnlookup(me.name, Cin, 1);
+			mdnssend(&m, mdnsgroup(lifc->ip), Mdnsport, nil);
+			freeanswers(&m);
+		}
+}
+
+/*
+ *  join the group on new addresses, say goodbye for the
+ *  addresses that are gone and probe again.  me must be locked.
+ */
+static void
+rescan(void)
+{
+	Ipifc *ifcs, *ifc;
+	Iplifc *lifc;
+
+	ifcs = readipifc(mntpt, nil, -1);
+	if(sameaddrs(ifcs, me.ifcs)){
+		freeifcs(ifcs);
+		return;
+	}
+	if(me.state == Sdone)
+		goodbye(ifcs);
+	freeifcs(me.ifcs);
+	me.ifcs = ifcs;
+	for(ifc = ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(mdnsaddr(lifc))
+				fprint(me.ctl, "addmulti %I %I", lifc->ip,
+					mdnsgroup(lifc->ip));
+	startprobe(nrand(Probewait));
+}
+
+static void
+mdnstimer(void)
+{
+	lock(&me);
+	if(me.refresh != mdnsrefresh){
+		me.refresh = mdnsrefresh;
+		rescan();
+	}
+	if(me.state != Sdone && (long)(me.next - timems()) <= 0){
+		switch(me.state){
+		case Sprobe:
+			if(me.count < 3){
+				mdnsall(1, Hostttl);
+				me.count++;
+				me.next += Probewait;
+				break;
+			}
+			me.state = Sannounce;
+			me.count = 0;
+			/* fall through */
+		case Sannounce:
+			mdnsall(0, Hostttl);
+			if(++me.count < 2)
+				me.next = timems() + Announcewait;
+			else {
+				me.state = Sdone;
+				dnslog("mdns: answering for %s", me.name);
+			}
+			break;
+		}
+	}
+	unlock(&me);
+}
+
+static int
+mdnsopen(void)
+{
+	char adir[NETPATHLEN], buf[NETPATHLEN];
+	Ipifc *ifc;
+	Iplifc *lifc;
+
+	snprint(buf, sizeof buf, "%s/udp!*!%d", mntpt, Mdnsport);
+	me.ctl = announce(buf, adir);
+	if(me.ctl < 0)
+		return -1;
+	if(fprint(me.ctl, "headers") < 0 || fprint(me.ctl, "ttl 255") < 0)
+		return -1;
+	for(ifc = me.ifcs; ifc != nil; ifc = ifc->next)
+		for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next)
+			if(mdnsaddr(lifc))
+				fprint(me.ctl, "addmulti %I %I", lifc->ip,
+					mdnsgroup(lifc->ip));
+	snprint(buf, sizeof buf, "%s/data", adir);
+	me.fd = open(buf, ORDWR|OCEXEC);
+	return me.fd;
+}
+
+/*
+ *  a process to answer on the local link
+ */
+void
+mdnsserver(void)
+{
+	uchar *pkt;
+	char *s;
+	long ms;
+	int n;
+	Request req;
+
+	switch(rfork(RFPROC|RFMEM|RFNOWAIT)){
+	case -1:
+		dnslog("mdns: can't fork: %r");
+	default:
+		return;
+	case 0:
+		break;
+	}
+	procsetname("mdns server");
+
+	s = getenv("sysname");
+	if(s == nil || *s == 0)
+		s = estrdup(sysname());
+	strecpy(me.base, me.base+sizeof me.base, s);
+	free(s);
+	setname();
+	me.ifcs = readipifc(mntpt, nil, -1);
+	me.refresh = mdnsrefresh;
+	if(mdnsopen() < 0){
+		dnslog("mdns: can't announce: %r");
+		_exits(0);
+	}
+	startprobe(nrand(Probewait));
+
+	pkt = emalloc(Udphdrsize+Maxudp);
+	memset(&req, 0, sizeof req);
+	for(;;){
+		ms = Maxwait;
+		if(me.state != Sdone && (long)(me.next - timems()) < ms)
+			ms = (long)(me.next - nowms);
+		n = 0;
+		if(ms > 0){
+			alarm(ms);
+			n = read(me.fd, pkt, Udphdrsize+Maxudp);
+			alarm(0);
+		}
+		getactivity(&req);
+		req.aborttime = timems() + Maxreqtm;
+		req.from = "mdns";
+		if(n > Udphdrsize)
+			mdnsin(pkt, n);
+		mdnstimer();
+		putactivity(&req);
+	}
+}

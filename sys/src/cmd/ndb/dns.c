@@ -59,6 +59,7 @@ Cfg	cfg;
 int	debug;
 int	mfd[2];
 int	sendnotifies;
+int	mdns;			/* answer on the local link */
 
 char	*logfile = "dns";	/* or "dns.test" */
 char	*dbfile;
@@ -92,7 +93,7 @@ static char *respond(Job*, Mfile*, RR*, char*, int, int);
 void
 usage(void)
 {
-	fprint(2, "usage: %s [-FnrLR] [-a maxage] [-c cert.pem] [-f ndb-file] [-N target] "
+	fprint(2, "usage: %s [-FmnrLR] [-a maxage] [-c cert.pem] [-f ndb-file] [-N target] "
 		"[-x netmtpt] [-s [addrs...]]\n", argv0);
 	exits("usage");
 }
@@ -119,6 +120,9 @@ main(int argc, char *argv[])
 		break;
 	case 'F':
 		cfg.justforw = cfg.resolver = 1;
+		break;
+	case 'm':
+		mdns = 1;
 		break;
 	case 'n':
 		sendnotifies = 1;
@@ -201,6 +205,8 @@ main(int argc, char *argv[])
 	}
 	if(sendnotifies)
 		notifyproc(mntpt);
+	if(mdns)
+		mdnsserver();
 
 	io();
 	_exits(0);
@@ -680,7 +686,7 @@ rwrite(Job *job, Mfile *mf, Request *req)
 	if(strcmp(job->request.data, "debug")==0)
 		debug ^= 1;
 	else if(strcmp(job->request.data, "refresh")==0)
-		needrefresh = 1;
+		needrefresh = 1, mdnsrefresh++;
 	else if(strncmp(job->request.data, "target ", 7)==0){
 		target = atol(job->request.data + 7);
 		dnslog("%d: target set to %ld", req->id, target);

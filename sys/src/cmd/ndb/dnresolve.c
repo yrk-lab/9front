@@ -401,6 +401,8 @@ dnresolve1(char *name, int class, int type, Request *req, int depth, int recurse
 
 	/* the local link answers for itself */
 	if(mdnsname(dp->name)){
+		if((rp = mdnslocal(dp, type)) != nil)
+			return rp;
 		mdnsquery(dp, type, req);
 		return rrlookup(dp, type, NOneg);
 	}
