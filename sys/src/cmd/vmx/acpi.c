@@ -184,7 +184,7 @@ acpiinit(void)
 	p[2] = 0;
 	p[3] = SCIIRQ;
 	PUT32(p, 4, SCIIRQ);
-	PUT16(p, 8, 0xf);	/* level, active low */
+	PUT16(p, 8, 0xd);	/* level, active high: nothing drives the line, so it idles low */
 	p += 10;
 	p[0] = 4; p[1] = 6;	/* local APIC NMI */
 	p[2] = 0xff;	/* all processors */
