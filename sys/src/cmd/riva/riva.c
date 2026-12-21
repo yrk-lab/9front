@@ -2171,6 +2171,13 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 	w = wmk(i, mc, ck, cctl, scrollit);
 	w->mon = monat(Pt((i->r.min.x+i->r.max.x)/2, (i->r.min.y+i->r.max.y)/2));
 	w->desk = mon[w->mon].mcurdesk;
+	if(mon[w->mon].mdeskfrom[w->desk] != 0){
+		/* a fullscreen space takes no others: to its desktop, shown */
+		setmon(w->mon);
+		w->desk = deskfrom[curdesk]-1;
+		if(!hideit)
+			deskswitch(w->desk, 0);
+	}
 	free(mc);	/* wmk copies *mc */
 	window = erealloc(window, ++nwindow*sizeof(Window*));
 	window[nwindow-1] = w;
