@@ -1782,6 +1782,16 @@ loadtrans(Igfx *igfx, Trans *t)
 		t->dpll->ctrl.v |= (1<<31);
 		loadreg(igfx, t->dpll->ctrl);
 		sleep(10);
+		/*
+		 * the G45 types' dpll may not lock from one write (Linux
+		 * writes it three times): a CRT on it had no signal
+		 */
+		if(igfx->type == TypeG45){
+			loadreg(igfx, t->dpll->ctrl);
+			sleep(1);
+			loadreg(igfx, t->dpll->ctrl);
+			sleep(1);
+		}
 	}
 
 	/* workaround: set timing override bit */
@@ -2397,6 +2407,18 @@ Mem:
 			igfx->dp[x].ctl.v |= 3<<8;	/* send normal pixels */
 			loadreg(igfx, igfx->dp[x].ctl);
 		}
+	}
+
+	/*
+	 * a CRT on a G45 type (945) gave no signal after the boot's
+	 * mode set, though every register was right, until the DAC was
+	 * switched off a moment and on again: do so with the pipe running
+	 */
+	if(igfx->type == TypeG45 && igfx->adpa.a != 0 && (igfx->adpa.v & 1<<31) != 0){
+		sleep(100);
+		csr(igfx, igfx->adpa.a, 1<<31, 0);
+		sleep(500);
+		csr(igfx, igfx->adpa.a, 0, 1<<31);
 	}
 
 	ctlr->flag |= Fload;
