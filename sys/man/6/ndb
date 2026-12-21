@@ -240,6 +240,14 @@ If found,
 .B dns
 entries are ignored.
 .TP
+.B mdns
+a TCP service, by its
+.B tcp
+name, that
+.I ndb/dns
+.B -m
+publishes with multicast DNS while it listens
+.TP
 .B ntp
 an NTP server to use (for DHCP)
 .TP

@@ -57,7 +57,7 @@ query, ipquery, mkhash, mkdb, mkhosts, cs, csquery, dns, dnsquery, dnsdebug, dns
 .br
 .B ndb/dns
 [
-.B -FnrLR
+.B -FmnrLR
 ] [
 .B -a
 .I maxage
@@ -378,6 +378,15 @@ supplies the name of the data base file to use,
 default
 .BR /lib/ndb/local .
 .TP
+.B -m
+also answer on the local link with multicast DNS (RFC 6762)
+for
+.IB sysname .local
+and the reverse names of the system's addresses,
+and publish DNS-SD (RFC 6763) services; see
+.I "Multicast DNS"
+below.
+.TP
 .B -n
 whenever a DNS zone that we serve changes, send UDP NOTIFY
 messages to any dns slaves for that zone
@@ -444,6 +453,69 @@ add the certificate or public key thumbprint into
 .B -x
 specifies the mount point of the network.
 .PD
+.PP
+.SS "Multicast DNS"
+Names under
+.BR .local ,
+and the reverse names of the link-local networks
+169.254/16 and fe80::/10,
+are never asked of the DNS servers:
+.I dns
+asks the local link, sending a multicast DNS query
+from each interface and collecting the answers for a second or two.
+With
+.BR -m ,
+.I dns
+also listens on UDP port 5353, keeps what others announce,
+and answers for its own name.
+Before answering it probes that
+.IB sysname .local
+is free; if another system has it,
+.I dns
+takes
+.IB sysname -2.local
+and so on.
+Writing
+.B refresh
+to
+.B /net/dns
+(as
+.IR ipconfig (8)
+does) has it look at the addresses again,
+saying goodbye for the ones gone and announcing the new.
+.PP
+The
+.B mdns
+attributes of the system's entry, found by its address as for
+.BR dns ,
+name the TCP services to publish, by their
+.B tcp
+names in
+.BR /lib/ndb/common :
+.IP
+.EX
+sys=term ether=0800690222f0
+	mdns=ssh mdns=9fs mdns=http
+.EE
+.LP
+publishes
+.BR term._ssh._tcp.local
+and the others, with their ports, but only while a TCP
+conversation listens on the port, as
+.IR listen (8)
+or
+.I listen1
+do.
+.IR Dnsquery
+finds them:
+.IP
+.EX
+% ndb/dnsquery
+> _ssh._tcp.local ptr
+_ssh._tcp.local ptr	term._ssh._tcp.local
+> term._ssh._tcp.local srv
+term._ssh._tcp.local srv	0 0 22 term.local
+.EE
 .PP
 When the
 .B -r
@@ -838,3 +910,10 @@ gets mounted
 .I Ndb
 databases are case-sensitive;
 ethernet addresses must be in lower-case hexadecimal.
+.PP
+Multicast DNS names with dots inside a label,
+or with non-ASCII characters (which
+.I dns
+sends as IDN),
+cannot be looked up.
+Service instance names are not probed.
