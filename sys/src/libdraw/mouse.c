@@ -43,8 +43,9 @@ void
 _ioproc(void *arg)
 {
 	int n, nerr, one;
-	char buf[1+5*12];
+	char buf[1+5*12], *p;
 	Mouse m;
+	Gesture g;
 	Mousectl *mc;
 
 	mc = arg;
@@ -64,6 +65,14 @@ _ioproc(void *arg)
 		}
 		nerr = 0;
 		switch(buf[0]){
+		case 'g':
+			g.phase = buf[1];
+			g.n = strtol(buf+2, &p, 10);
+			g.d.x = strtol(p, &p, 10);
+			g.d.y = strtol(p, &p, 10);
+			g.msec = strtoul(p, nil, 10);
+			nbsend(mc->gestc, &g);
+			break;
 		case 'r':
 			one = 1;
 			if(nbsend(mc->resizec, &one) < 0)
@@ -88,6 +97,7 @@ _ioproc(void *arg)
 	free(mc->file);
 	chanfree(mc->c);
 	chanfree(mc->resizec);
+	chanfree(mc->gestc);
 	free(mc);
 }
 
@@ -123,6 +133,7 @@ initmouse(char *file, Image *i)
 	mc->image = i;
 	mc->c = chancreate(sizeof(Mouse), 0);
 	mc->resizec = chancreate(sizeof(int), 1);
+	mc->gestc = chancreate(sizeof(Gesture), 64);
 	mc->pid = proccreate(_ioproc, mc, 4096);
 	return mc;
 }
