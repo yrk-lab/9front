@@ -211,6 +211,13 @@ otherwise in
 .IR M 's
 own timings for that size when its EDID lists them, else the
 standard (VESA CVT, 60 Hz) ones.
+When
+.I D
+gives no EDID, as a VGA monitor found only by load detection, and
+.I M
+does, the two change places:
+.I M
+gives the mode.
 .B igfx
 does this on the 915 to Ivy Bridge chips, on VGA, LVDS, SDVO and,
 behind a passive adapter, HDMI or DVI ports, e.g.

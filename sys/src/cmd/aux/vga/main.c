@@ -546,7 +546,7 @@ main(int argc, char** argv)
 {
 	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt, *mode;
 	char *type, *vtype, *sel;
-	int virtual, len;
+	int virtual, len, i;
 	Ctlr *ctlr;
 	Vga *vga;
 
@@ -712,13 +712,28 @@ main(int argc, char** argv)
 		}
 		if(!virtual)
 			vsize = psize;
+		/*
+		 * a mirror's first display gives the mode; one without an
+		 * EDID (a CRT found by load detection, DDC not wired) has
+		 * none, so the other leads: the picture is the same
+		 */
+		if(vga->mirror != 0 && vga->edid[vga->display-1] == nil
+		&& vga->edid[vga->mirror-1] != nil){
+			i = vga->display;
+			vga->display = vga->mirror;
+			vga->mirror = i;
+		}
 	}
 
 	if(strcmp(psize, "auto") == 0){
 		if(!vga->vesa && vga->display == 0)
 			automirror(vga);
 		if((p = automode(vga)) == nil)
-			error("main: vgasize=auto: no mode from the monitor's EDID; no change\n");
+			if(vga->display != 0 && vga->edid[vga->display-1] == nil)
+				error("main: vgasize=auto: %s has no EDID to take a mode from; give a size; no change\n",
+					vga->dspname[vga->display-1] != nil ? vga->dspname[vga->display-1] : "the display");
+			else
+				error("main: vgasize=auto: no mode from the monitor's EDID; no change\n");
 		vsize = psize = p;
 		virtual = 0;
 		if(vflag || !(iflag || lflag))
