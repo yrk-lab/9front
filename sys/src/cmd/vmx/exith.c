@@ -210,7 +210,7 @@ cpuid(ExitInfo *ei)
 		bx = cp.bx & 0xffff;
 		/* some features removed, hypervisor added */
 		cx = cp.cx & 0x76de3217 | 0x80000000UL;
-		dx = cp.dx & 0x0f8aa579 | 1<<9;	/* local APIC (apic.c) */
+		dx = cp.dx & 0x0f8aa579 | 1<<9 | cp.dx & 1<<11;	/* local APIC (apic.c), SEP */
 		if(leaf1.cx & 1<<27){
 			if(rget("cr4real") & Cr4Osxsave)
 				cx |= 1<<27;
@@ -329,6 +329,18 @@ rdwrmsr(ExitInfo *ei)
 		else rset("pat", val);
 		break;
 	case 0x8B: val = 0; break; /* microcode update */
+	case 0x174: /* IA32_SYSENTER_CS */
+		if(rd) val = rget("sysentercs");
+		else rset("sysentercs", val);
+		break;
+	case 0x175: /* IA32_SYSENTER_ESP */
+		if(rd) val = rget("sysenteresp");
+		else rset("sysenteresp", val);
+		break;
+	case 0x176: /* IA32_SYSENTER_EIP */
+		if(rd) val = rget("sysentereip");
+		else rset("sysentereip", val);
+		break;
 	case 0x1B: /* IA32_APIC_BASE */
 		val = apicbase(!rd, val);
 		break;
