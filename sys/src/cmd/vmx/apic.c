@@ -9,9 +9,12 @@
  *
  * The local APIC sits at 0xfee00000, the IOAPIC at 0xfec00000; both are
  * regions without memory behind them, so every access traps and comes
- * here through x86access.  Until the guest software-enables the local
- * APIC (SVR bit 8), the 8259s are wired straight to the cpu as before;
- * once it is enabled they reach it only through LINT0 in ExtINT mode.
+ * here through x86access.  While the local APIC is enabled (APIC base
+ * MSR bit 11) the 8259s reach the cpu only through LINT0 in ExtINT
+ * mode, and not at all while it is software-disabled (SVR bit 8 clear),
+ * as on real hardware; it starts in virtual wire mode (enabled, LINT0
+ * ExtINT, LINT1 NMI), as a BIOS leaves it.  With the APIC disabled in
+ * the MSR the 8259s are wired straight to the cpu.
  *
  * IOAPIC pins follow the ISA IRQ numbers, except that IRQ0 (the PIT)
  * is on pin 2, as the MADT's interrupt source override says.  The lines
@@ -170,15 +173,21 @@ intrupdate(void)
 
 	v = -1;
 	src = 0;
-	if(lapicon()){
-		v = lapicbest();
-		if(v >= 0)
-			src = 2;
-		else{
-			l0 = lapic.lvt[LVTLINT0];
-			if(picout && (l0 & LVTMASK) == 0 && (l0 >> 8 & 7) == 7){
-				v = picvec;
-				src = 1;
+	if((lapic.base & 1<<11) != 0){
+		/*
+		 * A software-disabled local APIC has its LVTs masked,
+		 * so then the 8259s do not reach the cpu at all.
+		 */
+		if(lapicon()){
+			v = lapicbest();
+			if(v >= 0)
+				src = 2;
+			else{
+				l0 = lapic.lvt[LVTLINT0];
+				if(picout && (l0 & LVTMASK) == 0 && (l0 >> 8 & 7) == 7){
+					v = picvec;
+					src = 1;
+				}
 			}
 		}
 	}else if(picout){
@@ -672,6 +681,10 @@ apicinit(void)
 
 	lapicreset();
 	lapic.base = LAPICBASE | 1<<11 | 1<<8;	/* enabled, bootstrap processor */
+	/* virtual wire mode, as a BIOS sets it up: the 8259s through LINT0 */
+	lapic.svr = SVRENABLE | 0xff;
+	lapic.lvt[LVTLINT0] = 7<<8;	/* ExtINT */
+	lapic.lvt[LVTLINT1] = 4<<8;	/* NMI */
 	ioapic.id = 1 << 24;
 	for(p = 0; p < NPIN; p++)
 		ioapic.lo[p] = RMASK;
