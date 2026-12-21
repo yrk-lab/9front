@@ -161,28 +161,25 @@ menupaint(Image *b, Menu *menu, Rectangle textr, int off, int nitemdrawn)
 	}
 }
 
-/* the scroll bar as a window's: a rule and a rounded thumb */
+/* the scroll bar as a window's (drawscroll), lit while the mouse is on it */
 static void
-menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
+menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn, int lit)
 {
 	Rectangle r;
 
-	draw(b, scrollr, role[DBackalt], nil, ZP);
-	draw(b, Rect(scrollr.max.x-1, scrollr.min.y, scrollr.max.x, scrollr.max.y), role[DBorder], nil, ZP);
-	r.min.x = scrollr.min.x+2;
-	r.max.x = scrollr.max.x-3;
+	r = scrollr;
 	r.min.y = scrollr.min.y + (Dy(scrollr)*off)/nitem;
 	r.max.y = scrollr.min.y + (Dy(scrollr)*(off+nitemdrawn))/nitem;
 	if(r.max.y < r.min.y+6)
 		r.max.y = r.min.y+6;
-	contour(b, r, 3, role[DBackalt]);
+	drawscroll(b, scrollr, r, role[DBackalt], lit? Lit : Dimmed);
 }
 
 int
 rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
-	int scrolling;
+	int scrolling, lit;
 	Rectangle r, menur, sc, textr, scrollr;
 	Image *b, *save;
 	Point pt;
@@ -258,13 +255,18 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	if(pt.x || pt.y)
 		moveto(mc, divpt(addpt(r.min, r.max), 2));
 	menupaint(b, menu, textr, off, nitemdrawn);
+	lit = 0;
 	if(scrolling)
-		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn);
+		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 	while(mc->buttons & (1<<(but-1))){
 		lasti = menuscan(b, menu, but, mc, textr, off, lasti, save);
 		if(lasti >= 0)
 			break;
 		while(!ptinrect(mc->xy, textr) && (mc->buttons & (1<<(but-1)))){
+			if(scrolling && ptinrect(mc->xy, scrollr) != lit){
+				lit = !lit;
+				menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
+			}
 			if(scrolling && ptinrect(mc->xy, scrollr)){
 				noff = ((mc->xy.y-scrollr.min.y)*nitem)/Dy(scrollr);
 				noff -= nitemdrawn/2;
@@ -276,10 +278,14 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 					off = noff;
 					setgap(off, nitemdrawn);
 					menupaint(b, menu, textr, off, nitemdrawn);
-					menuscrollpaint(b, scrollr, off, nitem, nitemdrawn);
+					menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 				}
 			}
 			readmouse(mc);
+		}
+		if(scrolling && lit){
+			lit = 0;
+			menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 		}
 	}
 	if(b != screen)

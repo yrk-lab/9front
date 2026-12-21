@@ -160,19 +160,27 @@ menupaint(Image *b, Menu *menu, Rectangle textr, int off, int nitemdrawn)
 		paintitem(b, menu, textr, off, i, 0, nil, nil);
 }
 
+/*
+ * with a theme, the scroll bar as the windows' (drawscroll), lit
+ * while the mouse is on it
+ */
 static void
-menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn)
+menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn, int lit)
 {
 	Rectangle r;
 
-	draw(b, scrollr, back, nil, ZP);
-	draw(b, Rect(scrollr.max.x-1, scrollr.min.y, scrollr.max.x, scrollr.max.y), bord, nil, ZP);
 	r.min.x = scrollr.min.x+2;
 	r.max.x = scrollr.max.x-3;
 	r.min.y = scrollr.min.y + (Dy(scrollr)*off)/nitem;
 	r.max.y = scrollr.min.y + (Dy(scrollr)*(off+nitemdrawn))/nitem;
 	if(r.max.y < r.min.y+2)
 		r.max.y = r.min.y+2;
+	if(display->theme[DBackalt] != nil){
+		drawscroll(b, scrollr, r, back, lit? Lit : Dimmed);
+		return;
+	}
+	draw(b, scrollr, back, nil, ZP);
+	draw(b, Rect(scrollr.max.x-1, scrollr.min.y, scrollr.max.x, scrollr.max.y), bord, nil, ZP);
 	border(b, r, 1, bord, ZP);
 	draw(b, insetrect(r, 1), menutxt, nil, ZP);
 }
@@ -181,7 +189,7 @@ int
 genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*, Point), Menu *menu, Screen *scr)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
-	int scrolling;
+	int scrolling, lit;
 	Rectangle r, menur, sc, textr, scrollr;
 	Image *b, *save, *backup;
 	Point pt;
@@ -263,13 +271,18 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 	if(pt.x || pt.y)
 		(*_moveto)(m, divpt(addpt(r.min, r.max), 2));
 	menupaint(b, menu, textr, off, nitemdrawn);
+	lit = 0;
 	if(scrolling)
-		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn);
+		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 	while(m->buttons & (1<<(but-1))){
 		lasti = menuscan(b, menu, but, m, _readmouse, textr, off, lasti, save);
 		if(lasti >= 0)
 			break;
 		while(!ptinrect(m->xy, textr) && (m->buttons & (1<<(but-1)))){
+			if(scrolling && ptinrect(m->xy, scrollr) != lit){
+				lit = !lit;
+				menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
+			}
 			if(scrolling && ptinrect(m->xy, scrollr)){
 				noff = ((m->xy.y-scrollr.min.y)*nitem)/Dy(scrollr);
 				noff -= nitemdrawn/2;
@@ -280,10 +293,14 @@ genmenuhit(int but, Mouse *m, void (*_readmouse)(Mouse*), void (*_moveto)(Mouse*
 				if(noff != off){
 					off = noff;
 					menupaint(b, menu, textr, off, nitemdrawn);
-					menuscrollpaint(b, scrollr, off, nitem, nitemdrawn);
+					menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 				}
 			}
 			(*_readmouse)(m);
+		}
+		if(scrolling && lit){
+			lit = 0;
+			menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 		}
 	}
 	if(b != screen)
