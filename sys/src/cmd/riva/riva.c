@@ -252,9 +252,10 @@ threadmain(int argc, char *argv[])
 
 	view = screen;
 	viewr = view->r;
-	mousectl = initgmouse();
+	mousectl = initmouse(nil, screen);
 	if(mousectl == nil)
 		error("can't find mouse");
+	write(mousectl->mfd, "gestures", 8);
 	mouse = mousectl;
 	kbdchan = initkbd();
 	if(kbdchan == nil)
@@ -748,7 +749,7 @@ mousethread(void*)
 	};
 	static Alt alts[NALT+1];
 	ulong cmd;
-	Gest g;
+	Gesture g;
 
 	threadsetname("mousethread");
 	sending = FALSE;
@@ -763,7 +764,7 @@ mousethread(void*)
 	alts[MCmd].c = cmdc;
 	alts[MCmd].v = &cmd;
 	alts[MCmd].op = CHANRCV;
-	alts[MGest].c = gestc;
+	alts[MGest].c = mousectl->gestc;
 	alts[MGest].v = &g;
 	alts[MGest].op = CHANRCV;
 	alts[NALT].op = CHANEND;

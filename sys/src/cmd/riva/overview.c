@@ -466,7 +466,7 @@ overview(void)
 	int i, d, n, cols, cw, sel, osel, super, moved, to;
 	char *s;
 	Rune c;
-	Gest g;
+	Gesture g;
 	Alt alts[4];
 
 	was = topfull();
@@ -494,7 +494,7 @@ overview(void)
 	alts[1].c = k;
 	alts[1].v = &s;
 	alts[1].op = CHANRCV;
-	alts[2].c = gestc;
+	alts[2].c = mousectl->gestc;
 	alts[2].v = &g;
 	alts[2].op = CHANRCV;
 	alts[3].op = CHANEND;
