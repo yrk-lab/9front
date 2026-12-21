@@ -1,0 +1,5 @@
+k.png 1280 desk 58585c logo (557, 230, 722, 516) logo colour e8e8e6
+r0014.png 1280 desk 58585c logo (557, 230, 722, 516) colour e8e8e6 mask diff 0
+r0015.png 1280 desk 58585c logo (557, 230, 722, 516) colour e8e8e6 mask diff 0
+r0016.png 1280 desk 58585c logo (557, 230, 722, 516) colour e8e8e6 mask diff 0
+r0017.png 1280 desk 58585c logo (557, 230, 722, 516) colour e8e8e6 mask diff 0

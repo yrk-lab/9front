@@ -1,0 +1,7 @@
+The kernel's boot screen against riva's first frame (msi VM, 1280x800,
+the kernel not told the screen's dpi), before the glide:
+kernel.png             the boot screen, held before riva starts
+riva-first-before.png  riva's first frame: logo 175x304, kernel's 165x286
+riva-first-after.png   with riva taking the kernel's dpi: the same pixels
+-3x                    crops of the logo
+diff-*.txt             logo box and mask pixels differing from kernel.png
