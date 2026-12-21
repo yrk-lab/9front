@@ -623,13 +623,25 @@ spaceleave(int d)
 void
 fullout(Window *w)
 {
-	int d, from;
+	Window *v;
+	int d, from, i;
 
 	d = w->desk;
 	if(d < 0 || d >= ndesk || deskfrom[d] == 0)
 		return;
 	from = deskfrom[d]-1;
 	w->desk = from;
+	/* any other window on the space goes back with it */
+	for(i=0; i<nwindow; i++){
+		v = window[i];
+		if(v == w || v->deleted || !onmon(v) || v->desk != d)
+			continue;
+		v->desk = from;
+		if(curdesk == from && v->deskaway){
+			v->deskaway = 0;
+			wback(v, 0);
+		}
+	}
 	if(curdesk == d){
 		deskcur[from] = w;
 		deskswitch(from, 0);
