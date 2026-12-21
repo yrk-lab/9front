@@ -8,6 +8,7 @@ OFILES=\
 	data.$O\
 	deco.$O\
 	desk.$O\
+	disp.$O\
 	fsys.$O\
 	gest.$O\
 	overview.$O\

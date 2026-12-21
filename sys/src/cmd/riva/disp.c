@@ -1,0 +1,721 @@
+#include <u.h>
+#include <libc.h>
+#include <draw.h>
+#include <thread.h>
+#include <cursor.h>
+#include <mouse.h>
+#include <keyboard.h>
+#include <frame.h>
+#include <fcall.h>
+#include "dat.h"
+#include "fns.h"
+
+/*
+ * The displays item, on the bar with two displays connected: an
+ * icon for how they are used, and a panel to choose Mirror, Extend
+ * or This screen only.  What is connected and lit comes from
+ * aux/vga -D, run when the panel opens and after a resize, never
+ * polled; two displays lit is extend if vgactl has two display
+ * lines then, else a mirror.  A choice is aux/vga -l, run in a proc of
+ * its own; the new screen comes as a resize.
+ */
+
+enum
+{
+	Ndisp	= 8,
+	Mmirror	= 0,
+	Mextend,
+	Monly,
+	Nmode,
+};
+
+typedef struct Disp Disp;
+struct Disp
+{
+	char	name[16];
+	int	conn;
+	int	on;
+	int	dx;		/* its mode, 0 unknown */
+	int	dy;
+};
+
+typedef struct Dreq Dreq;
+struct Dreq
+{
+	char	*sel;		/* for aux/vga -l, nil for -D only */
+	Channel	*done;		/* chan(ulong), or nil */
+};
+
+static Lock	displk;
+static Disp	disp[Ndisp];
+static int	ndisp;
+static int	dpanel = -1;	/* the built-in panel's, else the first connected */
+static int	dother = -1;	/* the other connected */
+static int	ndline;		/* vgactl's display lines */
+static char	disperr[128];	/* the last choice's error */
+static Channel	*dispc;	/* chan(Dreq*) */
+static Rectangle	dispr;
+
+static char	*modename[Nmode] = { "Mirror", "Extend", "This screen only" };
+static char	*modeword[Nmode] = { "mirror", "extend", "only" };
+
+/* aux/vga with args; its output, stdout and stderr, in out; 0 if it went well */
+static int
+runvga(char **argv, char *out, int nout)
+{
+	Waitmsg *w;
+	int p[2], fd, pid, n, m, ok;
+
+	out[0] = 0;
+	if(pipe(p) < 0)
+		return -1;
+	switch(pid = rfork(RFPROC|RFFDG|RFNOTEG)){
+	case -1:
+		close(p[0]);
+		close(p[1]);
+		return -1;
+	case 0:
+		close(p[0]);
+		dup(p[1], 1);
+		dup(p[1], 2);
+		close(p[1]);
+		if((fd = open("/dev/null", OREAD)) >= 0){
+			dup(fd, 0);
+			close(fd);
+		}
+		exec("/bin/aux/vga", argv);
+		fprint(2, "exec aux/vga: %r\n");
+		_exits("exec");
+	}
+	close(p[1]);
+	m = 0;
+	while(m < nout-1 && (n = read(p[0], out+m, nout-1-m)) > 0)
+		m += n;
+	out[m] = 0;
+	close(p[0]);
+	ok = -1;
+	while((w = wait()) != nil){
+		if(w->pid == pid){
+			ok = w->msg[0] == 0? 0 : -1;
+			free(w);
+			break;
+		}
+		free(w);
+	}
+	return ok;
+}
+
+/* aux/vga -D's lines: number, connector, connected, on, the monitor's mode */
+static void
+dispscan(void)
+{
+	static char buf[4096];
+	char *argv[] = { "vga", "-D", nil };
+	char *l, *e, *f[8], *x;
+	Disp d[Ndisp];
+	int n, i, nf, p, o, o2;
+
+	n = 0;
+	runvga(argv, buf, sizeof buf);
+	for(l=buf; l != nil && *l != 0 && n < Ndisp; l=e){
+		if((e = strchr(l, '\n')) != nil)
+			*e++ = 0;
+		nf = tokenize(l, f, nelem(f));
+		if(nf < 4 || f[0][0] < '0' || f[0][0] > '9')
+			continue;
+		memset(&d[n], 0, sizeof d[n]);
+		snprint(d[n].name, sizeof d[n].name, "%s", f[1]);
+		d[n].conn = strcmp(f[2], "connected") == 0;
+		d[n].on = strcmp(f[3], "on") == 0;
+		if(nf > 4 && (x = strchr(f[4], 'x')) != nil && strstr(f[4], "cm") == nil){
+			d[n].dx = atoi(f[4]);
+			d[n].dy = atoi(x+1);
+		}
+		n++;
+	}
+	p = o = -1;
+	for(i=0; i<n; i++)
+		if(d[i].conn && (strcmp(d[i].name, "lvds") == 0 || strcmp(d[i].name, "edp") == 0)){
+			p = i;
+			break;
+		}
+	for(i=0; i<n; i++){
+		if(!d[i].conn)
+			continue;
+		if(p < 0)
+			p = i;
+		else if(i != p && o < 0)
+			o = i;
+	}
+	o2 = 0;
+	if(readfile("/dev/vgactl", buf, sizeof buf) != nil || readfile("#v/vgactl", buf, sizeof buf) != nil)
+		for(l=buf; (l = strstr(l, "display ")) != nil; l++)
+			if(l == buf || l[-1] == '\n')
+				o2++;
+	lock(&displk);
+	ndline = o2;
+	memmove(disp, d, n*sizeof d[0]);
+	ndisp = n;
+	dpanel = p;
+	dother = o;
+	unlock(&displk);
+}
+
+static void
+dispproc(void*)
+{
+	char buf[1024], *argv[4], *l, *e;
+	Dreq *q;
+
+	threadsetname("dispproc");
+	for(;;){
+		q = recvp(dispc);
+		if(q->sel != nil){
+			argv[0] = "vga";
+			argv[1] = "-l";
+			argv[2] = q->sel;
+			argv[3] = nil;
+			if(runvga(argv, buf, sizeof buf) < 0){
+				/* the last line it printed */
+				l = buf;
+				while((e = strchr(l, '\n')) != nil && e[1] != 0)
+					l = e+1;
+				if(e != nil)
+					*e = 0;
+				lock(&displk);
+				snprint(disperr, sizeof disperr, "%s", *l? l : "aux/vga failed");
+				unlock(&displk);
+			}else{
+				lock(&displk);
+				disperr[0] = 0;
+				unlock(&displk);
+			}
+		}
+		dispscan();
+		barchanged();
+		if(q->done != nil)
+			sendul(q->done, 0);
+		free(q->sel);
+		free(q);
+	}
+}
+
+static void
+dispreq(char *sel, Channel *done)
+{
+	Dreq *q;
+
+	q = emalloc(sizeof *q);
+	q->sel = sel != nil? estrdup(sel) : nil;
+	q->done = done;
+	if(done != nil)
+		sendp(dispc, q);
+	else if(nbsendp(dispc, q) != 1){
+		free(q->sel);
+		free(q);
+	}
+}
+
+void
+dispinit(void)
+{
+	dispc = chancreate(sizeof(Dreq*), 4);
+	proccreate(dispproc, nil, STACK);
+	dispreq(nil, nil);
+}
+
+/* the screen changed: what is connected and lit, again */
+void
+dispresized(void)
+{
+	if(dispc != nil)
+		dispreq(nil, nil);
+}
+
+/* how the two are used now */
+static int
+dispmode(void)
+{
+	if(dpanel < 0 || dother < 0 || !disp[dpanel].on || !disp[dother].on)
+		return Monly;
+	return ndline > 1? Mextend : Mmirror;
+}
+
+/* the widest screen the 3D engine draws, 0 for no limit: 2048 on Gen3 */
+static int
+max3d(void)
+{
+	static int lim = -1;
+	static ulong gen3[] = { 0x2582, 0x2592, 0x2772, 0x27a2, 0x27ae };
+	Dir *d;
+	char name[64], buf[64], *p;
+	int fd, i, j, n;
+
+	if(lim >= 0)
+		return lim;
+	lim = 0;
+	if((fd = open("#$/pci", OREAD)) < 0)
+		return lim;
+	n = dirreadall(fd, &d);
+	close(fd);
+	for(i=0; i<n && lim == 0; i++){
+		if(strstr(d[i].name, "ctl") == nil)
+			continue;
+		snprint(name, sizeof name, "#$/pci/%s", d[i].name);
+		if(readfile(name, buf, sizeof buf) == nil || strncmp(buf, "03.", 3) != 0)
+			continue;
+		if((p = strstr(buf, "8086/")) == nil)
+			continue;
+		for(j=0; j<nelem(gen3); j++)
+			if(strtoul(p+5, nil, 16) == gen3[j])
+				lim = 2048;
+	}
+	if(n > 0)
+		free(d);
+	return lim;
+}
+
+/* Extend's width, too wide for the chip: why, else nil */
+static char*
+toowide(char *buf, int n)
+{
+	int w, lim;
+
+	lim = max3d();
+	if(lim == 0 || dpanel < 0 || dother < 0)
+		return nil;
+	w = disp[dpanel].dx + disp[dother].dx;
+	if(disp[dpanel].dx == 0 || disp[dother].dx == 0 || w <= lim)
+		return nil;
+	snprint(buf, n, "%d px wide: over this chip's %d px", w, lim);
+	return buf;
+}
+
+/* the selector for mode m */
+static char*
+dispsel(int m, char *buf, int n)
+{
+	char *p, *e;
+
+	p = disp[dpanel].name;
+	e = disp[dother].name;
+	switch(m){
+	case Mmirror:
+		snprint(buf, n, "auto,%s+%s", p, e);
+		break;
+	case Mextend:
+		snprint(buf, n, "auto,%s,%s", p, e);
+		break;
+	default:
+		snprint(buf, n, "auto,%s", p);
+		break;
+	}
+	return buf;
+}
+
+/*
+ * the icon's coverage for mode m, ih high: on a 25 by 17 grid, one
+ * display shape, 16 by 10 with corners of 2, on a stand, a stem
+ * 1.5 by 2 and a foot 1.5 high; Extend's two are 11.5 by 7.2.  A
+ * mirror's back display is cut 1.5 clear of the front one.
+ */
+static double
+display1(double x, double y, double sx, double sy, double w, double h)
+{
+	double d, a;
+
+	d = boxdist(x, y, sx+w/2, sy+h/2, w/2, h/2, 2);
+	a = boxdist(x, y, sx+w/2, sy+h+0.5, 0.75, 1, 0);
+	if(a < d)
+		d = a;
+	a = boxdist(x, y, sx+w/2, sy+h+2.25, w*0.22, 0.75, 0.75);
+	if(a < d)
+		d = a;
+	return d;
+}
+
+static Image*
+dispmask(int ih, int m)
+{
+	static struct { int h, m; Image *i; } cache[6];
+	static int next;
+	Image *im;
+	uchar *buf;
+	double s, x, y, a, b;
+	int i, w, px, py;
+
+	for(i=0; i<nelem(cache); i++)
+		if(cache[i].i != nil && cache[i].h == ih && cache[i].m == m)
+			return cache[i].i;
+	s = ih/17.0;
+	w = 25*s + 0.5;
+	buf = emalloc(w*ih);
+	for(py=0; py<ih; py++)
+		for(px=0; px<w; px++){
+			x = (px+0.5)/s;
+			y = (py+0.5)/s;
+			switch(m){
+			case Mmirror:
+				b = cover(display1(x, y, 9, 0, 16, 10)*s);
+				b *= 1 - cover(boxdist(x, y, 8, 10.5, 9.5, 8, 3.5)*s);
+				a = cover(display1(x, y, 0, 4, 16, 10)*s);
+				if(b > a)
+					a = b;
+				break;
+			case Mextend:
+				a = cover(display1(x, y, 0, 3.4, 11.5, 7.2)*s);
+				b = cover(display1(x, y, 13.5, 3.4, 11.5, 7.2)*s);
+				if(b > a)
+					a = b;
+				break;
+			default:
+				a = cover(display1(x, y, 4.5, 2, 16, 10)*s);
+				break;
+			}
+			buf[py*w+px] = a*255 + 0.5;
+		}
+	im = allocimage(display, Rect(0, 0, w, ih), GREY8, 0, DBlack);
+	if(im != nil)
+		loadimage(im, im->r, buf, w*ih);
+	free(buf);
+	if(im != nil){
+		i = next++ % nelem(cache);
+		freeimage(cache[i].i);
+		cache[i].h = ih;
+		cache[i].m = m;
+		cache[i].i = im;
+	}
+	return im;
+}
+
+/* the item, right to left from x: its left end */
+int
+dispdraw(Image *b, int x)
+{
+	Image *m;
+	Rectangle r;
+	int md;
+
+	lock(&displk);
+	if(dpanel < 0 || dother < 0){
+		unlock(&displk);
+		dispr = ZR;
+		return x;
+	}
+	md = dispmode();
+	unlock(&displk);
+	if((m = dispmask(17*Dy(bar->r)/29, md)) == nil)
+		return x;
+	r = rectaddpt(m->r, Pt(x-4-Dx(m->r), bar->r.min.y+(Dy(bar->r)-Dy(m->r))/2));
+	draw(b, r, role[DTextdim], m, ZP);
+	dispr = Rect(r.min.x-2, bar->r.min.y, r.max.x+2, bar->r.max.y);
+	return r.min.x - 10;
+}
+
+int
+dispat(Point p)
+{
+	return dpanel >= 0 && dother >= 0 && ptinrect(p, dispr);
+}
+
+/* the dim text two fifths of the way out of the panel's back */
+static Image*
+dispoff(void)
+{
+	return allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1,
+		mixcol(rolecol(DBackalt), rolecol(DTextdim), 2, 5));
+}
+
+typedef struct Dpanel Dpanel;
+struct Dpanel
+{
+	Image	*c;
+	Image	*off;
+	Rectangle	r;
+	Rectangle	row[Nmode];
+	char	why[Nmode][64];
+	int	gone[Nmode];	/* greyed */
+	int	cur;
+	char	hdr[40];
+	char	foot[128];
+	int	alert;
+};
+
+static void
+panelrow(Dpanel *p, int i, int lit)
+{
+	Image *m, *c;
+	Rectangle r;
+	int ih, x, y;
+
+	r = p->row[i];
+	draw(p->c, r, role[DBackalt], nil, ZP);
+	if(lit && !p->gone[i]){
+		roundfill(p->c, r, 6, role[DOutlinelo], ZP);
+		draw(p->c, Rect(r.min.x, r.min.y+(Dy(r)-12)/2, r.min.x+3, r.min.y+(Dy(r)+12)/2), role[DFocus], nil, ZP);
+	}
+	if(i == p->cur){
+		roundfill(p->c, r, 6, role[DFocus], ZP);
+		roundfill(p->c, insetrect(r, 1), 5, lit? role[DOutlinelo] : role[DBackalt], ZP);
+		if(lit)
+			draw(p->c, Rect(r.min.x+1, r.min.y+(Dy(r)-12)/2, r.min.x+4, r.min.y+(Dy(r)+12)/2), role[DFocus], nil, ZP);
+	}
+	c = p->gone[i]? p->off : role[DText];
+	ih = 2*font->height;
+	x = r.min.x+10;
+	if((m = dispmask(ih, i)) != nil){
+		draw(p->c, rectaddpt(m->r, Pt(x, r.min.y+(Dy(r)-ih)/2)), c, m, ZP);
+		x += Dx(m->r);
+	}
+	x += 14;
+	y = r.min.y+(Dy(r)-2*font->height)/2;
+	string(p->c, Pt(x, y), c, ZP, font, modename[i]);
+	string(p->c, Pt(x, y+font->height), role[DTextdim], ZP, font, p->why[i]);
+}
+
+static void
+paneldraw(Dpanel *p, int lit)
+{
+	Rectangle r;
+	int i, y;
+
+	r = p->r;
+	draw(p->c, r, role[DBackalt], nil, ZP);
+	contour(p->c, r, 8, role[DBackalt]);
+	y = r.min.y+10;
+	string(p->c, Pt(r.min.x+16, y), role[DText], ZP, font, "Displays");
+	string(p->c, Pt(r.max.x-16-stringwidth(font, p->hdr), y), role[DTextdim], ZP, font, p->hdr);
+	y += font->height+8;
+	draw(p->c, Rect(r.min.x+10, y, r.max.x-10, y+1), role[DBorder], nil, ZP);
+	for(i=0; i<Nmode; i++)
+		panelrow(p, i, i == lit);
+	y = p->row[Nmode-1].max.y+6;
+	draw(p->c, Rect(r.min.x+10, y, r.max.x-10, y+1), role[DBorder], nil, ZP);
+	string(p->c, Pt(r.min.x+16, y+8), role[p->alert? DAlert : DTextdim], ZP, font, p->foot);
+	flushimage(display, 1);
+}
+
+static int
+rowat(Dpanel *p, Point pt)
+{
+	int i;
+
+	for(i=0; i<Nmode; i++)
+		if(ptinrect(pt, p->row[i]))
+			return i;
+	return -1;
+}
+
+/* the next row from i that can be chosen, by d */
+static int
+nextrow(Dpanel *p, int i, int d)
+{
+	int k;
+
+	for(k=0; k<Nmode; k++){
+		i = (i+d+Nmode) % Nmode;
+		if(!p->gone[i])
+			return i;
+	}
+	return i;
+}
+
+/*
+ * the panel under the item, with what is connected read again:
+ * a click on a row, or Return on the row the keys moved to, chooses
+ */
+void
+dispanel(void)
+{
+	Dpanel p;
+	Disp pd, od;
+	Channel *done, *k;
+	Alt alts[3];
+	char sel[64], buf[64], *s;
+	int i, w, rh, ih, hit, lit, kb, pick, but;
+	Rune ch;
+	Rectangle r;
+
+	done = chancreate(sizeof(ulong), 0);
+	dispreq(nil, done);
+	recvul(done);
+	chanfree(done);
+
+	memset(&p, 0, sizeof p);
+	lock(&displk);
+	if(dpanel < 0 || dother < 0){
+		unlock(&displk);
+		return;
+	}
+	pd = disp[dpanel];
+	od = disp[dother];
+	p.cur = dispmode();
+	snprint(p.hdr, sizeof p.hdr, "%s · %s", pd.name, od.name);
+	if(pd.dx > 0)
+		snprint(p.why[Mmirror], 64, "both show %d×%d", pd.dx, pd.dy);
+	else
+		snprint(p.why[Mmirror], 64, "both show the same");
+	if(toowide(buf, sizeof buf) != nil){
+		snprint(p.why[Mextend], 64, "%s", buf);
+		p.gone[Mextend] = p.cur != Mextend;
+	}else if(pd.dx > 0 && od.dx > 0)
+		snprint(p.why[Mextend], 64, "%s to the right: %d×%d", od.name,
+			pd.dx+od.dx, pd.dy > od.dy? pd.dy : od.dy);
+	else
+		snprint(p.why[Mextend], 64, "%s to the right", od.name);
+	snprint(p.why[Monly], 64, "%s alone; %s off", pd.name, od.name);
+	if(disperr[0]){
+		snprint(p.foot, sizeof p.foot, "%s", disperr);
+		p.alert = 1;
+	}else
+		snprint(p.foot, sizeof p.foot, "aux/vga -l %s", dispsel(p.cur, sel, sizeof sel));
+	unlock(&displk);
+
+	ih = 2*font->height;
+	rh = ih+12;
+	w = stringwidth(font, "Displays")+24+stringwidth(font, p.hdr);
+	for(i=0; i<Nmode; i++){
+		if(stringwidth(font, p.why[i]) > w-ih*25/17-14)
+			w = stringwidth(font, p.why[i])+ih*25/17+14;
+	}
+	if(stringwidth(font, p.foot) > w)
+		w = stringwidth(font, p.foot);
+	w += 32;
+	r = Rect(0, 0, w, 10+font->height+8+1+6+Nmode*(rh+4)+6+1+8+font->height+10);
+	r = rectaddpt(r, Pt(dispr.max.x-Dx(r), curmon->r.min.y+barheight+4));
+	if(r.max.x > curmon->r.max.x-4)
+		r = rectaddpt(r, Pt(curmon->r.max.x-4-r.max.x, 0));
+	if(r.min.x < curmon->r.min.x)
+		r = rectaddpt(r, Pt(curmon->r.min.x-r.min.x, 0));
+	p.r = r;
+	for(i=0; i<Nmode; i++)
+		p.row[i] = Rect(r.min.x+8, r.min.y+10+font->height+8+1+6+i*(rh+4),
+			r.max.x-8, r.min.y+10+font->height+8+1+6+i*(rh+4)+rh);
+	p.c = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(p.c == nil)
+		return;
+	p.off = dispoff();
+	compmark(p.c, Kshadow);
+
+	kb = p.cur;
+	lit = -1;
+	pick = -1;
+	paneldraw(&p, lit);
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	while(mouse->buttons)
+		readmouse(mousectl);
+	alts[0].c = mousectl->c;
+	alts[0].v = &mousectl->Mouse;
+	alts[0].op = CHANRCV;
+	alts[1].c = k;
+	alts[1].v = &s;
+	alts[1].op = CHANRCV;
+	alts[2].op = CHANEND;
+	for(;;){
+		if(alt(alts) == 1){
+			ch = 0;
+			if(*s == 'c')
+				chartorune(&ch, s+1);
+			free(s);
+			if(ch == Kesc)
+				break;
+			if(ch == '\n' || ch == '\r'){
+				pick = kb;
+				break;
+			}
+			if(ch == 'p' || ch == 'P' || ch == Kdown)
+				kb = nextrow(&p, kb, 1);
+			else if(ch == Kup)
+				kb = nextrow(&p, kb, -1);
+			else
+				continue;
+			lit = kb;
+			paneldraw(&p, lit);
+			continue;
+		}
+		hit = rowat(&p, mouse->xy);
+		if(hit != lit && (hit >= 0 || !ptinrect(mouse->xy, p.r))){
+			lit = hit;
+			if(hit >= 0)
+				kb = hit;
+			paneldraw(&p, lit);
+		}
+		if(mouse->buttons & 1){
+			if(!ptinrect(mouse->xy, p.r))
+				break;
+			but = hit;
+			while(mouse->buttons)
+				readmouse(mousectl);
+			if(but >= 0 && rowat(&p, mouse->xy) == but){
+				pick = but;
+				break;
+			}
+		}
+	}
+	kbdgrab = nil;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
+	while(mouse->buttons)
+		readmouse(mousectl);
+	freeimage(p.off);
+	freeimage(p.c);
+	flushimage(display, 1);
+	if(pick >= 0 && pick != p.cur && !p.gone[pick])
+		dispset(pick);
+}
+
+/* mode m, chosen: aux/vga -l in its proc; 0 if it can't be */
+int
+dispset(int m)
+{
+	char sel[64], buf[64];
+
+	lock(&displk);
+	if(m < 0 || m >= Nmode || dpanel < 0 || dother < 0
+	|| m == Mextend && toowide(buf, sizeof buf) != nil){
+		unlock(&displk);
+		return 0;
+	}
+	dispsel(m, sel, sizeof sel);
+	unlock(&displk);
+	dispreq(sel, nil);
+	return 1;
+}
+
+/* the item's file: the mode and the two connectors; or none */
+char*
+dispread(void)
+{
+	char *s;
+
+	lock(&displk);
+	if(dpanel < 0 || dother < 0)
+		s = smprint("none\n");
+	else
+		s = smprint("%s %s %s%s%s\n", modeword[dispmode()], disp[dpanel].name, disp[dother].name,
+			disperr[0]? "\nerror " : "", disperr);
+	unlock(&displk);
+	return s;
+}
+
+/* mirror, extend, only or panel */
+char*
+dispwrite(char *s)
+{
+	int m;
+
+	if(strcmp(s, "panel") == 0){
+		nbsendul(cmdc, Cdisplays);
+		return nil;
+	}
+	for(m=0; m<Nmode; m++)
+		if(strcmp(s, modeword[m]) == 0)
+			break;
+	if(m == Nmode)
+		return "bad displays control";
+	if(!dispset(m))
+		return "can't do that here";
+	return nil;
+}
