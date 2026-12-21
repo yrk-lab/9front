@@ -486,6 +486,7 @@ runloop(void)
 		case SLEEP:
 			pitadvance();
 			rtcadvance();
+			apicadvance();
 			break;
 		case NOTIF:
 			notif.f(notif.arg);
@@ -708,6 +709,7 @@ threadmain(int argc, char **argv)
 	}
 	if(biosfile != nil)
 		biosregions();
+	apicinit();
 	vmxsetup();
 	mksegment(segname);
 	if(biosfile != nil)

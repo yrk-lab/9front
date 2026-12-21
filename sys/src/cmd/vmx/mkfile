@@ -16,6 +16,7 @@ OFILES=\
 	vesa.$O \
 	bios.$O \
 	acpi.$O \
+	apic.$O \
 	dsdt.$O \
 	9p.$O \
 	x86.$O \

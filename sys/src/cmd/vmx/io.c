@@ -184,41 +184,43 @@ picaeoi(Pic *p, u8int b)
 		p->prio = b;
 }
 
+static void picline(int, int);
+
+/* the 8259s' output goes to the cpu, or to LINT0 of the local APIC (apic.c) */
 static void
 picupdate(Pic *p)
 {
 	u8int m, n;
-	
+
 	if(p->init != 4) return;
 	m = piccheck(p, &n);
 	if(p == &pic[1])
-		irqline(2, m != 0);
+		picline(2, m != 0);
 	else{
 		if(m != 0 && n == 2){
 			m = piccheck(&pic[1], &n);
 			n |= pic[1].base;
 		}else
 			n |= p->base;
-		if(m != 0 && irqactive != n){
-			if(ctl("irq %d", n) < 0)
-				sysfatal("ctl: %r");
-			if(state == VMHALT)
-				state = VMRUNNING;
-			irqactive = n;
-		}else if(m == 0 && irqactive >= 0){
-			if(ctl("irq") < 0)
-				sysfatal("ctl: %r");
-			irqactive = -1;
-		}
+		picoutput(m != 0, n);
 	}
 }
 
+/* an ISA interrupt line: to the 8259s and to the IOAPIC */
 void
 irqline(int n, int s)
 {
+	assert(n >= 0 && n <= 15);
+	picline(n, s);
+	ioapicirq(n, s);
+}
+
+static void
+picline(int n, int s)
+{
 	Pic *p;
 	u8int ol, m;
-	
+
 	assert(n >= 0 && n <= 15);
 	p = &pic[n / 8];
 	n %= 8;
@@ -239,13 +241,11 @@ irqline(int n, int s)
 	picupdate(p);
 }
 
-void
-irqack(int n)
+static void
+picack(int n)
 {
 	Pic *p;
-	extern int nextexit;
-	
-	irqactive = -1;
+
 	if((n & ~7) == pic[0].base)
 		p = &pic[0];
 	else if((n & ~7) == pic[1].base)
@@ -253,14 +253,25 @@ irqack(int n)
 	else
 		return;
 	if(p == &pic[1]){
-		irqack(pic[0].base + 2);
-		irqline(2, 0);
+		picack(pic[0].base + 2);
+		picline(2, 0);
 	}
 	n &= 7;
 	p->irr &= ~(1<<n);
 	p->isr |= 1<<n;
 	picaeoi(p, n);
 	picupdate(p);
+}
+
+/* the cpu took vector n */
+void
+irqack(int n)
+{
+	if(apicack(n))
+		return;
+	irqactive = -1;
+	picack(n);
+	intrupdate();
 }
 
 void
@@ -282,11 +293,8 @@ picio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x20:
 	case 0xa0:
 		if((val & 1<<4) != 0){ /* ICW1 */
-			if(irqactive >= 0){
-				if(ctl("irq") < 0)
-					sysfatal("ctl: %r");
-				irqactive = -1;
-			}
+			if(p == &pic[0])
+				picoutput(0, 0);
 			p->irr = 0;
 			p->isr = 0;
 			p->imr = 0;

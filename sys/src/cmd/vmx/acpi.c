@@ -8,8 +8,9 @@
  * ACPI for firmware boots (-b).  The tables reach the firmware the way
  * QEMU hands them to SeaBIOS: fw_cfg files etc/acpi/tables and
  * etc/acpi/rsdp plus a linker script, etc/table-loader, that says where
- * to put them and which pointers and checksums to patch.  No MADT: the
- * guest has no local APIC or IOAPIC, so it runs on the 8259s.
+ * to put them and which pointers and checksums to patch.  The MADT
+ * describes the local APIC and the IOAPIC of apic.c; the 8259s are there
+ * too (PCAT_COMPAT), for guests that keep to them.
  *
  * The fixed hardware is a PIIX4-like power management block at 0xb000:
  * PM1 event and control registers and the PM timer.  Entering S5
@@ -38,7 +39,8 @@ enum {
 
 	FADTLEN = 116,
 	FACSLEN = 64,
-	RSDTLEN = 36 + 4,
+	MADTLEN = 44 + 8 + 12 + 10 + 10 + 6,
+	RSDTLEN = 36 + 2*4,
 	RSDPLEN = 20,
 };
 
@@ -118,12 +120,13 @@ void
 acpiinit(void)
 {
 	uchar *t, *p, *rsdp;
-	u32int facs, dsdt, fadt, rsdt, len;
+	u32int facs, dsdt, fadt, madt, rsdt, len;
 
 	facs = 0;
 	dsdt = facs + FACSLEN;
 	fadt = dsdt + (dsdtamllen + 3 & ~3);
-	rsdt = fadt + FADTLEN;
+	madt = fadt + FADTLEN;
+	rsdt = madt + (MADTLEN + 3 & ~3);
 	len = rsdt + RSDTLEN;
 	t = emalloc(len);
 	memset(t, 0, len);
@@ -155,9 +158,43 @@ acpiinit(void)
 	/* WBINVD, PROC_C1, PWR_BUTTON (a control method device), no SLP_BUTTON, TMR_VAL_EXT */
 	PUT32(p, 112, 1<<0 | 1<<2 | 1<<4 | 1<<5 | 1<<8);
 
+	/* MADT */
+	p = t + madt;
+	header(p, "APIC", MADTLEN, 1);
+	PUT32(p, 36, 0xfee00000);	/* local APIC address */
+	PUT32(p, 40, 1);	/* PCAT_COMPAT: there are 8259s */
+	p += 44;
+	p[0] = 0; p[1] = 8;	/* processor local APIC */
+	p[2] = 0;	/* ACPI processor id */
+	p[3] = 0;	/* APIC id */
+	PUT32(p, 4, 1);	/* enabled */
+	p += 8;
+	p[0] = 1; p[1] = 12;	/* IOAPIC */
+	p[2] = 1;	/* id */
+	PUT32(p, 4, 0xfec00000);
+	PUT32(p, 8, 0);	/* first GSI */
+	p += 12;
+	p[0] = 2; p[1] = 10;	/* interrupt source override */
+	p[2] = 0;	/* ISA */
+	p[3] = 0;	/* IRQ0, the PIT, */
+	PUT32(p, 4, 2);	/* is on pin 2 */
+	PUT16(p, 8, 0);	/* conforming */
+	p += 10;
+	p[0] = 2; p[1] = 10;
+	p[2] = 0;
+	p[3] = SCIIRQ;
+	PUT32(p, 4, SCIIRQ);
+	PUT16(p, 8, 0xf);	/* level, active low */
+	p += 10;
+	p[0] = 4; p[1] = 6;	/* local APIC NMI */
+	p[2] = 0xff;	/* all processors */
+	PUT16(p, 3, 0);	/* conforming */
+	p[5] = 1;	/* LINT1 */
+
 	p = t + rsdt;
 	header(p, "RSDT", RSDTLEN, 1);
 	PUT32(p, 36, fadt);
+	PUT32(p, 40, madt);
 
 	rsdp = emalloc(RSDPLEN);
 	memset(rsdp, 0, RSDPLEN);
@@ -171,7 +208,9 @@ acpiinit(void)
 	ldpointer(tablesfile, tablesfile, fadt + 36);
 	ldpointer(tablesfile, tablesfile, fadt + 40);
 	ldchecksum(tablesfile, fadt + 9, fadt, FADTLEN);
+	ldchecksum(tablesfile, madt + 9, madt, MADTLEN);
 	ldpointer(tablesfile, tablesfile, rsdt + 36);
+	ldpointer(tablesfile, tablesfile, rsdt + 40);
 	ldchecksum(tablesfile, rsdt + 9, rsdt, RSDTLEN);
 	ldpointer(rsdpfile, tablesfile, 16);
 	ldchecksum(rsdpfile, 8, 0, RSDPLEN);
