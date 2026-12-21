@@ -508,6 +508,7 @@ static Rune cp437[256] = {
  * booted directly) fall back to drawing runes with the Plan 9 font.
  */
 static uchar *fontmem;
+static Font *textfont;	/* 8x16 vga font with all of code page 437 */
 static Image *timg;
 
 static int
@@ -593,7 +594,7 @@ drawtext(void)
 				;
 			r = Rect(x * 8, y * 16, x1 * 8, (y + 1) * 16);
 			draw(img, r, vga.acol[attr >> 4], nil, ZP);
-			runestringn(img, r.min, vga.acol[attr & 0xf], ZP, display->defaultfont, buf + x, x1 - x);
+			runestringn(img, r.min, vga.acol[attr & 0xf], ZP, textfont, buf + x, x1 - x);
 		}
 		p += 160;
 	}
@@ -863,6 +864,9 @@ vgainit(int new)
 	snprint(buf, sizeof(buf), "-dx %d -dy %d", maxw+50, maxh+50);
 	if((new && newwindow(buf) < 0) || initdraw(nil, nil, "vmx") < 0)
 		sysfatal("failed to initialize graphics: %r");
+	textfont = openfont(display, "/lib/font/bit/vga/unicode.font");
+	if(textfont == nil)
+		textfont = display->defaultfont;
 	screeninit(1);
 	flushimage(display, 1);
 	kbdlayout("/dev/kbmap");
