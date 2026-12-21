@@ -1153,12 +1153,13 @@ void
 main(int argc, char *argv[])
 {
 	uchar mac[Eaddrlen], buf[4096], snonce[Noncelen], anonce[Noncelen];
-	static uchar brsne[258];
+	static uchar brsne[258], arsne[258];
+	static char buf2[2*258+1];
 	static Eapconn conn;
 	char addr[128];
-	uchar *rsne;
+	uchar *rsne, *sent;
 	int newptk; /* gate key reinstallation */
-	int rsnelen;
+	int rsnelen, sentlen;
 	int n, try;
 
 	quotefmtinstall();
@@ -1386,11 +1387,26 @@ Connect:
 			/* allow installation of new keys */	
 			newptk = 1;
 
+			/*
+			 * the access point checks that our rsne is the one from
+			 * the association request.  if the driver's firmware edits
+			 * it, the driver tells us what was sent.
+			 */
+			sent = rsne;
+			sentlen = rsnelen;
+			if(getifstats("rsne:", buf2, sizeof(buf2)) != nil){
+				n = hextob(buf2, nil, arsne, sizeof(arsne));
+				if(n > 2 && n == arsne[1]+2){
+					sent = arsne;
+					sentlen = n;
+				}
+			}
+
 			/* ack key exchange with mic */
 			memset(kd->rsc, 0, sizeof(kd->rsc));
 			memset(kd->eapoliv, 0, sizeof(kd->eapoliv));
 			memmove(kd->nonce, snonce, sizeof(kd->nonce));
-			replykey(&conn, (flags & ~(Fack|Fins)) | Fmic, kd, rsne, rsnelen);
+			replykey(&conn, (flags & ~(Fack|Fins)) | Fmic, kd, sent, sentlen);
 		} else {
 			uchar gtk[GTKlen];
 			int gtklen, gtkkid;

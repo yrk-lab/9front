@@ -142,6 +142,7 @@ enum{
 	WKeyLen		= 32,
 	WMinKeyLen	= 5,
 	WMaxKeyLen	= 13,
+	MaxRsne		= 2+255,
 };
 
 typedef struct WKey WKey;
@@ -165,6 +166,8 @@ struct Ctlr {
 	Rendez	joinr;
 	int	joinstatus;
 	int	cryptotype;
+	uchar	rsne[MaxRsne];	/* as sent in our association request */
+	int	rsnelen;
 	int	chanid;
 	char	essid[WNameLen + 1];
 	WKey	keys[WNKeys];
@@ -1526,6 +1529,30 @@ evstring(uint event)
 	return eventnames[event];
 }
 
+/*
+ * The firmware edits the rsne it was given (capabilities) before it
+ * puts it in the association request.  aux/wpa has to repeat the very
+ * same rsne in the key handshake, so keep it for ifstats.
+ */
+static void
+saversne(Ctlr *ctl, uchar *p, uchar *e)
+{
+	static uchar wpa1oui[] = {0x00, 0x50, 0xf2, 0x01};
+	int n;
+
+	ctl->rsnelen = 0;
+	for(; e - p >= 2; p += n){
+		n = 2 + p[1];
+		if(n > e - p)
+			break;
+		if(p[0] == 0x30 || p[0] == 0xdd && n >= 6 && memcmp(p+2, wpa1oui, 4) == 0){
+			memmove(ctl->rsne, p, n);
+			ctl->rsnelen = n;
+			break;
+		}
+	}
+}
+
 static void
 bcmevent(Ctlr *ctl, uchar *p, int len)
 {
@@ -1564,6 +1591,10 @@ bcmevent(Ctlr *ctl, uchar *p, int len)
 		linkdown(ctl);
 		break;
 	case 26:	/* E_SCAN_COMPLETE */
+		break;
+	case 87:	/* E_ASSOC_REQ_IE */
+		if(len > 48)
+			saversne(ctl, p + 48, p + len);
 		break;
 	case 69:	/* E_ESCAN_RESULT */
 		wlscanresult(ctl->edev, p + 48, len - 48);
@@ -2069,6 +2100,7 @@ etherbcmifstat(void *arg, char *p, char *e)
 {
 	Ether *edev = arg;
 	Ctlr *ctl = edev->ctlr;
+	int i, n;
 
 	static char *cryptoname[4] = {
 		[0]	"off",
@@ -2089,6 +2121,12 @@ etherbcmifstat(void *arg, char *p, char *e)
 	p = seprint(p, e, "channel: %d\n", ctl->chanid);
 	p = seprint(p, e, "essid: %s\n", ctl->essid);
 	p = seprint(p, e, "crypt: %s\n", cryptoname[ctl->cryptotype]);
+	if((n = ctl->rsnelen) > 0){
+		p = seprint(p, e, "rsne: ");
+		for(i = 0; i < n; i++)
+			p = seprint(p, e, "%.2X", ctl->rsne[i]);
+		p = seprint(p, e, "\n");
+	}
 	p = seprint(p, e, "oq: %d\n", qlen(edev->oq));
 	p = seprint(p, e, "txwin: %d\n", ctl->txwindow);
 	p = seprint(p, e, "txseq: %d\n", ctl->txseq);
