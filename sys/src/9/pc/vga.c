@@ -283,18 +283,24 @@ logoat(VGAscr *scr, Rectangle *rp)
 	return small;
 }
 
-static void
-drawcons(VGAscr *scr)
+/*
+ * the console's lines, each cleared just before it is drawn, so the
+ * box is never blank all at once on a screen drawn directly; with
+ * last, the newest line only, as when a character went on it: what
+ * was drawn, to flush
+ */
+static Rectangle
+drawcons(VGAscr *scr, int last)
 {
-	Rectangle r;
-	Memimage *c;
+	Rectangle r, lr;
+	Memimage *c, *bg;
 	Point p;
 	int h, i, n, o;
 	char *s;
 
 	r = consr(scr, full);
 	h = scr->memdefont->height;
-	memimagedraw(scr->gscreen, r, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	bg = col[full || big? Nstrip+1 : Nstrip];
 	o = conl[Nline-1][0] == 0;	/* an empty line being written takes no room */
 	n = Dy(r)/h;
 	if(!full && !big && n > Nstrip)
@@ -303,9 +309,17 @@ drawcons(VGAscr *scr)
 		n = fresh+!o;
 	if(n > Nline-o)
 		n = Nline-o;
+	if(n < 0)
+		n = 0;
+	if(last && n > 1)
+		n = 1;
+	if(!last)
+		memimagedraw(scr->gscreen, Rect(r.min.x, r.min.y, r.max.x, r.max.y-n*h), bg, ZP, nil, ZP, S);
 	p = Pt(r.min.x, r.max.y);
 	for(i=0; i<n; i++){
 		p.y -= h;
+		lr = Rect(r.min.x, p.y, r.max.x, p.y+h);
+		memimagedraw(scr->gscreen, lr, bg, ZP, nil, ZP, S);
 		s = conl[Nline-1-o-i];
 		c = col[Nstrip+2];
 		if(!full && !big)
@@ -318,6 +332,9 @@ drawcons(VGAscr *scr)
 		p = Pt(bootr(scr).max.x-Margin-p.x, r.max.y-h);
 		memimagestring(scr->gscreen, p, col[Nstrip-1], ZP, scr->memdefont, s);
 	}
+	if(last)
+		r.min.y = r.max.y-h;
+	return r;
 }
 
 static void
@@ -330,14 +347,17 @@ drawboot(VGAscr *scr)
 	memimagedraw(scr->gscreen, s, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
 	if(!big && (l = logoat(scr, &r)) != nil)
 		memimagedraw(scr->gscreen, r, col[Nstrip+2], ZP, l, l->r.min, SoverD);
-	drawcons(scr);
+	drawcons(scr, 0);
 }
+
+static int	scrolled;	/* the lines moved up since vgascreenputs began */
 
 static void
 newline(void)
 {
 	memmove(conl[0], conl[1], (Nline-1)*Linelen);
 	conl[Nline-1][0] = 0;
+	scrolled = 1;
 	if(fresh < Nline)
 		fresh++;
 }
@@ -384,7 +404,7 @@ vgascreenputs(char* s, int n)
 	static char rb[UTFmax+1];
 	static int nrb;
 	char *e;
-	int gotdraw, wid;
+	int gotdraw, wid, o, last;
 	VGAscr *scr;
 	Rectangle r;
 
@@ -416,6 +436,8 @@ vgascreenputs(char* s, int n)
 	}
 	r = consr(scr, full);
 	wid = Dx(r);
+	o = conl[Nline-1][0] == 0;
+	scrolled = 0;
 	e = s + n;
 	while(s < e){
 		rb[nrb++] = *s++;
@@ -425,15 +447,18 @@ vgascreenputs(char* s, int n)
 			nrb = 0;
 		}
 	}
+	/* the lines moved, or the newest one began or emptied: all of them */
+	last = !scrolled && o == (conl[Nline-1][0] == 0);
 	if(logo == nil){
 		loadlogo(scr);
 		if(logo != nil){
 			fitlogo(scr);
 			drawboot(scr);
-			r = scr->gscreen->clipr;
+			flushmemscreen(scr->gscreen->clipr);
+			last = 1;
 		}
 	}
-	drawcons(scr);
+	r = drawcons(scr, last);
 	flushmemscreen(r);
 
 	if(gotdraw)
