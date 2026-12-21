@@ -3,6 +3,12 @@
 #include "fns.h"
 #include "mem.h"
 
+/*
+ * bootquiet=1: plan9.ini's lines, the memory map and the loading are
+ * not shown; errors and the prompt to edit still are
+ */
+static int quiet;
+
 void
 putc(int c)
 {
@@ -27,11 +33,12 @@ readn(void *f, void *data, int len)
 {
 	uchar *p, *e;
 
-	putc(' ');
+	if(!quiet)
+		putc(' ');
 	p = data;
 	e = p + len;
 	while(p < e){
-		if(((ulong)p & 0xF000) == 0){
+		if(((ulong)p & 0xF000) == 0 && !quiet){
 			putc('\b');
 			putc(hex[((ulong)p>>16)&0xF]);
 		}
@@ -39,7 +46,8 @@ readn(void *f, void *data, int len)
 			break;
 		p += len;
 	}
-	putc('\b');
+	if(!quiet)
+		putc('\b');
 
 	return p - (uchar*)data;
 }
@@ -290,9 +298,14 @@ Loop:
 		*p++ = 0;
 		delconf(line);
 		if(memcmp("apm", line, 3) == 0){
+			s = confend;
 			apmconf(line[3] - '0');
+			if(f == nil)
+				print(s);
 			continue;
 		}
+		if(memcmp("bootquiet", line, 10) == 0)
+			quiet = *p == '1';
 		if(memcmp("*nocga", line, 6) == 0)
 			nocga = 1;
 		if(memcmp("*nokbd", line, 6) == 0)
@@ -308,11 +321,15 @@ Loop:
 		memmove(confend, p, n = strlen(p)); confend += n;
 		*confend++ = '\n';
 		*confend = 0;
-		print(s);
+		if(f == nil)
+			print(s);
 	}
 	kern = getconf("bootfile=", path);
 
 	if(f != nil){
+		/* the file's lines, after the memory map, as they were read */
+		if(!quiet)
+			print(BOOTARGS);
 		close(f);
 		f = nil;
 
@@ -358,7 +375,6 @@ static void
 apmconf(int id)
 {
 	uchar *a;
-	char *s;
 
 	a = (uchar*)CONFADDR;
 	memset(a, 0, 20);
@@ -366,8 +382,6 @@ apmconf(int id)
 	apm(id);
 	if(memcmp(a, "APM", 4) != 0)
 		return;
-
-	s = confend;
 
 	addconfx("apm", 1, id);
 	addconfx("=ax=", 4, *((ushort*)(a+4)));
@@ -379,8 +393,6 @@ apmconf(int id)
 
 	*confend++ = '\n';
 	*confend = 0;
-
-	print(s);
 }
 
 static void
@@ -425,8 +437,6 @@ e820conf(void)
 
 	*confend++ = '\n';
 	*confend = 0;
-
-	print(s);
 }
 
 static int
@@ -473,7 +483,6 @@ ramdiskconf(int id)
 		u16int	dpt_ptr;
 	} *mbft;
 	int shift;
-	char *s;
 
 #define BDA	((uchar*)0x400)
 	mbft = (void*)((((BDA[0x14]<<8) | BDA[0x13])<<10) - 1024);
@@ -489,7 +498,6 @@ Found:
 	if(shift == 0)
 		shift = 9;
 
-	s = confend;
 	addconfx("ramdisk", 1, id);
 	addconfx("=0x", 8, mbft->diskbuf);
 	addconfx(" 0x", 8, mbft->disksize<<shift);
@@ -497,8 +505,6 @@ Found:
 
 	*confend++ = '\n';
 	*confend = 0;
-
-	print(s);
 }
 
 static void
@@ -711,7 +717,8 @@ vbeconf(void)
 	}
 	*c = 0;
 
-	vbewhy("mode", w, h, d, from);
+	if(!quiet)
+		vbewhy("mode", w, h, d, from);
 	if(vbe(0x4F02, md | 0x4000, 0) != 0x4F)
 		return;
 	memmove(confend, "*bootscreen=", 12);
@@ -785,7 +792,8 @@ bootkern(void *f)
 	close(f);
 	unload();
 
-	print("boot\n");
+	if(!quiet)
+		print("boot\n");
 	vbeconf();
 
 	jump(e);
