@@ -623,13 +623,25 @@ spaceleave(int d)
 void
 fullout(Window *w)
 {
-	int d, from;
+	Window *v;
+	int d, from, i;
 
 	d = w->desk;
 	if(d < 0 || d >= ndesk || deskfrom[d] == 0)
 		return;
 	from = deskfrom[d]-1;
 	w->desk = from;
+	/* other windows that ended up on the space go back with it */
+	for(i=0; i<nwindow; i++){
+		v = window[i];
+		if(v == w || v->deleted || !onmon(v) || v->desk != d)
+			continue;
+		v->desk = from;
+		if(curdesk == from && v->deskaway){
+			v->deskaway = 0;
+			wback(v, 0);
+		}
+	}
 	if(curdesk == d){
 		deskcur[from] = w;
 		deskswitch(from, 0);
@@ -686,10 +698,13 @@ deskguests(void)
 char*
 deskmove(Window *w, int d)
 {
+	int old;
+
 	setmon(w->mon);
 	if(d < 0 || d >= ndesk)
 		return "no such desktop";
-	if(w->fullscreen || deskfrom[w->desk] != 0)
+	/* a window that is not fullscreen may leave a space it ended up on */
+	if(w->fullscreen)
 		return "window is fullscreen";
 	if(deskfrom[d] != 0)
 		return "desktop is a fullscreen space";
@@ -701,11 +716,15 @@ deskmove(Window *w, int d)
 		w->deskaway = 1;
 		whide(w);
 	}
+	old = w->desk;
 	w->desk = d;
 	if(d == curdesk && w->deskaway){
 		w->deskaway = 0;
 		wback(w, 1);
 	}
+	/* a space it leaves empty goes */
+	if(old >= 0 && old < Maxdesk && deskfrom[old] != 0)
+		nbsendul(cmdc, Cspaces);
 	barchanged();
 	return nil;
 }
