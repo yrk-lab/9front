@@ -96,6 +96,7 @@ loadbios(void)
 	rset(RDX, 0x600);
 
 	fwcfge820();
+	acpiinit();
 }
 
 /*
@@ -233,7 +234,7 @@ static u16int fwsel;
 static uchar *fwdata;
 static u32int fwsize, fwoff;
 
-static void
+void
 fwcfgadd(char *name, uchar *data, u32int size)
 {
 	FWItem *f;
