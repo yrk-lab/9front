@@ -93,6 +93,7 @@ struct Mousectl
 	Mouse;
 	Channel	*c;	/* chan(Mouse)[16] */
 	Channel	*resizec;	/* chan(int)[2] */
+	Channel	*gestc;	/* chan(Gesture)[64] */
 
 	char	*file;
 	int	mfd;		/* to mouse file */
@@ -140,6 +141,29 @@ tells the program that it should call
 (see
 .IR graphics (2))
 to reconnect to the window.
+.PP
+A program that writes
+.B gestures
+to
+.B Mousectl.mfd
+(see
+.IR mouse (3))
+gets each touch gesture as a
+.B Gesture
+on
+.BR Mousectl.gestc ;
+one that comes while the channel is full is dropped.
+.IP
+.EX
+typedef struct Gesture Gesture;
+struct Gesture
+{
+	int	phase;	/* b begin, m move, e end, c cancelled */
+	int	n;	/* fingers */
+	Point	d;	/* travel since b */
+	ulong	msec;
+};
+.EE
 .PP
 .I Readmouse
 updates the

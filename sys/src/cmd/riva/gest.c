@@ -45,95 +45,15 @@ static struct
 	int	state;
 	int	dir;	/* 1: to the desktop on the right */
 	Slide	s;
-	Gest	past[Npast];	/* the last moves, for the speed at the end */
+	Gesture	past[Npast];	/* the last moves, for the speed at the end */
 	int	npast;
 } gs;
 
-static void
-gmouseproc(void *arg)
-{
-	int n, nerr, one;
-	char buf[1+5*12], *p;
-	Mouse m;
-	Gest g;
-	Mousectl *mc;
-
-	mc = arg;
-	threadsetname("mouseproc");
-	memset(&m, 0, sizeof m);
-	nerr = 0;
-	while(mc->mfd >= 0){
-		n = read(mc->mfd, buf, sizeof buf);
-		if(n != 1+4*12){
-			yield();	/* if error is due to exiting, we'll exit here */
-			if(mc->mfd < 0)
-				break;
-			fprint(2, "mouse: bad count %d not 49: %r\n", n);
-			if(n<0 || ++nerr>10)
-				threadexits("read error");
-			continue;
-		}
-		nerr = 0;
-		switch(buf[0]){
-		case 'g':
-			g.phase = buf[1];
-			g.n = strtol(buf+2, &p, 10);
-			g.d.x = strtol(p, &p, 10);
-			g.d.y = strtol(p, &p, 10);
-			g.msec = strtoul(p, nil, 10);
-			nbsend(gestc, &g);
-			break;
-		case 'r':
-			one = 1;
-			if(nbsend(mc->resizec, &one) < 0)
-				continue;
-			/* fall through */
-		case 'm':
-			m.xy.x = atoi(buf+1+0*12);
-			m.xy.y = atoi(buf+1+1*12);
-			m.buttons = atoi(buf+1+2*12);
-			m.msec = (ulong)atoll(buf+1+3*12);
-			if(send(mc->c, &m) < 0)
-				continue;
-			mc->Mouse = m;
-			break;
-		}
-	}
-	free(mc->file);
-	chanfree(mc->c);
-	chanfree(mc->resizec);
-	free(mc);
-}
-
-/* initmouse's, with gestures asked for */
-Mousectl*
-initgmouse(void)
-{
-	Mousectl *mc;
-
-	mc = mallocz(sizeof(Mousectl), 1);
-	mc->file = strdup("/dev/mouse");
-	mc->mfd = open(mc->file, ORDWR|OCEXEC);
-	if(mc->mfd < 0){
-		free(mc->file);
-		free(mc);
-		return nil;
-	}
-	mc->cfd = open("/dev/cursor", ORDWR|OCEXEC);
-	mc->image = screen;
-	mc->c = chancreate(sizeof(Mouse), 0);
-	mc->resizec = chancreate(sizeof(int), 1);
-	gestc = chancreate(sizeof(Gest), 64);
-	write(mc->mfd, "gestures", 8);
-	mc->pid = proccreate(gmouseproc, mc, 4096);
-	return mc;
-}
-
 /* the fingers' speed along x at the end, pixels a second */
 static int
-speed(Gest *g)
+speed(Gesture *g)
 {
-	Gest *p;
+	Gesture *p;
 	int i, n;
 
 	p = nil;
@@ -150,7 +70,7 @@ speed(Gest *g)
 
 /* on to the next desktop when let go here */
 static int
-goeson(Gest *g)
+goeson(Gesture *g)
 {
 	int w;
 
@@ -169,7 +89,7 @@ gestdone(void)
 
 /* a gesture's message, outside Overview */
 void
-gesture(Gest *g)
+gesture(Gesture *g)
 {
 	Window *t;
 	int ax, ay;
@@ -240,7 +160,7 @@ gesture(Gest *g)
  * previous, else 0
  */
 int
-gestend(Gest *g)
+gestend(Gesture *g)
 {
 	int ax, ay;
 
