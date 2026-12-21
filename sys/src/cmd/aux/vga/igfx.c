@@ -476,7 +476,13 @@ dspinfo(Vga *vga, Igfx *igfx)
 		vga->dspname[PortVGA] = "vga";
 		if(igfx->adpa.v & 1<<31)
 			vga->dspon |= 1<<PortVGA;
-		if(vga->edid[PortVGA] == nil && igfx->type == TypeG45 && crtdetect(igfx))
+		/*
+		 * forced load detection on a DAC that is on upsets the
+		 * monitor's sync (kept dark when a watcher polled -D):
+		 * a lit DAC counts as found
+		 */
+		if(vga->edid[PortVGA] == nil && igfx->type == TypeG45
+		&& ((vga->dspon & 1<<PortVGA) != 0 || crtdetect(igfx)))
 			vga->dspfound |= 1<<PortVGA;
 	}
 	if(igfx->lvds.a != 0){
