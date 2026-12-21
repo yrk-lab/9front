@@ -2284,8 +2284,12 @@ load(Vga* vga, Ctlr* ctlr)
 
 	igfx = vga->private;
 
-	/* the mode is set already: leave the pipes and ports on */
-	keep = samemode(igfx);
+	/*
+	 * the mode is set already: leave the pipes and ports on.  Not
+	 * with a second display: a 945 mirror kept from the firmware or
+	 * across a reboot showed nothing on the CRT until set anew.
+	 */
+	keep = vga->mirror == 0 && vga->extend == 0 && samemode(igfx);
 	if(keep){
 		trace("%s: mode already set\n", ctlr->name);
 		/*
