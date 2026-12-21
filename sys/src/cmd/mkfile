@@ -32,6 +32,15 @@ $O.%: %.$O
 $BIN/%: $O.%
 	cp $O.$stem $target
 
+# stats' graphs in wells, as ip/gping's
+$O.stats: stats.$O wells.$O
+	$LD $LDFLAGS -o $target $prereq
+
+stats.$O: wells/wells.h
+
+wells.$O: wells/wells.c wells/wells.h
+	$CC $CFLAGS wells/wells.c
+
 $BIN/cp: $O.cp
 	`{if(~ $objtype $cputype) echo ./$O.cp; if not echo cp} $prereq $target
 
