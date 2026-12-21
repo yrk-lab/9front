@@ -2168,6 +2168,13 @@ vmxclunk(Chan *ch)
 	ch->aux = nil;
 }
 
+/*
+ * remove of ctl, or close with ORCLOSE (vmx(1) opens clone that way, so
+ * this runs when its process exits, however it dies): end the VM now.
+ * It used to be only marked moribund and quit when the next VM went
+ * away, so the last VM kept its slot, memory and cpu, and went on
+ * running guest code with nobody to serve its exits.
+ */
 static void
 vmxremove(Chan *ch)
 {
@@ -2181,10 +2188,16 @@ vmxremove(Chan *ch)
 		error(Enonexist);
 	qlock(&vmxtablock);
 	old = moribund;
-	moribund = vmx;
+	moribund = nil;
 	qunlock(&vmxtablock);
-	if(old != nil)
+	if(old != nil && old != vmx && !waserror()){
 		vmxcmd(old, cmdquit);
+		poperror();
+	}
+	if(!waserror()){
+		vmxcmd(vmx, cmdquit);	/* fails if it is ending already */
+		poperror();
+	}
 }
 
 static void
