@@ -689,12 +689,15 @@ deskmove(Window *w, int d)
 	setmon(w->mon);
 	if(d < 0 || d >= ndesk)
 		return "no such desktop";
-	if(w->fullscreen || deskfrom[w->desk] != 0)
+	if(w->fullscreen)
 		return "window is fullscreen";
 	if(deskfrom[d] != 0)
 		return "desktop is a fullscreen space";
 	if(w->desk == d)
 		return nil;
+	/* a window on a space that is not its own may leave it */
+	if(deskfrom[w->desk] != 0)
+		nbsendul(cmdc, Cspaces);
 	if(deskcur[w->desk] == w)
 		deskcur[w->desk] = nil;
 	if(w->desk == curdesk && Dx(w->screenr) > 0){
