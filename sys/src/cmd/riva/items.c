@@ -1414,6 +1414,25 @@ popwait(Rectangle r)
 		readmouse(mousectl);
 }
 
+/* the graph shown on the bar at p, -1 if none */
+int
+graphat(Point p)
+{
+	int i;
+
+	for(i=0; i<Ngraph; i++)
+		if(graph[i].on && ptinrect(p, graph[i].r))
+			return i;
+	return -1;
+}
+
+/* graph k off the bar, as its menu's drop */
+void
+graphdrop(int k)
+{
+	graphset(k, 0);
+}
+
 /* a button on the bar at an item: 1 if it was one */
 int
 itemclick(Mouse *m)

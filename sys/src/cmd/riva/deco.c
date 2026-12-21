@@ -436,7 +436,8 @@ barrect(void)
 	return r;
 }
 
-static Rectangle
+/* r on the desktop, in little in m */
+Rectangle
 minirect(Rectangle m, Rectangle r)
 {
 	r = rectsubpt(r, deskr.min);
@@ -1297,6 +1298,45 @@ int
 barunder(Point p)
 {
 	return bar != nil && (!away() || floating || overviewing) && ptinrect(p, bar->r);
+}
+
+/* p is on something on the bar that Delete takes away: a graph, a desktop, a space */
+int
+barhover(Point p)
+{
+	return barunder(p) && (barmini(p) >= 0 || graphat(p) >= 0);
+}
+
+/*
+ * Delete on the bar at p, as button 3's drop: a graph goes; a
+ * desktop goes, its windows to its neighbour's, unless it is the
+ * last; a fullscreen space's window leaves fullscreen, back on its
+ * desktop.  Nothing is closed.
+ */
+void
+bardelete(Point p)
+{
+	int d, i, n;
+
+	if(!barunder(p))
+		return;
+	if((i = graphat(p)) >= 0){
+		graphdrop(i);
+		barchanged();
+		return;
+	}
+	if((d = barmini(p)) < 0)
+		return;
+	if(deskfrom[d] != 0){
+		spaceleave(d);
+		return;
+	}
+	n = 0;
+	for(i=0; i<ndesk; i++)
+		if(deskfrom[i] == 0)
+			n++;
+	if(n > 1)
+		deskdelete(d);
 }
 
 static Image	*popi;	/* the desktop popped under a drag */
