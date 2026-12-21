@@ -5,11 +5,20 @@ typedef struct	Cursor Cursor;
 typedef struct	Menu Menu;
 typedef struct 	Mousectl Mousectl;
 typedef struct	Keyboardctl Keyboardctl;
+typedef struct	Gesture Gesture;
 
 struct	Mouse
 {
 	int	buttons;	/* bit array: LMR=124 */
 	Point	xy;
+	ulong	msec;
+};
+
+struct	Gesture
+{
+	int	phase;	/* b begin, m move, e end, c cancelled */
+	int	n;	/* fingers */
+	Point	d;	/* travel since b */
 	ulong	msec;
 };
 
@@ -19,6 +28,7 @@ struct Mousectl
 	Channel	*c;	/* chan(Mouse) */
 	Channel	*resizec;	/* chan(int)[2] */
 			/* buffered in case client is waiting for a mouse action before handling resize */
+	Channel	*gestc;	/* chan(Gesture)[64], once gestures are asked for */
 
 	char		*file;
 	int		mfd;		/* to mouse file */
