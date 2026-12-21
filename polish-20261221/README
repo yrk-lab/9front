@@ -7,3 +7,7 @@ scrolls, before and after its scroll bar became the windows' one
 abaco-dark, abaco-light: abaco on abaco-colors.html (served over http
 to the VM) in each theme, after pages followed the theme; before, the
 dark theme showed the page as in the light one.
+
+slider-old-*, slider-new-*: libcontrol's slider in a test program,
+before and after: -a as it opens, -c after a click on it and three
+Right keys (before, the keys did nothing).
