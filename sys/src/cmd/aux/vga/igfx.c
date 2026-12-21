@@ -1081,6 +1081,8 @@ initpipe(Igfx *igfx, Pipe *p, Mode *m, int bpc, int port)
 	initdatalinkmn(p, m->frequency, 270*MHz, lanes, tu, 3*bpc);
 }
 
+static int	samemode(Igfx*);
+
 static void
 init(Vga* vga, Ctlr* ctlr)
 {
@@ -1348,6 +1350,10 @@ init(Vga* vga, Ctlr* ctlr)
 		error("%s: frequency %d out of range\n", ctlr->name, m->frequency);
 
 	initpipe(igfx, p, m, bpc, port);
+
+	/* -iv: whether load would keep the mode, and the register in the way */
+	if(vflag)
+		trace("%s: mode %s\n", ctlr->name, samemode(igfx)? "set already": "to be set");
 
 	ctlr->flag |= Finit;
 }
