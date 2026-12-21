@@ -911,9 +911,6 @@ gets mounted
 databases are case-sensitive;
 ethernet addresses must be in lower-case hexadecimal.
 .PP
-Multicast DNS names with dots inside a label,
-or with non-ASCII characters (which
-.I dns
-sends as IDN),
+Multicast DNS names with dots inside a label
 cannot be looked up.
 Service instance names are not probed.
