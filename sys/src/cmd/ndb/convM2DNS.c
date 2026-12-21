@@ -343,7 +343,8 @@ convM2RR(Scan *sp, char *what)
 		rp->udpsize = class;
 		ULONG(rp->eflags);
 	} else {
-		rp->owner = dnlookup(dname, class, 1);
+		rp->cflush = (class & Cflush) != 0;
+		rp->owner = dnlookup(dname, class & ~Cflush, 1);
 		ULONG(rp->ttl);
 	}
 	USHORT(len);			/* length of data following */
@@ -522,7 +523,8 @@ convM2Q(Scan *sp)
 
 	type = mstypehack(sp, type, "convM2Q");
 	rp = rralloc(type);
-	rp->owner = dnlookup(dname, class, 1);
+	rp->cflush = (class & Cflush) != 0;
+	rp->owner = dnlookup(dname, class & ~Cflush, 1);
 
 	return rp;
 }

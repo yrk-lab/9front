@@ -399,6 +399,12 @@ dnresolve1(char *name, int class, int type, Request *req, int depth, int recurse
 		}
 	}
 
+	/* the local link answers for itself */
+	if(mdnsname(dp->name)){
+		mdnsquery(dp, type, req);
+		return rrlookup(dp, type, NOneg);
+	}
+
 	/*
 	 * if the domain name is within an area of ours,
 	 * we should have found its data in memory by now.
