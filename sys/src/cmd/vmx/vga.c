@@ -141,7 +141,7 @@ screeninit(int resize)
 
 	if(resize){
 		freeimage(bg);
-		bg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, 0xCCCCCCFF);
+		bg = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, DBlack);
 		newpal(0, 256);
 	}
 	p = divpt(addpt(screen->r.min, screen->r.max), 2);
