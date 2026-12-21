@@ -37,6 +37,8 @@ static Look	look;
 static Rectangle	facer;	/* screen->r when face was made */
 static uchar	*facebuf;	/* r8g8b8 for the face, as made */
 static Image	*minimg;	/* the face with the hands, this minute */
+static Image	*frame;		/* and the seconds hand: what is shown */
+static Image	*bgcol;
 static int	minof = -1;
 static Image	*focus, *capcol;
 static double	cx, cy, R;
@@ -103,6 +105,8 @@ lookinit(void)
 	look.cap = tn0;
 	freeimage(capcol);
 	capcol = allocimage(display, Rect(0,0,1,1), RGB24, 1, look.cap<<8|0xFF);
+	freeimage(bgcol);
+	bgcol = allocimage(display, Rect(0,0,1,1), RGB24, 1, look.bg<<8|0xFF);
 	focus = display->theme[DFocus];
 }
 
@@ -278,7 +282,9 @@ mkminute(int hr, int mn)
 	if(minimg == nil || !eqrect(minimg->r, Rect(0, 0, w, h))){
 		freeimage(minimg);
 		minimg = allocimage(display, Rect(0, 0, w, h), RGB24, 0, DNofill);
-		if(minimg == nil)
+		freeimage(frame);
+		frame = allocimage(display, Rect(0, 0, w, h), RGB24, 0, DNofill);
+		if(minimg == nil || frame == nil)
 			sysfatal("allocimage: %r");
 	}
 	loadimage(minimg, minimg->r, buf, 3*w*h);
@@ -338,11 +344,31 @@ seconds(int sec)
 	loadimage(dm, r, db, w*h);
 	free(b);
 	free(db);
-	draw(screen, facer, minimg, nil, ZP);
-	draw(screen, rectaddpt(r, facer.min), focus, m, r.min);
-	draw(screen, rectaddpt(r, facer.min), capcol, dm, r.min);
+	draw(frame, frame->r, minimg, nil, ZP);
+	draw(frame, r, focus, m, r.min);
+	draw(frame, r, capcol, dm, r.min);
+	draw(screen, facer, frame, nil, ZP);
 	freeimage(m);
 	freeimage(dm);
+}
+
+/*
+ * the last frame again, in the middle of the window's new size, before
+ * the slow work for that size: a window system that shows the window
+ * as it is resized shows no empty window meanwhile
+ */
+static void
+lastframe(void)
+{
+	Point d;
+
+	if(frame == nil || bgcol == nil)
+		return;
+	d = divpt(addpt(screen->r.min, screen->r.max), 2);
+	d = subpt(d, divpt(frame->r.max, 2));
+	draw(screen, screen->r, bgcol, nil, ZP);
+	draw(screen, rectaddpt(frame->r, d), frame, nil, ZP);
+	flushimage(display, 1);
 }
 
 static void
@@ -364,6 +390,7 @@ eresized(int new)
 {
 	if(new && getwindow(display, Refnone) < 0)
 		fprint(2, "can't reattach to window");
+	lastframe();
 	/* a theme switch comes as a resize: the colours again */
 	lookinit();
 	free(facebuf);
