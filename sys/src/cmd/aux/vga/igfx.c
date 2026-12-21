@@ -3020,14 +3020,58 @@ enum {
 	GMBUSIX = 5,	/* Index Register */
 };
 	
+/*
+ * GMBUS2's in-use bit is a lock in the hardware: reading it sets
+ * it, writing it 1 clears it.  Two aux/vga at once (a watcher's
+ * poll and one by hand) otherwise mix their transfers and an EDID
+ * read fails.  One left set by a program that died goes after a
+ * second.
+ */
+static void
+gmbuslock(Igfx *igfx)
+{
+	int t;
+
+	for(t=0; t<200; t++){
+		if((rr(igfx, igfx->gmbus[GMBUSST].a) & 1<<15) == 0)
+			return;
+		sleep(5);
+	}
+	trace("%s: gmbus lock broken\n", igfx->ctlr->name);
+}
+
+static void
+gmbusunlock(Igfx *igfx)
+{
+	/* a transfer left hanging (NAK or timeout): the engine reset */
+	if(rr(igfx, igfx->gmbus[GMBUSST].a) & (1<<10 | 1<<9)){
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<31);
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 0);
+	}
+	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
+	wr(igfx, igfx->gmbus[GMBUSST].a, 1<<15);
+}
+
+static int gmbusread1(Igfx*, int, int, uchar*, int);
+
 static int
 gmbusread(Igfx *igfx, int port, int addr, uchar *data, int len)
 {
-	u32int x, y;
-	int n, t;
+	int n;
 
 	if(igfx->gmbus[GMBUSCP].a == 0)
 		return -1;
+	gmbuslock(igfx);
+	n = gmbusread1(igfx, port, addr, data, len);
+	gmbusunlock(igfx);
+	return n;
+}
+
+static int
+gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
+{
+	u32int x, y;
+	int n, t;
 
 	wr(igfx, igfx->gmbus[GMBUSCP].a, port);
 	wr(igfx, igfx->gmbus[GMBUSIX].a, 0);
