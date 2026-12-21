@@ -681,6 +681,45 @@ drawfb(int redraw)
 	flushimage(display, 1);
 }
 
+/*
+ * size the window to the guest's screen, so no border shows around
+ * it; the window keeps its top left corner
+ */
+static void
+fitwindow(void)
+{
+	char buf[4*12+1], *f[4];
+	int fd, n, b, w, h;
+	Rectangle r;
+
+	if(curmode == nil || curmode->w <= 0 || curmode->h <= 0)
+		return;
+	w = curmode->w;
+	h = curmode->h;
+	if(Dx(screen->r) == w && Dy(screen->r) == h)
+		return;
+	fd = open("/dev/wctl", ORDWR);
+	if(fd < 0)
+		return;
+	n = read(fd, buf, sizeof buf - 1);
+	if(n < 4*12){
+		close(fd);
+		return;
+	}
+	buf[n] = 0;
+	if(tokenize(buf, f, nelem(f)) != 4){
+		close(fd);
+		return;
+	}
+	r = Rect(atoi(f[0]), atoi(f[1]), atoi(f[2]), atoi(f[3]));
+	b = screen->r.min.x - r.min.x;
+	if(b < 0 || b > 32)
+		b = 4;
+	fprint(fd, "resize -r %d %d %d %d", r.min.x, r.min.y,
+		r.min.x + w + 2*b, r.min.y + h + 2*b);
+	close(fd);
+}
+
 void
 drawproc(void *)
 {
@@ -709,6 +748,8 @@ drawproc(void *)
 			if((event & 2) != 0 && getwindow(display, Refnone) < 0)
 				sysfatal("resize failed: %r");
 			screeninit((event & 2) != 0);
+		if((event & 1) != 0)
+			fitwindow();
 		}
 		if(curmode == &textmode)
 			drawtext();
