@@ -2198,7 +2198,12 @@ sametrans(Igfx *igfx, Trans *t)
 {
 	int i;
 
-	for(i=0; i<2; i++)
+	/*
+	 * the data and link M/N are DisplayPort's; G45 types drive no
+	 * DisplayPort here, and before G4x the registers are not there
+	 * (read 0 whatever was written)
+	 */
+	for(i=0; i<2 && igfx->type != TypeG45; i++)
 		if(!samereg(igfx, t->dm[i], 0) || !samereg(igfx, t->dn[i], 0)
 		|| !samereg(igfx, t->lm[i], 0) || !samereg(igfx, t->ln[i], 0))
 			return 0;
@@ -2262,7 +2267,8 @@ samemode(Igfx *igfx)
 	for(x = 0; x < igfx->npipe; x++)
 		if(!samepipe(igfx, &igfx->pipe[x]))
 			return 0;
-	return samereg(igfx, igfx->ppcontrol, 0xFFFF0000)	/* unlock key */
+	/* the unlock key; on G45 types bit 2 (the backlight, PCH) reads 0 */
+	return samereg(igfx, igfx->ppcontrol, 0xFFFF0000 | (igfx->type == TypeG45? 1<<2: 0))
 		&& samereg(igfx, igfx->lvds, 0) && samereg(igfx, igfx->adpa, 0)
 		&& samereg(igfx, igfx->sdvob, 0) && samereg(igfx, igfx->sdvoc, 0)
 		&& samereg(igfx, igfx->drefctl, 0) && samereg(igfx, igfx->rawclkfreq, 0)
