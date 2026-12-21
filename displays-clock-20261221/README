@@ -13,3 +13,6 @@ lines the way aux/vga -l would.
 clock-*: the new clock at 240 px and in riva's smallest window
 (100 by 100, a 92 px image), dark and light.  riva makes no window
 under 100 px wide, as rio, so 72 px is not a window size.
+
+clock-big-*: the face filling the window in a hairline ring, the
+same windows; -1x at actual size.
