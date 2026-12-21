@@ -5,8 +5,8 @@
 
 /*
  * A round face in the theme: today's pale blue-green tint over the
- * background as a flat disc with a hint of dome, in a ring lit at
- * the top left; twelve dots, an hour hand in the tint's deep shade
+ * background as a flat disc with a hint of dome filling the window,
+ * in a hairline ring lit at the top left; twelve dots, an hour hand in the tint's deep shade
  * and a minute hand lighter, each with a thin lit edge; a seconds
  * hand in the focus colour.  All drawn as antialiased coverage:
  * the face once per size and theme, the hands each minute, the
@@ -23,7 +23,6 @@ struct Look
 {
 	int	dark;
 	ulong	bg;		/* the window */
-	ulong	bord;
 	ulong	ring[3];	/* the ring's gradient: top left, middle, bottom right */
 	ulong	dome[2];	/* the face: centre, edge */
 	ulong	face;		/* between the two */
@@ -87,7 +86,6 @@ lookinit(void)
 	alt = rolecol(DBackalt);
 	look.dark = ((back>>16&0xFF) + (back>>8&0xFF) + (back&0xFF)) < 3*128;
 	look.bg = mix(Tint, alt, look.dark? 0x18 : 0x30);
-	look.bord = rolecol(DBorder);
 	look.ring[0] = rolecol(DOutlinehi);
 	look.ring[1] = rolecol(DOutline);
 	look.ring[2] = rolecol(DOutlinelo);
@@ -184,7 +182,7 @@ hand(uchar *buf, int w, int h, double a, double l, double hw, ulong c)
 		}
 }
 
-/* the face for screen->r: window, rings, the tinted disc, the dots */
+/* the face for screen->r: window, the ring, the tinted disc, the dots */
 static void
 mkface(void)
 {
@@ -203,9 +201,9 @@ mkface(void)
 	s = w < h? w : h;
 	cx = w/2.0;
 	cy = h/2.0;
-	R = s/2 - (s*0.07 > 5? s*0.07 : 5);
-	lw = s/160 > 1? s/160 : 1;
-	rd = R - lw;	/* the disc's radius, its ring over its edge */
+	R = s/2 - (s*0.015 > 2? s*0.015 : 2);
+	lw = s/400 > 1? s/400 : 1;
+	rd = R - lw;	/* the disc's radius, its hairline ring over its edge */
 	/* the ring's gradient across the disc's box, (.15, .1) to (.85, .9) */
 	gx0 = cx - rd + 0.15*2*rd;
 	gy0 = cy - rd + 0.1*2*rd;
@@ -226,17 +224,16 @@ mkface(void)
 			dx = px-cx;
 			dy = py-cy;
 			d = sqrt(dx*dx + dy*dy);
-			if(d > R+lw+1)
+			if(d > R+1)
 				continue;
-			over(p, look.bord, disc(d, R+lw));
-			t = ((px-gx0)*gx + (py-gy0)*gy)/gl;
+			t =((px-gx0)*gx + (py-gy0)*gy)/gl;
 			if(t < 0.55)
 				g = lerp(look.ring[0], look.ring[1], t/0.55);
 			else
 				g = lerp(look.ring[1], look.ring[2], (t-0.55)/0.45);
 			over(p, g, disc(d, R));
 			t = sqrt((px-dcx)*(px-dcx) + (py-dcy)*(py-dcy))/dr;
-			over(p, lerp(look.dome[0], look.dome[1], t), disc(d, R-2*lw));
+			over(p, lerp(look.dome[0], look.dome[1], t), disc(d, rd));
 		}
 	/* the dots, the quarters bigger */
 	for(i=0; i<12; i++){
