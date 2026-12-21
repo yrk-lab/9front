@@ -2461,8 +2461,8 @@ gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
 				break;
 			sleep(5);
 		}
-		if((x & (1<<11)) == 0)
-			return -1;
+		if((x & (1<<11)) == 0 || (x & 1<<10) != 0)
+			return -1;	/* timeout, or no acknowledge */
 
 		t = 4 - (x & 3);
 		if(t > len)
@@ -2482,6 +2482,20 @@ gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
 		}
 	}
 
+	/*
+	 * the stop cycle runs on after the last byte: wait for the bus
+	 * to go idle, or the next transfer, started at full speed, is
+	 * not acknowledged
+	 */
+	for(t=0; t<100; t++){
+		x = rr(igfx, igfx->gmbus[GMBUSST].a);
+		if((x & 1<<9) == 0)
+			break;
+		sleep(1);
+	}
+	if(x & (1<<10 | 1<<9))
+		return -1;
+
 	return n;
 }
 
@@ -2489,14 +2503,22 @@ static Edid*
 snarfgmedid(Igfx *igfx, int port, int addr)
 {
 	uchar buf[256];
+	int i;
 
-	/* read twice */
-	if(gmbusread(igfx, port, addr, buf, 128) != 128)
-		return nil;
-	if(gmbusread(igfx, port, addr, buf + 128, 128) != 128)
-		return nil;
-
-	return parseedid128(edidshift(buf));
+	/*
+	 * read twice; a few tries, as a monitor or panel may not
+	 * answer every time (a reset in gmbusunlock between them)
+	 */
+	for(i=0; i<3; i++){
+		if(i > 0)
+			sleep(20);
+		if(gmbusread(igfx, port, addr, buf, 128) != 128)
+			continue;
+		if(gmbusread(igfx, port, addr, buf + 128, 128) != 128)
+			continue;
+		return parseedid128(edidshift(buf));
+	}
+	return nil;
 }
 
 Ctlr igfx = {
