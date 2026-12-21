@@ -904,7 +904,17 @@ i8042io(int isin, u16int port, u32int val, int sz, void *)
 			break;
 		case 0xd2: i8042putbuf(0x100 | val); break;
 		case 0xd3: i8042putbuf(0x200 | val); break;
-		case 0xd4: mousecmd(val); break;
+		case 0xd4:
+			/*
+			 * a byte for the aux device enables its port, as on
+			 * most real controllers: Windows XP resets the mouse
+			 * with the port still disabled and gives up on it
+			 * when the reply doesn't come
+			 */
+			i8042.cfg &= ~(1<<5);
+			mouseactive = 1;
+			mousecmd(val);
+			break;
 		case -1: kbdcmd(val); break;
 		}
 		i8042.cmd = -1;
