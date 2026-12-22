@@ -207,6 +207,8 @@ fullshown(void)
 }
 
 static Window*	deskgo1(int);
+static void	deskinsert(int);
+static void	deskremove(int);
 
 enum
 {
@@ -526,6 +528,57 @@ deskforget(Window *w)
  * or goes away.  deskfrom[d] is that desktop plus one, 0 if d is
  * not a space
  */
+void
+deskput(int d)
+{
+	deskinsert(d);
+}
+
+void
+deskcut(int d)
+{
+	deskremove(d);
+}
+
+/*
+ * desktop or space s moved to where t is in the row, the others
+ * closing up after it: each space still goes back to the desktop it
+ * came from
+ */
+void
+deskorder(int s, int t)
+{
+	Window *cur[Maxdesk];
+	int ord[Maxdesk], map[Maxdesk], from[Maxdesk], i, j;
+	uchar g[Maxdesk];
+
+	if(s < 0 || s >= ndesk || t < 0 || t >= ndesk || s == t)
+		return;
+	j = 0;
+	for(i=0; i<ndesk; i++)
+		if(i != s)
+			ord[j++] = i;
+	memmove(ord+t+1, ord+t, (ndesk-1-t)*sizeof ord[0]);
+	ord[t] = s;
+	for(i=0; i<ndesk; i++)
+		map[ord[i]] = i;
+	for(i=0; i<ndesk; i++){
+		cur[i] = deskcur[ord[i]];
+		from[i] = deskfrom[ord[i]];
+		g[i] = deskguest[ord[i]];
+	}
+	for(i=0; i<ndesk; i++){
+		deskcur[i] = cur[i];
+		deskfrom[i] = from[i]? map[from[i]-1]+1 : 0;
+		deskguest[i] = g[i];
+	}
+	for(i=0; i<nwindow; i++)
+		if(onmon(window[i]) && window[i]->desk >= 0 && window[i]->desk < ndesk)
+			window[i]->desk = map[window[i]->desk];
+	curdesk = map[curdesk];
+	barchanged();
+}
+
 static void
 deskinsert(int d)
 {

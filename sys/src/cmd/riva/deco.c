@@ -1405,7 +1405,7 @@ bardrag(Window *w, Point p)
 			floatdown();
 		if(barunder(p)){
 			d = barmini(p);
-			if(d >= 0 && (deskfrom[d] != 0 || d == w->desk))
+			if(d >= 0 && (deskfrom[d] != 0 || d == w->desk && onmon(w)))
 				d = -1;
 			else if(d < 0 && ptinrect(p, plusr))
 				d = ndesk;

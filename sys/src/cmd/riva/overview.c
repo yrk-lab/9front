@@ -11,12 +11,16 @@
 #include "fns.h"
 
 /*
- * Overview: the current desktop's windows as tiles in a grid,
- * the windows gliding to their tiles and back; over them a row of
- * the desktops and fullscreen spaces in little.  A click on a tile
- * makes it current; Esc, Super-Down or the tiles leave.  A click on a desktop on
- * the bar, Super-Left, Super-Right or Super-1 on go to that desktop
- * and show its windows.
+ * Overview: on every monitor at once, the windows of the desktop it
+ * shows as tiles in a grid, the windows gliding to their tiles and
+ * back; over them a row of its desktops and fullscreen spaces in
+ * little.  A click on a tile makes it current; Esc, Super-Down or
+ * the tiles leave.  A click on a desktop on the bar, Super-Left,
+ * Super-Right or Super-1 on go to that desktop of the monitor the
+ * pointer is on and show its windows.  A tile dragged to a desktop,
+ * or to another monitor, moves its window there; a desktop or space
+ * dragged along its row takes that place in it, and a space dragged
+ * to another monitor moves there, still fullscreen.
  * The keys pick too: Tab and Shift-Tab move the focus ring down and
  * up the stack, the arrows move it across the grid, and Return, or
  * letting go of Super after Super-Tab, picks the ringed tile.
@@ -173,21 +177,58 @@ label(Image *o, char *s, Rectangle r, int cw, int cur)
 }
 
 /*
+ * Each monitor's overview: its window over the desktop, its tiles
+ * and its row.  The row's layout is ov's, the monitor worked on.
+ */
+typedef struct Ov Ov;
+struct Ov
+{
+	Image	*o;
+	Window	*v[Maxwin];
+	Rectangle	tr[Maxwin];
+	int	n;
+	int	cols;
+	int	cw;
+	int	sel;
+	Window	*was;		/* the fullscreen window on top before */
+	Rectangle	rowr;		/* the row, labels and all */
+	Rectangle	deskm[Maxdesk];	/* the pictures */
+	int	rowcw;		/* their labels' width */
+};
+static Ov	ovs[Maxmon];
+static Ov	*ov = ovs;
+#define	rowr	(ov->rowr)
+#define	deskm	(ov->deskm)
+#define	rowcw	(ov->rowcw)
+
+/* monitor m the one worked on, its overview too */
+static void
+setov(int m)
+{
+	setmon(m);
+	ov = &ovs[curmonn()];
+}
+
+/*
  * the windows glide from where they are to their tiles (out) or
- * back, shrinking or growing on the way, easing in to rest; drawn
- * off screen a frame at a time and put up whole, by the clock, so
- * a slow screen gets fewer frames, not a longer glide
+ * back, shrinking or growing on the way, easing in to rest, on every
+ * monitor in the same frames; drawn off screen a frame at a time and
+ * put up whole, by the clock, so a slow screen gets fewer frames, not
+ * a longer glide
  */
 static void
-glide(Image *o, Window **v, Rectangle *tr, int n, int out)
+glide(int out)
 {
-	Image *b;
+	Image *b[Maxmon];
 	vlong t0;
-	int i, t, k;
+	int i, m, t, k;
 
-	b = allocimage(display, deskr, screen->chan, 0, DNofill);
-	if(b == nil)
-		return;
+	for(m=0; m<nmon; m++){
+		setov(m);
+		b[m] = nil;
+		if(ov->o != nil)
+			b[m] = allocimage(display, deskr, screen->chan, 0, DNofill);
+	}
 	t0 = nsec();
 	for(;;){
 		t = (nsec()-t0)/(Glidetime*1000LL);
@@ -196,17 +237,23 @@ glide(Image *o, Window **v, Rectangle *tr, int n, int out)
 		k = 1000 - (1000-t)*(1000-t)/1000;
 		if(!out)
 			k = 1000-k;
-		overviewback(b, k);
-		for(i=0; i<n; i++)
-			shrink(b, between(v[i]->screenr, tr[i], k), v[i]->i, v[i]->screenr);
-		barshade(b);
-		draw(o, deskr, b, nil, deskr.min);
+		for(m=0; m<nmon; m++){
+			if(b[m] == nil)
+				continue;
+			setov(m);
+			overviewback(b[m], k);
+			for(i=0; i<ov->n; i++)
+				shrink(b[m], between(ov->v[i]->screenr, ov->tr[i], k), ov->v[i]->i, ov->v[i]->screenr);
+			barshade(b[m]);
+			draw(ov->o, deskr, b[m], nil, deskr.min);
+		}
 		flushimage(display, 1);
 		if(t == 1000)
 			break;
 		sleep(Glidestep);
 	}
-	freeimage(b);
+	for(m=0; m<nmon; m++)
+		freeimage(b[m]);
 }
 
 /*
@@ -220,10 +267,6 @@ enum
 	Rowtop	= 16,	/* the desktop's top to theirs */
 	Rowht	= 110,	/* their height at most */
 };
-
-static Rectangle	rowr;		/* the row, labels and all */
-static Rectangle	deskm[Maxdesk];	/* the pictures */
-static int	rowcw;			/* their labels' width */
 
 static void
 rowlayout(void)
@@ -328,17 +371,34 @@ rowpick(Point p)
 }
 
 /*
- * the tiles for the windows shown on the desktop, v bottom first,
- * in a grid of *cols columns *cw wide under the row; their number
+ * the place in the row p is over, for a picture dragged along it:
+ * the picture there, else the nearer end
  */
 static int
-tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
+rowslot(Point p)
 {
-	Window *w;
-	Rectangle a, r;
+	int d;
+
+	for(d=0; d<ndesk; d++)
+		if(p.x < deskm[d].max.x + Rowgap/2)
+			return d;
+	return ndesk-1;
+}
+
+/*
+ * the tiles for the windows shown on the desktop, bottom first, in a
+ * grid under the row; their number
+ */
+static int
+tiles(void)
+{
+	Window *w, **v;
+	Rectangle a, r, *tr;
 	Point p;
 	int i, n, cols, rows, cw, ch, dw, dh, sw, sh;
 
+	v = ov->v;
+	tr = ov->tr;
 	rowlayout();
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++){
@@ -375,39 +435,66 @@ tiles(Window **v, Rectangle *tr, int *colsp, int *cwp)
 		p.y = a.min.y + (i/cols)*ch + (ch-labelfont()->height-Labelgap)/2;
 		tr[i] = Rect(p.x-sw/2, p.y-sh/2, p.x-sw/2+sw, p.y-sh/2+sh);
 	}
-	*colsp = cols;
-	*cwp = cw;
+	ov->n = n;
+	ov->cols = cols;
+	ov->cw = cw;
 	return n;
 }
 
-/* the tiles at rest, sel ringed, in o */
+/* the tiles at rest, the selected one ringed, in o */
 static void
-canvas(Image *o, Window **v, Rectangle *tr, int n, int cw, int sel)
+canvas(Image *o)
 {
 	int i;
 
 	overviewback(o, 1000);
 	deskrow(o);
-	for(i=0; i<n; i++){
-		shrink(o, tr[i], v[i]->i, v[i]->screenr);
-		border(o, insetrect(tr[i], -1), 1, role[DBorder], ZP);
-		label(o, v[i]->label, tr[i], cw, i == sel);
+	for(i=0; i<ov->n; i++){
+		shrink(o, ov->tr[i], ov->v[i]->i, ov->v[i]->screenr);
+		border(o, insetrect(ov->tr[i], -1), 1, role[DBorder], ZP);
+		label(o, ov->v[i]->label, ov->tr[i], ov->cw, i == ov->sel);
 	}
-	if(n > 0)
-		ring(o, tr[sel], role[DFocus]);
+	if(ov->n > 0)
+		ring(o, ov->tr[ov->sel], role[DFocus]);
 	barshade(o);
 }
 
 /* the ring on the current window, else the top one */
-static int
-cursel(Window **v, int n)
+static void
+cursel(void)
 {
 	int i;
 
-	for(i=0; i<n; i++)
-		if(v[i] == input)
-			return i;
-	return n-1;
+	ov->sel = ov->n-1;
+	for(i=0; i<ov->n; i++)
+		if(ov->v[i] == input)
+			ov->sel = i;
+	if(ov->sel < 0)
+		ov->sel = 0;
+}
+
+/*
+ * every monitor's overview again, after windows moved: its tiles
+ * laid out anew and drawn at once, its window and bar on top
+ */
+static void
+reoverview(void)
+{
+	int m;
+
+	for(m=0; m<nmon; m++){
+		setov(m);
+		if(ov->o == nil)
+			continue;
+		tiles();
+		cursel();
+		topwindow(ov->o);
+		if(bar != nil)
+			topwindow(bar);
+		canvas(ov->o);
+	}
+	barchanged();
+	flushimage(display, 1);
 }
 
 /*
@@ -415,13 +502,14 @@ cursel(Window **v, int n)
  * its windows are shown, under o, then the old tiles slide away as
  * the new come in
  */
-static int
-overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, int *selp)
+static void
+overviewdesk(int d)
 {
-	Image *a, *b;
+	Image *a, *b, *o;
 	Timer *tm;
-	int n, dir;
+	int dir;
 
+	o = ov->o;
 	dir = d > curdesk? 1 : -1;
 	a = allocimage(display, deskr, screen->chan, 0, DNofill);
 	b = allocimage(display, deskr, screen->chan, 0, DNofill);
@@ -437,50 +525,158 @@ overviewdesk(Image *o, int d, Window **v, Rectangle *tr, int *colsp, int *cwp, i
 	tm = timerstart(3*Glidestep);
 	recv(tm->c, nil);
 	timerstop(tm);
-	n = tiles(v, tr, colsp, cwp);
-	*selp = cursel(v, n);
+	tiles();
+	cursel();
 	if(a == nil || b == nil){
-		canvas(o, v, tr, n, *cwp, *selp);
+		canvas(o);
 		comphold(0);
 		flushimage(display, 1);
 	}else{
 		/* the row stays, its ring moved; the tiles under it slide */
-		canvas(b, v, tr, n, *cwp, *selp);
+		canvas(b);
 		draw(o, rowr, b, nil, rowr.min);
 		slide(o, Rect(deskr.min.x, rowr.max.y, deskr.max.x, deskr.max.y), a, b, dir, 0, 0);
 	}
 	freeimage(a);
 	freeimage(b);
 	barchanged();
-	return n;
+}
+
+/* the ring moved from tile osel to the selected one */
+static void
+reselect(int osel)
+{
+	if(ov->sel == osel)
+		return;
+	unring(ov->o, ov->tr[osel]);
+	label(ov->o, ov->v[osel]->label, ov->tr[osel], ov->cw, 0);
+	ring(ov->o, ov->tr[ov->sel], role[DFocus]);
+	label(ov->o, ov->v[ov->sel]->label, ov->tr[ov->sel], ov->cw, 1);
+	flushimage(display, 1);
+}
+
+/*
+ * where a tile from monitor sm let go at p goes: a desktop of the
+ * monitor under p (*dp, ndesk of it for a new one, -1 the one shown),
+ * and that monitor; -1 if nowhere
+ */
+static int
+tiledrop(Window *w, int sm, Point p, int *dp)
+{
+	int m, d;
+
+	m = monat(p);
+	setov(m);
+	d = bardrag(w, p);
+	bardrag(nil, ZP);
+	if(d < 0 && (d = rowpick(p)) >= 0 && deskfrom[d] != 0)
+		d = -1;
+	if(d >= 0 && d < ndesk && d == w->desk && m == sm)
+		d = -1;
+	*dp = d;
+	if(d >= 0)
+		return m;
+	if(m != sm && ptinrect(p, deskr))
+		return m;
+	return -1;
+}
+
+/* a tile dragged from the overview of monitor sm, let go: its window moved */
+static void
+tilemove(Window *w, int sm, Point p)
+{
+	int m, d;
+
+	m = tiledrop(w, sm, p, &d);
+	if(m < 0)
+		return;
+	if(m == sm){
+		deskdrop(w, d);
+		return;
+	}
+	setov(m);
+	if(d == ndesk){
+		if(ndesk >= Maxdesk)
+			return;
+		ndesk++;
+	}
+	monsend(w, m, d);
+}
+
+/*
+ * picture d of monitor sm's row dragged from p: along the row it
+ * takes the place it is let go at; a space let go on another monitor
+ * goes there.  0 if it never moved, a click
+ */
+static int
+rowdrag(int sm, int d, Point p)
+{
+	Rectangle r;
+	Window *w;
+	int moved, m;
+
+	r = deskm[d];
+	moved = 0;
+	while(mouse->buttons & 1){
+		if(abs(mouse->xy.x-p.x)+abs(mouse->xy.y-p.y) > 4)
+			moved = 1;
+		if(moved)
+			drawborder(rectaddpt(r, subpt(mouse->xy, p)), sizecol);
+		readmouse(mousectl);
+	}
+	drawborder(ZR, nil);
+	if(!moved)
+		return 0;
+	m = monat(mouse->xy);
+	setov(sm);
+	if(m == sm){
+		if(ptinrect(mouse->xy, rowr))
+			deskorder(d, rowslot(mouse->xy));
+	}else if((w = spacewin(d)) != nil)
+		fullsend(w, m);
+	reoverview();
+	return 1;
 }
 
 void
 overview(void)
 {
-	Window *v[Maxwin], *pick, *was;
-	Rectangle tr[Maxwin];
-	Image *o;
+	Window *pick, *w;
 	Channel *k;
 	Point p, dm, dw;
-	int i, d, n, cols, cw, sel, osel, super, moved, to;
+	int i, d, m, km, osel, super, moved, any;
 	char *s;
 	Rune c;
 	Gesture g;
 	Alt alts[4];
 
-	was = topfull();
-	n = tiles(v, tr, &cols, &cw);
-	if(n == 0 && ndesk == 1)
+	km = monat(mouse->xy);
+	any = 0;
+	for(m=0; m<nmon; m++){
+		setov(m);
+		ov->o = nil;
+		ov->was = topfull();
+		if(tiles() > 0 || ndesk > 1)
+			any = 1;
+	}
+	if(!any){
+		setov(km);
 		return;
-	o = allocwindow(wscreen, deskr, Refbackup, DNofill);
-	if(o == nil)
-		return;
+	}
+	for(m=0; m<nmon; m++){
+		setov(m);
+		ov->o = allocwindow(wscreen, deskr, Refbackup, DNofill);
+		if(ov->o != nil && bar != nil)
+			topwindow(bar);
+	}
 	riosetcursor(nil);
-	topwindow(bar);
-	glide(o, v, tr, n, 1);
-	sel = cursel(v, n);
-	canvas(o, v, tr, n, cw, sel);
+	glide(1);
+	for(m=0; m<nmon; m++){
+		setov(m);
+		cursel();
+		if(ov->o != nil)
+			canvas(ov->o);
+	}
 	flushimage(display, 1);
 
 	k = chancreate(sizeof(char*), 16);
@@ -504,16 +700,19 @@ overview(void)
 		switch(alt(alts)){
 		case 2:
 			/* three fingers: down leaves, sideways another desktop */
+			setov(km);
+			if(ov->o == nil)
+				continue;
 			switch(gestend(&g)){
 			case 'd':
 				goto Out;
 			case 'n':
 				if(curdesk+1 < ndesk)
-					n = overviewdesk(o, curdesk+1, v, tr, &cols, &cw, &sel);
+					overviewdesk(curdesk+1);
 				break;
 			case 'p':
 				if(curdesk > 0)
-					n = overviewdesk(o, curdesk-1, v, tr, &cols, &cw, &sel);
+					overviewdesk(curdesk-1);
 				break;
 			}
 			continue;
@@ -527,6 +726,12 @@ overview(void)
 			/* Super-Down leaves, as Super-Up came */
 			if(superdown && c == Kdown)
 				goto Out;
+			setov(km);
+			if(ov->o == nil){
+				if(c == Kesc)
+					goto Out;
+				continue;
+			}
 			/* Super-Left, Super-Right and Super-1 on: another desktop */
 			d = -1;
 			if(superdown && c == Kleft)
@@ -537,104 +742,110 @@ overview(void)
 				d = c-'1';
 			if(d >= 0 || (superdown && (c == Kleft || c == Kright))){
 				if(d >= 0 && d < ndesk && d != curdesk)
-					n = overviewdesk(o, d, v, tr, &cols, &cw, &sel);
+					overviewdesk(d);
 				continue;
 			}
-			if(n == 0){
+			if(ov->n == 0){
 				if(c == Kesc || c == '\n')
 					goto Out;
 				continue;
 			}
-			osel = sel;
+			osel = ov->sel;
 			switch(c){
 			case Kesc:
 				goto Out;
 			case '\n':
-				pick = v[sel];
+				pick = ov->v[ov->sel];
 				goto Out;
 			case '\t':
 				super = superdown;
-				sel = (sel + (shiftdown? 1 : n-1)) % n;
+				ov->sel = (ov->sel + (shiftdown? 1 : ov->n-1)) % ov->n;
 				break;
 			case Kleft:
-				if(sel%cols > 0)
-					sel--;
+				if(ov->sel%ov->cols > 0)
+					ov->sel--;
 				break;
 			case Kright:
-				if(sel%cols < cols-1 && sel+1 < n)
-					sel++;
+				if(ov->sel%ov->cols < ov->cols-1 && ov->sel+1 < ov->n)
+					ov->sel++;
 				break;
 			case Kup:
-				if(sel >= cols)
-					sel -= cols;
+				if(ov->sel >= ov->cols)
+					ov->sel -= ov->cols;
 				break;
 			case Kdown:
-				if(sel+cols < n)
-					sel += cols;
+				if(ov->sel+ov->cols < ov->n)
+					ov->sel += ov->cols;
 				break;
 			}
-			if(sel != osel){
-				unring(o, tr[osel]);
-				label(o, v[osel]->label, tr[osel], cw, 0);
-				ring(o, tr[sel], role[DFocus]);
-				label(o, v[sel]->label, tr[sel], cw, 1);
-				flushimage(display, 1);
-			}
+			reselect(osel);
 			continue;
 		}
-		if((mouse->buttons & 1) == 0)
+		/* the keys go to the monitor the pointer is on */
+		km = monat(mouse->xy);
+		setov(km);
+		if((mouse->buttons & 1) == 0 || ov->o == nil)
 			continue;
 		if(ptinrect(mouse->xy, tilesr))
 			break;
-		/* a desktop on the bar or in the row: its windows */
-		if((d = barmini(mouse->xy)) >= 0 || (d = rowpick(mouse->xy)) >= 0){
+		/* a desktop on the bar: its windows */
+		if((d = barmini(mouse->xy)) >= 0){
 			if(d != curdesk)
-				n = overviewdesk(o, d, v, tr, &cols, &cw, &sel);
+				overviewdesk(d);
 			while(mouse->buttons)
 				readmouse(mousectl);
 			continue;
 		}
-		for(i=0; i<n; i++)
-			if(ptinrect(mouse->xy, tr[i]))
-				break;
-		if(i == n)
+		/* one in the row: its windows, or dragged, moved */
+		if((d = rowpick(mouse->xy)) >= 0){
+			if(!rowdrag(km, d, mouse->xy)){
+				setov(km);
+				if(d != curdesk)
+					overviewdesk(d);
+			}
 			continue;
-		/* a click picks the tile; dragged to a desktop on the bar, it goes there */
+		}
+		for(i=0; i<ov->n; i++)
+			if(ptinrect(mouse->xy, ov->tr[i]))
+				break;
+		if(i == ov->n)
+			continue;
+		/* a click picks the tile; dragged, it moves */
+		w = ov->v[i];
 		p = mouse->xy;
+		m = km;
 		moved = 0;
 		while(mouse->buttons & 1){
 			if(abs(mouse->xy.x-p.x)+abs(mouse->xy.y-p.y) > 4)
 				moved = 1;
 			if(moved){
-				bardrag(v[i], mouse->xy);
+				/* the bar under the pointer shows where it would go */
+				if(monat(mouse->xy) != m){
+					setov(m);
+					bardrag(nil, ZP);
+					m = monat(mouse->xy);
+				}
+				setov(m);
+				bardrag(w, mouse->xy);
 				if(barunder(mouse->xy)){
 					/* held as the tile is, the window's size */
-					dw = subpt(v[i]->screenr.max, v[i]->screenr.min);
-					dm = subpt(p, tr[i].min);
-					dm = Pt(dm.x*dw.x/Dx(tr[i]), dm.y*dw.y/Dy(tr[i]));
+					dw = subpt(w->screenr.max, w->screenr.min);
+					dm = subpt(p, ovs[km].tr[i].min);
+					dm = Pt(dm.x*dw.x/Dx(ovs[km].tr[i]), dm.y*dw.y/Dy(ovs[km].tr[i]));
 					drawborder(barsize(mouse->xy, dm, dw), sizecol);
 				}else
-					drawborder(rectaddpt(tr[i], subpt(mouse->xy, p)), sizecol);
+					drawborder(rectaddpt(ovs[km].tr[i], subpt(mouse->xy, p)), sizecol);
 			}
 			readmouse(mousectl);
 		}
+		setov(m);
 		if(!moved){
-			pick = v[i];
+			pick = w;
 			break;
 		}
-		to = bardrag(v[i], mouse->xy);
-		bardrag(nil, ZP);
-		/* or on another desktop in the row */
-		if(to < 0 && (d = rowpick(mouse->xy)) >= 0 && d != curdesk && deskfrom[d] == 0)
-			to = d;
 		drawborder(ZR, nil);
-		if(to >= 0){
-			deskdrop(v[i], to);
-			n = tiles(v, tr, &cols, &cw);
-			sel = cursel(v, n);
-			canvas(o, v, tr, n, cw, sel);
-		}
-		flushimage(display, 1);
+		tilemove(w, km, mouse->xy);
+		reoverview();
 	}
 Out:
 	kbdgrab = nil;
@@ -642,13 +853,21 @@ Out:
 	while(nbrecv(k, &s) > 0)
 		free(s);
 	chanfree(k);
-	glide(o, v, tr, n, 0);
-	freeimage(o);
+	glide(0);
+	for(m=0; m<nmon; m++){
+		setov(m);
+		freeimage(ov->o);
+		ov->o = nil;
+	}
 	flushimage(display, 1);
 	while(mouse->buttons)
 		readmouse(mousectl);
 	for(i=0; i<nwindow; i++)
 		if(window[i] == pick)
 			wmakecurrent(pick);
-	barpeek(was);
+	for(m=0; m<nmon; m++){
+		setov(m);
+		barpeek(ov->was);
+	}
+	setov(monat(mouse->xy));
 }

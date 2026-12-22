@@ -1869,6 +1869,7 @@ bandsize(Window *w)
 static int
 deskunder(Point p)
 {
+	setmon(monat(p));
 	if(!barunder(p))
 		return -1;
 	return barmini(p);
@@ -2033,13 +2034,45 @@ resize(void)
 	wclose(w);
 }
 
+/*
+ * desktop or space d on the bar dragged along it with the button
+ * held: it takes the place it is let go at
+ */
+static void
+deskdrag(int d)
+{
+	Rectangle r;
+	Point p;
+	int t;
+
+	r = minir[d];
+	p = mouse->xy;
+	while(mouse->buttons){
+		drawborder(rectaddpt(r, Pt(mouse->xy.x-p.x, 0)), sizecol);
+		readmouse(mousectl);
+	}
+	drawborder(ZR, nil);
+	if(!barunder(mouse->xy))
+		return;
+	for(t=0; t<ndesk-1; t++)
+		if(mouse->xy.x < (minir[t].max.x+minir[t+1].min.x)/2)
+			break;
+	deskorder(d, t);
+	flushimage(display, 1);
+}
+
 void
 move(void)
 {
 	Window *w;
 	Image *i;
+	int d;
 
-	w = pointto(FALSE);
+	w = pointat(FALSE, &d);
+	if(d >= 0){
+		deskdrag(d);
+		return;
+	}
 	if(w == nil)
 		return;
 	incref(w);
@@ -2125,6 +2158,34 @@ whide(Window *w)
 	}
 	wclose(w);
 	return i!=0;
+}
+
+/*
+ * w hidden at r, as a window of a desktop not shown is: its program
+ * draws there off the screen
+ */
+int
+whideat(Window *w, Rectangle r)
+{
+	Image *i;
+	int j;
+
+	for(j=0; j<nhidden; j++)
+		if(hidden[j] == w)
+			break;
+	if(j == nhidden && nhidden >= nelem(hidden))
+		return 0;
+	i = allocimage(display, r, w->i->chan, 0, DNofill);
+	if(i == nil)
+		return 0;
+	draw(i, i->r, w->i, nil, w->i->r.min);
+	if(j == nhidden)
+		hidden[nhidden++] = w;
+	incref(w);
+	wuncurrent(w);
+	wsendctlmesg(w, Reshaped, ZR, i);
+	wclose(w);
+	return 1;
 }
 
 int
