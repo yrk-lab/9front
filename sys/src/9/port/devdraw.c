@@ -1183,10 +1183,15 @@ dstflush(int dstid, Memimage *dst, Rectangle r)
 	addflush(r);
 }
 
+/* sends the GPU what its driver has queued, before the screen is shown */
+void (*gpuflush)(void);
+
 void
 drawflush(void)
 {
 	compflush();
+	if(gpuflush != nil)
+		gpuflush();
 	if(screenimage && flushrect.min.x < flushrect.max.x)
 		flushmemscreen(flushrect);
 	flushrect = Rect(10000, 10000, -10000, -10000);

@@ -40,6 +40,9 @@ enum {
 	TagGetpower	= 0x00020001,
 	TagSetpower	= 0x00028001,
 		Powerwait	= 1<<1,
+	TagEnableqpu	= 0x00030012,
+	TagSetdomain	= 0x00038030,
+		Domainv3d	= 10,
 	TagGetclkstate	= 0x00030001,
 	TagGetclkspd	= 0x00030002,
 	TagGetclkmax	= 0x00030004,
@@ -137,7 +140,7 @@ vcread(uint chan)
  */
 
 static int
-vcreq(int tag, void *buf, int vallen, int rsplen)
+vcreq1(int tag, void *buf, int vallen, int rsplen)
 {
 	uintptr r;
 	int n;
@@ -182,6 +185,19 @@ vcreq(int tag, void *buf, int vallen, int rsplen)
 	return rsplen;
 }
 
+/* one buffer, and vgactl asks for clock rates while the system runs */
+static int
+vcreq(int tag, void *buf, int vallen, int rsplen)
+{
+	static Lock vclock;
+	int n;
+
+	lock(&vclock);
+	n = vcreq1(tag, buf, vallen, rsplen);
+	unlock(&vclock);
+	return n;
+}
+
 /*
  * Framebuffer
  */
@@ -202,6 +218,22 @@ fbdefault(int *width, int *height, int *depth)
 	else
 		*depth = buf[2];
 	return 0;
+}
+
+/* the framebuffer: where the kernel maps it, and the GPU sees it */
+static uintptr fbva;
+static ulong fbbase, fbsize;
+
+/* the bus address of p..p+n in the framebuffer; 0 if it isn't there */
+ulong
+fbbus(void *p, ulong n)
+{
+	uintptr a;
+
+	a = (uintptr)p;
+	if(fbva == 0 || a < fbva || a - fbva + n > fbsize)
+		return 0;
+	return fbbase + (a - fbva);
 }
 
 void*
@@ -225,8 +257,12 @@ fbinit(int set, int *width, int *height, int *depth)
 		return nil;
 	cachedinvse(fi, sizeof(*fi));
 	va = mmukmap(FRAMEBUFFER, (fi->base&~0xC0000000)|PHYSDRAM, fi->screensize);
-	if(va)
+	if(va){
 		memset((char*)va, 0x7F, fi->screensize);
+		fbva = va;
+		fbbase = fi->base;
+		fbsize = fi->screensize;
+	}
 	return (void*)va;
 }
 
@@ -372,6 +408,41 @@ getclkrate(int clkid)
 	if(vcreq(TagGetclkspd, buf, sizeof(buf[0]), sizeof(buf)) != sizeof buf)
 		return 0;
 	return buf[1];
+}
+
+/*
+ * Get a clock's highest rate
+ */
+ulong
+getclkmax(int clkid)
+{
+	u32int buf[2];
+
+	buf[0] = clkid;
+	if(vcreq(TagGetclkmax, buf, sizeof(buf[0]), sizeof(buf)) != sizeof buf)
+		return 0;
+	return buf[1];
+}
+
+/*
+ * Power the V3D block (QPUs and the 3D pipeline) on or off.
+ * Newer firmware powers it as a domain (as Linux's
+ * raspberrypi-power), older answers only the QPU enable tag.
+ * Returns -1 if neither request got an answer.
+ */
+int
+v3dpower(int on)
+{
+	u32int buf[2];
+	int r;
+
+	buf[0] = Domainv3d;
+	buf[1] = on;
+	r = vcreq(TagSetdomain, buf, sizeof buf, sizeof buf);
+	buf[0] = on;
+	if(vcreq(TagEnableqpu, buf, sizeof buf[0], sizeof buf[0]) < 0 && r < 0)
+		return -1;
+	return 0;
 }
 
 /*

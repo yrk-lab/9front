@@ -1,0 +1,2317 @@
+/*
+ * Triangles ('T') on the VideoCore IV 3D engine (V3D 2.1) of the
+ * Raspberry Pi 2 and 3: vertices in screen space through an NV
+ * shader record (no vertex shader), fragment shaders written here
+ * as QPU code.
+ *
+ * The GPU reads and writes memdraw's own pixels: a call's frame is
+ * the rows of the destination, loaded into the tile buffer and
+ * stored back raster, with no copy. Depth is the exception: V3D
+ * keeps depth in memory only tiled, so the GPU keeps an LT copy of
+ * a depth buffer, and memsync brings memdraw's copy up to date when
+ * memdraw touches it. A call is started and not waited for;
+ * memsyncall has memdraw wait before it touches any image.
+ *
+ * Coverage is V3D's (the protocol's 1/16 pixel grid; ties not
+ * top-left), c is within 1, and z is computed in the fragment
+ * shader from the triangle's plane: V3D's own interpolation of z is
+ * too coarse (draw3d arith/pi3 §10).
+ */
+#include "u.h"
+#include "../port/lib.h"
+#include "mem.h"
+#include "dat.h"
+#include "fns.h"
+#include "io.h"
+#include "../port/error.h"
+#include <pool.h>
+
+#define	Image	IMAGE
+#include <draw.h>
+#include <memdraw.h>
+#include "v3d.h"
+
+extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int (*gpudraw)(Memdrawparam*);	/* screen.c */
+extern void (*gpuflush)(void);		/* devdraw.c */
+extern char* (*gpustat)(char*, char*);	/* devbootcons.c */
+extern int (*gpuctl)(char*, char*);
+
+enum {
+	V3dregoff	= 0xC00000,	/* V3D registers, from soc.virtio */
+
+	/*
+	 * Calls go in slots, Nslot in turn, so that the CPU fills one
+	 * while the GPU draws from the other. A slot's parts, by offset:
+	 */
+	Nslot		= 2,
+	Sbcl		= 0,		/* the binning list */
+	Bclsize		= 64*KiB,
+	Srcl		= 64*KiB,	/* the rendering list */
+	Rclsize		= 128*KiB,
+	Sshader		= 192*KiB,	/* the fragment shader */
+	Sunif		= 196*KiB,	/* its uniforms */
+	Snv		= 200*KiB,	/* the NV shader record */
+	Stsda		= 256*KiB,	/* tile state data, 48 bytes a tile */
+	Salloc		= 512*KiB,	/* tile lists */
+	Allocsize	= 2560*KiB,
+	Sover		= 3*MiB,	/* the binner's overflow pool */
+	Oversize	= 1*MiB,
+	Sverts		= 4*MiB,	/* vertices */
+	Vertsize	= 4*MiB,
+	Slotsize	= 8*MiB,
+
+	/*
+	 * Vertices are 12.4 fixed point, ±2048 pixels. Frames are kept
+	 * to Maxframe a side, and triangles reaching more than Margin
+	 * past the drawing rectangle are clipped to it.
+	 */
+	Maxframe	= 1984,
+	Margin		= 32,
+	Maxsnap		= 500,	/* most a clipped vertex moves on its edge */
+	Maxclip		= 9,	/* a triangle clipped by four lines */
+
+	Maxvary		= 12,	/* colour 4, texture 3, depth plane 5 */
+	Maxvbytes	= 12 + 4*Maxvary,
+	Maxshader	= 512,	/* instructions: Sshader's 4K */
+	Texrgba		= 4,	/* mkshader's tex: an RGBA32 texture */
+	Texzero		= 8,	/* not replicated: 0 outside it */
+	Texoff		= 16,	/* added to such u, v so they stay positive */
+
+	Mindraw		= 64*64,	/* pixels: smaller 'd's stay on the CPU */
+};
+
+/* the GPU's copy of a depth buffer, Memdata.hw */
+typedef struct Zcopy Zcopy;
+struct Zcopy
+{
+	u32int	*t;	/* LT, z in the top 24 bits */
+	ulong	size;
+	int	fw, fh;	/* the frame it is laid out for */
+	int	stride;	/* micro-tiles in a row of them */
+	Point	o;	/* the frame's origin, in the buffer's coordinates */
+	int	bits;	/* 16 or 24 */
+	Rectangle	r;	/* the Memimage's */
+	int	zero, width;
+	int	state;
+};
+
+enum {
+	Zcpu,	/* memdraw's copy is newer */
+	Zgpu,	/* the GPU's copy is newer */
+	Zsame,
+};
+
+static struct {
+	int	init;		/* 1 ready, -1 off */
+	u32int	*reg;
+	uchar	*mem;		/* Nslot slots */
+	int	slot;		/* the slot the next call goes in */
+	int	busy;		/* a call is in flight */
+	uvlong	t0;		/* when it started, µs */
+	Lock	busylock;
+	uvlong	t0ns;		/* when it started, for gpubusy */
+	int	counted;	/* its time is in busyns */
+	uvlong	busyns;		/* the engine's time drawing, vgactl's gpubusy */
+	uchar	*rows;		/* the rows it draws on, for the caches */
+	ulong	nrows;
+	int	hwaccel;
+	int	hwdraw;		/* 'd' too, vgactl's hwdraw */
+	ulong	ndrawn, nrefused;	/* calls */
+	ulong	ndraws;		/* of them, 'd's */
+	int	longest;	/* shader, in instructions */
+	char	*nogo;	/* the last refusal */
+} v3d = {
+	.hwaccel = 1,
+	.hwdraw = 1,
+};
+
+#define	R(o)	(v3d.reg[(o)/4])
+
+/*
+ * 'd's through a mask, queued (dqadd) and sent to the GPU as one
+ * call (dqflush) before anything reads or draws on their images:
+ * glyphs are too small for a call each. Every entry has the same
+ * dst, colour and mask; op is SoverD. The images are copies: the
+ * caller may change an image's clipr or free it (not its data,
+ * v3dfreed) while the draws wait. The r's are clipped already, so
+ * the copies' clipr is all of r.
+ */
+enum {
+	Maxq	= 2048,		/* draws a call */
+};
+
+typedef struct Dqent Dqent;
+struct Dqent
+{
+	Rectangle	r;	/* in dst */
+	Point	sp;
+	Point	mp;	/* r.min's point in mask */
+};
+
+static struct {
+	Memimage	dst, src, mask;
+	u32int	w;		/* the colour, a pixel word */
+	Rectangle	bbox;	/* of the r's */
+	int	n;
+	int	replay;	/* memdraw draws them: v3ddraw stays out */
+	Dqent	e[Maxq];
+} dq;
+
+static void	dqflush(void);
+static int	dqadd(Memdrawparam*);
+
+static u32int
+bus(void *p)
+{
+	return soc.busdram | PADDR(p);
+}
+
+/* in kernel RAM, where the GPU reaches it */
+static int
+inram(void *p, ulong n)
+{
+	uintptr a;
+
+	a = (uintptr)p;
+	return a >= KZERO && a - KZERO + n <= soc.dramsize;
+}
+
+static uchar*
+put8(uchar *p, int x)
+{
+	*p++ = x;
+	return p;
+}
+
+static uchar*
+put16(uchar *p, int x)
+{
+	*p++ = x;
+	*p++ = x>>8;
+	return p;
+}
+
+static uchar*
+put32(uchar *p, u32int x)
+{
+	*p++ = x;
+	*p++ = x>>8;
+	*p++ = x>>16;
+	*p++ = x>>24;
+	return p;
+}
+
+/* p is word aligned */
+static uchar*
+putf(uchar *p, float f)
+{
+	*(float*)p = f;
+	return p+4;
+}
+
+/*
+ * The call in flight has ended: its time goes into gpubusy, once,
+ * seen by gpuidle or by the clock, at most a tick late. V3D's
+ * render-done interrupt would see it at once, but with it on the
+ * firmware's mailbox hangs after a while, and the board resets.
+ */
+static void
+counted(void)
+{
+	ilock(&v3d.busylock);
+	if(!v3d.counted){
+		v3d.counted = 1;
+		v3d.busyns += fastticks2ns(fastticks(nil)) - v3d.t0ns;
+	}
+	iunlock(&v3d.busylock);
+}
+
+static void
+v3dtick(void)
+{
+	if(v3d.busy && !v3d.counted && (R(RFC) & 0xFF) != 0)
+		counted();
+}
+
+/*
+ * Wait for the call in flight: 0, or -1 if the GPU hung, which
+ * turns the driver off.
+ */
+static int
+gpuidle(void)
+{
+	u32int ct0, ct1, ca0, ca1, bfc, rfc, err;
+	int i;
+
+	if(!v3d.busy)
+		return 0;
+	/*
+	 * The clock is read directly, not m->ticks: this may run with
+	 * interrupts off (the cursor, a print) and on any processor.
+	 */
+	for(i = 0; (R(RFC) & 0xFF) == 0; i++){
+		if((i & 1023) != 1023)
+			continue;
+		if(fastticks2us(fastticks(nil)) - v3d.t0 > 2000000)
+			break;
+		if(up != nil && islo())
+			sched();
+	}
+	v3d.busy = 0;
+	counted();
+	memsyncall = dq.n != 0;	/* queued draws are memdraw's business too */
+	/* the GPU wrote the rows behind the caches' back */
+	cachedwbinvse(v3d.rows, v3d.nrows);
+	if((R(RFC) & 0xFF) != 0)
+		return 0;
+	/* off before the print, which may draw on the screen */
+	ct0 = R(CT0CS);
+	ct1 = R(CT1CS);
+	ca0 = R(CT0CA);
+	ca1 = R(CT1CA);
+	bfc = R(BFC);
+	rfc = R(RFC);
+	err = R(ERRSTAT);
+	R(CT0CS) = CTRSTA;
+	R(CT1CS) = CTRSTA;
+	v3d.init = -1;
+	print("v3d: the 3D engine hung: CT0CS %#ux CT1CS %#ux"
+		" CT0CA %#ux CT1CA %#ux BFC %ud RFC %ud ERRSTAT %#ux;"
+		" off, memdraw draws\n", ct0, ct1, ca0, ca1, bfc, rfc, err);
+	return -1;
+}
+
+/*
+ * QPU code. The fragment shader reads its colour from the uniform
+ * stream (flat) or from four varyings (Gouraud), and its depth from
+ * the triangle's plane, five varyings equal at the three vertices.
+ */
+typedef struct Qinst Qinst;
+struct Qinst {
+	u32int	lo;
+	u32int	hi;
+};
+
+static Qinst
+qnop(int sig)
+{
+	Qinst q;
+
+	q.hi = sig<<28 | Wnop<<6 | Wnop;
+	q.lo = Rnop<<18 | Rnop<<12;
+	return q;
+}
+
+/*
+ * One ALU operation, add or mul, d = a op b. Operands: r0-r5 as
+ * 0-5, Fa+n file A's n, Fb+n file B's, Imm+k small immediate k;
+ * an instruction reads one of each file at most. d: Fa+n, Fb+n, or
+ * a write address as such (r0-r3 32-35, specials). A register file
+ * write is read two instructions later at the earliest.
+ */
+enum {
+	Fa	= 0x100,
+	Fb	= 0x200,
+	Imm	= 0x300,
+	Unif	= Fa+Runif,
+	Vary	= Fa+Rvary,
+};
+
+static int
+qsrc(int x, int *ra, int *rb, int *sig)
+{
+	int n;
+
+	if(x < 6)
+		return x;
+	n = x & 0xFF;
+	if((x & 0x300) == Fa){
+		if(*ra != Rnop && *ra != n)
+			panic("v3d: two reads of file A");
+		*ra = n;
+		return Muxa;
+	}
+	if((x & 0x300) == Imm)
+		*sig = Sigsmallimm;
+	if(*rb != Rnop && *rb != n)
+		panic("v3d: two reads of file B");
+	*rb = n;
+	return Muxb;
+}
+
+static Qinst
+qop(int mul, int op, int d, int a, int b)
+{
+	Qinst q;
+	int ra, rb, sig, ma, mb, w, ws;
+
+	ra = rb = Rnop;
+	sig = Signone;
+	ma = qsrc(a, &ra, &rb, &sig);
+	mb = qsrc(b, &ra, &rb, &sig);
+	ws = 0;
+	w = d & 0xFF;
+	if((d & 0x300) == Fa)
+		ws = mul;
+	else if((d & 0x300) == Fb)
+		ws = !mul;
+	if(mul){
+		q.hi = sig<<28 | (ws ? Ws : 0) | Condalways<<14 | Wnop<<6 | w;
+		q.lo = op<<29 | ra<<18 | rb<<12 | ma<<3 | mb;
+	}else{
+		q.hi = sig<<28 | (ws ? Ws : 0) | Condalways<<17 | w<<6 | Wnop;
+		q.lo = op<<24 | ra<<18 | rb<<12 | ma<<9 | mb<<6;
+	}
+	return q;
+}
+
+#define	ADD(op, d, a, b)	(*q++ = qop(0, op, d, a, b))
+#define	MUL(op, d, a, b)	(*q++ = qop(1, op, d, a, b))
+#define	MOV(d, a)	ADD(Opor, d, a, a)
+
+/* a varying into accumulator w: vary is its (x, y) part, r5 its C */
+static Qinst*
+qvary(Qinst *q, int w, int mux)
+{
+	MOV(w, Vary);
+	ADD(Opfadd, w, mux, 5);
+	return q;
+}
+
+
+/* r0 = channel sh of texel s (file A), in 0-255 */
+static Qinst*
+qchan(Qinst *q, int s, int sh)
+{
+	if(sh){
+		ADD(Opshr, Wr0, s, Imm+sh);
+		ADD(Opand, Wr0, 0, Fb+13);
+	}else
+		ADD(Opand, Wr0, s, Fb+13);
+	return q;
+}
+
+static int qrgba;	/* the texture is RGBA32: rotate texels to ARGB */
+static int qzero;	/* the texture is not replicated: 0 outside it */
+
+/* d = 0 where the flags are N: the texel was outside */
+static Qinst*
+qzerons(Qinst *q, int d)
+{
+	MOV(d, Imm+0);
+	q[-1].hi = (q[-1].hi & ~(7<<17)) | Condns<<17;
+	return q;
+}
+
+/* a texel's word at bus address a+b, alpha forced as the src has it */
+static Qinst*
+qfetch(Qinst *q, int a, int b, int d)
+{
+	ADD(Opadd, Wtmu0s, a, b);
+	*q++ = qnop(Sigloadtmu0);
+	if(qrgba)
+		ADD(Opror, d, 4, Imm+Im8);
+	else
+		ADD(Opor, d, 4, Fb+12);
+	return q;
+}
+
+/*
+ * ra1 = ra1 times ra3, a byte at a time, as memdraw's calc11 rounds:
+ * x = (t + (t>>8)) >> 8, t = a·b + 128.
+ */
+static Qinst*
+qcalc11(Qinst *q)
+{
+	int i, sh;
+
+	*q++ = qnop(Signone);		/* ra1's and ra3's gap */
+	MOV(Wr3, Imm+Im1);
+	ADD(Opshl, Wr3, 3, Imm+Im7);	/* 128 */
+	for(i = 0; i < 4; i++){
+		sh = 8*i;
+		if(sh < 24){
+			ADD(Opshl, Wr0, Fa+1, Imm+(24-sh));
+			ADD(Opshr, Wr0, 0, Imm+Im24);
+			ADD(Opshl, Wr1, Fa+3, Imm+(24-sh));
+			ADD(Opshr, Wr1, 1, Imm+Im24);
+		}else{
+			ADD(Opshr, Wr0, Fa+1, Imm+Im24);
+			ADD(Opshr, Wr1, Fa+3, Imm+Im24);
+		}
+		MUL(Opmul24, Wr0, 0, 1);
+		ADD(Opadd, Wr0, 0, 3);
+		ADD(Opshr, Wr1, 0, Imm+Im8);
+		ADD(Opadd, Wr0, 0, 1);
+		ADD(Opshr, Wr0, 0, Imm+Im8);
+		if(sh)
+			ADD(Opshl, Wr0, 0, Imm+sh);
+		if(i == 0)
+			MOV(Wr2, 0);
+		else
+			ADD(Opor, Wr2, 2, 0);
+	}
+	MOV(Fa+1, 2);
+	*q++ = qnop(Signone);		/* ra1's gap */
+	return q;
+}
+
+/*
+ * The sample at the pixel, into ra1, times ra1's colour if mulc.
+ * Its varyings: u, v in texels, or u·q, v·q and q if persp. Its
+ * uniforms, in order: the src's width and height less 1 (powers of
+ * 2), its bytes a row, the bus address of its first texel, the bits
+ * to or into each texel (alpha, for XRGB32); and if smooth 255,
+ * 4096.0, 4096 and 2^19. u, v are kept 1 or more by the CPU, so that
+ * ftoi is ⌊⌋.
+ */
+static Qinst*
+qtex(Qinst *q, int persp, int smooth, int mulc)
+{
+	int i, sh;
+
+	q = qvary(q, Wr0, Mux0);
+	q = qvary(q, Wr1, Mux1);
+	if(persp){
+		q = qvary(q, Wr2, Mux2);
+		MOV(Wsfurecip, 2);
+		*q++ = qnop(Signone);
+		*q++ = qnop(Signone);
+		/* the SFU's 1/q is rough: a Newton step, r·(2 - q·r) */
+		MUL(Opfmul, Wr3, 2, 4);
+		ADD(Opfsub, Wr3, Imm+Imf2, 3);
+		MUL(Opfmul, Wr3, 3, 4);
+		MUL(Opfmul, Wr0, 0, 3);
+		MUL(Opfmul, Wr1, 1, 3);
+	}
+	for(i = 8; i <= 12; i++)
+		MOV(Fb+i, Unif);
+	if(smooth){
+		MOV(Fb+13, Unif);
+		MOV(Fb+15, Unif);
+		MOV(Fb+16, Unif);
+		MOV(Fb+17, Unif);
+	}
+	if(!smooth){
+		ADD(Opftoi, Wr0, 0, 0);
+		ADD(Opftoi, Wr1, 1, 1);
+		if(qzero){
+			ADD(Opadd, Wr0, 0, Imm+Im16);	/* -16 */
+			ADD(Opadd, Wr1, 1, Imm+Im16);	/* -16 */
+			ADD(Opsub, Wr2, Fb+8, 0);
+			ADD(Opor, Wr2, 2, 0);
+			ADD(Opsub, Wr3, Fb+9, 1);
+			ADD(Opor, Wr3, 3, 1);
+			ADD(Opor, Wnop, 2, 3);
+			q[-1].hi |= Sf;
+			ADD(Opmax, Wr0, 0, Imm+0);
+			ADD(Opmin, Wr0, 0, Fb+8);
+			ADD(Opmax, Wr1, 1, Imm+0);
+			ADD(Opmin, Wr1, 1, Fb+9);
+		}else{
+			ADD(Opand, Wr0, 0, Fb+8);
+			ADD(Opand, Wr1, 1, Fb+9);
+		}
+		MUL(Opmul24, Wr1, 1, Fb+10);
+		ADD(Opshl, Wr0, 0, Imm+Im2);
+		ADD(Opadd, Wr0, 0, 1);
+		q = qfetch(q, 0, Fb+11, Wr3);
+		if(qzero)
+			q = qzerons(q, Wr3);
+	}else{
+		/* (u - ½, v - ½): i, j, and fractions of 12 bits */
+		ADD(Opfsub, Wr0, 0, Imm+Imhalf);
+		ADD(Opfsub, Wr1, 1, Imm+Imhalf);
+		ADD(Opftoi, Wr2, 0, 0);
+		if(qzero)
+			ADD(Opadd, Fa+8, 2, Imm+Im16);	/* -16 */
+		else
+			MOV(Fa+8, 2);
+		ADD(Opitof, Wr2, 2, 2);
+		ADD(Opfsub, Wr2, 0, 2);
+		MUL(Opfmul, Wr2, 2, Fb+15);
+		ADD(Opftoi, Wr2, 2, 2);
+		MOV(Fb+5, 2);			/* fx */
+		ADD(Opsub, Fb+4, Fb+16, 2);	/* gx */
+		ADD(Opftoi, Wr2, 1, 1);
+		if(qzero)
+			ADD(Opadd, Fa+9, 2, Imm+Im16);	/* -16 */
+		else
+			MOV(Fa+9, 2);
+		ADD(Opitof, Wr2, 2, 2);
+		ADD(Opfsub, Wr2, 1, 2);
+		MUL(Opfmul, Wr2, 2, Fb+15);
+		ADD(Opftoi, Wr2, 2, 2);
+		MOV(Fb+7, 2);			/* fy */
+		ADD(Opsub, Fb+6, Fb+16, 2);	/* gy */
+		/* the columns' bytes, the rows' addresses */
+		if(qzero){
+			/*
+			 * each texel's column and row, kept inside, and
+			 * whether they were: x | (w-1 - x) for columns i
+			 * and i+1 in ra10, ra11, rows j, j+1 in rb18, rb19
+			 */
+			ADD(Opsub, Wr0, Fb+8, Fa+8);
+			ADD(Opor, Fa+10, 0, Fa+8);
+			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
+			ADD(Opsub, Wr0, Fb+8, 1);
+			ADD(Opor, Fa+11, 0, 1);
+			ADD(Opsub, Wr0, Fb+9, Fa+9);
+			ADD(Opor, Fb+18, 0, Fa+9);
+			ADD(Opadd, Wr1, Fa+9, Imm+Im1);
+			ADD(Opsub, Wr0, Fb+9, 1);
+			ADD(Opor, Fb+19, 0, 1);
+			ADD(Opmax, Wr0, Fa+8, Imm+0);
+			ADD(Opmin, Wr0, 0, Fb+8);
+			ADD(Opshl, Wr0, 0, Imm+Im2);
+			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
+			ADD(Opmax, Wr1, 1, Imm+0);
+			ADD(Opmin, Wr1, 1, Fb+8);
+			ADD(Opshl, Wr1, 1, Imm+Im2);
+			ADD(Opmax, Wr2, Fa+9, Imm+0);
+			ADD(Opmin, Wr2, 2, Fb+9);
+			MUL(Opmul24, Wr2, 2, Fb+10);
+			ADD(Opadd, Wr2, 2, Fb+11);
+			ADD(Opadd, Wr3, Fa+9, Imm+Im1);
+			ADD(Opmax, Wr3, 3, Imm+0);
+			ADD(Opmin, Wr3, 3, Fb+9);
+			MUL(Opmul24, Wr3, 3, Fb+10);
+			ADD(Opadd, Wr3, 3, Fb+11);
+		}else{
+			ADD(Opand, Wr0, Fa+8, Fb+8);
+			ADD(Opshl, Wr0, 0, Imm+Im2);
+			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
+			ADD(Opand, Wr1, 1, Fb+8);
+			ADD(Opshl, Wr1, 1, Imm+Im2);
+			ADD(Opand, Wr2, Fa+9, Fb+9);
+			MUL(Opmul24, Wr2, 2, Fb+10);
+			ADD(Opadd, Wr2, 2, Fb+11);
+			ADD(Opadd, Wr3, Fa+9, Imm+Im1);
+			ADD(Opand, Wr3, 3, Fb+9);
+			MUL(Opmul24, Wr3, 3, Fb+10);
+			ADD(Opadd, Wr3, 3, Fb+11);
+		}
+		q = qfetch(q, 0, 2, Fa+4);
+		if(qzero){
+			ADD(Opor, Wnop, Fa+10, Fb+18);
+			q[-1].hi |= Sf;
+			q = qzerons(q, Fa+4);
+		}
+		q = qfetch(q, 1, 2, Fa+5);
+		if(qzero){
+			ADD(Opor, Wnop, Fa+11, Fb+18);
+			q[-1].hi |= Sf;
+			q = qzerons(q, Fa+5);
+		}
+		q = qfetch(q, 0, 3, Fa+6);
+		if(qzero){
+			ADD(Opor, Wnop, Fa+10, Fb+19);
+			q[-1].hi |= Sf;
+			q = qzerons(q, Fa+6);
+		}
+		q = qfetch(q, 1, 3, Fa+7);
+		if(qzero){
+			ADD(Opor, Wnop, Fa+11, Fb+19);
+			q[-1].hi |= Sf;
+			q = qzerons(q, Fa+7);
+			*q++ = qnop(Signone);	/* ra7's gap */
+		}
+		/*
+		 * each channel: (gy·(gx·s0 + fx·s1 >> 4) + fy·(gx·s2 +
+		 * fx·s3 >> 4) + 2^19) >> 20, into r3
+		 */
+		for(i = 0; i < 4; i++){
+			sh = 8*i;
+			q = qchan(q, Fa+4, sh);
+			MUL(Opmul24, Wr1, 0, Fb+4);
+			q = qchan(q, Fa+5, sh);
+			MUL(Opmul24, Wr0, 0, Fb+5);
+			ADD(Opadd, Wr1, 1, 0);
+			ADD(Opshr, Wr1, 1, Imm+Im4);
+			q = qchan(q, Fa+6, sh);
+			MUL(Opmul24, Wr2, 0, Fb+4);
+			q = qchan(q, Fa+7, sh);
+			MUL(Opmul24, Wr0, 0, Fb+5);
+			ADD(Opadd, Wr2, 2, 0);
+			ADD(Opshr, Wr2, 2, Imm+Im4);
+			MUL(Opmul24, Wr1, 1, Fb+6);
+			MUL(Opmul24, Wr2, 2, Fb+7);
+			ADD(Opadd, Wr1, 1, 2);
+			ADD(Opadd, Wr1, 1, Fb+17);
+			ADD(Opshr, Wr1, 1, Imm+Im20);
+			if(sh)
+				ADD(Opshl, Wr1, 1, Imm+sh);
+			if(i == 0)
+				MOV(Wr3, 1);
+			else
+				ADD(Opor, Wr3, 3, 1);
+		}
+	}
+	if(mulc){
+		MOV(Fa+3, 3);
+		q = qcalc11(q);
+	}else{
+		MOV(Fa+1, 3);
+		*q++ = qnop(Signone);	/* ra1's gap */
+	}
+	return q;
+}
+
+/*
+ * The shader for a call: gouraud, colour from varyings (times the
+ * colour in the first uniform if mulsrc), else from a uniform;
+ * tex, a texture (1, 2 smooth; persp, mulc as qtex);
+ * zbits 0, 16 or 24; blend, SoverD (else S). Returns its length in
+ * instructions.
+ */
+static int
+mkshader(Qinst *q0, int gouraud, int mulsrc, int tex, int persp, int mulc,
+	int zbits, int blend)
+{
+	Qinst *q;
+	int i, sh;
+
+	q = q0;
+	if(gouraud && mulsrc)
+		MOV(Fa+3, Unif);
+	if(gouraud){
+		/* each byte: the varying plus ½, toward zero, into ra1 */
+		for(i = 0; i < 4; i++){
+			q = qvary(q, Wr0, Mux0);
+			ADD(Opfadd, Wr0, 0, Imm+Imhalf);
+			ADD(Opftoi, Fa+1, 0, 0);
+			q[-1].hi |= (Pack8a+i)<<20;
+		}
+		if(mulsrc)
+			q = qcalc11(q);
+	}else
+		MOV(Fa+1, Unif);
+	if(tex){
+		qrgba = tex & Texrgba;
+		qzero = tex & Texzero;
+		q = qtex(q, persp, (tex & 3) == 2, mulc);
+	}
+	if(blend){
+		/* flags: Z where ra1, the fragment, is 0 (discarded) */
+		*q++ = qnop(Signone);		/* ra1's gap */
+		ADD(Opor, Wnop, Fa+1, Fa+1);
+		q[-1].hi |= Sf;
+	}
+	if(zbits){
+		/*
+		 * z = z0 + dzdx·(px - x0) + dzdy·(py - y0), in 24-bit
+		 * units; px, py the pixel, x0, y0 the plane's point less ½
+		 */
+		q = qvary(q, Wr0, Mux0);	/* z0 */
+		q = qvary(q, Wr1, Mux1);	/* dzdx */
+		q = qvary(q, Wr2, Mux2);	/* dzdy */
+		q = qvary(q, Wr3, Mux3);	/* x0 */
+		ADD(Opitof, Fa+2, Fa+Rxy, Fa+Rxy);
+		*q++ = qnop(Signone);		/* ra2's gap */
+		ADD(Opfsub, Wr3, Fa+2, 3);
+		MUL(Opfmul, Wr3, 3, 1);
+		ADD(Opfadd, Wr0, 0, 3);
+		q = qvary(q, Wr3, Mux3);	/* y0 */
+		ADD(Opitof, Fa+2, Fb+Rxy, Fb+Rxy);
+		*q++ = qnop(Signone);
+		ADD(Opfsub, Wr3, Fa+2, 3);
+		MUL(Opfmul, Wr3, 3, 2);
+		ADD(Opfadd, Wr0, 0, 3);
+		/*
+		 * toward zero, kept in [0, 2^bits): float rounds z near
+		 * the far plane up to 2^24, which would wrap to the near
+		 */
+		if(zbits == 16)
+			MUL(Opfmul, Wr0, 0, Imm+Im1by256);
+		ADD(Opftoi, Wr1, 0, 0);
+		ADD(Opmax, Wr1, 1, Imm+0);
+		ADD(Opnot, Wr2, Imm+0, Imm+0);
+		ADD(Opshr, Wr2, 2, Imm+(zbits == 16 ? Im16 : Im8));
+		ADD(Opmin, Wr1, 1, 2);
+		if(zbits == 16)
+			ADD(Opshl, Wr1, 1, Imm+Im8);	/* back to 24 */
+		*q++ = qnop(Sigsbwait);
+		MOV(Wtlbz, 1);
+		if(blend)
+			q[-1].hi = (q[-1].hi & ~(7<<17)) | Condzc<<17;
+	}else
+		*q++ = qnop(Sigsbwait);		/* also ra1's gap */
+	if(blend){
+		/*
+		 * memdraw's over, a channel at a time: x = (t + (t>>8)) >> 8,
+		 * t = 255·s + (255 - sa)·d + 128, at most 255. s in ra1, d
+		 * the tile buffer's (r4), 255 and 128 from the uniforms.
+		 */
+		MOV(Fb+20, Unif);
+		MOV(Fb+21, Unif);
+		*q++ = qnop(Sigloadc);
+		ADD(Opshr, Wr3, Fa+1, Imm+Im24);
+		ADD(Opsub, Wr3, Fb+20, 3);
+		for(i = 0; i < 4; i++){
+			sh = 8*i;
+			if(sh){
+				ADD(Opshr, Wr0, Fa+1, Imm+sh);
+				ADD(Opand, Wr0, 0, Fb+20);
+				ADD(Opshr, Wr1, 4, Imm+sh);
+				ADD(Opand, Wr1, 1, Fb+20);
+			}else{
+				ADD(Opand, Wr0, Fa+1, Fb+20);
+				ADD(Opand, Wr1, 4, Fb+20);
+			}
+			MUL(Opmul24, Wr0, 0, Fb+20);
+			MUL(Opmul24, Wr1, 1, 3);
+			ADD(Opadd, Wr0, 0, 1);
+			ADD(Opadd, Wr0, 0, Fb+21);
+			ADD(Opshr, Wr1, 0, Imm+Im8);
+			ADD(Opadd, Wr0, 0, 1);
+			ADD(Opshr, Wr0, 0, Imm+Im8);
+			ADD(Opmin, Wr0, 0, Fb+20);
+			if(sh)
+				ADD(Opshl, Wr0, 0, Imm+sh);
+			if(i == 0)
+				MOV(Wr2, 0);
+			else
+				ADD(Opor, Wr2, 2, 0);
+		}
+		MOV(Wtlbcolour, 2);
+		q[-1].hi = (q[-1].hi & ~(7<<17)) | Condzc<<17;
+	}else
+		MOV(Wtlbcolour, Fa+1);
+	*q++ = qnop(Sigsbdone);
+	*q++ = qnop(Sigend);
+	*q++ = qnop(Signone);
+	*q++ = qnop(Signone);
+	return q - q0;
+}
+
+/*
+ * The shader for queued 'd's: a 1×1 colour through a mask under
+ * SoverD, exactly as memdraw's alphacalc11 does it, a channel at a
+ * time: fd = 255 - calc11(sa, m), x = (t + (t>>8)) >> 8,
+ * t = m·s + fd·d + 128. Varyings: the mask's x, y. Uniforms: the
+ * colour (a pixel word), the mask's bytes a row, the bus address of
+ * its byte for (0, 0), 255, 128. grey1: a GREY1 mask (bit 7 the
+ * leftmost pixel, a set bit 255), else GREY8.
+ */
+static int
+mkmaskshader(Qinst *q0, int grey1)
+{
+	Qinst *q;
+	int i, sh;
+
+	q = q0;
+	MOV(Fa+1, Unif);		/* the colour */
+	MOV(Fb+8, Unif);		/* the mask's bytes a row */
+	MOV(Fb+9, Unif);		/* its byte for (0, 0) */
+	MOV(Fb+20, Unif);		/* 255 */
+	MOV(Fb+21, Unif);		/* 128 */
+	q = qvary(q, Wr0, Mux0);	/* x + ½ */
+	q = qvary(q, Wr1, Mux1);	/* y + ½ */
+	ADD(Opftoi, Wr0, 0, 0);
+	ADD(Opftoi, Wr1, 1, 1);
+	MUL(Opmul24, Wr1, 1, Fb+8);
+	if(grey1){
+		ADD(Opshr, Wr2, 0, Imm+3);
+		ADD(Opadd, Wr1, 1, 2);
+		ADD(Opand, Wr0, 0, Imm+7);	/* the bit's column */
+	}else
+		ADD(Opadd, Wr1, 1, 0);
+	ADD(Opadd, Wr1, 1, Fb+9);		/* the byte's address */
+	ADD(Opand, Wr2, 1, Imm+3);
+	ADD(Opshl, Wr2, 2, Imm+3);		/* its shift in the word */
+	ADD(Opand, Wtmu0s, 1, Imm+28);		/* the word: & -4 */
+	*q++ = qnop(Sigloadtmu0);
+	ADD(Opshr, Wr3, 4, 2);
+	ADD(Opand, Wr3, 3, Fb+20);		/* the byte */
+	if(grey1){
+		ADD(Opsub, Wr0, Imm+7, 0);
+		ADD(Opshr, Wr3, 3, 0);
+		ADD(Opand, Wr3, 3, Imm+1);
+		ADD(Opsub, Wr3, Imm+0, 3);	/* 0 or -1 */
+		ADD(Opand, Wr3, 3, Fb+20);
+	}
+	MOV(Fa+3, 3);				/* m */
+	/* fd = 255 - calc11(sa, m), into r3 */
+	ADD(Opshr, Wr0, Fa+1, Imm+Im24);
+	MUL(Opmul24, Wr0, 0, 3);
+	ADD(Opadd, Wr0, 0, Fb+21);
+	ADD(Opshr, Wr1, 0, Imm+Im8);
+	ADD(Opadd, Wr0, 0, 1);
+	ADD(Opshr, Wr0, 0, Imm+Im8);
+	ADD(Opsub, Wr3, Fb+20, 0);
+	*q++ = qnop(Sigsbwait);
+	*q++ = qnop(Sigloadc);			/* d into r4 */
+	for(i = 0; i < 4; i++){
+		sh = 8*i;
+		if(sh){
+			ADD(Opshr, Wr0, Fa+1, Imm+sh);
+			ADD(Opand, Wr0, 0, Fb+20);
+			ADD(Opshr, Wr1, 4, Imm+sh);
+			ADD(Opand, Wr1, 1, Fb+20);
+		}else{
+			ADD(Opand, Wr0, Fa+1, Fb+20);
+			ADD(Opand, Wr1, 4, Fb+20);
+		}
+		MUL(Opmul24, Wr0, 0, Fa+3);
+		MUL(Opmul24, Wr1, 1, 3);
+		ADD(Opadd, Wr0, 0, 1);
+		ADD(Opadd, Wr0, 0, Fb+21);
+		ADD(Opshr, Wr1, 0, Imm+Im8);
+		ADD(Opadd, Wr0, 0, 1);
+		ADD(Opshr, Wr0, 0, Imm+Im8);
+		ADD(Opmin, Wr0, 0, Fb+20);
+		if(sh)
+			ADD(Opshl, Wr0, 0, Imm+sh);
+		if(i == 0)
+			MOV(Wr2, 0);
+		else
+			ADD(Opor, Wr2, 2, 0);
+	}
+	MOV(Wtlbcolour, 2);
+	*q++ = qnop(Sigsbdone);
+	*q++ = qnop(Sigend);
+	*q++ = qnop(Signone);
+	*q++ = qnop(Signone);
+	return q - q0;
+}
+
+/*
+ * The depth copy: the frame's pixels in LT order, 4×4 micro-tiles
+ * of 64 bytes in raster order, a row of them across the frame.
+ */
+static u32int*
+ltz(Zcopy *z, int x, int y)
+{
+	return z->t + ((y>>2)*z->stride + (x>>2))*16 + (y&3)*4 + (x&3);
+}
+
+/* the depth image's pixels the frame covers */
+static Rectangle
+zarea(Memimage *i, Zcopy *z)
+{
+	Rectangle r;
+
+	r = Rpt(z->o, addpt(z->o, Pt(z->fw, z->fh)));
+	if(!rectclip(&r, i->r))
+		return Rect(0, 0, 0, 0);	/* none of it */
+	return r;
+}
+
+/* memdraw's depth (Z16; Z24X8, ZAUTO: the top 24 bits) to the GPU's, back */
+static void
+zupload(Memimage *i, Zcopy *z)
+{
+	Rectangle r;
+	int x, y;
+	uchar *p;
+	u32int v, *t;
+
+	r = zarea(i, z);
+	for(y = r.min.y; y < r.max.y; y++){
+		p = byteaddr(i, Pt(r.min.x, y));
+		t = ltz(z, 0, y - z->o.y);
+		for(x = r.min.x - z->o.x; x < r.max.x - z->o.x; x++){
+			if(z->bits == 16){
+				v = *(u16int*)p << 16;
+				p += 2;
+			}else{
+				v = *(u32int*)p & ~0xFF;
+				p += 4;
+			}
+			t[(x>>2)*16 + (x&3)] = v;
+		}
+	}
+	cachedwbse(z->t, z->size);
+}
+
+static void
+zdownload(Memimage *i, Zcopy *z)
+{
+	Rectangle r;
+	int x, y;
+	uchar *p;
+	u32int v, *t;
+
+	cachedwbinvse(z->t, z->size);
+	r = zarea(i, z);
+	for(y = r.min.y; y < r.max.y; y++){
+		p = byteaddr(i, Pt(r.min.x, y));
+		t = ltz(z, 0, y - z->o.y);
+		for(x = r.min.x - z->o.x; x < r.max.x - z->o.x; x++){
+			v = t[(x>>2)*16 + (x&3)];
+			if(z->bits == 16){
+				p[0] = v>>16;
+				p[1] = v>>24;
+				p += 2;
+			}else{
+				p[0] = 0;	/* ZAUTO: memdraw compares all 32 bits */
+				p[1] = v>>8;
+				p[2] = v>>16;
+				p[3] = v>>24;
+				p += 4;
+			}
+		}
+	}
+}
+
+static void
+zfree(Zcopy *z)
+{
+	free(z->t);
+	free(z);
+}
+
+/*
+ * The GPU's copy of zb for a frame fw×fh at o (in zb's coordinates),
+ * made or remade as needed; nil if it can't be.
+ */
+static Zcopy*
+getz(Memimage *zb, Point o, int fw, int fh)
+{
+	Zcopy *z;
+	int bits;
+
+	switch(zb->chan){
+	case Z16:
+		bits = 16;
+		break;
+	case Z24X8:
+	case ZAUTO:	/* the device's best: V3D's 24 bits, as Z24X8 */
+		bits = 24;
+		break;
+	default:
+		return nil;
+	}
+	z = zb->data->hw;
+	if(z != nil){
+		if(!eqrect(z->r, zb->r) || z->zero != zb->zero
+		|| z->width != zb->width)
+			return nil;	/* another image of the same data */
+		if(eqpt(z->o, o) && z->fw == fw && z->fh == fh)
+			return z;
+		/* laid out for another frame: memdraw's copy first */
+		if(z->state == Zgpu)
+			zdownload(zb, z);
+		zfree(z);
+		zb->data->hw = nil;
+	}
+	z = malloc(sizeof *z);
+	if(z == nil)
+		return nil;
+	z->bits = bits;
+	z->r = zb->r;
+	z->zero = zb->zero;
+	z->width = zb->width;
+	z->o = o;
+	z->fw = fw;
+	z->fh = fh;
+	/*
+	 * the tile buffer loads and stores LT rows of the frame's width
+	 * in micro-tiles, not of whole tiles (at 672 wide, 168 against
+	 * 176, depths came from the wrong places); the rows below it,
+	 * to whole tiles, are spare
+	 */
+	z->stride = (fw + 3)/4;
+	z->size = z->stride*64 * ((fh + Tile-1)/Tile * Tile/4);
+	if((z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
+		free(z);
+		return nil;
+	}
+	z->state = Zcpu;
+	zb->data->hw = z;
+	return z;
+}
+
+/* memsynchook: memdraw is about to touch r of i */
+static void
+v3dsync(Memimage *i, Rectangle r, int mode)
+{
+	Zcopy *z;
+
+	/*
+	 * Queued draws on i, or on any image if the pool may move. They
+	 * only read src and mask, so reads of those can go first:
+	 * memimagedraw reads the colour before every glyph.
+	 */
+	if(dq.n != 0 && (i == nil || i->data == dq.dst.data
+	|| mode != Mread && (i->data == dq.mask.data
+	|| i->data == dq.src.data)))
+		dqflush();
+	gpuidle();		/* the call in flight may touch i */
+	if(i == nil)		/* allocmemimage: the pool may move blocks */
+		return;
+	z = i->data->hw;
+	if(z == nil || !eqrect(z->r, i->r))
+		return;
+	switch(mode){
+	case Mread:
+		if(z->state == Zgpu){
+			zdownload(i, z);
+			z->state = Zsame;
+		}
+		break;
+	case Mwrite:
+		if(z->state == Zgpu)
+			zdownload(i, z);
+		z->state = Zcpu;
+		break;
+	case Mover:
+		if(z->state == Zgpu && !rectinrect(zarea(i, z), r))
+			zdownload(i, z);	/* the rest of it */
+		z->state = Zcpu;
+		break;
+	}
+}
+
+static void
+v3dfreed(Memdata *md)
+{
+	Zcopy *z;
+
+	if(dq.n != 0)
+		dqflush();
+	gpuidle();		/* the call in flight may touch md */
+	z = md->hw;
+	md->hw = nil;
+	if(z != nil)
+		zfree(z);
+}
+
+/* a call, as the GPU gets it */
+typedef struct Call Call;
+struct Call
+{
+	Point	o;		/* the frame's origin, in dst */
+	int	fw, fh;
+	ulong	srgba;		/* the source colour */
+	int	gouraud;
+	int	mulsrc;		/* the shader multiplies c by srgba */
+	int	tex;		/* 0, 1 nearest, 2 bilinear */
+	int	persp;
+	Point	ts;		/* sp - src->r.min: texel (0, 0)'s offset */
+	int	tw, th;		/* the src's size, powers of 2 if replicated */
+	int	zero;		/* not replicated: 0 outside tw×th */
+	int	zbits;		/* 16, 24, or 0 */
+	int	nvary;
+	Rectangle	clip;	/* the drawing rectangle and Margin, from o */
+	uchar	*v;		/* where the next vertex goes */
+	int	nv;
+};
+
+typedef struct Pt2 Pt2;
+struct Pt2
+{
+	double	x, y;
+	int	on;	/* edges it is on: bit i, v[i] to v[i+1] */
+};
+
+static int
+calc11(int a, int b)
+{
+	int t;
+
+	t = a*b + 128;
+	return (t + (t>>8)) >> 8;
+}
+
+/* where the protocol's colour byte j (R G B A) goes in a pixel word */
+static int obyte[4] = {2, 1, 0, 3};
+
+/*
+ * A vertex for the GPU: x, y in 28.4 from the frame's origin; col
+ * the colour, already multiplied by the source's; zp the plane.
+ */
+static void
+emit(Call *c, vlong x, vlong y, double col[7], double *zp)
+{
+	uchar *p;
+	float f[4];
+	int i;
+
+	p = c->v;
+	p = put16(p, x);
+	p = put16(p, y);
+	p = putf(p, 0.5);
+	p = putf(p, 1.0);
+	if(c->gouraud){
+		for(i = 0; i < 4; i++)
+			f[obyte[i]] = col[i];
+		for(i = 0; i < 4; i++)
+			p = putf(p, f[i]);
+	}
+	if(c->tex){
+		p = putf(p, col[4]);
+		p = putf(p, col[5]);
+		if(c->persp)
+			p = putf(p, col[6]);
+	}
+	if(c->zbits)
+		for(i = 0; i < 5; i++)
+			p = putf(p, zp[i]);
+	c->v = p;
+	c->nv++;
+}
+
+static double
+grid(double x)
+{
+	return x < 0 ? -(vlong)(-x+0.5) : (vlong)(x+0.5);
+}
+
+static vlong
+gcd(vlong a, vlong b)
+{
+	vlong t;
+
+	if(a < 0)
+		a = -a;
+	if(b < 0)
+		b = -b;
+	while(b != 0){
+		t = a % b;
+		a = b;
+		b = t;
+	}
+	return a;
+}
+
+/* strictly inside r, in 1/16 pixels */
+static int
+inclip(vlong x, vlong y, Rectangle r)
+{
+	return x > 16*r.min.x && x < 16*r.max.x
+		&& y > 16*r.min.y && y < 16*r.max.y;
+}
+
+/*
+ * A clipped vertex to the 28.4 grid. One on an edge of the triangle
+ * goes to a grid point on that edge, so that the edge, and the pixel
+ * centres it passes through (ties), stay exactly as they were; the
+ * grid points on it are (dx, dy)/gcd(dx, dy) apart. Of the two each
+ * side of it, the one away from the clipping rectangle: towards the
+ * clipped-off vertex, so that the polygon loses nothing that shows
+ * (the hardware's clip window takes the rest off). Where the grid
+ * points are too far apart, or the outer one is past what 12.4
+ * holds, or off the edges, the nearest grid point.
+ */
+static void
+snap(Pt2 *p, vlong *x, vlong *y, Rectangle clip)
+{
+	vlong dx, dy, k, d, px, py;
+	double t;
+	int e, f;
+
+	e = p->on == 1 ? 0 : p->on == 2 ? 1 : p->on == 4 ? 2 : -1;
+	if(e >= 0){
+		f = (e+1)%3;
+		dx = x[f] - x[e];
+		dy = y[f] - y[e];
+		d = gcd(dx, dy);
+		if(d != 0){
+			dx /= d;
+			dy /= d;
+			if((double)dx*dx + (double)dy*dy
+			<= 16.0*Maxsnap*16*Maxsnap){
+				t = ((p->x - x[e])*dx + (p->y - y[e])*dy)
+					/ ((double)dx*dx + (double)dy*dy);
+				k = t < 0 ? -(vlong)(-t) - 1 : (vlong)t;
+				if(inclip(x[e] + k*dx, y[e] + k*dy, clip))
+					k++;
+				if(k < 0)
+					k = 0;
+				if(k > d)
+					k = d;
+				px = x[e] + k*dx;
+				py = y[e] + k*dy;
+				if(px >= -16*2048 && px < 16*2048
+				&& py >= -16*2048 && py < 16*2048){
+					p->x = px;
+					p->y = py;
+					return;
+				}
+			}
+		}
+	}
+	p->x = grid(p->x);
+	p->y = grid(p->y);
+}
+
+/*
+ * With its vertices moved out, a clipped polygon may turn the wrong
+ * way (o's sign) at a corner of the rectangle, which is not on the
+ * triangle's edges. Without that corner it still holds what it did,
+ * and stays in the triangle; the vertices on the edges always turn
+ * the right way. Returns the new count.
+ */
+static int
+uncorner(Pt2 *a, int n, vlong o)
+{
+	double t;
+	int i, again;
+	Pt2 *p, *q, *r;
+
+	do{
+		again = 0;
+		for(i = 0; i < n && n > 3; i++){
+			p = &a[(i+n-1)%n];
+			q = &a[i];
+			r = &a[(i+1)%n];
+			if(q->on != 0)
+				continue;
+			t = (q->x - p->x)*(r->y - q->y)
+				- (q->y - p->y)*(r->x - q->x);
+			if(o > 0 ? t < 0 : t > 0){
+				memmove(q, q+1, (n-i-1)*sizeof *q);
+				n--;
+				again = 1;
+			}
+		}
+	}while(again);
+	return n;
+}
+
+/* a polygon's part on one side of a line x or y = lim */
+static int
+cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
+{
+	Pt2 a, b, p;
+	double ac, bc, t;
+	int i, k, ain, bin;
+
+	k = 0;
+	for(i = 0; i < n; i++){
+		a = in[i];
+		b = in[(i+1)%n];
+		ac = axis ? a.y : a.x;
+		bc = axis ? b.y : b.x;
+		ain = keepless ? ac <= lim : ac >= lim;
+		bin = keepless ? bc <= lim : bc >= lim;
+		if(ain)
+			out[k++] = a;
+		if(ain != bin){
+			t = (lim - ac)/(bc - ac);
+			if(axis){
+				p.y = lim;
+				p.x = a.x + (b.x - a.x)*t;
+			}else{
+				p.x = lim;
+				p.y = a.y + (b.y - a.y)*t;
+			}
+			p.on = a.on & b.on;
+			out[k++] = p;
+		}
+	}
+	return k;
+}
+
+/*
+ * u, v of a triangle's vertices in texels, from the src's first
+ * texel, moved by whole widths and heights (which change no texel)
+ * so that the least is in [1, 1+w): ftoi is then ⌊⌋, and float
+ * keeps fractions; with u·q, v·q and q if perspective.
+ */
+static void
+texvals(Call *c, Vertex *v, double col[3][7])
+{
+	vlong u[3], w[3], m, k;
+	double qn;
+	int i, a, lsize;
+
+	for(a = 0; a < 2; a++){
+		/* replicated sizes are powers of 2: a shift, not a division */
+		lsize = 16;
+		while((1<<(lsize-16)) < (a == 0 ? c->tw : c->th))
+			lsize++;
+		for(i = 0; i < 3; i++)
+			u[i] = a == 0 ? v[i].uv.x + ((vlong)c->ts.x<<16)
+				: v[i].uv.y + ((vlong)c->ts.y<<16);
+		m = u[0];
+		for(i = 1; i < 3; i++)
+			if(u[i] < m)
+				m = u[i];
+		/* k·size, with m - k·size in [1, 1+w) texels */
+		k = (m - 65536) >> lsize;
+		for(i = 0; i < 3; i++)
+			if(c->zero)	/* Texoff more, off in the shader */
+				w[i] = u[i] + ((vlong)Texoff<<16);
+			else
+				w[i] = u[i] - (k << lsize);
+		for(i = 0; i < 3; i++)
+			col[i][4+a] = w[i]/65536.0;
+	}
+	if(c->persp)
+		for(i = 0; i < 3; i++){
+			qn = v[i].q/4294967296.0;
+			col[i][4] *= qn;
+			col[i][5] *= qn;
+			col[i][6] = qn;
+		}
+}
+
+/* one triangle's vertices: none, 3, or a fan's */
+static void
+tri(Call *c, Vertex *v, ulong mode)
+{
+	vlong x[3], y[3], o;
+	double col[3][7], lam[3], A, lc[7], zp[5], zx, zy;
+	double dx1, dy1, dx2, dy2, dz1, dz2;
+	Pt2 a[Maxclip+2], b[Maxclip+2], *q;
+	int i, j, k, n, p, r, front, cull, inside;
+
+	o = ((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
+		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
+	if(o == 0)
+		return;
+	front = (mode&Tcw) ? o > 0 : o < 0;
+	cull = mode&Cullmask;
+	if((cull == Noback && !front) || (cull == Nofront && front))
+		return;
+
+	inside = 1;
+	for(i = 0; i < 3; i++){
+		x[i] = v[i].xy.x - 16*(vlong)c->o.x;
+		y[i] = v[i].xy.y - 16*(vlong)c->o.y;
+		if(x[i] < 16*c->clip.min.x || x[i] > 16*c->clip.max.x
+		|| y[i] < 16*c->clip.min.y || y[i] > 16*c->clip.max.y)
+			inside = 0;
+		for(j = 0; j < 4; j++)
+			if(c->mulsrc)
+				col[i][j] = v[i].c >> (24-8*j) & 0xFF;
+			else
+				col[i][j] = calc11(v[i].c >> (24-8*j) & 0xFF,
+					c->srgba >> (24-8*j) & 0xFF);
+	}
+	if(c->tex)
+		texvals(c, v, col);
+
+	/* z's plane, in 24-bit units over pixels */
+	A = o;
+	zx = zy = 0;
+	if(c->zbits){
+		dx1 = (x[1] - x[0])/16.0;
+		dy1 = (y[1] - y[0])/16.0;
+		dx2 = (x[2] - x[0])/16.0;
+		dy2 = (y[2] - y[0])/16.0;
+		dz1 = ((double)v[1].z - v[0].z)/256;
+		dz2 = ((double)v[2].z - v[0].z)/256;
+		zx = (dz1*dy2 - dz2*dy1) / (A/256);
+		zy = (dx1*dz2 - dx2*dz1) / (A/256);
+	}
+
+	if(inside){
+		zp[0] = v[0].z/256.0;
+		zp[1] = zx;
+		zp[2] = zy;
+		zp[3] = x[0]/16.0 - 0.5;
+		zp[4] = y[0]/16.0 - 0.5;
+		for(i = 0; i < 3; i++)
+			emit(c, x[i], y[i], col[i], zp);
+		return;
+	}
+
+	/* clip; the vertices the clipping makes to the grid */
+	for(i = 0; i < 3; i++){
+		a[i].x = x[i];
+		a[i].y = y[i];
+		a[i].on = 1<<i | 1<<(i+2)%3;
+	}
+	n = cliphalf(a, 3, b, 0, 16*c->clip.min.x, 0);
+	n = cliphalf(b, n, a, 0, 16*c->clip.max.x, 1);
+	n = cliphalf(a, n, b, 1, 16*c->clip.min.y, 0);
+	n = cliphalf(b, n, a, 1, 16*c->clip.max.y, 1);
+	if(n < 3)
+		return;
+	for(j = 0; j < n; j++)		/* the new ones */
+		if(a[j].on != 3 && a[j].on != 6 && a[j].on != 5)
+			snap(&a[j], x, y, c->clip);
+	n = uncorner(a, n, o);
+	if(n < 3)
+		return;
+	/* the plane from the polygon's first vertex, near the frame */
+	zp[0] = v[0].z/256.0 + zx*(a[0].x - x[0])/16 + zy*(a[0].y - y[0])/16;
+	zp[1] = zx;
+	zp[2] = zy;
+	zp[3] = a[0].x/16 - 0.5;
+	zp[4] = a[0].y/16 - 0.5;
+	/* a fan */
+	for(j = 1; j+1 < n; j++)
+		for(k = 0; k < 3; k++){
+			q = &a[k == 0 ? 0 : j+k-1];
+			/* its colour from its barycentrics */
+			for(i = 0; i < 3; i++){
+				p = (i+1)%3;
+				r = (i+2)%3;
+				lam[i] = ((double)(x[r] - x[p])*(q->y - y[p])
+					- (double)(y[r] - y[p])*(q->x - x[p]))
+					/ A;
+			}
+			for(r = 0; r < 7; r++)
+				lc[r] = 0;
+			for(i = 0; i < 3; i++)
+				for(r = 0; r < 7; r++)
+					lc[r] += lam[i]*col[i][r];
+			emit(c, (vlong)q->x, (vlong)q->y, lc, zp);
+		}
+}
+
+/*
+ * The lists of the call in the slot, for a frame at bus address
+ * fb, drawing the tiles that meet dr; and start them: binning, and
+ * rendering, which waits for binning's semaphore.
+ */
+static void
+run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
+{
+	uchar *s, *p, *bcl, *bend, *rcl;
+	int x, y, tw, th, x0, y0, x1, y1, last, n, first;
+
+	s = v3d.mem + v3d.slot*Slotsize;
+	tw = (c->fw + Tile-1)/Tile;
+	th = (c->fh + Tile-1)/Tile;
+
+	p = s + Snv;
+	p = put8(p, Nvsingle);
+	p = put8(p, 12 + 4*c->nvary);
+	p = put8(p, 1);
+	p = put8(p, c->nvary);
+	p = put32(p, bus(s + Sshader));
+	p = put32(p, bus(s + Sunif));
+	put32(p, bus(s + Sverts));
+
+	/* binning */
+	p = bcl = s + Sbcl;
+	p = put8(p, Binmode);
+	p = put32(p, bus(s + Salloc));
+	p = put32(p, Allocsize);
+	p = put32(p, bus(s + Stsda));
+	p = put8(p, tw);
+	p = put8(p, th);
+	p = put8(p, Binautotsda);
+	p = put8(p, Starttilebin);
+	p = put8(p, Listformat);
+	p = put8(p, Fmt16index | Fmttriangles);
+	p = put8(p, Clipwindow);
+	p = put16(p, dr.min.x);
+	p = put16(p, dr.min.y);
+	p = put16(p, Dx(dr));
+	p = put16(p, Dy(dr));
+	p = put8(p, Configbits);
+	p = put8(p, Cfgfront | Cfgback);
+	if(z != nil)
+		p = put8(p, (mode&Zalways)<<Cfgzshift
+			| (mode&Zwrite ? Cfgzupdate : 0));
+	else
+		p = put8(p, Zalways<<Cfgzshift);
+	p = put8(p, 0);
+	p = put8(p, Viewportoff);
+	p = put16(p, 0);
+	p = put16(p, 0);
+	p = put8(p, Nvshader);
+	p = put32(p, bus(s + Snv));
+	/* the vertex index is 16 bits wide */
+	for(first = 0; first < c->nv; first += n){
+		n = c->nv - first;
+		if(n > 65535/3*3)
+			n = 65535/3*3;
+		p = put8(p, Vertexarray);
+		p = put8(p, Modetriangles);
+		p = put32(p, n);
+		p = put32(p, first);
+	}
+	p = put8(p, Incsemaphore);
+	p = put8(p, Flush);
+	bend = p;
+
+	/*
+	 * rendering, as the probes do it (ref/vc4 in draw3d) and Linux's
+	 * vc4_rcl.c: a store of nothing first, so that the tile buffer
+	 * takes the clear; then for each tile, its loads, which the next
+	 * tile coordinates carry out, a branch to its list, and its
+	 * stores. The first branch waits for binning's semaphore.
+	 */
+	p = rcl = s + Srcl;
+	p = put8(p, Clearcolours);
+	p = put32(p, 0);
+	p = put32(p, 0);
+	p = put32(p, 0xFFFFFF);
+	p = put8(p, 0);
+	p = put8(p, Rendermode);
+	p = put32(p, fb);
+	p = put16(p, c->fw);
+	p = put16(p, c->fh);
+	p = put16(p, Cfgrgba8888);
+	p = put8(p, Tilecoords);
+	p = put8(p, 0);
+	p = put8(p, 0);
+	p = put8(p, Storegeneral);
+	p = put16(p, Bufnone);
+	p = put32(p, 0);
+	x0 = dr.min.x/Tile;
+	y0 = dr.min.y/Tile;
+	x1 = (dr.max.x + Tile-1)/Tile;
+	y1 = (dr.max.y + Tile-1)/Tile;
+	first = 1;
+	for(y = y0; y < y1; y++)
+	for(x = x0; x < x1; x++){
+		last = x == x1-1 && y == y1-1;
+		p = put8(p, Loadgeneral);
+		p = put16(p, Bufcolour | Raster | Rgba8888);
+		p = put32(p, fb);
+		if(z != nil){
+			/*
+			 * a second load needs the first carried out, by
+			 * a store of nothing that clears nothing
+			 */
+			p = put8(p, Tilecoords);
+			p = put8(p, x);
+			p = put8(p, y);
+			p = put8(p, Storegeneral);
+			p = put16(p, Bufnone | Nocolourclear | Nozsclear
+				| Novgclear);
+			p = put32(p, 0);
+			p = put8(p, Loadgeneral);
+			p = put16(p, Bufzs | Lt);
+			p = put32(p, bus(z->t));
+		}
+		p = put8(p, Tilecoords);
+		p = put8(p, x);
+		p = put8(p, y);
+		if(first){
+			p = put8(p, Waitsemaphore);
+			first = 0;
+		}
+		p = put8(p, Branchsub);
+		p = put32(p, bus(s + Salloc) + (y*tw + x)*32);
+		/* colour first, keeping z for its store */
+		p = put8(p, Storegeneral);
+		p = put16(p, Bufcolour | Raster | Rgba8888
+			| (z != nil ? Nozsclear : 0));
+		p = put32(p, fb | (last && z == nil ? Eof : 0));
+		if(z != nil){
+			p = put8(p, Tilecoords);
+			p = put8(p, x);
+			p = put8(p, y);
+			p = put8(p, Storegeneral);
+			p = put16(p, Bufzs | Lt);
+			p = put32(p, bus(z->t) | (last ? Eof : 0));
+		}
+	}
+	if(p - rcl > Rclsize || bend - bcl > Bclsize)
+		panic("v3d: lists too long");
+
+	cachedwbse(bcl, bend - bcl);
+	cachedwbse(rcl, p - rcl);
+	cachedwbse(s + Sshader, nshader*sizeof(Qinst));
+	cachedwbse(s + Sunif, 64);
+	cachedwbse(s + Snv, 16);
+	cachedwbse(s + Sverts, c->v - (s + Sverts));
+	R(L2CACTL) = 1<<2;
+	R(SLCACTL) = 0x0F0F0F0F;
+	R(BFC) = 1;
+	R(RFC) = 1;
+	v3d.counted = 0;
+	v3d.t0ns = fastticks2ns(fastticks(nil));
+	R(BPOA) = bus(s + Sover);
+	R(BPOS) = Oversize;
+	coherence();
+	R(CT0CA) = bus(bcl);
+	R(CT0EA) = bus(bend);
+	R(CT1CA) = bus(rcl);
+	R(CT1EA) = bus(p);
+	v3d.busy = 1;
+	v3d.t0 = fastticks2us(fastticks(nil));
+	v3d.slot = (v3d.slot + 1) % Nslot;
+	memsyncall = 1;
+}
+
+/* the discard rule (§4): what memdraw would drop under SoverD */
+static int
+discards(Vertex *v, int n, ulong srgba)
+{
+	int i;
+
+	if((srgba & 0xFF) == 0)
+		return 1;
+	for(i = 0; i < n; i++)
+		if((v[i].c & 0xFF) == 0)
+			return 1;
+	return 0;
+}
+
+static int
+pow2(int n)
+{
+	return n > 0 && (n & (n-1)) == 0;
+}
+
+/*
+ * A texture the GPU samples as memdraw's fast case does: 32 bits a
+ * texel, replicated, a power of 2 wide and high, and every texel
+ * the triangles reach inside clipr. Sets c's texture and returns
+ * the src's first texel; nil if it is not such a texture.
+ */
+static uchar*
+texture(Call *c, Memtriparam *p)
+{
+	Memimage *s;
+	Rectangle reach, k;
+	uchar *b;
+	Point t;
+	int i;
+
+	s = p->src;
+	if(s->chan != ARGB32 && s->chan != XRGB32 && s->chan != RGBA32)
+		return nil;
+	if(!(s->flags&Frepl)){
+		/*
+		 * memdraw's other fast case: s->r ∩ clipr, 0 outside it;
+		 * u, v of at least -Texoff+1 texels, kept positive
+		 */
+		k = s->r;
+		if(!rectclip(&k, s->clipr))
+			return nil;
+		b = byteaddr(s, k.min);
+		if(!inram(b, Dy(k)*s->width*4))
+			return nil;
+		for(i = 0; i < p->n; i++)
+			if(p->v[i].uv.x + ((vlong)(p->sp.x - k.min.x)<<16)
+				< -((vlong)(Texoff-1)<<16)
+			|| p->v[i].uv.y + ((vlong)(p->sp.y - k.min.y)<<16)
+				< -((vlong)(Texoff-1)<<16))
+				return nil;
+		c->zero = 1;
+		c->ts = subpt(p->sp, k.min);
+		c->tw = Dx(k);
+		c->th = Dy(k);
+		goto Found;
+	}
+	if(!pow2(Dx(s->r)) || !pow2(Dy(s->r)))
+		return nil;
+	b = byteaddr(s, s->r.min);
+	if(!inram(b, Dy(s->r)*s->width*4))
+		return nil;
+	/* the texels' bounding box, and one more each way for bilinear */
+	reach = Rect(0x7FFFFFFF, 0x7FFFFFFF, -0x7FFFFFFF, -0x7FFFFFFF);
+	for(i = 0; i < p->n; i++){
+		t = addpt(p->sp, Pt(p->v[i].uv.x >> 16, p->v[i].uv.y >> 16));
+		if(t.x < reach.min.x)
+			reach.min.x = t.x;
+		if(t.y < reach.min.y)
+			reach.min.y = t.y;
+		if(t.x > reach.max.x)
+			reach.max.x = t.x;
+		if(t.y > reach.max.y)
+			reach.max.y = t.y;
+	}
+	reach = insetrect(reach, -2);
+	if(!rectinrect(reach, s->clipr))
+		return nil;
+	c->zero = 0;
+	c->ts = subpt(p->sp, s->r.min);
+	c->tw = Dx(s->r);
+	c->th = Dy(s->r);
+Found:
+	c->tex = (p->mode & Tsmooth) ? 2 : 1;
+	c->persp = 0;
+	for(i = 1; i < p->n; i++)
+		if(p->v[i].q != p->v[0].q)
+			c->persp = 1;
+	return b;
+}
+
+/* v3dtri's refusal, kept for vgactl */
+static int
+nogo(char *why)
+{
+	v3d.nogo = why;
+	v3d.nrefused++;
+	return 0;
+}
+
+static int
+v3dtri(Memtriparam *p, Rectangle r, Point zoff)
+{
+	Memimage *dst, *zb, *src;
+	Call c;
+	Zcopy *z;
+	uchar *s, *fb, *vend;
+	Rectangle dr;
+	static Qinst q[Maxshader];	/* off the kernel stack */
+	u32int w, unif[12];
+	ulong fbb;
+	uchar *tb;
+	int i, j, n, blend, opaque, nunif, mulc, started;
+
+	dst = p->dst;
+	zb = p->zbuf;
+	src = p->src;
+	if(dq.n != 0)
+		dqflush();	/* queued draws come first */
+	if(p->op != S && p->op != SoverD)
+		return nogo("op");
+	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
+		return nogo("buffer");
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+		return nogo("chan");
+	if(!rectclip(&r, p->r))
+		return 1;
+	memset(&c, 0, sizeof c);
+	tb = nil;
+	if(!(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
+		/* a texture: memdraw's fast case of one, only */
+		if((tb = texture(&c, p)) == nil)
+			return nogo("texture");
+		c.srgba = 0xFFFFFFFF;
+		if(src->data->hw != nil)
+			memsync(src, src->r, Mread);
+	}else{
+		/* a 1×1 colour the GPU does not draw on: no need to wait */
+		if(src->data->hw != nil)
+			memsync(src, src->r, Mread);
+		c.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
+		if(c.srgba == 0 && p->op == SoverD)
+			return 1;	/* every fragment 0, discarded */
+	}
+
+	/* the frame: dst's rows, from its first pixel */
+	c.o = dst->r.min;
+	c.fw = dst->width;	/* 32-bit pixels, a word each */
+	c.fh = Dy(dst->r);
+	if(c.fw > Maxframe || c.fh > Maxframe)
+		return nogo("size");
+	/*
+	 * raster rows are the frame's width rounded to a micro-tile, 4
+	 * pixels: other widths come out sheared, and run past the image
+	 */
+	if(c.fw % 4 != 0)
+		return nogo("width");
+	fb = byteaddr(dst, c.o);
+	/* in RAM, or the screen */
+	fbb = inram(fb, (ulong)c.fw*c.fh*4) ? bus(fb)
+		: fbbus(fb, (ulong)c.fw*c.fh*4);
+	if(fbb == 0 || ((uintptr)fb & 15) != 0)
+		return nogo("memory");
+	/* the GPU writes the whole frame: inside dst's own block */
+	if(dst->data->allocd && dst->data->base != nil
+	&& fb + (ulong)c.fw*c.fh*4 > (uchar*)dst->data->base
+		+ poolmsize(imagmem, dst->data->base))
+		return nogo("bounds");
+	dr = rectsubpt(r, c.o);
+	if(!rectclip(&dr, Rect(0, 0, c.fw, c.fh)))
+		return 1;
+	c.clip = insetrect(dr, -Margin);
+
+	if(gpuidle() < 0)
+		return nogo("hung");
+	z = nil;
+	if(zb != nil){
+		if((z = getz(zb, addpt(c.o, zoff), c.fw, c.fh)) == nil)
+			return nogo("depth");
+		if(z->state == Zcpu){
+			zupload(zb, z);
+			z->state = Zsame;
+		}
+		c.zbits = z->bits;
+	}
+
+	c.gouraud = 0;
+	for(i = 1; i < p->n; i++)
+		if(p->v[i].c != p->v[0].c){
+			c.gouraud = 1;
+			break;
+		}
+	c.nvary = (c.gouraud ? 4 : 0) + (c.tex ? 2 + c.persp : 0)
+		+ (c.zbits ? 5 : 0);
+	opaque = (c.srgba & 0xFF) == 0xFF && (!c.tex || src->chan == XRGB32);
+	for(i = 0; opaque && i < p->n; i++)
+		if((p->v[i].c & 0xFF) != 0xFF)
+			opaque = 0;
+	blend = p->op == SoverD && !opaque;
+	w = 0;
+	if(!c.gouraud)
+		for(j = 0; j < 4; j++)
+			w |= calc11(p->v[0].c >> (24-8*j) & 0xFF,
+				c.srgba >> (24-8*j) & 0xFF) << 8*obyte[j];
+	mulc = c.gouraud || w != 0xFFFFFFFF;
+	c.mulsrc = c.gouraud && c.srgba != 0xFFFFFFFF;
+	if(c.mulsrc){
+		/* the source colour as a pixel word, for the shader */
+		w = 0;
+		for(j = 0; j < 4; j++)
+			w |= (c.srgba >> (24-8*j) & 0xFF) << 8*obyte[j];
+	}
+	n = mkshader(q, c.gouraud, c.mulsrc,
+		c.tex | (c.tex && src->chan == RGBA32 ? Texrgba : 0)
+		| (c.tex && c.zero ? Texzero : 0),
+		c.persp, mulc, c.zbits, blend);
+	if(n > Maxshader)	/* q has overflowed: a bug here */
+		panic("v3d: a shader of %d instructions", n);
+	if(n > v3d.longest)
+		v3d.longest = n;
+	nunif = 0;
+	if(!c.gouraud || c.mulsrc)	/* the shader reads it */
+		unif[nunif++] = w;
+	if(c.tex){
+		unif[nunif++] = c.tw - 1;
+		unif[nunif++] = c.th - 1;
+		unif[nunif++] = src->width*4;
+		unif[nunif++] = bus(tb);
+		unif[nunif++] = src->chan == XRGB32 ? 0xFF000000 : 0;
+		if(c.tex == 2){
+			unif[nunif++] = 255;
+			unif[nunif++] = 0x45800000;	/* 4096.0 */
+			unif[nunif++] = 4096;
+			unif[nunif++] = 1<<19;
+		}
+		/* the src as it is in RAM */
+		cachedwbse(byteaddr(src, src->r.min), Dy(src->r)*src->width*4);
+	}
+	if(blend){
+		unif[nunif++] = 255;
+		unif[nunif++] = 128;
+	}
+
+	/* the rows the GPU loads and stores, out of the caches */
+	v3d.rows = fb + (ulong)(dr.min.y/Tile*Tile)*c.fw*4;
+	v3d.nrows = (ulong)((dr.max.y + Tile-1)/Tile*Tile
+		- dr.min.y/Tile*Tile)*c.fw*4;
+	if(v3d.rows + v3d.nrows > fb + (ulong)c.fw*c.fh*4)
+		v3d.nrows = fb + (ulong)c.fw*c.fh*4 - v3d.rows;
+
+	/* in pieces of what a slot's vertices hold */
+	started = 0;
+	for(i = 0; i+3 <= p->n; ){
+		if(gpuidle() < 0)
+			return started;	/* BUG: memdraw redoes all */
+		s = v3d.mem + v3d.slot*Slotsize;
+		memmove(s + Sshader, q, n*sizeof(Qinst));
+		for(j = 0; j < nunif; j++)
+			put32(s + Sunif + 4*j, unif[j]);
+		c.v = s + Sverts;
+		c.nv = 0;
+		vend = s + Sverts + Vertsize - 3*(Maxclip-2)*Maxvbytes;
+		while(i+3 <= p->n && c.v <= vend){
+			tri(&c, &p->v[i], p->mode);
+			i += 3;
+		}
+		if(c.nv == 0)
+			continue;
+		cachedwbinvse(v3d.rows, v3d.nrows);
+		run(&c, dr, fbb, z, p->mode, n);
+		started = 1;
+		v3d.ndrawn++;
+		if(z != nil && (p->mode & Zwrite))
+			z->state = Zgpu;
+	}
+	return 1;
+}
+
+static int
+v3dinit(void)
+{
+	if(v3d.reg == nil || v3d.mem == nil)
+		return -1;
+	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
+		print("v3d: no 3D engine: IDENT0 %#ux"
+			" (gpu_mem too small?)\n", R(IDENT0));
+		return -1;
+	}
+	R(INTDIS) = ~0;
+	R(CT0CS) = CTRSTA;
+	R(CT1CS) = CTRSTA;
+	print("v3d: 3D engine on\n");
+	return 1;
+}
+
+/* the engine, started on first use; 0 if off or not there */
+static int
+v3don(void)
+{
+	if(!v3d.hwaccel)	/* echo hwaccel off >/dev/vgactl */
+		return 0;
+	if(v3d.init == 0){
+		v3d.init = v3dinit();
+		if(v3d.init > 0){
+			memsynchook = v3dsync;
+			memfreehook = v3dfreed;
+		}
+	}
+	return v3d.init > 0;
+}
+
+static int
+v3dgo(Memtriparam *p, Rectangle r, Point zoff)
+{
+	if(!v3don())
+		return 0;
+	return v3dtri(p, r, zoff);
+}
+
+/* a rectangle's two triangles, by corner */
+static Point corner[6] = {
+	{0, 0}, {1, 0}, {0, 1},
+	{1, 0}, {1, 1}, {0, 1},
+};
+
+/*
+ * An integer's float, without the FPU: the queue may go out with
+ * interrupts off.
+ */
+static u32int
+fbits(int n)
+{
+	u32int sign;
+	int e;
+
+	if(n == 0)
+		return 0;
+	sign = 0;
+	if(n < 0){
+		sign = 1U<<31;
+		n = -n;
+	}
+	for(e = 23; !(n & (1<<e)); e--)
+		;
+	return sign | (u32int)(e+127)<<23 | ((u32int)n << (23-e) & 0x7FFFFF);
+}
+
+/*
+ * The frame of a call on dst: its rows, from its first pixel, as
+ * v3dtri lays it out. Its bus address, or 0 if the GPU cannot draw
+ * on dst.
+ */
+static ulong
+dqframe(Memimage *dst, Call *c)
+{
+	uchar *fb;
+	ulong fbb;
+
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags&Fbuf)
+		return 0;
+	c->o = dst->r.min;
+	c->fw = dst->width;
+	c->fh = Dy(dst->r);
+	if(c->fw > Maxframe || c->fh > Maxframe || c->fw % 4 != 0)
+		return 0;
+	fb = byteaddr(dst, c->o);
+	fbb = inram(fb, (ulong)c->fw*c->fh*4) ? bus(fb)
+		: fbbus(fb, (ulong)c->fw*c->fh*4);
+	if(fbb == 0 || ((uintptr)fb & 15) != 0)
+		return 0;
+	if(dst->data->allocd && dst->data->base != nil
+	&& fb + (ulong)c->fw*c->fh*4 > (uchar*)dst->data->base
+		+ poolmsize(imagmem, dst->data->base))
+		return 0;
+	return fbb;
+}
+
+/* a copy of i for the queue */
+static void
+dqimage(Memimage *q, Memimage *i)
+{
+	*q = *i;
+	q->clipr = i->r;
+	q->layer = nil;
+}
+
+/* i has the pixels of q, the queue's copy */
+static int
+dqsame(Memimage *q, Memimage *i)
+{
+	return q->data == i->data && q->zero == i->zero
+		&& q->width == i->width && q->chan == i->chan
+		&& eqrect(q->r, i->r);
+}
+
+/*
+ * A 'd' through a mask, queued if the GPU can draw it: SoverD of a
+ * 1×1 colour through a GREY1 or GREY8 image (a font's cache, an
+ * anti-aliased one, a shape's mask), any size.
+ */
+static int
+dqadd(Memdrawparam *par)
+{
+	Memimage *dst, *src, *mask;
+	Call c;
+	u32int w;
+	int j;
+
+	dst = par->dst;
+	src = par->src;
+	mask = par->mask;
+	if(par->op != SoverD || !(par->state & Simplesrc)
+	|| mask->flags&Frepl || mask->chan != GREY1 && mask->chan != GREY8)
+		return 0;
+	/*
+	 * memdraw's chardraw takes no longer for a 1-bit glyph than
+	 * queueing it does, however many there are
+	 */
+	if(mask->chan == GREY1 && Dx(par->r)*Dy(par->r) < Mindraw)
+		return 0;
+	if(mask->r.min.x < 0 || mask->r.min.y < 0
+	|| mask->r.max.x > 4096 || mask->r.max.y > 4096
+	|| mask->data == dst->data || mask->data->hw != nil
+	|| src->data->hw != nil
+	|| !inram(byteaddr(mask, mask->r.min), Dy(mask->r)*mask->width*4))
+		return 0;
+	if(dq.n == 0 || !dqsame(&dq.dst, dst)){
+		if(dqframe(dst, &c) == 0)
+			return 0;
+	}
+	w = 0;
+	for(j = 0; j < 4; j++)
+		w |= (par->srgba >> (24-8*j) & 0xFF) << 8*obyte[j];
+	if(dq.n != 0 && (w != dq.w || dq.n == Maxq
+	|| !dqsame(&dq.dst, dst) || !dqsame(&dq.mask, mask)))
+		dqflush();
+	if(dq.n == 0){
+		dqimage(&dq.dst, dst);
+		dqimage(&dq.src, src);
+		dqimage(&dq.mask, mask);
+		dq.w = w;
+		dq.bbox = par->r;
+	}else
+		combinerect(&dq.bbox, par->r);
+	dq.e[dq.n].r = par->r;
+	dq.e[dq.n].sp = par->sr.min;
+	dq.e[dq.n].mp = par->mr.min;
+	dq.n++;
+	memsyncall = 1;		/* memdraw asks before it touches them */
+	return 1;
+}
+
+/* the queued draws by memdraw, when the GPU cannot */
+static void
+dqmemdraw(int n)
+{
+	int i;
+
+	dq.replay = 1;
+	for(i = 0; i < n; i++)
+		memimagedraw(&dq.dst, dq.e[i].r, &dq.src, dq.e[i].sp,
+			&dq.mask, dq.e[i].mp, SoverD);
+	dq.replay = 0;
+}
+
+/*
+ * Before the screen is shown: the queue goes out, unless the
+ * screen is being drawn with interrupts off (screenputs), when
+ * the GPU cannot be waited for; the next flush takes it.
+ */
+static void
+dqscreen(void)
+{
+	if(dq.n != 0 && up != nil && islo())
+		dqflush();
+}
+
+/* the queued draws to the GPU, as one call */
+static void
+dqflush(void)
+{
+	Memimage *dst, *mask;
+	Call c;
+	Dqent *e;
+	Rectangle dr;
+	uchar *s, *fb, *p;
+	ulong fbb;
+	int k, n, w, h, ns;
+	static Qinst q[Maxshader];
+
+	n = dq.n;
+	if(n == 0)
+		return;
+	dq.n = 0;	/* memsync from here on does not come back */
+	dst = &dq.dst;
+	mask = &dq.mask;
+	memset(&c, 0, sizeof c);
+	if(v3d.init <= 0 || gpuidle() < 0 || (fbb = dqframe(dst, &c)) == 0){
+		dqmemdraw(n);
+		return;
+	}
+	dr = rectsubpt(dq.bbox, c.o);
+	if(!rectclip(&dr, Rect(0, 0, c.fw, c.fh)))
+		return;
+	c.nvary = 2;
+	ns = mkmaskshader(q, mask->chan == GREY1);
+	if(ns > v3d.longest)
+		v3d.longest = ns;
+	s = v3d.mem + v3d.slot*Slotsize;
+	memmove(s + Sshader, q, ns*sizeof(Qinst));
+	p = s + Sunif;
+	p = put32(p, dq.w);
+	p = put32(p, mask->width*4);
+	p = put32(p, bus(byteaddr(mask, ZP)));
+	p = put32(p, 255);
+	put32(p, 128);
+	p = s + Sverts;
+	for(e = dq.e; e < dq.e + n; e++){
+		w = Dx(e->r);
+		h = Dy(e->r);
+		for(k = 0; k < 6; k++){
+			p = put16(p, (e->r.min.x - c.o.x + corner[k].x*w) << 4);
+			p = put16(p, (e->r.min.y - c.o.y + corner[k].y*h) << 4);
+			p = put32(p, 0x3F000000);	/* z 0.5 */
+			p = put32(p, 0x3F800000);	/* 1/w 1.0 */
+			p = put32(p, fbits(e->mp.x + corner[k].x*w));
+			p = put32(p, fbits(e->mp.y + corner[k].y*h));
+		}
+	}
+	c.v = p;
+	c.nv = 6*n;
+
+	/* the rows the GPU loads and stores, out of the caches */
+	fb = byteaddr(dst, c.o);
+	v3d.rows = fb + (ulong)(dr.min.y/Tile*Tile)*c.fw*4;
+	v3d.nrows = (ulong)((dr.max.y + Tile-1)/Tile*Tile
+		- dr.min.y/Tile*Tile)*c.fw*4;
+	if(v3d.rows + v3d.nrows > fb + (ulong)c.fw*c.fh*4)
+		v3d.nrows = fb + (ulong)c.fw*c.fh*4 - v3d.rows;
+	cachedwbinvse(v3d.rows, v3d.nrows);
+	/* the mask as it is in RAM */
+	cachedwbse(byteaddr(mask, mask->r.min), Dy(mask->r)*mask->width*4);
+	run(&c, dr, fbb, nil, 0, ns);
+	v3d.ndrawn++;
+	v3d.ndraws += n;
+}
+
+/*
+ * 'd' as two triangles of 'T' (draw3d doc/2d.md §4a): SoverD of a
+ * 32-bit image with alpha or a translucent 1×1 value through a full
+ * mask, Mindraw pixels or more. Exact: the corners are on pixel
+ * corners, so no edge goes through a pixel centre; each centre
+ * samples a texel centre, half a texel from any edge, nearest; and
+ * c is white, so the colour is not multiplied. v3dtri refuses the
+ * rest (src the same pixels as dst, chans, sizes) and memdraw
+ * draws it.
+ */
+static int
+v3ddraw(Memdrawparam *par)
+{
+	Memtriparam t;
+	Vertex v[6];
+	Rectangle r;
+	int i, w, h;
+
+	if(!v3d.hwdraw || dq.replay || !v3don())
+		return 0;
+	/* screenputs and the cursor draw with interrupts off */
+	if(up == nil || !islo())
+		return 0;
+	if(!(par->state & Fullmask))
+		return dqadd(par);
+	/*
+	 * blends only: memdraw's memmove and memset copy and fill
+	 * faster than the GPU does on this Pi (draw3d log 2026-12-21)
+	 */
+	if(par->op != SoverD || !(par->state & Fullmask))
+		return 0;
+	if(par->state & Simplesrc ? (par->srgba & 0xFF) == 0xFF
+	: par->src->chan == XRGB32)
+		return 0;
+	r = par->r;
+	w = Dx(r);
+	h = Dy(r);
+	if(w*h < Mindraw)
+		return 0;
+	memset(v, 0, sizeof v);
+	for(i = 0; i < 6; i++){
+		v[i].xy.x = (r.min.x + corner[i].x*w) << 4;
+		v[i].xy.y = (r.min.y + corner[i].y*h) << 4;
+		v[i].q = 1U<<31;
+		v[i].uv.x = corner[i].x*w << 16;
+		v[i].uv.y = corner[i].y*h << 16;
+		v[i].c = 0xFFFFFFFF;
+	}
+	memset(&t, 0, sizeof t);
+	t.dst = par->dst;
+	t.src = par->src;
+	t.sp = par->sr.min;
+	t.v = v;
+	t.n = 6;
+	t.op = par->op;
+	t.r = r;
+	if(!v3dtri(&t, r, ZP))
+		return 0;
+	v3d.ndraws++;
+	return 1;
+}
+
+/* the engine's lines of #v/vgactl, as on a PC */
+static char*
+v3dstat(char *p, char *e)
+{
+	return seprint(p, e, "hwaccel %s\nhwdraw %s\n"
+		"gpubusy render %llud blit 0\n"
+		"v3d drawn %lud ('d' %lud) refused %lud (the last: %s)\n"
+		"v3d longest shader %d\n"
+		"v3d clock %lud of %lud Hz, core %lud of %lud\n",
+		v3d.hwaccel ? "on" : "off",
+		v3d.hwdraw ? "on" : "off", v3d.busyns,
+		v3d.ndrawn, v3d.ndraws, v3d.nrefused,
+		v3d.nogo != nil ? v3d.nogo : "none", v3d.longest,
+		getclkrate(ClkV3d), getclkmax(ClkV3d),
+		getclkrate(ClkV3d-1), getclkmax(ClkV3d-1));
+}
+
+/* hwaccel: the GPU at all; hwdraw: 'd' on it as well as 'T' */
+static int
+v3dctl(char *what, char *arg)
+{
+	int *p;
+
+	if(strcmp(what, "hwaccel") == 0)
+		p = &v3d.hwaccel;
+	else if(strcmp(what, "hwdraw") == 0)
+		p = &v3d.hwdraw;
+	else
+		return 0;
+	if(strcmp(arg, "on") == 0)
+		*p = 1;
+	else if(strcmp(arg, "off") == 0)
+		*p = 0;
+	else
+		error(Ebadctl);
+	return 1;
+}
+
+void
+v3dlink(void)
+{
+	/*
+	 * Off, then on: a V3D a kernel before a reboot left hung gets
+	 * a fresh start.
+	 */
+	v3dpower(0);
+	if(v3dpower(1) < 0){
+		print("v3d: no answer from the firmware to power it on\n");
+		return;
+	}
+	v3d.reg = (u32int*)(soc.virtio + V3dregoff);
+	/*
+	 * From a cold start the firmware may leave its clock off:
+	 * on, at its highest rate.
+	 */
+	setclkrate(ClkV3d, 0);
+	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
+		v3dpower(1);
+		setclkrate(ClkV3d, 0);
+	}
+	if((R(IDENT0) & 0xFFFFFF) != 0x443356)
+		print("v3d: no 3D engine: IDENT0 %#ux, clock %lud Hz\n",
+			R(IDENT0), getclkrate(ClkV3d));
+	v3d.mem = xspanalloc(Nslot*Slotsize, BY2PG, 0);
+	if(v3d.mem == nil){
+		print("v3d: no memory\n");
+		return;
+	}
+	memset(v3d.mem, 0, Nslot*Slotsize);
+	cachedwbinvse(v3d.mem, Nslot*Slotsize);
+	addclock0link(v3dtick, 1);
+	gpustat = v3dstat;
+	gpuctl = v3dctl;
+	gputri = v3dgo;
+	gpudraw = v3ddraw;
+	gpuflush = dqscreen;
+}

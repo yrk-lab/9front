@@ -21,6 +21,10 @@ enum {
 	Qvgactl,
 };
 
+/* a GPU's lines of vgactl and its messages, set by its driver */
+char*	(*gpustat)(char*, char*);
+int	(*gpuctl)(char*, char*);
+
 static Dirtab vgadir[] = {
 	".",		{ Qdir, 0, QTDIR },	0,	0550,
 	"vgactl",	{ Qvgactl, 0 },		0,	0660,
@@ -68,7 +72,7 @@ vgaclose(Chan*)
 static long
 vgaread(Chan *c, void *a, long n, vlong off)
 {
-	char buf[128], chan[30], *p, *e;
+	char buf[512], chan[30], *p, *e;
 
 	switch((ulong)c->qid.path){
 	case Qdir:
@@ -84,6 +88,8 @@ vgaread(Chan *c, void *a, long n, vlong off)
 			if(drawdpi > 0)
 				p = seprint(p, e, "dpi %d\n", drawdpi);
 		}
+		if(gpustat != nil)
+			p = gpustat(p, e);
 		USED(p);
 		return readstr(off, a, n, buf);
 	}
@@ -104,6 +110,11 @@ vgawrite(Chan *c, void *a, long n, vlong off)
 	if(waserror()){
 		free(cb);
 		nexterror();
+	}
+	if(cb->nf == 2 && gpuctl != nil && gpuctl(cb->f[0], cb->f[1])){
+		poperror();
+		free(cb);
+		return n;
 	}
 	ct = lookupcmd(cb, vgactlmsg, nelem(vgactlmsg));
 	switch(ct->index){

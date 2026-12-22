@@ -96,6 +96,9 @@ setcursor(Cursor* curs)
 	swcursorload(curs);
 }
 
+/* a GPU's 'd', set by its driver; 0 leaves the draw to memdraw */
+int (*gpudraw)(Memdrawparam*);
+
 int
 hwdraw(Memdrawparam *par)
 {
@@ -115,6 +118,8 @@ hwdraw(Memdrawparam *par)
 	if(mask && mask->data->bdata == xgdata.bdata)
 		swcursoravoid(par->mr);
 
+	if(gpudraw != nil && src != nil && mask != nil && gpudraw(par))
+		return 1;
 	return 0;
 }
 

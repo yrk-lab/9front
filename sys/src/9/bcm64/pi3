@@ -35,6 +35,7 @@ link
 	netdevmedium
 	emmc
 	sdhost
+	v3d
 #	i2cbcm		devi2c
 	i2cgpio		devi2c gpio
 
