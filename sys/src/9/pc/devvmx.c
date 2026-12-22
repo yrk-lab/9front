@@ -48,6 +48,7 @@ enum {
 	PINB_CTLS = 0x4000,
 	PINB_EXITIRQ = 1<<0,
 	PINB_EXITNMI = 1<<3,
+	PINB_PREEMPT = 1<<6,
 	
 	PROCB_CTLS = 0x4002,
 	PROCB_IRQWIN = 1<<2,
@@ -107,6 +108,7 @@ enum {
 	VMENTRY_INTRINFO = 0x4016,
 	VMENTRY_INTRCODE = 0x4018,
 	VMENTRY_INTRILEN = 0x401a,
+	PREEMPT_TIMER = 0x482E,
 	
 	VMCS_TSC_OFFSET = 0x2010,
 	VMCS_LINK = 0x2800,
@@ -276,7 +278,7 @@ struct Vmx {
 	int index, machno;
 	char errstr[ERRMAX];
 	Ureg ureg; /* pc, sp and flags too, while the guest is stopped */
-	Lock ureglock; /* rawuregs against starting the guest */
+	Lock ureglock; /* ureg while the guest is stopped, starting it, irq */
 	uvlong tscoffset;
 	int tscfixed; /* tscoffset was set through the registers: leave it alone */
 	u32int procbctls;
@@ -290,9 +292,23 @@ struct Vmx {
 		FLUSHEPT = 2,
 		STEP = 4,
 		POSTEX = 8,
-		POSTIRQ = 16,
 	} onentry;
+	int postirq; /* under ureglock */
 	
+	/*
+	 * The VMCS is worked on under run, on cpu machno: by the process
+	 * reading wait, which also runs the guest, else by kvmx.
+	 */
+	QLock run;
+	int nwait; /* wait reads in progress; under vmxtablock */
+	int waiting; /* a wait read has run; under cmdlock */
+	int quit; /* cmdquit is on its way, it is for kvmx */
+	u32int defprocbctls;
+	u32int slice; /* for the preemption timer, or 0 */
+	int useend;
+	u64int end, adj;
+
+	Rendez waitwait;
 	Rendez cmdwait;
 	Lock cmdlock;
 	VmCmd *firstcmd, **lastcmd;
@@ -530,7 +546,7 @@ struct GuestReg {
 /*
  * regs lists the registers in this order, and register i is at offset
  * 8*i in regsraw.  The first NUREG are kept in vmx->ureg while the guest
- * is stopped, so regsraw gets at them without going through kvmx.
+ * is stopped, so regsraw gets at them without waiting for whoever has the VMCS.
  */
 static GuestReg guestregs[] = {
 	{UREG(pc), 0, "pc"},
@@ -1019,9 +1035,17 @@ vmcsinit(Vmx *vmx)
 	if(rdmsr(VMX_PINB_CTLS_MSR, &msr) < 0)
 		error("rdmsr(VMX_PINB_CTLS_MSR failed");
 	x = (u32int)pinb_ctls | 1<<1 | 1<<2 | 1<<4; /* currently reserved default1 bits */
-	x |= PINB_EXITIRQ | PINB_EXITNMI;
+	x |= PINB_EXITIRQ | PINB_EXITNMI | PINB_PREEMPT;
 	x &= pinb_ctls >> 32;
 	vmcswrite(PINB_CTLS, x);
+
+	/*
+	 * Come back at least every ms, for commands and interrupts posted
+	 * while the guest runs: nothing else tells its cpu about them.
+	 */
+	vmx->slice = 0;
+	if((x & PINB_PREEMPT) != 0 && rdmsr(VMX_MISC_MSR, &msr) >= 0)
+		vmx->slice = (m->cpuhz / 1000 >> (msr & 31)) + 1;
 	
 	if(rdmsr(VMX_PROCB_CTLS_MSR, &msr) < 0)
 		error("rdmsr(VMX_PROCB_CTLS_MSR failed");
@@ -1257,6 +1281,7 @@ static int
 cmdquit(VmCmd *p, va_list va)
 {
 	Vmx *vmx;
+	int n;
 	
 	vmx = p->vmx;
 	vmx->state = VMXENDING;
@@ -1278,8 +1303,20 @@ cmdquit(VmCmd *p, va_list va)
 		moribund = nil;
 	vmxtab[vmx->index] = nil;
 	qunlock(&vmxtablock);
+	qunlock(&vmx->run);
+
+	/* let the readers of wait notice */
+	for(;;){
+		qlock(&vmxtablock);
+		n = vmx->nwait;
+		qunlock(&vmxtablock);
+		if(n == 0)
+			break;
+		wakeup(&vmx->waitwait);
+		tsleep(&up->sleep, return0, nil, 10);
+	}
 	free(vmx);
-	
+
 	cmdrelease(p, 0);
 	pexit(Equit, 1);
 }
@@ -1299,6 +1336,7 @@ processexit(Vmx *vmx)
 		case 6: /* SMI */
 		case 7: /* IRQ window */
 		case 8: /* NMI window */
+		case 52: /* preemption timer */
 			return;
 		}
 	coherence();	/* ureg before state, for rawuregs */
@@ -1434,13 +1472,26 @@ cmdsetfpregs(VmCmd *cmd, va_list va)
 	return n;
 }
 
+static void
+start(Vmx *vmx)
+{
+	ilock(&vmx->ureglock);
+	if(vmx->state != VMXREADY){
+		iunlock(&vmx->ureglock);
+		error("VM not ready");
+	}
+	vmx->state = VMXRUNNING;
+	iunlock(&vmx->ureglock);
+	wakeup(&vmx->waitwait);
+}
+
 static int
 cmdgo(VmCmd *cmd, va_list va)
 {
 	int step;
 	char *r;
 	Vmx *vmx;
-	
+
 	vmx = cmd->vmx;
 	if(vmx->state != VMXREADY)
 		error("VM not ready");
@@ -1450,9 +1501,7 @@ cmdgo(VmCmd *cmd, va_list va)
 		setregs(vmx, r, ';', "=");
 	if(step)
 		vmx->onentry |= STEP;
-	lock(&vmx->ureglock);
-	vmx->state = VMXRUNNING;
-	unlock(&vmx->ureglock);
+	start(vmx);
 	return 0;
 }
 
@@ -1562,29 +1611,23 @@ static char *except[] = {
 	[20] "#ve",
 };
 
+/* what there is to tell a reader of wait, if anything */
 static int
-cmdwait(VmCmd *cp, va_list va)
+waitmsg(Vmx *vmx, char *p, char *e)
 {
-	char *p, *p0, *e;
+	char *p0;
 	u32int reason, intr;
 	uvlong qual;
 	u16int rno;
-	Vmx *vmx;
 
-	if(cp->scratched)
-		error(Eintr);
-	vmx = cp->vmx;
-	p0 = p = va_arg(va, char *);
-	e = va_arg(va, char *);
+	p0 = p;
 	if((vmx->got & GOTIRQACK) != 0){
 		p = seprint(p, e, "*ack %d\n", vmx->irqack.info & 0xff);
 		vmx->got &= ~GOTIRQACK;
 		return p - p0;
 	}
-	if((vmx->got & GOTEXIT) == 0){
-		cp->flags |= CMDFPOSTP;
-		return -1;
-	}
+	if((vmx->got & GOTEXIT) == 0)
+		return 0;
 	vmx->got &= ~GOTEXIT;
 	reason = vmcsread(VM_EXREASON);
 	qual = vmcsread(VM_EXQUALIF);
@@ -1682,23 +1725,18 @@ cmdexcept(VmCmd *cp, va_list va)
 	return 0;
 }
 
-static int
-cmdirq(VmCmd *cmd, va_list va)
+static void
+postirq(Vmx *vmx, char *p)
 {
-	char *p;
 	VmIntr vi;
-	Vmx *vmx;
-	
-	vmx = cmd->vmx;
-	p = va_arg(va, char *);
-	if(p == nil)
-		vmx->onentry &= ~POSTIRQ;
-	else{
+
+	if(p != nil)
 		eventparse(p, &vi);
+	ilock(&vmx->ureglock);
+	if(p != nil)
 		vmx->irq = vi;
-		vmx->onentry |= POSTIRQ;
-	}
-	return 0;
+	vmx->postirq = p != nil;
+	iunlock(&vmx->ureglock);
 }
 
 static int
@@ -1719,7 +1757,7 @@ static int
 gotcmd(void *vmxp)
 {
 	Vmx *vmx = vmxp;
-	return vmx->firstcmd != nil;
+	return vmx->firstcmd != nil && (!vmx->waiting || vmx->quit);
 }
 
 static void
@@ -1793,116 +1831,236 @@ runcmd(Vmx *vmx)
 	}
 }
 
+/*
+ * run the guest until it exits
+ */
+static void
+vmxenter(Vmx *vmx)
+{
+	int rc, x;
+	u32int procbctls;
+	u64int start;
+	vlong v;
+
+	procbctls = vmx->defprocbctls;
+	if((vmx->onentry & STEP) != 0)
+		procbctls |= PROCB_MONTRAP;
+	if((vmx->onentry & POSTEX) != 0){
+		vmcswrite(VMENTRY_INTRINFO, vmx->exc.info);
+		vmcswrite(VMENTRY_INTRCODE, vmx->exc.code);
+		vmcswrite(VMENTRY_INTRILEN, vmx->exc.ilen);
+	}
+	if(vmx->postirq && (vmx->onentry & STEP) == 0){
+		if((vmx->onentry & POSTEX) == 0 && (vmx->ureg.flags & 1<<9) != 0 && (vmcsread(GUEST_CANINTR) & 3) == 0){
+			ilock(&vmx->ureglock);
+			if(vmx->postirq){
+				vmx->postirq = 0;
+				vmx->got |= GOTIRQACK;
+				vmx->irqack = vmx->irq;
+			}
+			iunlock(&vmx->ureglock);
+			if((vmx->got & GOTIRQACK) != 0){
+				vmcswrite(VMENTRY_INTRINFO, vmx->irqack.info);
+				vmcswrite(VMENTRY_INTRCODE, vmx->irqack.code);
+				vmcswrite(VMENTRY_INTRILEN, vmx->irqack.ilen);
+			}
+		}else
+			procbctls |= PROCB_IRQWIN;
+	}
+	vmx->onentry &= ~POSTEX;
+	if((vmx->onentry & FLUSHVPID) != 0){
+		if(invvpid(INVLOCAL, vmx->vpid, 0) < 0)
+			error("invvpid failed");
+		vmx->onentry &= ~FLUSHVPID;
+	}
+	if((vmx->onentry & FLUSHEPT) != 0){
+		if(invept(INVLOCAL, PADDR(vmx->pml4) | eptpflags, 0) < 0)
+			error("invept failed");
+		vmx->onentry &= ~FLUSHEPT;
+	}
+	vmcswrite(PROCB_CTLS, procbctls);
+	if(vmx->slice != 0)
+		vmcswrite(PREEMPT_TIMER, vmx->slice);
+	vmcswrite(GUEST_RIP, vmx->ureg.pc);
+	vmcswrite(GUEST_RSP, vmx->ureg.sp);
+	vmcswrite(GUEST_RFLAGS, vmx->ureg.flags);
+	vmx->got &= ~GOTEXIT;
+
+	x = splhi();
+	vmcswrite(HOST_CR3, getcr3());
+	if(sizeof(uintptr) == 8){
+		rdmsr(FSbase, &v);
+		vmwrite(HOST_FSBASE, v);
+	}
+	if((vmx->dr[7] & ~0xd400) != 0)
+		putdr01236(vmx->dr);
+	fpuprocsave(up);
+#ifdef KFPSTATE
+	fpukexit(nil);
+#endif
+	fprestore(&vmx->fp);
+	if(vmx->xcr0 != m->xcr0)
+		putxcr0(vmx->xcr0);
+	if(vmx->cr2 != getcr2())
+		putcr2(vmx->cr2);
+	cycles(&start);
+	if(vmx->useend && !vmx->tscfixed){
+		vmx->tscoffset -= vmx->end - start + vmx->adj;
+		vmcswrite(VMCS_TSC_OFFSET, vmx->tscoffset);
+	}
+	if(vmx->adj == 0){
+		cycles(&vmx->adj);
+		vmx->adj -= start;
+	}
+	rc = vmlaunch(&vmx->ureg, vmx->launched);
+	cycles(&vmx->end);
+	vmx->useend = vmx->procbctls & PROCB_TSCOFFSET;
+	vmx->cr2 = getcr2();
+	if(vmx->xcr0 != m->xcr0)
+		putxcr0(m->xcr0);
+	fpsave(&vmx->fp);
+	splx(x);
+	if(rc < 0)
+		error("vmlaunch failed");
+	vmx->launched = 1;
+	vmx->ureg.pc = vmcsread(GUEST_RIP);
+	vmx->ureg.sp = vmcsread(GUEST_RSP);
+	vmx->ureg.flags = vmcsread(GUEST_RFLAGS);
+	processexit(vmx);
+}
+
+/*
+ * kvmx sets the VM up, takes it down, and does the commands that come
+ * while nobody reads wait.
+ */
 static void
 vmxproc(void *vmxp)
 {
-	int init, rc, x, useend;
-	u32int procbctls, defprocbctls;
-	u64int start, end, adj;
-	vlong v;
 	Vmx *vmx;
 
 	vmx = vmxp;
 	procwired(up, vmx->machno);
 	sched();
-	init = 0;
-	useend = 0;
-	adj = 0;
-	defprocbctls = 0;
-	while(waserror()){
+	qlock(&vmx->run);
+	if(!waserror()){
+		vmxstart(vmx);
+		vmx->defprocbctls = vmcsread(PROCB_CTLS);
+		vmx->state = VMXREADY;
+		poperror();
+	}else{
 		kstrcpy(vmx->errstr, up->errstr, ERRMAX);
 		vmx->state = VMXDEAD;
 	}
+	qunlock(&vmx->run);
+	while(waserror())
+		;
 	for(;;){
-		if(!init){
-			init = 1;
-			vmxstart(vmx);
-			vmx->state = VMXREADY;
-			defprocbctls = vmcsread(PROCB_CTLS);
-		}
+		up->psstate = "Idle";
+		sleep(&vmx->cmdwait, gotcmd, vmx);
+		up->psstate = nil;
+		qlock(&vmx->run);
 		runcmd(vmx);
-		if(vmx->state == VMXRUNNING){
-			procbctls = defprocbctls;
-			if((vmx->onentry & STEP) != 0)
-				defprocbctls |= PROCB_MONTRAP;
-			if((vmx->onentry & POSTEX) != 0){
-				vmcswrite(VMENTRY_INTRINFO, vmx->exc.info);
-				vmcswrite(VMENTRY_INTRCODE, vmx->exc.code);
-				vmcswrite(VMENTRY_INTRILEN, vmx->exc.ilen);
-				vmx->onentry &= ~POSTEX;
-			}
-			if((vmx->onentry & POSTIRQ) != 0 && (vmx->onentry & STEP) == 0){
-				if((vmx->onentry & POSTEX) == 0 && (vmx->ureg.flags & 1<<9) != 0 && (vmcsread(GUEST_CANINTR) & 3) == 0){
-					vmcswrite(VMENTRY_INTRINFO, vmx->irq.info);
-					vmcswrite(VMENTRY_INTRCODE, vmx->irq.code);
-					vmcswrite(VMENTRY_INTRILEN, vmx->irq.ilen);
-					vmx->onentry &= ~POSTIRQ;
-					vmx->got |= GOTIRQACK;
-					vmx->irqack = vmx->irq;
-				}else
-					procbctls |= PROCB_IRQWIN;
-			}
-			if((vmx->onentry & FLUSHVPID) != 0){
-				if(invvpid(INVLOCAL, vmx->vpid, 0) < 0)
-					error("invvpid failed");
-				vmx->onentry &= ~FLUSHVPID;
-			}
-			if((vmx->onentry & FLUSHEPT) != 0){
-				if(invept(INVLOCAL, PADDR(vmx->pml4) | eptpflags, 0) < 0)
-					error("invept failed");
-				vmx->onentry &= ~FLUSHEPT;
-			}
-			vmcswrite(PROCB_CTLS, procbctls);
-			vmcswrite(GUEST_RIP, vmx->ureg.pc);
-			vmcswrite(GUEST_RSP, vmx->ureg.sp);
-			vmcswrite(GUEST_RFLAGS, vmx->ureg.flags);
-			vmx->got &= ~GOTEXIT;
-			
-			x = splhi();
-			if(sizeof(uintptr) == 8){
-				rdmsr(FSbase, &v);
-				vmwrite(HOST_FSBASE, v);
-			}
-			if((vmx->dr[7] & ~0xd400) != 0)
-				putdr01236(vmx->dr);
-#ifdef KFPSTATE
-			fpukexit(nil);
-#endif
-			fprestore(&vmx->fp);
-			if(vmx->xcr0 != m->xcr0)
-				putxcr0(vmx->xcr0);
-			if(vmx->cr2 != getcr2())
-				putcr2(vmx->cr2);
-			cycles(&start);
-			if(useend && !vmx->tscfixed){
-				vmx->tscoffset -= end - start + adj;
-				vmcswrite(VMCS_TSC_OFFSET, vmx->tscoffset);
-			}
-			if(adj == 0){
-				cycles(&adj);
-				adj -= start;
-			}
-			rc = vmlaunch(&vmx->ureg, vmx->launched);
-			cycles(&end);
-			useend = vmx->procbctls & PROCB_TSCOFFSET;
-			vmx->cr2 = getcr2();
-			if(vmx->xcr0 != m->xcr0)
-				putxcr0(m->xcr0);
-			fpsave(&vmx->fp);
-			splx(x);
-			if(rc < 0)
-				error("vmlaunch failed");
-			vmx->launched = 1;
-			vmx->ureg.pc = vmcsread(GUEST_RIP);
-			vmx->ureg.sp = vmcsread(GUEST_RSP);
-			vmx->ureg.flags = vmcsread(GUEST_RFLAGS);
-			processexit(vmx);
-		}else{
-			up->psstate = "Idle";
-			sleep(&vmx->cmdwait, gotcmd, vmx);
-			up->psstate = nil;
-		}
+		qunlock(&vmx->run);
 	}
+}
+
+static Vmx *vmxlook(vlong);
+
+static int
+waitwork(void *vmxp)
+{
+	Vmx *vmx = vmxp;
+	return vmx->firstcmd != nil || vmx->state == VMXRUNNING || vmx->quit;
+}
+
+static void
+setwaiting(Vmx *vmx, int on)
+{
+	int work;
+
+	ilock(&vmx->cmdlock);
+	vmx->waiting = on;
+	work = vmx->firstcmd != nil;
+	iunlock(&vmx->cmdlock);
+	if(!on && work)
+		wakeup(&vmx->cmdwait);
+}
+
+/*
+ * A read of wait runs the guest, in the process that reads, until there is
+ * something to tell: an exit costs no context switch then.  That ties
+ * the process to the VM's cpu, as the VMCS is.
+ */
+static int
+vmxwait(vlong slot, char *buf, char *e)
+{
+	Vmx *vmx;
+	int n;
+
+	eqlock(&vmxtablock);
+	vmx = vmxlook(slot);
+	if(vmx == nil){
+		qunlock(&vmxtablock);
+		error(Enonexist);
+	}
+	vmx->nwait++;
+	qunlock(&vmxtablock);
+	if(waserror()){
+		qlock(&vmxtablock);
+		vmx->nwait--;
+		qunlock(&vmxtablock);
+		nexterror();
+	}
+	eqlock(&vmx->run);
+	if(waserror()){
+		up->vmx = nil;
+		setwaiting(vmx, 0);
+		qunlock(&vmx->run);
+		nexterror();
+	}
+	if(!up->wired || up->affinity != vmx->machno)
+		procwired(up, vmx->machno);
+	while(m->machno != vmx->machno)
+		sched();
+	if(vmx->state == VMXENDING)
+		error(Equit);
+	setwaiting(vmx, 1);
+	up->vmx = vmx;
+	vmxprocrestore(up);
+	for(;;){
+		if(vmx->quit)
+			error(Equit);
+		runcmd(vmx);
+		n = waitmsg(vmx, buf, e);
+		if(n != 0)
+			break;
+		if(vmx->state == VMXDEAD)
+			error(vmx->errstr);
+		if(up->notepending){
+			up->notepending = 0;
+			interrupted();
+		}
+		if(vmx->state != VMXRUNNING){
+			sleep(&vmx->waitwait, waitwork, vmx);
+			continue;
+		}
+		if(waserror()){
+			kstrcpy(vmx->errstr, up->errstr, ERRMAX);
+			vmx->state = VMXDEAD;
+			nexterror();
+		}
+		vmxenter(vmx);
+		poperror();
+	}
+	up->vmx = nil;
+	setwaiting(vmx, 0);
+	qunlock(&vmx->run);
+	poperror();
+	qlock(&vmxtablock);
+	vmx->nwait--;
+	qunlock(&vmxtablock);
+	poperror();
+	return n;
 }
 
 enum {
@@ -1991,6 +2149,7 @@ static int
 vmxcmd(Vmx *vmx, int (*f)(VmCmd *, va_list), ...)
 {
 	VmCmd cmd;
+	int waiting;
 
 	if(vmx->state == VMXENDING)
 	ending:
@@ -2008,11 +2167,17 @@ vmxcmd(Vmx *vmx, int (*f)(VmCmd *, va_list), ...)
 	}
 	*vmx->lastcmd = &cmd;
 	vmx->lastcmd = &cmd.next;
+	if(f == cmdquit)
+		vmx->quit = 1;
+	waiting = vmx->waiting;
 	iunlock(&vmx->cmdlock);
 	
 	while(waserror())
 		cmd.scratched = 1;
-	wakeup(&vmx->cmdwait);
+	if(waiting)
+		wakeup(&vmx->waitwait);
+	if(!waiting || f == cmdquit)
+		wakeup(&vmx->cmdwait);
 	do
 		sleep(&cmd, iscmddone, &cmd);
 	while(!iscmddone(&cmd));
@@ -2065,10 +2230,6 @@ vmxnew(void)
 		vmxtab[nvmxtab] = vmx;
 		vmx->index = nvmxtab++;
 	}
-	kproc("kvmx", vmxproc, vmx);
-	qunlock(&vmxtablock);
-	poperror();
-	poperror();
 	mi = 0;
 	mv = 0x7fffffff;
 	for(i = 0; i < conf.nmach; i++)
@@ -2077,6 +2238,10 @@ vmxnew(void)
 			mv = vmxmachp(i)->vms;
 		}
 	vmx->machno = mi;
+	kproc("kvmx", vmxproc, vmx);
+	qunlock(&vmxtablock);
+	poperror();
+	poperror();
 	if(vmxcmd(vmx, cmdstatus, up->errstr) == VMXDEAD)
 		error(up->errstr);
 	return vmx;
@@ -2250,23 +2415,25 @@ vmxclose(Chan *ch)
 
 
 /*
- * Registers in vmx->ureg while the guest is stopped: no need to wake kvmx,
+ * Registers in vmx->ureg while the guest is stopped: no command needed,
  * which saves two context switches for each exit vmx(1) handles.
  * Vmxtablock keeps the VM from going away.
  */
 static int
-rawuregs(Vmx *vmx, uvlong *v, int i, int n, int wr)
+rawuregs(vlong slot, uvlong *v, int i, int n, int wr)
 {
+	Vmx *vmx;
 	int ok;
 
 	if(i + n > NUREG)
 		return 0;
 	eqlock(&vmxtablock);
-	if(vmxlook(vmx->index) != vmx){
+	vmx = vmxlook(slot);
+	if(vmx == nil){
 		qunlock(&vmxtablock);
 		return 0;
 	}
-	lock(&vmx->ureglock);
+	ilock(&vmx->ureglock);
 	ok = vmx->state == VMXREADY;
 	if(ok)
 		for(; n > 0; n--, i++, v++)
@@ -2274,13 +2441,13 @@ rawuregs(Vmx *vmx, uvlong *v, int i, int n, int wr)
 				setreg(vmx, &guestregs[i], *v);
 			else
 				*v = getreg(vmx, &guestregs[i]);
-	unlock(&vmx->ureglock);
+	iunlock(&vmx->ureglock);
 	qunlock(&vmxtablock);
 	return ok;
 }
 
 static long
-regsraw(Vmx *vmx, void *a, long n, vlong off, int wr)
+regsraw(vlong slot, Vmx *vmx, void *a, long n, vlong off, int wr)
 {
 	uvlong v[nelem(guestregs)];
 
@@ -2294,7 +2461,7 @@ regsraw(Vmx *vmx, void *a, long n, vlong off, int wr)
 		return 0;
 	if(wr)
 		memmove(v, a, n);
-	if(!rawuregs(vmx, v, off/8, n/8, wr))
+	if(!rawuregs(slot, v, off/8, n/8, wr))
 		vmxcmd(vmx, cmdrawregs, v, (int)(off/8), (int)(n/8), wr);
 	if(!wr)
 		memmove(a, v, n);
@@ -2342,7 +2509,7 @@ vmxread(Chan* c, void* a, long n, vlong off)
 			vmxcmd(vmx, cmdgetregs, c->aux, (char *) c->aux + AUXSIZE);
 		return readstr(off, a, n, c->aux);
 	case Qregsraw:
-		return regsraw(vmx, a, n, off, 0);
+		return regsraw(SLOT(c->qid), vmx, a, n, off, 0);
 	case Qmap:
 		if(off == 0)
 			vmxcmd(vmx, cmdgetmeminfo, c->aux, (char *) c->aux + AUXSIZE);
@@ -2367,7 +2534,7 @@ vmxread(Chan* c, void* a, long n, vlong off)
 		{
 			char buf[512];
 			
-			rc = vmxcmd(vmx, cmdwait, buf, buf + sizeof(buf));
+			rc = vmxwait(SLOT(c->qid), buf, buf + sizeof(buf));
 			if(rc > n)
 				rc = n;
 			if(rc > 0)
@@ -2438,7 +2605,10 @@ vmxwrite(Chan* c, void* a, long n, vlong off)
 				free(s);
 				nexterror();
 			}
-			vmxcmd(vmx, cmdgo, ct->index == CMstep, s);
+			if(ct->index == CMgo && s == nil)
+				start(vmx);
+			else
+				vmxcmd(vmx, cmdgo, ct->index == CMstep, s);
 			poperror();
 			free(s);
 			break;
@@ -2464,7 +2634,7 @@ vmxwrite(Chan* c, void* a, long n, vlong off)
 				free(s);
 				nexterror();
 			}
-			vmxcmd(vmx, cmdirq, s);
+			postirq(vmx, s);
 			poperror();
 			free(s);
 			break;
@@ -2502,7 +2672,7 @@ vmxwrite(Chan* c, void* a, long n, vlong off)
 		free(s);
 		return rc;
 	case Qregsraw:
-		return regsraw(vmx, a, n, off, 1);
+		return regsraw(SLOT(c->qid), vmx, a, n, off, 1);
 	case Qfpregs:
 		{
 			char buf[sizeof(FPsave)];

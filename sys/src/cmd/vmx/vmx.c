@@ -9,7 +9,7 @@ char *segname;
 int segrclose;
 Region *mmap;
 int ctlfd, regsfd, regsrawfd, mapfd, waitfd;
-Channel *waitch, *sleepch, *notifch;
+Channel *sleepch, *notifch;
 enum { MSEC = 1000*1000, MinSleep = MSEC, SleeperPoll = 2000*MSEC } ;
 int getexit, state, debug;
 typedef struct VmxNotif VmxNotif;
@@ -163,7 +163,6 @@ rclookup(char *n)
 		if(rcname[i][0] == n[0] && strcmp(n, rcname[i]) == 0)
 			return i;
 	sysfatal("unknown register %s", n);
-	return -1;
 }
 
 /* write back the changed registers from i up to n, in as few writes as the valid ones allow */
@@ -421,14 +420,30 @@ launch(void)
 	getexit++;
 }
 
+/*
+ * The guest runs in exitproc, while it reads wait, and exitproc handles the
+ * exits.  The main proc does timers and notifications.  Whoever touches
+ * the machine holds machlock.
+ */
+static QLock machlock;
+static int mainid, exitid;
+
 static void
-waitproc(void *)
+relaunch(void)
+{
+	if(getexit == 0 && state == VMRUNNING)
+		launch();
+}
+
+static void
+exitproc(void *)
 {
 	static char buf[512];
 	char *p;
 	int rc;
 
-	threadsetname("waitexit");
+	exitid = threadid();
+	threadsetname("exit");
 	for(;;){
 		rc = read(waitfd, buf, sizeof(buf) - 1);
 		if(rc < 0)
@@ -436,7 +451,11 @@ waitproc(void *)
 		buf[rc] = 0;
 		p = strchr(buf, '\n');
 		if(p != nil) *p = 0;
-		sendp(waitch, strdup(buf));
+		qlock(&machlock);
+		getexit--;
+		processexit(buf);
+		relaunch();
+		qunlock(&machlock);
 	}
 }
 
@@ -476,54 +495,50 @@ sleeperproc(void *)
 static void
 runloop(void)
 {
-	char *waitmsg;
 	ulong ul;
 	VmxNotif notif;
 
 	lock(&timerlock);
-	proccreate(waitproc, nil, 4096);
+	qlock(&machlock);
+	proccreate(exitproc, nil, mainstacksize);
 	proccreate(sleeperproc, nil, 4096);
 	launch();
+	qunlock(&machlock);
 	for(;;){
 		enum {
-			WAIT,
 			SLEEP,
 			NOTIF,
 		};
 		Alt a[] = {
-			[WAIT] {waitch, &waitmsg, CHANRCV},
 			[SLEEP] {sleepch, &ul, CHANRCV},
 			[NOTIF] {notifch, &notif, CHANRCV},
 			{nil, nil, CHANEND}
 		};
 		switch(alt(a)){
-		case WAIT:
-			getexit--;
-			processexit(waitmsg);
-			free(waitmsg);
-			break;
 		case SLEEP:
+			qlock(&machlock);
 			pitadvance();
 			rtcadvance();
 			apicadvance();
 			break;
 		case NOTIF:
+			qlock(&machlock);
 			notif.f(notif.arg);
 			break;
+		default:
+			continue;
 		}
-		if(getexit == 0 && state == VMRUNNING)
-			launch();
+		relaunch();
+		qunlock(&machlock);
 	}
 }
-
-static int mainid;
 
 void
 sendnotif(void (*f)(void *), void *arg)
 {
 	VmxNotif notif = {f, arg};
 	
-	if(threadid() == mainid)
+	if(threadid() == mainid || threadid() == exitid)
 		f(arg);
 	else
 		send(notifch, &notif);
@@ -634,7 +649,6 @@ threadmain(int argc, char **argv)
 	quotefmtinstall();
 	mainid = threadid();
 	cpuidinit();
-	waitch = chancreate(sizeof(char *), 32);
 	sleepch = chancreate(sizeof(ulong), 32);
 	notifch = chancreate(sizeof(VmxNotif), 16);
 
