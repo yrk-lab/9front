@@ -187,7 +187,11 @@ retry:
 	r = image->r;
 	if(strncmp(buf, "noborder", 8) != 0)
 		r = insetrect(r, Borderwidth);
-	*winp = _allocwindow(*winp, *scrp, r, ref, DWhite);
+	/* the window starts in the theme's back colour, not white */
+	themeload(d);
+	*winp = _allocwindow(*winp, *scrp, r, ref, DNofill);
+	if(*winp != nil)
+		draw(*winp, r, d->theme[DBack] != nil ? d->theme[DBack] : d->white, nil, ZP);
 	if(*winp == nil){
 		freescreen(*scrp);
 		*scrp = nil;
@@ -198,7 +202,6 @@ retry:
 	}
 	d->screenimage = *winp;
 	readdpi(d);
-	themeload(d);
 	return 1;
 }
 
