@@ -795,9 +795,16 @@ threadmain(int argc, char **argv)
 		break;
 	case 'n':
 		assert(edevn < nelem(edev));
-		edev[edevn] = mkvionet;
-		edevt[edevn] = "virtio network";
-		edevaux[edevn++] = strdup(EARGF(usage()));
+		edevaux[edevn] = strdup(EARGF(usage()));
+		if(strncmp(edevaux[edevn], "rtl8139:", 8) == 0){
+			edevaux[edevn] += 8;
+			edev[edevn] = mkrtl8139;
+			edevt[edevn] = "rtl8139 network";
+		}else{
+			edev[edevn] = mkvionet;
+			edevt[edevn] = "virtio network";
+		}
+		edevn++;
 		break;
 	case 'd':
 		assert(edevn < nelem(edev));

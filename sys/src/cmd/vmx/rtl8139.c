@@ -1,0 +1,488 @@
+#include <u.h>
+#include <libc.h>
+#include <thread.h>
+#include "dat.h"
+#include "fns.h"
+
+/*
+ * Realtek RTL8139 fast ethernet, I/O ports only: Windows XP and 10
+ * drive it with their own drivers.
+ */
+
+enum {
+	Idr = 0x00,
+	Tsd = 0x10,
+	Tsad = 0x20,
+	Rbstart = 0x30,
+	Cr = 0x37,
+	Capr = 0x38,
+	Cbr = 0x3a,
+	Imr = 0x3c,
+	Isr = 0x3e,
+	Tcr = 0x40,
+	Rcr = 0x44,
+	Tctr = 0x48,
+	Mpc = 0x4c,
+	Cr9346 = 0x50,
+	Msr = 0x58,
+	Tsall = 0x60,
+	Bmcr = 0x62,
+	Bmsr = 0x64,
+	Anar = 0x66,
+	Anlpar = 0x68,
+	Aner = 0x6a,
+
+	/* Cr */
+	Rst = 0x10,
+	Re = 0x08,
+	Te = 0x04,
+	Bufe = 0x01,
+
+	/* Isr, Imr */
+	Rok = 0x0001,
+	Tok = 0x0004,
+	Rxovw = 0x0010,
+
+	/* Tsd */
+	Own = 0x2000,
+	Tstok = 0x8000,
+
+	/* Rcr */
+	Aap = 0x01,
+	Apm = 0x02,
+	Am = 0x04,
+	Ab = 0x08,
+	Wrap = 0x80,
+
+	/* rx header status */
+	Rxsok = 0x0001,
+	Rxbar = 0x2000,
+	Rxpam = 0x4000,
+	Rxmar = 0x8000,
+
+	Version = 0x74000000,	/* RTL8139C */
+	Versionmask = 0x7cc00000,
+
+	/* 93C46 states */
+	EEidle = 0,
+	EEcmd,
+	EEread,
+	EEskip,
+};
+
+typedef struct Rtl Rtl;
+struct Rtl {
+	QLock;
+	PCIDev *pci;
+	int fd;
+	uchar mac[6];
+	uchar r[256];
+	u16int cbr;
+	vlong tctr0;
+
+	u16int ee[64];
+	int eemode, eetick, eeaddr, eesk, eedo;
+	u16int eein, eeout;
+};
+
+static u32int crctab[256];
+
+static u32int
+ethercrc(uchar *p, int n)
+{
+	u32int c;
+	int i, j;
+
+	if(crctab[1] == 0)
+		for(i = 0; i < 256; i++){
+			c = i;
+			for(j = 0; j < 8; j++)
+				c = (c & 1) != 0 ? c >> 1 ^ 0xedb88320 : c >> 1;
+			crctab[i] = c;
+		}
+	c = ~0;
+	while(n-- > 0)
+		c = crctab[(c ^ *p++) & 0xff] ^ c >> 8;
+	return ~c;
+}
+
+static void
+rtlirq_(void *a)
+{
+	Rtl *d;
+
+	d = a;
+	pciirq(d->pci, (GET16(d->r, Isr) & GET16(d->r, Imr)) != 0);
+}
+
+static void
+rtlirq(Rtl *d)
+{
+	sendnotif(rtlirq_, d);
+}
+
+static int
+rxsize(Rtl *d)
+{
+	return 8192 << (GET32(d->r, Rcr) >> 11 & 3);
+}
+
+static void
+setbufe(Rtl *d)
+{
+	if((GET16(d->r, Capr) + 16 & 0xffff) % rxsize(d) == d->cbr)
+		d->r[Cr] |= Bufe;
+	else
+		d->r[Cr] &= ~Bufe;
+}
+
+static void
+rtlreset(Rtl *d, int irq)
+{
+	int i;
+
+	memset(d->r, 0, sizeof(d->r));
+	memmove(d->r + Idr, d->mac, 6);
+	for(i = 0; i < 4; i++)
+		PUT32(d->r, Tsd + 4*i, Own);
+	d->r[Cr] = Bufe;
+	PUT16(d->r, Capr, 0xfff0);
+	d->cbr = 0;
+	PUT32(d->r, Tcr, Version);
+	PUT16(d->r, Bmcr, 0x1000);
+	PUT16(d->r, Bmsr, 0x782d);
+	PUT16(d->r, Anar, 0x05e1);
+	PUT16(d->r, Anlpar, 0x05e1);
+	PUT16(d->r, Aner, 0x0001);
+	d->tctr0 = nanosec();
+	d->eemode = EEidle;
+	if(irq)
+		rtlirq(d);
+}
+
+static void
+rtltx(Rtl *d, int n)
+{
+	u32int tsd, len;
+	uchar *p, buf[1600];
+
+	tsd = GET32(d->r, Tsd + 4*n);
+	if((tsd & Own) != 0 || (d->r[Cr] & Te) == 0)
+		return;
+	len = tsd & 0x1fff;
+	if(len > sizeof(buf)){
+		vmerror("rtl8139: packet too long (%ud)", len);
+		len = sizeof(buf);
+	}
+	p = gptr(GET32(d->r, Tsad + 4*n), len);
+	if(p == nil){
+		vmerror("rtl8139: tx buffer %#ux not in memory", GET32(d->r, Tsad + 4*n));
+		return;
+	}
+	memmove(buf, p, len);
+	if(len < 60){
+		memset(buf + len, 0, 60 - len);
+		len = 60;
+	}
+	if(write(d->fd, buf, len) < len)
+		vmerror("rtl8139: write: %r");
+	PUT32(d->r, Tsd + 4*n, tsd | Own | Tstok);
+	PUT16(d->r, Isr, GET16(d->r, Isr) | Tok);
+	rtlirq(d);
+}
+
+/* write n bytes at offset off of the receive ring */
+static void
+rxput(Rtl *d, int off, uchar *b, int n)
+{
+	int size, m;
+	uchar *p;
+
+	size = rxsize(d);
+	while(n > 0){
+		m = n;
+		if((GET32(d->r, Rcr) & Wrap) == 0){
+			off %= size;
+			if(m > size - off)
+				m = size - off;
+		}
+		p = gptr(GET32(d->r, Rbstart) + off, m);
+		if(p == nil){
+			vmerror("rtl8139: rx buffer not in memory");
+			return;
+		}
+		memmove(p, b, m);
+		b += m;
+		off += m;
+		n -= m;
+	}
+}
+
+static void
+rtlrx(Rtl *d, uchar *b, int n)
+{
+	static uchar bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+	u32int rcr, crc;
+	int size, used, need, st;
+	uchar hdr[4], c[4];
+
+	if((d->r[Cr] & Re) == 0)
+		return;
+	rcr = GET32(d->r, Rcr);
+	if(memcmp(b, bcast, 6) == 0){
+		if((rcr & Ab) == 0)
+			return;
+		st = Rxbar;
+	}else if((b[0] & 1) != 0){
+		if((rcr & Am) == 0)
+			return;
+		st = Rxmar;
+	}else if(memcmp(b, d->mac, 6) == 0){
+		if((rcr & (Apm|Aap)) == 0)
+			return;
+		st = Rxpam;
+	}else{
+		if((rcr & Aap) == 0)
+			return;
+		st = 0;
+	}
+	if(n < 60){
+		memset(b + n, 0, 60 - n);
+		n = 60;
+	}
+	size = rxsize(d);
+	used = (d->cbr - ((GET16(d->r, Capr) + 16 & 0xffff) % size) + size) % size;
+	need = n + 8 + 3 & ~3;
+	if(need >= size - used){
+		PUT16(d->r, Isr, GET16(d->r, Isr) | Rxovw);
+		PUT32(d->r, Mpc, GET32(d->r, Mpc) + 1);
+		rtlirq(d);
+		return;
+	}
+	PUT16(hdr, 0, st | Rxsok);
+	PUT16(hdr, 2, n + 4);
+	crc = ethercrc(b, n);
+	PUT32(c, 0, crc);
+	rxput(d, d->cbr, hdr, 4);
+	rxput(d, d->cbr + 4, b, n);
+	rxput(d, d->cbr + 4 + n, c, 4);
+	d->cbr = (d->cbr + need) % size;
+	d->r[Cr] &= ~Bufe;
+	PUT16(d->r, Isr, GET16(d->r, Isr) | Rok);
+	rtlirq(d);
+}
+
+static void
+rtlrproc(void *a)
+{
+	Rtl *d;
+	uchar buf[1600];
+	int n;
+
+	d = a;
+	threadsetname("rtl8139 rx");
+	for(;;){
+		n = read(d->fd, buf, 1536);
+		if(n <= 0){
+			vmerror("rtl8139: read: %r");
+			threadexits("read");
+		}
+		if(n < 14)
+			continue;
+		qlock(d);
+		rtlrx(d, buf, n);
+		qunlock(d);
+	}
+}
+
+/* 93C46 serial EEPROM, read only */
+static void
+eeclock(Rtl *d, int di)
+{
+	switch(d->eemode){
+	case EEidle:
+		if(di){
+			d->eemode = EEcmd;
+			d->eetick = 0;
+			d->eein = 0;
+		}
+		break;
+	case EEcmd:
+		d->eein = d->eein << 1 | di;
+		if(++d->eetick < 8)
+			break;
+		d->eeaddr = d->eein & 63;
+		d->eetick = 0;
+		switch(d->eein >> 6 & 3){
+		case 2:
+			d->eemode = EEread;
+			d->eeout = d->ee[d->eeaddr];
+			d->eedo = 0;
+			break;
+		case 1:
+			d->eemode = EEskip;	/* write: ignored */
+			break;
+		default:
+			d->eemode = EEidle;
+		}
+		break;
+	case EEread:
+		d->eedo = d->eeout >> 15 & 1;
+		d->eeout <<= 1;
+		if(++d->eetick == 16){
+			d->eetick = 0;
+			d->eeaddr = d->eeaddr + 1 & 63;
+			d->eeout = d->ee[d->eeaddr];
+		}
+		break;
+	case EEskip:
+		if(++d->eetick == 16)
+			d->eemode = EEidle;
+		break;
+	}
+}
+
+static void
+ee9346(Rtl *d, u8int v)
+{
+	int sk;
+
+	switch(v >> 6){
+	case 1:	/* auto-load: back to normal at once */
+		v &= 0x3f;
+		break;
+	case 2:
+		if((v & 8) == 0){
+			d->eemode = EEidle;
+			d->eesk = 0;
+			break;
+		}
+		sk = (v & 4) != 0;
+		if(sk && !d->eesk)
+			eeclock(d, (v & 2) != 0);
+		d->eesk = sk;
+		break;
+	}
+	d->r[Cr9346] = v & ~1;
+}
+
+static u8int
+rd8(Rtl *d, int a)
+{
+	int i, s;
+
+	switch(a){
+	case Cbr: return d->cbr;
+	case Cbr+1: return d->cbr >> 8;
+	case Cr9346:
+		return d->r[a] | ((d->r[a] >> 6) == 2 ? d->eedo : 0);
+	case Tsall:
+	case Tsall+1:
+		s = 0;
+		for(i = 0; i < 4; i++){
+			if((GET32(d->r, Tsd + 4*i) & Own) != 0)
+				s |= 1 << i;
+			if((GET32(d->r, Tsd + 4*i) & Tstok) != 0)
+				s |= 1 << 12+i;
+		}
+		return a == Tsall ? s : s >> 8;
+	case Tctr: case Tctr+1: case Tctr+2: case Tctr+3:
+		return (u32int)((nanosec() - d->tctr0) * 33 / 1000) >> 8*(a - Tctr);
+	}
+	return d->r[a];
+}
+
+static void
+wr8(Rtl *d, int a, u8int v)
+{
+	switch(a){
+	case Isr: case Isr+1:
+		d->r[a] &= ~v;
+		return;
+	case Cr:
+		if((v & Rst) != 0){
+			rtlreset(d, 1);
+			return;
+		}
+		d->r[a] = d->r[a] & Bufe | v & (Re|Te);
+		return;
+	case Cr9346:
+		ee9346(d, v);
+		return;
+	case Mpc: case Mpc+1: case Mpc+2: case Mpc+3:
+		PUT32(d->r, Mpc, 0);
+		return;
+	case Tctr: case Tctr+1: case Tctr+2: case Tctr+3:
+		d->tctr0 = nanosec();
+		return;
+	case Tcr+3:
+		d->r[a] = v & ~(Versionmask >> 24) | d->r[a] & Versionmask >> 24;
+		return;
+	case Tcr+2:
+		d->r[a] = v & ~(Versionmask >> 16 & 0xff) | d->r[a] & Versionmask >> 16 & 0xff;
+		return;
+	case Cbr: case Cbr+1: case Tsall: case Tsall+1: case Bmsr: case Bmsr+1:
+	case Msr: case Anlpar: case Anlpar+1: case Aner: case Aner+1:
+		return;
+	}
+	d->r[a] = v;
+}
+
+static u32int
+rtlio(int isin, u16int port, u32int val, int sz, void *a)
+{
+	Rtl *d;
+	int i;
+	u32int r;
+
+	d = a;
+	port &= 0xff;
+	if(port + sz > 256)
+		return iowhine(isin, port, val, sz, "rtl8139");
+	qlock(d);
+	r = 0;
+	if(isin){
+		for(i = 0; i < sz; i++)
+			r |= rd8(d, port + i) << 8*i;
+	}else{
+		for(i = 0; i < sz; i++)
+			wr8(d, port + i, val >> 8*i);
+		for(i = 0; i < 4; i++)
+			if(port < Tsd + 4*i + 4 && port + sz > Tsd + 4*i)
+				rtltx(d, i);
+		if(port < Capr + 2 && port + sz > Capr || port < Cr + 1 && port + sz > Cr)
+			setbufe(d);
+		if(port < Isr + 2 && port + sz > Imr)
+			rtlirq(d);
+	}
+	qunlock(d);
+	return r;
+}
+
+int
+mkrtl8139(char *net)
+{
+	Rtl *d;
+	int hdr;
+
+	d = emalloc(sizeof(Rtl));
+	d->fd = netopen(net, d->mac, &hdr);
+	if(d->fd < 0)
+		return -1;
+	if(hdr){
+		werrstr("rtl8139: no hdr! backend");
+		return -1;
+	}
+	d->ee[0] = 0x8129;
+	d->ee[1] = 0x10ec;
+	d->ee[2] = 0x8139;
+	d->ee[7] = d->mac[0] | d->mac[1] << 8;
+	d->ee[8] = d->mac[2] | d->mac[3] << 8;
+	d->ee[9] = d->mac[4] | d->mac[5] << 8;
+	d->pci = mkpcidev(allocbdf(), 0x8139 << 16 | 0x10ec, 0x02000010, 1);
+	d->pci->subid = 0x813910ec;
+	mkpcibar(d->pci, BARIO, 0, 256, rtlio, d);
+	rtlreset(d, 0);
+	proccreate(rtlrproc, d, 8192);
+	return 0;
+}

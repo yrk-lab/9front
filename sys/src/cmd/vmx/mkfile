@@ -13,6 +13,7 @@ OFILES=\
 	vga.$O \
 	pci.$O \
 	virtio.$O \
+	rtl8139.$O \
 	vesa.$O \
 	bios.$O \
 	acpi.$O \

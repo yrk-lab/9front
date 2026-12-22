@@ -644,24 +644,26 @@ vionetreset(VIODev *d)
 	d->net.multibloom = 0;
 }
 
+/*
+ * open a network backend: [hdr!][file!][ea:mac!]net.
+ * mac gets the guest's address, random unless given.
+ */
 int
-mkvionet(char *net)
+netopen(char *net, uchar *mac, int *hdr)
 {
-	int fd, cfd;
-	VIODev *d;
+	int fd, cfd, file;
 	char *ea;
-	int flags;
-	enum { VNETFILE = 1 };
 
 	ea = nil;
-	flags = 0;
+	file = 0;
+	*hdr = 0;
 	for(;;){
 		if(strncmp(net, "hdr!", 4) == 0){
 			net += 4;
-			flags |= VNETHEADER;
+			*hdr = 1;
 		}else if(strncmp(net, "file!", 5) == 0){
 			net += 5;
-			flags |= VNETFILE;
+			file = 1;
 		}else if(strncmp(net, "ea:", 3) == 0){
 			net = strchr(ea = net+3, '!');
 			if(net++ == nil){
@@ -671,41 +673,49 @@ mkvionet(char *net)
 		}else
 			break;
 	}
-	if((flags & VNETFILE) != 0){
-		flags &= ~VNETFILE;
-		fd = open(net, ORDWR);
-		if(fd < 0) return -1;
+	if(ea == nil){
+		genrandom(mac, 6);
+		mac[0] = mac[0] & ~1 | 2;
 	}else{
-		fd = dial(netmkaddr("-1", net, nil), nil, nil, &cfd);
-		if(fd < 0) return -1;
-		if(cfd >= 0) {
-			write(cfd, "promiscuous", 11);
-			write(cfd, "bridge", 6);
+		if(parseether(mac, ea) != 0){
+			werrstr("unparsable mac addr: %s", ea);
+			return -1;
 		}
+		if((mac[0] & 1) != 0){
+			werrstr("invalid mac addr %s: must be unicast", ea);
+			return -1;
+		}
+		if((mac[0] & 2) == 0)
+			fprint(2, "invalid mac addr %s: must not be local\n", ea);
 	}
-	
+	if(file)
+		return open(net, ORDWR);
+	fd = dial(netmkaddr("-1", net, nil), nil, nil, &cfd);
+	if(fd < 0)
+		return -1;
+	if(cfd >= 0){
+		write(cfd, "promiscuous", 11);
+		write(cfd, "bridge", 6);
+	}
+	return fd;
+}
+
+int
+mkvionet(char *net)
+{
+	int fd, hdr;
+	VIODev *d;
+	uchar mac[6];
+
+	fd = netopen(net, mac, &hdr);
+	if(fd < 0)
+		return -1;
 	d = mkviodev(0x1000, 0x020000, 1, 3);
 	mkvioqueue(d, 1024, viowakeup);
 	mkvioqueue(d, 1024, viowakeup);
 	mkvioqueue(d, 32, vionetcmd);
-	if(ea == nil){
-		genrandom(d->net.mac, 6);
-		d->net.mac[0] = d->net.mac[0] & ~1 | 2;
-	}else{
-		if(parseether(d->net.mac, ea) != 0){
-			fprint(2, "unparsable mac addr: %s\n", ea);
-			return -1;
-		}
-		if((d->net.mac[0] & 1) != 0){
-			werrstr("invalid mac addr %s: must be unicast", ea);
-			return -1;
-		}
-		if((d->net.mac[0] & 2) == 0){
-			fprint(2, "invalid mac addr %s: must not be local", ea);
-			return -1;
-		}
-	}
-	d->net.flags = flags;
+	memmove(d->net.mac, mac, 6);
+	d->net.flags = hdr ? VNETHEADER : 0;
 	d->devfeat = 1<<5|1<<16|1<<17|1<<18|1<<20;
 	d->io = vionetio;
 	d->reset = vionetreset;
