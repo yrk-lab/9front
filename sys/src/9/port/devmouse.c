@@ -740,23 +740,59 @@ clampin(Point p, Rectangle r)
 	return p;
 }
 
-/* p moved into the nearest monitor's part, so the mouse never goes where none shows */
+/*
+ * p, the mouse moved from o, kept where a monitor shows: past the
+ * side of o's monitor it goes onto the monitor beyond that side,
+ * even where that one is shorter or narrower, at its nearest edge;
+ * else onto the nearest monitor
+ */
 static Point
-clampdisp(Point p)
+clampdisp(Point p, Point o)
 {
+	Rectangle r, from;
 	Point q, b;
-	int i, d, bd;
+	int i, d, bd, n, side;
 
+	n = nmousedisp;
+	if(n > nelem(mousedisp))
+		n = nelem(mousedisp);
+	if(n == 0)
+		return p;
+	for(i=0; i<n; i++)
+		if(ptinrect(p, mousedisp[i]))
+			return p;
+	/* the side of o's monitor p went past: 1 across, 2 up or down */
+	side = 0;
+	memset(&from, 0, sizeof from);
+	for(i=0; i<n; i++)
+		if(ptinrect(o, mousedisp[i])){
+			r = from = mousedisp[i];
+			if(p.x < r.min.x || p.x >= r.max.x)
+				side = 1;
+			else if(p.y < r.min.y || p.y >= r.max.y)
+				side = 2;
+			break;
+		}
 	b = p;
 	bd = -1;
-	for(i=0; i<nmousedisp && i<nelem(mousedisp); i++){
-		q = clampin(p, mousedisp[i]);
+	for(i=0; i<n; i++){
+		r = mousedisp[i];
+		/* beyond the side, not beside it */
+		if(side == 1 && (p.x < r.min.x || p.x >= r.max.x
+		|| r.min.x < from.max.x && r.max.x > from.min.x))
+			continue;
+		if(side == 2 && (p.y < r.min.y || p.y >= r.max.y
+		|| r.min.y < from.max.y && r.max.y > from.min.y))
+			continue;
+		q = clampin(p, r);
 		d = abs(q.x-p.x) + abs(q.y-p.y);
 		if(bd < 0 || d < bd){
 			b = q;
 			bd = d;
 		}
 	}
+	if(bd < 0)
+		return clampdisp(p, p);
 	return b;
 }
 
@@ -770,7 +806,7 @@ absmousetrack(int x, int y, int b, ulong msec)
 	if((i = gscreen) == nil)
 		return;
 
-	p = clampdisp(clampin(Pt(x, y), i->clipr));
+	p = clampdisp(clampin(Pt(x, y), i->clipr), mouse.xy);
 	x = p.x;
 	y = p.y;
 
