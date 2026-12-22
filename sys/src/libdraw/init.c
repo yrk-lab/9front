@@ -137,6 +137,8 @@ gengetwindow(Display *d, char *winname, Image **winp, Screen **scrp, int ref)
 {
 	int n, fd, first;
 	char buf[64+1], obuf[64+1];
+	static char last[64+1];
+	static Image *lastwin;
 	Image *image;
 	Rectangle r;
 
@@ -164,6 +166,19 @@ retry:
 		}
 	}
 	first = *winp == nil;
+	/*
+	 * two resize events, one new window: the second time it is ours
+	 * already, its name the same.  Freeing it to attach again would
+	 * paint it with the screen's fill till the program draws.
+	 */
+	if(image != nil && image != d->image && *winp != nil && *winp == lastwin
+	&& strcmp(buf, last) == 0 && eqrect((*scrp)->image->r, image->r)){
+		freeimage(image);
+		themeload(d);
+		readdpi(d);
+		return 1;
+	}
+	lastwin = nil;
 	if(*winp != nil){
 		_freeimage1(*winp);
 		if((*scrp)->image != d->image)
@@ -177,7 +192,8 @@ retry:
 		return -1;
 	}
 	d->screenimage = image;
-	*scrp = allocscreen(image, d->white, 0);
+	themeload(d);
+	*scrp = allocscreen(image, d->theme[DBack] != nil ? d->theme[DBack] : d->white, 0);
 	if(*scrp == nil){
 		*winp = nil;
 		d->screenimage = nil;
@@ -193,7 +209,6 @@ retry:
 	 * new size, left as the window system has it (riva: the old
 	 * picture) till the program draws
 	 */
-	themeload(d);
 	*winp = _allocwindow(*winp, *scrp, r, ref, DNofill);
 	if(*winp != nil && first)
 		draw(*winp, r, d->theme[DBack] != nil ? d->theme[DBack] : d->white, nil, ZP);
@@ -206,6 +221,8 @@ retry:
 		return -1;
 	}
 	d->screenimage = *winp;
+	strcpy(last, buf);
+	lastwin = *winp;
 	readdpi(d);
 	return 1;
 }
