@@ -225,14 +225,19 @@ static int xsavesz[] = {
 static void
 cpuid(ExitInfo *ei)
 {
-	u32int ax, bx, cx, dx;
+	u32int ax, bx, cx, dx, hv[4];
 	CPUID cp;
 
 	ax = rget(RAX);
 	cx = rget(RCX);
 	bx = dx = 0;
 	cp = getcpuid(ax, cx);
-	switch(ax){
+	if(hypervcpuid(ax, hv)){
+		ax = hv[0];
+		bx = hv[1];
+		cx = hv[2];
+		dx = hv[3];
+	}else switch(ax){
 	case 0x00: /* highest register & GenuineIntel */
 		ax = MIN(cpuidmax, 0x18);
 		bx = cp.bx;
@@ -389,6 +394,8 @@ rdwrmsr(ExitInfo *ei)
 		if(rd) val = msr.miscen;
 		break;
 	default:
+		if(hypervmsr(rd, cx, &val))
+			break;
 		if(rd){
 			vmdebug("read from unknown MSR %#ux ignored", cx);
 			val = 0;

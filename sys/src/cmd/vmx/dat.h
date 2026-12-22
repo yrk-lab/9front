@@ -12,6 +12,7 @@ enum {
 };
 extern int state;
 extern int debug;
+extern int hyperv;
 
 enum {
 	BY2PG = 4096

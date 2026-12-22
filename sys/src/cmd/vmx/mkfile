@@ -17,6 +17,7 @@ OFILES=\
 	bios.$O \
 	acpi.$O \
 	apic.$O \
+	hyperv.$O \
 	dsdt.$O \
 	9p.$O \
 	x86.$O \
