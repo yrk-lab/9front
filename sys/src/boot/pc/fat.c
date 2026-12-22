@@ -30,6 +30,8 @@ struct Fat
 	ulong dirstart; /* LBA for FAT16, cluster for FAT32 */
 	ulong dirents;
 	ulong datalba;
+	ulong fatcache;	/* lba of the fat sector in fatbuf */
+	uchar fatbuf[Sectsz];
 };
 
 struct File
@@ -109,11 +111,25 @@ unload(void)
 {
 }
 
+/* a fat sector, read once for all the clusters it lists */
+static uchar*
+fatsect(Fat *fat, ulong lba)
+{
+	if(fat->fatcache != lba){
+		if(readsect(fat->drive, lba, fat->fatbuf)){
+			memset(fat->fatbuf, 0xff, Sectsz);
+			lba = ~0UL;
+		}
+		fat->fatcache = lba;
+	}
+	return fat->fatbuf;
+}
+
 static ulong
 readnext(File *fp, ulong clust)
 {
 	Fat *fat = fp->fat;
-	uchar tmp[2], *p;
+	uchar tmp[2], *p, *b;
 	ulong idx, lba;
 
 	if(fat->ver == Fat12)
@@ -121,14 +137,12 @@ readnext(File *fp, ulong clust)
 	else
 		idx = clust*fat->ver;
 	lba = fat->fatlba + (idx / Sectsz);
-	if(readsect(fat->drive, lba, fp->buf))
-		memset(fp->buf, 0xff, Sectsz);
-	p = &fp->buf[idx % Sectsz];
-	if(p == &fp->buf[Sectsz-1]){
+	b = fatsect(fat, lba);
+	p = &b[idx % Sectsz];
+	if(p == &b[Sectsz-1]){
 		tmp[0] = *p;
-		if(readsect(fat->drive, ++lba, fp->buf))
-			memset(fp->buf, 0xff, Sectsz);
-		tmp[1] = fp->buf[0];
+		b = fatsect(fat, ++lba);
+		tmp[1] = b[0];
 		p = tmp;
 	}
 	if(fat->ver == Fat32)
@@ -273,6 +287,8 @@ conffat(Fat *fat, void *buf)
 	uint fatsize, volsize, datasize, reserved;
 	uint ver, dirsize, dirents, clusters;
 
+	fat->fatcache = ~0UL;
+
 	if(GETSHORT(p->sectsize) != Sectsz)
 		return -1;
 	if(memcmp(p->type, "FAT", 3) && memcmp(((Pbs32*)buf)->type, "FAT", 3))
@@ -383,6 +399,7 @@ start(void *sp)
 
 	/* drive passed in DL */
 	drive = ((ushort*)sp)[5] & 0xFF;
+	tick(0);
 
 	if(findfat(&fat, drive, 0, 0)){
 		print("no fat\n");
