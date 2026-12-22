@@ -420,6 +420,7 @@ typedef struct Mon Mon;
 struct Mon
 {
 	Rectangle	r;		/* its part of the screen */
+	int	dpi;		/* its dpi from vgactl; 0: not known (the screen's) */
 	Rectangle	mdeskr;	/* r less the status bar: where windows go */
 	Image	*mbar;		/* the status bar, a window kept on top */
 	Rectangle	mtilesr;		/* the tiles on the bar */

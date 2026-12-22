@@ -84,7 +84,9 @@ In a screen extended over several monitors
 (see
 .IR vga (8)),
 each monitor's rectangle in it, four numbers per monitor,
-the first the main one.
+the first the main one,
+or five with each monitor's dpi after its rectangle
+(0 if not known).
 With no numbers, or after
 .BR size ,
 the screen is on one monitor.
@@ -92,7 +94,8 @@ Reading
 .B vgactl
 gives a
 .B display
-line per monitor.
+line per monitor,
+with a fifth number, its dpi, where that is known.
 The hardware cursor shows on the monitor under it.
 .TP
 .BI tilt " value"

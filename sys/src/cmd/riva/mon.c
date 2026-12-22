@@ -18,9 +18,9 @@
  * riva in a window, the whole screen is one monitor.
  */
 
-/* the monitors' parts of the screen from vgactl; 0 if none */
+/* the monitors' parts of the screen and dpi from vgactl; 0 if none */
 static int
-readmons(Rectangle *r, int max)
+readmons(Rectangle *r, int *dpi, int max)
 {
 	char buf[2048], *l, *e, *f[6];
 	int fd, n, k;
@@ -39,9 +39,12 @@ readmons(Rectangle *r, int max)
 	for(l=buf; l!=nil && *l!=0 && k<max; l=e){
 		if((e = strchr(l, '\n')) != nil)
 			*e++ = 0;
-		if(tokenize(l, f, nelem(f)) != 5 || strcmp(f[0], "display") != 0)
+		/* display minx miny maxx maxy [dpi] */
+		n = tokenize(l, f, nelem(f));
+		if(n < 5 || n > 6 || strcmp(f[0], "display") != 0)
 			continue;
 		r[k] = Rect(atoi(f[1]), atoi(f[2]), atoi(f[3]), atoi(f[4]));
+		dpi[k] = n == 6 ? atoi(f[5]) : 0;
 		r[k] = rectaddpt(r[k], screen->r.min);
 		/* not this screen's (riva in a window): one monitor */
 		if(!rectinrect(r[k], screen->r) || Dx(r[k]) <= 0 || Dy(r[k]) <= 0)
@@ -60,12 +63,13 @@ void
 moninit(void)
 {
 	Rectangle r[Maxmon];
-	int i, n, cur;
+	int dpi[Maxmon], i, n, cur;
 
-	n = readmons(r, Maxmon);
+	n = readmons(r, dpi, Maxmon);
 	if(n == 0){
 		n = 1;
 		r[0] = screen->r;
+		dpi[0] = 0;
 	}
 	cur = curmon != nil ? curmon - mon : 0;
 	for(i=0; i<n; i++){
@@ -74,6 +78,7 @@ moninit(void)
 			mon[i].mndesk = 2;
 		}
 		mon[i].r = r[i];
+		mon[i].dpi = dpi[i];
 		mon[i].mdeskr = r[i];
 	}
 	for(i=n; i<nmon; i++){
