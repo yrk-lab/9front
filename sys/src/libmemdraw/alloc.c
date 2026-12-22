@@ -5,13 +5,17 @@
 #include <pool.h>
 
 /*
- * Before an image's pixels: its Memdata* and the caller's pc, padded
- * so that, after the kernel pool's 8-byte block header on its 32-byte
- * quantum, the pixels start on 32 bytes, as a GPU reading them as a
- * texture may need.
+ * Before an image's pixels: its Memdata* and the caller's pc, then
+ * padding so that the pixels start on 32 bytes, as a GPU reading them
+ * as a texture or drawing on them may need. The kernel's pool gives no
+ * such alignment by itself: its arenas start on 8 bytes. It moves
+ * blocks by its quantum, 32, so memimagemove keeps the offset.
  */
 enum {
-	Hdr	= 24,
+	Align	= 32,
+	Hdr	= sizeof(Memdata*)+sizeof(ulong)+Align-1,	/* at most */
+
+	Padwidth	= 16,	/* 32-bit images wider than this have padded rows */
 };
 
 void
@@ -25,9 +29,7 @@ memimagemove(void *from, void *to)
 		abort();
 	}
 	md->base = to;
-
-	/* if allocmemimage changes this must change too */
-	md->bdata = (uchar*)md->base+Hdr;
+	md->bdata = (uchar*)to + (md->bdata - (uchar*)from);
 }
 
 /* depth of a colour or buffer descriptor */
@@ -80,7 +82,7 @@ allocmemimaged(Rectangle r, ulong chan, Memdata *md)
 Memimage*
 allocmemimage(Rectangle r, ulong chan)
 {
-	int d;
+	int d, w;
 	ulong nw;
 	uchar *p;
 	Memdata *md;
@@ -94,7 +96,14 @@ allocmemimage(Rectangle r, ulong chan)
 		werrstr("bad rectangle %R", r);
 		return nil;
 	}
-	nw = wordsperline(r, d)*Dy(r);
+	/*
+	 * A GPU may draw only on rows of a multiple of 16 bytes; tiny
+	 * images are not worth its time, nor the memory.
+	 */
+	w = wordsperline(r, d);
+	if(d == 32 && w > Padwidth)
+		w = (w+3) & ~3;
+	nw = w*Dy(r);
 	if(nw >= ((1UL<<31)-Hdr)/sizeof(ulong)){
 		werrstr("bad rectangle %R, depth %d", r, d);
 		return nil;
@@ -124,8 +133,9 @@ allocmemimage(Rectangle r, ulong chan)
 
 	*(ulong*)(p) = getcallerpc(&r);
 
-	/* if this changes, memimagemove must change too */
-	md->bdata = (uchar*)md->base+Hdr;
+	p += sizeof(ulong);
+	p += -(uintptr)p & (Align-1);
+	md->bdata = p;
 	md->allocd = 1;
 
 	i = allocmemimaged(r, chan, md);
@@ -134,6 +144,8 @@ allocmemimage(Rectangle r, ulong chan)
 		free(md);
 		return nil;
 	}
+	i->width = w;
+	i->zero = -(r.min.y*(int)(sizeof(ulong)*w) + ((r.min.x*d) >> 3));
 	md->imref = i;
 	return i;
 }
