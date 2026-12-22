@@ -160,3 +160,4 @@ void	runcmd(int);
 #define	runemalloc(n)		malloc((n)*sizeof(Rune))
 #define	runerealloc(a, n)	realloc(a, (n)*sizeof(Rune))
 #define	runemove(a, b, n)	memmove(a, b, (n)*sizeof(Rune))
+Image*	liveimage(Window*, Rectangle);

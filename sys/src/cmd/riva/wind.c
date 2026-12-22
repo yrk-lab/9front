@@ -463,7 +463,7 @@ wresize(Window *w, Image *i)
 	frinit(w, r, w->font, w->i, cols);
 	wsetcols(w, w == input);
 	w->maxtab = maxtab*stringwidth(w->font, "0");
-	if(!w->mouseopen || !w->winnameread){
+	if(!w->mouseopen || !w->drawsown){
 		r = insetrect(w->i->r, Selborder);
 		draw(w->i, r, w->cols[BACK], nil, r.min);
 		wfill(w);
@@ -488,7 +488,7 @@ static void
 wrepaint(Window *w)
 {
 	wsetcols(w, w == input);
-	if(!w->mouseopen || !w->winnameread){
+	if(!w->mouseopen || !w->drawsown){
 		frredraw(w);
 		/* the scroll bar's outline follows the border */
 		w->lastsr = ZR;

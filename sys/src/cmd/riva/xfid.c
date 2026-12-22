@@ -372,6 +372,7 @@ xfidclose(Xfid *x)
 		w->resized = FALSE;
 		w->mouseopen = FALSE;
 		w->winnameread = FALSE;
+		w->drawsown = FALSE;
 		if(w->i != nil)
 			wsendctlmesg(w, Refresh, w->i->r, nil);
 		break;
@@ -903,6 +904,7 @@ xfidread(Xfid *x)
 		}
 		t = estrdup(w->name);
 		w->winnameread = TRUE;
+		w->drawsown = TRUE;
 		goto Text;
 
 	case Qbarctl:
