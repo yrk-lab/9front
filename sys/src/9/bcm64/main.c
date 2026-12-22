@@ -194,6 +194,7 @@ main(uintptr arg0)
 	pageinit();
 	procinit0();
 	links();
+	bootlogo();
 	chandevreset();
 	userinit();
 	mpinit();

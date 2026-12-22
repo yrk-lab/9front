@@ -290,6 +290,17 @@ The following disables hardware acceleration.
 .EX
 echo hwaccel off > /dev/vgactl
 .EE
+.SH "RASPBERRY PI"
+The kernels for the Raspberry Pi serve
+.B vgactl
+alone: it takes only
+.BR bootcons ,
+and reads as the
+.BR type ,
+.B size
+and, if known,
+.B dpi
+lines.
 .SH SOURCE
 .B /sys/src/9/pc/devvga.c
 .SH SEE ALSO

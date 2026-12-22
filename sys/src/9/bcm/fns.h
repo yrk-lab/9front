@@ -80,6 +80,7 @@ extern void procsave(Proc*);
 extern void procfork(Proc*);
 extern void procsetup(Proc*);
 extern void screeninit(void);
+extern void bootlogo(void);
 extern void setclkrate(int, ulong);
 extern void setconfenv(void);
 extern void setpower(int, int);

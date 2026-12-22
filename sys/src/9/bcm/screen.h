@@ -22,10 +22,14 @@ extern Memdata*	attachscreen(Rectangle*, ulong*, int*, int*, int*);
 extern void	cursoron(void);
 extern void	cursoroff(void);
 extern void	setcursor(Cursor*);
+extern Memimage*	gscreen;
+extern void	bootlogo(void);
+extern void	bootcons(char*);
 
 /* devdraw.c */
 extern QLock	drawlock;
 extern int	drawdpi;
+extern void	(*drawscreengone)(void);
 
 #define ishwimage(i)	1		/* for ../port/devdraw.c */
 

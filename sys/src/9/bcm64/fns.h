@@ -182,6 +182,7 @@ extern void writeconf(void);
 
 /* screen */
 extern void screeninit(void);
+extern void bootlogo(void);
 
 extern int isaconfig(char*, int, ISAConf*);
 

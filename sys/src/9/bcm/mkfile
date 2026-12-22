@@ -118,7 +118,7 @@ l.$O lexception.$O lproc.$O mmu.$O: mem.h
 l.$O lexception.$O lproc.$O armv6.$O armv7.$O: arm.s
 armv7.$O: cache.v7.s
 main.$O: errstr.h rebootcode.i
-devmouse.$O screen.$O: screen.h
+devmouse.$O screen.$O devbootcons.$O: screen.h
 usbdwc.$O: dwcotg.h ../port/usb.h
 i2cbcm.$O i2cgpio.$O: ../port/i2c.h
 emmc.$O ether4330.$O: ../port/sd.h

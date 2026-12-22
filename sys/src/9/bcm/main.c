@@ -112,6 +112,7 @@ main(uintptr arg0)
 
 	procinit0();
 	links();
+	bootlogo();
 	chandevreset();			/* most devices are discovered here */
 	pageinit();
 	userinit();

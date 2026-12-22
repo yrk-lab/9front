@@ -7,6 +7,7 @@
 #include "mem.h"
 #include "dat.h"
 #include "fns.h"
+#include "../port/error.h"
 
 #define	Image	IMAGE
 #include <draw.h>
@@ -15,8 +16,6 @@
 #include "screen.h"
 
 enum {
-	Tabstop		= 4,
-	Scroll		= 8,
 	Wid		= 1024,
 	Ht		= 768,
 	Depth		= 16,
@@ -41,19 +40,13 @@ static Memimage xgscreen =
 	0,			/* flags */
 };
 
-static Memimage *conscol;
-static Memimage *back;
 static Memsubfont *memdefont;
 
 static Lock screenlock;
 
-static Point	curpos;
-static int	h, w;
-static Rectangle window;
-
 static void myscreenputs(char *s, int n);
-static void screenputc(char *buf);
-static void screenwin(void);
+static int screenwin(void);
+static void screengone(void);
 
 /* called from devmouse */
 enum
@@ -186,9 +179,11 @@ screeninit(void)
 
 	memimageinit();
 	memdefont = getmemdefont();
-	screenwin();
+	if(screenwin() < 0)
+		return;
 	myscreenputs(kmesg.buf, kmesg.n);
 	screenputs = myscreenputs;
+	drawscreengone = screengone;
 	swcursorinit();
 }
 
@@ -232,161 +227,414 @@ blankscreen(int blank)
 	fbblank(blank);
 }
 
+/*
+ * The boot screen, as the pc kernels have it (../pc/vga.c), always in
+ * the dark theme's colours whatever the desktop's: the logo centred, a
+ * little above the middle, when the kernel carries one (/lib/riva/logo
+ * as the boot file rivalogo), and under it the console as a strip of
+ * its last four lines, from the left of a centred box, each older one
+ * fainter.  "bootcons toggle" on #v/vgactl (devbootcons.c), which
+ * kbdfs -b writes on Esc, shows the console in full instead: its last
+ * 24 lines, ending where the strip does, in the text colour on the
+ * window background, with the logo moved up and, if it must, made
+ * smaller to stay clear of them; *bootcons=full starts that way.
+ * "bootcons legend" shows the key that does it.  A dump of the
+ * kernel's state (panic, registers, stack) takes the whole screen, a
+ * window system's too: its lines and the ones before them over all of
+ * it, no logo, nothing drawn after.
+ */
+enum
+{
+	Desk	= 0x58585CFF,
+	Text	= 0xE8E8E6FF,
+	Back	= 0x1E1E21FF,
+
+	Nline	= 128,		/* lines kept */
+	Linelen	= 256,
+	Nstrip	= 4,
+	Nfull	= 24,
+	Margin	= 40,
+	Logodpi	= 125,	/* what memlogo takes a dpi of 0 for */
+};
+
+static char	conl[Nline][Linelen];	/* the last is being written */
+static int	full;
+static int	big;	/* a kernel dump: the whole screen */
+static int	fresh = Nline;	/* lines since a window system went: the strip shows none older */
+static int	legend;
+static int	scrolled;	/* the lines moved up since myscreenputs began */
+static Memimage	*logo;
+static Memimage	*small;	/* the logo made smaller for the full console */
+static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
+static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
+
+static ulong
+mix(ulong a, ulong b, int p)
+{
+	ulong v;
+	int s, x, y;
+
+	v = 0xFF;
+	for(s=8; s<32; s+=8){
+		x = a>>s & 0xFF;
+		y = b>>s & 0xFF;
+		v |= (ulong)((x*p + y*(100-p))/100) << s;
+	}
+	return v;
+}
+
+static Memimage*
+mkcolor(ulong color)
+{
+	Memimage *i;
+
+	if(i = allocmemimage(Rect(0,0,1,1), gscreen->chan)){
+		i->flags |= Frepl;
+		i->clipr = Rect(-0x3FFFFFF, -0x3FFFFFF, 0x3FFFFFF, 0x3FFFFFF);
+		memfillcolor(i, color);
+	}
+	return i;
+}
+
+static int
+mkcolors(void)
+{
+	int i;
+
+	for(i=0; i<Nstrip; i++)
+		col[i] = mkcolor(mix(Text, Desk, stripmix[i]));
+	col[Nstrip] = mkcolor(Desk);
+	col[Nstrip+1] = mkcolor(Back);
+	col[Nstrip+2] = mkcolor(Text);
+	for(i=0; i<nelem(col); i++)
+		if(col[i] == nil)
+			return -1;
+	return 0;
+}
+
+/*
+ * where the console's lines go, in full (f) or as the strip: a box
+ * two thirds of the screen wide, centred, its bottom Margin above the
+ * screen's, Nfull or Nstrip lines high, fewer if the screen is too
+ * small; lines wrap at its width.  A dump takes the whole screen
+ */
+static Rectangle
+consr(int f)
+{
+	Rectangle s, r;
+	int h;
+
+	s = gscreen->clipr;
+	h = memdefont->height;
+	if(big)
+		return Rect(s.min.x+h, s.min.y+h/2, s.max.x-h, s.max.y-h/2);
+	r = Rect(s.min.x+Dx(s)/6, 0, s.max.x-Dx(s)/6, s.max.y-Margin);
+	r.min.y = r.max.y - (f? Nfull : Nstrip)*h;
+	if(r.min.y < s.min.y+Margin)
+		r.min.y = r.max.y - (r.max.y-s.min.y-Margin)/h*h;
+	if(r.min.y > r.max.y - h)
+		r.min.y = r.max.y - h;
+	return r;
+}
+
+/* the room for the logo over the full console: Margin clear of it and of the top */
+static Rectangle
+logoroom(void)
+{
+	Rectangle s;
+
+	s = gscreen->clipr;
+	return Rect(s.min.x, s.min.y+Margin, s.max.x, consr(1).min.y-Margin);
+}
+
+/*
+ * the logo from its outlines, at the screen's dpi, and one made
+ * smaller to fit the room over the full console, if it must be
+ */
+static void
+loadlogo(void)
+{
+	uchar *p;
+	ulong n;
+	int room, dpi;
+
+	if((p = bootfile("rivalogo", &n)) == nil)
+		return;
+	dpi = drawdpi > 0? drawdpi : Logodpi;
+	logo = memlogo((char*)p, n, dpi, dpi);
+	if(logo == nil)
+		return;
+	room = Dy(logoroom());
+	if(room >= Dy(logo->r) || room < Margin)
+		return;
+	for(dpi = dpi*room/Dy(logo->r); dpi > 0; dpi--){
+		small = memlogo((char*)p, n, dpi, dpi);
+		if(small == nil || Dy(small->r) <= room)
+			break;
+		freememimage(small);
+		small = nil;
+	}
+}
+
+/*
+ * the logo to draw, nil for none, and where: over the strip centred
+ * where riva's glide starts (bootglide in riva's deco.c); over the
+ * full console there too if it is clear of it, else moved up as
+ * little as will do, or made smaller and centred in the room
+ */
+static Memimage*
+logoat(Rectangle *rp)
+{
+	Rectangle s, r, room;
+	Point c;
+
+	if(logo == nil)
+		return nil;
+	s = gscreen->clipr;
+	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
+	r = rectsubpt(logo->r, logo->r.min);
+	r = rectaddpt(r, subpt(c, divpt(r.max, 2)));
+	*rp = r;
+	if(!full)
+		return logo;
+	room = logoroom();
+	if(r.max.y <= room.max.y)
+		return logo;
+	if(Dy(r) <= Dy(room)){
+		*rp = rectaddpt(r, Pt(0, room.max.y-r.max.y));
+		return logo;
+	}
+	if(small == nil)
+		return nil;
+	r = rectsubpt(small->r, small->r.min);
+	*rp = rectaddpt(r, Pt((s.min.x+s.max.x-Dx(r))/2, room.min.y+(Dy(room)-Dy(r))/2));
+	return small;
+}
+
+/*
+ * the console's lines, each cleared just before it is drawn, so the
+ * box is never blank all at once; with last, the newest line only,
+ * as when a character went on it
+ */
+static void
+drawcons(int last)
+{
+	Rectangle r, lr;
+	Memimage *c, *bg;
+	Point p;
+	int h, i, n, o;
+	char *s;
+
+	r = consr(full);
+	h = memdefont->height;
+	bg = col[full || big? Nstrip+1 : Nstrip];
+	o = conl[Nline-1][0] == 0;	/* an empty line being written takes no room */
+	n = Dy(r)/h;
+	if(!full && !big && n > Nstrip)
+		n = Nstrip;
+	if(!full && !big && n > fresh+!o)
+		n = fresh+!o;
+	if(n > Nline-o)
+		n = Nline-o;
+	if(n < 0)
+		n = 0;
+	if(last && n > 1)
+		n = 1;
+	if(!last)
+		memimagedraw(gscreen, Rect(r.min.x, r.min.y, r.max.x, r.max.y-n*h), bg, ZP, nil, ZP, S);
+	p = Pt(r.min.x, r.max.y);
+	for(i=0; i<n; i++){
+		p.y -= h;
+		lr = Rect(r.min.x, p.y, r.max.x, p.y+h);
+		memimagedraw(gscreen, lr, bg, ZP, nil, ZP, S);
+		s = conl[Nline-1-o-i];
+		c = col[Nstrip+2];
+		if(!full && !big)
+			c = col[i];
+		memimagestring(gscreen, p, c, ZP, memdefont, s);
+	}
+	if(legend && !big){
+		s = full? "Esc  back" : "Esc  console";
+		p = memsubfontwidth(memdefont, s);
+		p = Pt(gscreen->clipr.max.x-Margin-p.x, r.max.y-h);
+		memimagestring(gscreen, p, col[Nstrip-1], ZP, memdefont, s);
+	}
+}
+
+static void
+drawboot(void)
+{
+	Rectangle r;
+	Memimage *l;
+
+	memimagedraw(gscreen, gscreen->clipr, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
+	if(!big && (l = logoat(&r)) != nil)
+		memimagedraw(gscreen, r, col[Nstrip+2], ZP, l, l->r.min, SoverD);
+	drawcons(0);
+}
+
+static void
+newline(void)
+{
+	memmove(conl[0], conl[1], (Nline-1)*Linelen);
+	conl[Nline-1][0] = 0;
+	scrolled = 1;
+	if(fresh < Nline)
+		fresh++;
+}
+
+static void
+screenputc(char *buf, int wid)
+{
+	char *l;
+	int n, m;
+
+	l = conl[Nline-1];
+	n = strlen(l);
+	switch(buf[0]){
+	case '\n':
+		newline();
+		break;
+	case '\r':
+	case '\0':
+		break;
+	case '\b':
+		while(n > 0 && (l[--n]&0xC0) == 0x80)
+			;
+		l[n] = 0;
+		break;
+	case '\t':
+		do
+			l[n++] = ' ';
+		while(n%8 && n < Linelen-1);
+		l[n] = 0;
+		break;
+	default:
+		m = strlen(buf);
+		if(n+m >= Linelen || memsubfontwidth(memdefont, l).x + memsubfontwidth(memdefont, buf).x > wid){
+			newline();
+			n = 0;
+		}
+		memmove(l+n, buf, m+1);
+	}
+}
+
 static void
 myscreenputs(char *s, int n)
 {
-	int i;
-	Rune r;
-	char buf[4];
+	static char rb[UTFmax+1];
+	static int nrb;
+	int gotdraw, wid, o;
+	char *e;
 
 	if(!islo()) {
 		/* don't deadlock trying to print in interrupt */
 		if(!canlock(&screenlock))
-			return;	
+			return;
 	}
 	else {
 		while(!canlock(&screenlock))
 			;
 	}
 
-	while(n > 0){
-		i = chartorune(&r, s);
-		if(i == 0){
-			s++;
-			--n;
-			continue;
-		}
-		memmove(buf, s, i);
-		buf[i] = 0;
-		n -= i;
-		s += i;
-		screenputc(buf);
+	/* nice to hold, but not worth a deadlock */
+	gotdraw = canqlock(&drawlock);
+
+	if(consdump && !big){
+		big = 1;
+		drawboot();
 	}
+	wid = Dx(consr(full));
+	o = conl[Nline-1][0] == 0;
+	scrolled = 0;
+	e = s + n;
+	while(s < e){
+		rb[nrb++] = *s++;
+		if(nrb >= UTFmax || fullrune(rb, nrb)){
+			rb[nrb] = 0;
+			screenputc(rb, wid);
+			nrb = 0;
+		}
+	}
+	/* all the lines if they moved, or the newest one began or emptied */
+	drawcons(!scrolled && o == (conl[Nline-1][0] == 0));
+
+	if(gotdraw)
+		qunlock(&drawlock);
 	unlock(&screenlock);
 }
 
+/*
+ * called with drawlock held, from devdraw, when the window system
+ * on the screen is gone: the boot screen again, as it was left; the
+ * strip empty, for what comes now (fshalt's prints), the older lines
+ * kept for Esc
+ */
 static void
+screengone(void)
+{
+	lock(&screenlock);
+	if(conl[Nline-1][0] != 0)
+		newline();
+	fresh = 0;
+	drawboot();
+	unlock(&screenlock);
+}
+
+static int
 screenwin(void)
 {
-	char *greet;
-	Memimage *orange;
-	Point p, q;
-	Rectangle r;
+	char *p;
 
-	back = memwhite;
-	conscol = memblack;
-
-	orange = allocmemimage(Rect(0, 0, 1, 1), RGB16);
-	orange->flags |= Frepl;
-	orange->clipr = gscreen->r;
-	orange->data->bdata[0] = 0x40;		/* magic: colour? */
-	orange->data->bdata[1] = 0xfd;		/* magic: colour? */
-
-	w = memdefont->info[' '].width;
-	h = memdefont->height;
-
-	r = insetrect(gscreen->r, 4);
-
-	memimagedraw(gscreen, r, memblack, ZP, memopaque, ZP, S);
-	window = insetrect(r, 4);
-	memimagedraw(gscreen, window, memwhite, ZP, memopaque, ZP, S);
-
-	memimagedraw(gscreen, Rect(window.min.x, window.min.y,
-		window.max.x, window.min.y + h + 5 + 6), orange, ZP, nil, ZP, S);
-	freememimage(orange);
-	window = insetrect(window, 5);
-
-	greet = " Plan 9 Console ";
-	p = addpt(window.min, Pt(10, 0));
-	q = memsubfontwidth(memdefont, greet);
-	memimagestring(gscreen, p, conscol, ZP, memdefont, greet);
-	flushmemscreen(r);
-	window.min.y += h + 6;
-	curpos = window.min;
-	window.max.y = window.min.y + ((window.max.y - window.min.y) / h) * h;
+	if(mkcolors() < 0)
+		return -1;
+	if((p = getconf("*bootcons")) != nil && strcmp(p, "full") == 0)
+		full = 1;
+	drawboot();
+	return 0;
 }
 
-static void
-scroll(void)
+/*
+ * the boot files, the logo's among them, are there only from
+ * links(), after the boot screen is up: draw it again with the logo
+ */
+void
+bootlogo(void)
 {
-	int o;
-	Point p;
-	Rectangle r;
-
-	o = Scroll*h;
-	r = Rpt(window.min, Pt(window.max.x, window.max.y-o));
-	p = Pt(window.min.x, window.min.y+o);
-	memimagedraw(gscreen, r, gscreen, p, nil, p, S);
-	flushmemscreen(r);
-	r = Rpt(Pt(window.min.x, window.max.y-o), window.max);
-	memimagedraw(gscreen, r, back, ZP, nil, ZP, S);
-	flushmemscreen(r);
-
-	curpos.y -= o;
+	if(screenputs != myscreenputs || logo != nil)
+		return;
+	loadlogo();
+	if(logo == nil)
+		return;
+	lock(&screenlock);
+	drawboot();
+	unlock(&screenlock);
 }
 
-static void
-screenputc(char *buf)
+/* from devbootcons */
+void
+bootcons(char *how)
 {
-	int w;
-	uint pos;
-	Point p;
-	Rectangle r;
-	static int *xp;
-	static int xbuf[256];
-
-	if (xp < xbuf || xp >= &xbuf[nelem(xbuf)])
-		xp = xbuf;
-
-	switch (buf[0]) {
-	case '\n':
-		if (curpos.y + h >= window.max.y)
-			scroll();
-		curpos.y += h;
-		screenputc("\r");
-		break;
-	case '\r':
-		xp = xbuf;
-		curpos.x = window.min.x;
-		break;
-	case '\t':
-		p = memsubfontwidth(memdefont, " ");
-		w = p.x;
-		if (curpos.x >= window.max.x - Tabstop * w)
-			screenputc("\n");
-
-		pos = (curpos.x - window.min.x) / w;
-		pos = Tabstop - pos % Tabstop;
-		*xp++ = curpos.x;
-		r = Rect(curpos.x, curpos.y, curpos.x + pos * w, curpos.y + h);
-		memimagedraw(gscreen, r, back, back->r.min, nil, back->r.min, S);
-		flushmemscreen(r);
-		curpos.x += pos * w;
-		break;
-	case '\b':
-		if (xp <= xbuf)
-			break;
-		xp--;
-		r = Rect(*xp, curpos.y, curpos.x, curpos.y + h);
-		memimagedraw(gscreen, r, back, back->r.min, nil, back->r.min, S);
-		flushmemscreen(r);
-		curpos.x = *xp;
-		break;
-	case '\0':
-		break;
-	default:
-		p = memsubfontwidth(memdefont, buf);
-		w = p.x;
-
-		if (curpos.x >= window.max.x - w)
-			screenputc("\n");
-
-		*xp++ = curpos.x;
-		r = Rect(curpos.x, curpos.y, curpos.x + w, curpos.y + h);
-		memimagedraw(gscreen, r, back, back->r.min, nil, back->r.min, S);
-		memimagestring(gscreen, curpos, conscol, ZP, memdefont, buf);
-		flushmemscreen(r);
-		curpos.x += w;
-		break;
+	if(screenputs != myscreenputs)
+		error("no boot screen");
+	qlock(&drawlock);
+	if(waserror()){
+		qunlock(&drawlock);
+		nexterror();
 	}
+	if(strcmp(how, "toggle") == 0)
+		full = !full;
+	else if(strcmp(how, "full") == 0)
+		full = 1;
+	else if(strcmp(how, "strip") == 0)
+		full = 0;
+	else if(strcmp(how, "legend") == 0)
+		legend = 1;
+	else
+		error(Ebadarg);
+	lock(&screenlock);
+	drawboot();
+	unlock(&screenlock);
+	poperror();
+	qunlock(&drawlock);
 }

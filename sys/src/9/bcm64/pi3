@@ -17,6 +17,7 @@ dev
 	bridge	log
 	ip	arp chandial ip ipv6 ipaux iproute netlog nullmedium pktmedium inferno
 	draw	screen swcursor
+	bootcons	screen
 	mouse
 	uart	gpio
 	gpio	gpio
@@ -65,3 +66,4 @@ bootdir
 	/$objtype/bin/paqfs
 	/$objtype/bin/auth/factotum
 	$CONF.bootfs.paq	bootfs.paq
+	/lib/riva/logo	rivalogo

@@ -474,6 +474,7 @@ dumpstackwithureg(Ureg *ureg)
 		iprint("dumpstack disabled\n");
 		return;
 	}
+	consdump = 1;
 	iprint("ktrace /kernel/path %#p %#p %#p # pc, sp, link\n",
 		ureg->pc, ureg->sp, ureg->link);
 	delay(2000);
@@ -521,6 +522,8 @@ dumpregs(Ureg *ureg)
 {
 	u64int *r;
 	int i, x;
+
+	consdump = 1;
 
 	x = splhi();
 	if(up != nil)
