@@ -105,6 +105,7 @@ dosfs(Xfs *xf)
 	bp->volsize = GSHORT(b->volsize);
 	if(bp->volsize == 0)
 		bp->volsize = GLONG(b->bigvolsize);
+	xf->volsize = bp->volsize;
 	bp->mediadesc = b->mediadesc;
 	bp->fatsize = GSHORT(b->fatsize);
 	bp->fataddr = GSHORT(b->nresrv);

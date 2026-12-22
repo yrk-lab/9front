@@ -204,6 +204,7 @@ struct Xfs{
 	short	fmt;
 	int	sectsize;
 	int	sect2trk;
+	vlong	volsize;	/* in sectors, 0 until known */
 	vlong	offset;
 	void	*ptr;
 };

@@ -25,6 +25,7 @@ static Iotrack	iobuf[NIOBUF];		/* the real ones */
 static Iotrack *getiotrack(Xfs*, vlong);
 static Iosect *getiosect(Xfs*, vlong, int);
 static void purgetrack(Iotrack*);
+static int tracksects(Iotrack*);
 
 Iosect *
 getsect(Xfs *xf, vlong addr)
@@ -47,6 +48,8 @@ getiosect(Xfs *xf, vlong addr, int rflag)
 	Iosect *p;
 
 	if(addr < 0)
+		return nil;
+	if(rflag && xf->volsize > 0 && addr >= xf->volsize)
 		return nil;
 	toff = addr % xf->sect2trk;
 	taddr = addr - toff;
@@ -222,18 +225,35 @@ purgetrack(Iotrack *t)
 	t->flags = 0;
 }
 
+/*
+ * the volume need not end on a track boundary:
+ * the last track has only the sectors that are left.
+ */
+static int
+tracksects(Iotrack *t)
+{
+	Xfs *xf = t->xf;
+	vlong n;
+
+	n = xf->volsize - t->addr;
+	if(n > 0 && n < xf->sect2trk)
+		return n;
+	return xf->sect2trk;
+}
+
 int
 twrite(Iotrack *t)
 {
 	Xfs *xf = t->xf;
+	int n = tracksects(t);
 
 	chat("[twrite %lld+%lld...", t->addr, xf->offset);
 	if(t->flags & BSTALE){
 		int i, ref = 0;
-		for(i=0; i<xf->sect2trk; i++)
+		for(i=0; i<n; i++)
 			if(t->tp[i] != nil)
 				++ref;
-		if(ref < xf->sect2trk){
+		if(ref < n){
 			if(tread(t) < 0){
 				chat("error]");
 				return -1;
@@ -241,7 +261,7 @@ twrite(Iotrack *t)
 		}else
 			t->flags &= ~BSTALE;
 	}
-	if(devwrite(xf, t->addr, (uchar*)&t->tp[xf->sect2trk], xf->sect2trk*xf->sectsize) < 0){
+	if(devwrite(xf, t->addr, (uchar*)&t->tp[xf->sect2trk], n*xf->sectsize) < 0){
 		chat("error]");
 		return -1;
 	}
@@ -253,19 +273,20 @@ int
 tread(Iotrack *t)
 {
 	Xfs *xf = t->xf;
+	int n = tracksects(t);
 	int i, ref = 0;
 
 	chat("[tread %lld+%lld...", t->addr, xf->offset);
-	for(i=0; i<xf->sect2trk; i++)
+	for(i=0; i<n; i++)
 		if(t->tp[i] != nil)
 			++ref;
 	if(ref == 0){
-		if(devread(xf, t->addr, (uchar*)&t->tp[xf->sect2trk], xf->sect2trk*xf->sectsize) < 0){
+		if(devread(xf, t->addr, (uchar*)&t->tp[xf->sect2trk], n*xf->sectsize) < 0){
 			chat("error]");
 			return -1;
 		}
 	} else {
-		for(i=0; i<xf->sect2trk; i++){
+		for(i=0; i<n; i++){
 			if(t->tp[i] != nil)
 				continue;
 			if(devread(xf, t->addr + i, ((uchar*)&t->tp[xf->sect2trk]) + i*xf->sectsize, xf->sectsize) < 0){
