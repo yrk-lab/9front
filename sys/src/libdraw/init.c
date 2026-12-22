@@ -135,7 +135,7 @@ readdpi(Display *d)
 int
 gengetwindow(Display *d, char *winname, Image **winp, Screen **scrp, int ref)
 {
-	int n, fd;
+	int n, fd, first;
 	char buf[64+1], obuf[64+1];
 	Image *image;
 	Rectangle r;
@@ -163,6 +163,7 @@ retry:
 			}
 		}
 	}
+	first = *winp == nil;
 	if(*winp != nil){
 		_freeimage1(*winp);
 		if((*scrp)->image != d->image)
@@ -187,10 +188,14 @@ retry:
 	r = image->r;
 	if(strncmp(buf, "noborder", 8) != 0)
 		r = insetrect(r, Borderwidth);
-	/* the window starts in the theme's back colour, not white */
+	/*
+	 * the window starts in the theme's back colour, not white; at a
+	 * new size, left as the window system has it (riva: the old
+	 * picture) till the program draws
+	 */
 	themeload(d);
 	*winp = _allocwindow(*winp, *scrp, r, ref, DNofill);
-	if(*winp != nil)
+	if(*winp != nil && first)
 		draw(*winp, r, d->theme[DBack] != nil ? d->theme[DBack] : d->white, nil, ZP);
 	if(*winp == nil){
 		freescreen(*scrp);
