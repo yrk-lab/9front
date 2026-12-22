@@ -1825,7 +1825,8 @@ runcmd(Vmx *vmx)
 			markcmddone(p, &pp);
 			continue;
 		}
-		if(p->scratched)
+		/* a quit stands: a killed process may close ctl with notes pending */
+		if(p->scratched && p->cmd != cmdquit)
 			error(Eintr);
 		p->retval = p->cmd(p, p->va);
 		poperror();
@@ -2389,10 +2390,12 @@ vmxremove(Chan *ch)
 	vmxclunk(ch);
 	if(SLOT(ch->qid) == -1 || FILE(ch->qid) != Qctl)
 		error(Eperm);
-	vmx = vmxent(ch->qid);
-	if(vmx == nil)
+	qlock(&vmxtablock);	/* not eqlock, which a note interrupts */
+	vmx = vmxlook(SLOT(ch->qid));
+	if(vmx == nil){
+		qunlock(&vmxtablock);
 		error(Enonexist);
-	qlock(&vmxtablock);
+	}
 	old = moribund;
 	moribund = nil;
 	qunlock(&vmxtablock);
