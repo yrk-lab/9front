@@ -127,7 +127,7 @@ getlba(IDE *d)
 	int he;
 
 	if((d->head & 0x40) != 0)
-		return d->sec | d->cyl << 8 | (d->head & 0xf) << 16;
+		return d->sec | d->cyl << 8 | (d->head & 0xf) << 24;
 	if(d->sec == 0 || d->sec > d->lsec)
 		return -1;
 	he = d->head & 0xf;
