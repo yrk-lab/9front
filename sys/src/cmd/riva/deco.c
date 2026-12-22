@@ -227,6 +227,10 @@ wborder(Window *w)
  * at the screen's dpi), in the desk mark's colour at the bottom right
  */
 static Image	*logo;
+static int	logody;	/* the dpi down it is made at */
+static int	bootdy;	/* the boot screen's logo's */
+static char	*logosrc;	/* the outlines */
+static int	nlogosrc;
 
 enum { Logomax = 64*1024, Logodpi = 125 };
 
@@ -262,50 +266,43 @@ bootxdpi(int dy)
 }
 
 /*
- * the dpi the kernel draws the boot screen's logo at: the screen's
- * if the kernel knows it (vgactl's dpi line), else memlogo's own, not
- * libdraw's guess; off the console (no #v), the screen's
+ * the logo's dpi: the screen's if the kernel knows it (vgactl's dpi
+ * line), else memlogo's own, not libdraw's guess; and the boot
+ * screen's, the dpi the kernel made its logo at (the logodpi line),
+ * which the dpi aux/vga sets later does not change.  Off the
+ * console (no #v), the screen's for both
  */
-static int
-logody(void)
+static void
+logodpis(void)
 {
 	char buf[1024], *p;
 	int fd, n;
 
+	logody = bootdy = display->dpi;
 	if((fd = open("#v/vgactl", OREAD)) < 0)
-		return display->dpi;
+		return;
 	n = read(fd, buf, sizeof buf-1);
 	close(fd);
+	logody = bootdy = Logodpi;
 	if(n <= 0)
-		return Logodpi;
+		return;
 	buf[n] = 0;
 	if((p = strstr(buf, "\ndpi ")) != nil && atoi(p+5) > 0)
-		return atoi(p+5);
-	return Logodpi;
+		logody = bootdy = atoi(p+5);
+	if((p = strstr(buf, "\nlogodpi ")) != nil && atoi(p+9) > 0)
+		bootdy = atoi(p+9);
 }
 
+/* the logo at dy down, from its outlines */
 static Image*
-readlogo(char *file)
+mklogo(int dy)
 {
 	Memimage *m;
 	Image *i;
 	uchar *b;
-	char *s;
-	int fd, n, k, dy;
+	int n;
 
-	if((fd = open(file, OREAD)) < 0)
-		return nil;
-	s = malloc(Logomax);
-	n = 0;
-	while(s != nil && n < Logomax && (k = read(fd, s+n, Logomax-n)) > 0)
-		n += k;
-	close(fd);
-	if(s == nil)
-		return nil;
-	memimageinit();
-	dy = logody();
-	m = memlogo(s, n, bootxdpi(dy), dy);
-	free(s);
+	m = memlogo(logosrc, nlogosrc, bootxdpi(dy), dy);
 	if(m == nil)
 		return nil;
 	i = nil;
@@ -318,13 +315,36 @@ readlogo(char *file)
 	return i;
 }
 
+/* the outlines from file, the logo made from them */
+static Image*
+readlogo(char *file)
+{
+	char *s;
+	int fd, n, k;
+
+	if((fd = open(file, OREAD)) < 0)
+		return nil;
+	s = malloc(Logomax);
+	n = 0;
+	while(s != nil && n < Logomax && (k = read(fd, s+n, Logomax-n)) > 0)
+		n += k;
+	close(fd);
+	if(s == nil)
+		return nil;
+	memimageinit();
+	logosrc = s;
+	nlogosrc = n;
+	logodpis();
+	return mklogo(logody);
+}
+
 void
 backdrop(void)
 {
 	Rectangle r;
 	int i;
 
-	if(logo == nil)
+	if(logo == nil && logosrc == nil)
 		logo = readlogo("/lib/riva/logo");
 	if(logo == nil || Dy(logo->r) > Dy(screen->r)/2 || Dx(logo->r) > Dx(screen->r)/2){
 		background = role[DDesk];
@@ -376,36 +396,49 @@ enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Ste
 
 /*
  * frame k of Steps of the glide on i: the logo from the boot screen's
- * place (k = 0) to the backdrop's mark (k = Steps), easing out, the
- * desk and the logo's colour from the boot screen's to the theme's
+ * place and size (k = 0) to the backdrop's mark (k = Steps), easing
+ * out, the desk and the logo's colour from the boot screen's to the
+ * theme's.  When the boot screen's logo was made at another dpi than
+ * the mark, each frame between makes its own at a dpi between
  */
 static int
 glideframe(Image *i, int k)
 {
 	Rectangle s;
-	Point c, p0, p1, p;
-	Image *desk, *col;
+	Point c, sz, p0, p1, p;
+	Image *desk, *col, *l;
+	int e, dy;
 
+	e = k*(2*Steps-k);	/* of Steps*Steps */
+	dy = bootdy + (logody-bootdy)*e/(Steps*Steps);
+	l = logo;
+	if(dy != logody && (l = mklogo(dy)) == nil)
+		l = logo;
 	/* on the first monitor, as the boot screen */
 	s = mon[0].r;
 	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
-	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
-	p1 = subpt(s.max, subpt(logo->r.max, logo->r.min));
+	sz = subpt(l->r.max, l->r.min);
+	p0 = subpt(c, divpt(sz, 2));
+	p1 = subpt(s.max, sz);
 	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
 	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Steps));
 	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Steps));
 	if(desk == nil || col == nil){
 		freeimage(desk);
 		freeimage(col);
+		if(l != logo)
+			freeimage(l);
 		return -1;
 	}
-	p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
-	p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
+	p.x = p0.x + (p1.x-p0.x)*e/(Steps*Steps);
+	p.y = p0.y + (p1.y-p0.y)*e/(Steps*Steps);
 	draw(i, screen->r, desk, nil, ZP);
-	draw(i, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
+	draw(i, rectaddpt(rectsubpt(l->r, l->r.min), p), col, l, l->r.min);
 	flushimage(display, 1);
 	freeimage(desk);
 	freeimage(col);
+	if(l != logo)
+		freeimage(l);
 	return 0;
 }
 
