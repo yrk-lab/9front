@@ -14,13 +14,7 @@ static int quiet;
  * the bios clock (18.2 Hz) at each stage, passed to the kernel as
  * *bootms=config wait load vbe, each in ms (55 ms steps)
  */
-static ulong ticks[5];
-
-void
-tick(int i)
-{
-	ticks[i] = *(volatile ulong*)0x46c;
-}
+static ulong ticks[5] = { ~0UL };
 
 void
 putc(int c)
@@ -51,7 +45,7 @@ readn(void *f, void *data, int len)
 	p = data;
 	e = p + len;
 	while(p < e){
-		if(((ulong)p & 0xF000) == 0 && !quiet){
+		if(((ulong)p & 0xC000) == 0 && !quiet){	/* reads are up to 16K */
 			putc('\b');
 			putc(hex[((ulong)p>>16)&0xF]);
 		}
@@ -117,6 +111,16 @@ strchr(char *s, int c)
 			return s;
 
 	return nil;
+}
+
+/*
+ * 9bootiso reads itself in with what is above, which has to be in its
+ * first 2K: add code from here on
+ */
+void
+tick(int i)
+{
+	ticks[i] = *(volatile ulong*)0x46c;
 }
 
 void
@@ -267,6 +271,8 @@ configure(void *f, char *path)
 
 	if(once){
 		once = 0;
+		if(ticks[0] == ~0UL)
+			tick(0);
 Clear:
 		memset(BOOTLINE, 0, BOOTLINELEN);
 

@@ -221,6 +221,7 @@ TEXT pxepoff(SB), $0
  *	DL drive
  *	AX:BX lba32,
  *	0000:SI buffer
+ *	BP # of sectors
  */
 TEXT readsect16(SB), $0
 	PUSHA
@@ -234,8 +235,7 @@ TEXT readsect16(SB), $0
 	PUSHR(rCX)		/* dword buffer */
 	PUSHR(rSI)
 
-	INC(rCX)
-	PUSHR(rCX)		/* word # of sectors */
+	PUSHR(rBP)		/* word # of sectors */
 
 	PUSHI(0x0010)		/* byte reserved, byte packet size */
 
@@ -254,7 +254,17 @@ _readok:
 	CLR(rAX)
 	RET
 
+#ifdef FAT
+/* readsects(drive, lba, buf, n) */
+TEXT readsects(SB), $0
+	MOVL 16(SP), BP
+	JMP _readsects
+#endif
+
+/* readsect(drive, lba, buf) */
 TEXT readsect(SB), $0
+	MOVL $1, BP
+_readsects:
 	MOVL 4(SP), DX
 	MOVW 8(SP), AX
 	MOVW 10(SP), BX

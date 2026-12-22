@@ -7,6 +7,7 @@
 enum {
 	Sectsz = 0x200,
 	Dirsz = 0x20,
+	Nbuf = 32,	/* sectors read at once */
 	Maxpath = 64,
 	Fat12 = 1,
 	Fat16 = 2,
@@ -30,6 +31,7 @@ struct Fat
 	ulong dirstart; /* LBA for FAT16, cluster for FAT32 */
 	ulong dirents;
 	ulong datalba;
+	ulong nread;	/* sectors the bios will read at once */
 	ulong fatcache;	/* lba of the fat sector in fatbuf */
 	uchar fatbuf[Sectsz];
 };
@@ -38,12 +40,11 @@ struct File
 {
 	Fat *fat;
 	ulong lba;
-	ulong clust;
-	ulong lbaoff;
+	ulong nsect;	/* sectors from lba on that are the file's */
+	ulong clust;	/* the cluster after them */
 	ulong len;
 	uchar *rp;
 	uchar *ep;
-	uchar buf[Sectsz];
 };
 
 struct Dir
@@ -105,6 +106,13 @@ struct Pbs32
 };
 
 int readsect(ulong drive, ulong lba, void *buf);
+int readsects(ulong drive, ulong lba, void *buf, ulong n);
+
+/*
+ * the open file's data; the bios is given it as 0000:offset, so all
+ * of it, the end of the bss, has to be below 0x10000
+ */
+static uchar iobuf[Nbuf*Sectsz];
 
 void
 unload(void)
@@ -156,26 +164,51 @@ readnext(File *fp, ulong clust)
 	return idx;
 }
 
+/*
+ * fill iobuf with the file's next sectors: as many as are in a row on
+ * the disk, over clusters that follow each other, in one bios call
+ */
+static int
+fill(File *fp)
+{
+	Fat *fat = fp->fat;
+	ulong c, n;
+
+	if(fp->nsect == 0){
+		c = fp->clust;
+		if(c < 2 || c >= fat->eofmark)
+			return -1;
+		fp->lba = (c - 2) * fat->clustsize + fat->datalba;
+		do{
+			fp->nsect += fat->clustsize;
+			fp->clust = readnext(fp, c);
+		}while(fp->clust == ++c && c < fat->eofmark && fp->nsect < Nbuf);
+	}
+	n = (fp->len - 1) / Sectsz + 1;
+	if(n > fp->nsect)
+		n = fp->nsect;
+	if(n > fat->nread)
+		n = fat->nread;
+	if(readsects(fat->drive, fp->lba, iobuf, n)){
+		/* maybe a bios that won't read as many */
+		if(n == 1 || readsect(fat->drive, fp->lba, iobuf))
+			return -1;
+		n = fat->nread = 1;
+	}
+	fp->lba += n;
+	fp->nsect -= n;
+	fp->rp = iobuf;
+	fp->ep = iobuf + n*Sectsz;
+	return 0;
+}
+
 int
 read(void *f, void *data, int len)
 {
 	File *fp = f;
-	Fat *fat = fp->fat;
 
-	if(fp->len > 0 && fp->rp >= fp->ep){
-		if(fp->clust != ~0U){
-			if(fp->lbaoff % fat->clustsize == 0){
-				if(fp->clust < 2 || fp->clust >= fat->eofmark)
-					return -1;
-				fp->lbaoff = (fp->clust - 2) * fat->clustsize;
-				fp->clust = readnext(fp, fp->clust);
-				fp->lba = fp->lbaoff + fat->datalba;
-			}
-			fp->lbaoff++;
-		}
-		if(readsect(fat->drive, fp->lba++, fp->rp = fp->buf))
-			return -1;
-	}
+	if(fp->len > 0 && fp->rp >= fp->ep && fill(fp) < 0)
+		return -1;
 	if(fp->len < len)
 		len = fp->len;
 	if(len > (fp->ep - fp->rp))
@@ -228,14 +261,14 @@ dirclust(Dir *d)
 }
 
 static void
-fileinit(File *fp, Fat *fat, ulong lba)
+fileinit(File *fp, Fat *fat, ulong clust)
 {
 	fp->fat = fat;
-	fp->lba = lba;
+	fp->lba = 0;
+	fp->nsect = 0;
+	fp->clust = clust;
 	fp->len = 0;
-	fp->lbaoff = 0;
-	fp->clust = ~0U;
-	fp->rp = fp->ep = fp->buf + Sectsz;
+	fp->rp = fp->ep = iobuf;
 }
 
 static int
@@ -246,12 +279,14 @@ fatwalk(File *fp, Fat *fat, char *path)
 	Dir d;
 
 	if(fat->ver == Fat32){
-		fileinit(fp, fat, 0);
-		fp->clust = fat->dirstart;
+		fileinit(fp, fat, fat->dirstart);
 		fp->len = ~0U;
 	}else{
-		fileinit(fp, fat, fat->dirstart);
+		/* no clusters, just sectors */
+		fileinit(fp, fat, ~0U);
+		fp->lba = fat->dirstart;
 		fp->len = fat->dirents * Dirsz;
+		fp->nsect = (fp->len + Sectsz-1) / Sectsz;
 	}
 	for(;;){
 		if(readn(fp, &d, Dirsz) != Dirsz)
@@ -264,8 +299,7 @@ fatwalk(File *fp, Fat *fat, char *path)
 			end = path + strlen(path);
 		j = end - path;
 		if(i == j && memcmp(name, path, j) == 0){
-			fileinit(fp, fat, 0);
-			fp->clust = dirclust(&d);
+			fileinit(fp, fat, dirclust(&d));
 			fp->len = GETLONG(d.len);
 			if(*end == 0)
 				return 0;
@@ -287,6 +321,7 @@ conffat(Fat *fat, void *buf)
 	uint fatsize, volsize, datasize, reserved;
 	uint ver, dirsize, dirents, clusters;
 
+	fat->nread = Nbuf;
 	fat->fatcache = ~0UL;
 
 	if(GETSHORT(p->sectsize) != Sectsz)
