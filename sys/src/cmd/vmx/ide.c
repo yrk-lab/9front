@@ -42,7 +42,8 @@ struct IDE {
 	u8int head;
 	int fd;
 	vlong size;
-	int pcyl, phead, psec;
+	int pcyl, phead, psec;	/* bios geometry */
+	int acyl, ahead, asec;	/* ata default geometry: at most 16 heads */
 	int lcyl, lhead, lsec;
 	/* atapi */
 	uchar pkt[12];
@@ -896,11 +897,11 @@ idecmd(IDE *d, u8int cmd)
 		strcpy((char*)p+46, ".2.781  ");
 		sprint((char*)p+54, "%-40s", "jhidks s");
 		PUT16(p, 0, 0x40);
-		PUT16(p, 2, d->pcyl);
-		PUT16(p, 6, d->phead);
-		PUT16(p, 8, d->psec << 9);
+		PUT16(p, 2, d->acyl);
+		PUT16(p, 6, d->ahead);
+		PUT16(p, 8, d->asec << 9);
 		PUT16(p, 10, 512);
-		PUT16(p, 12, d->psec);
+		PUT16(p, 12, d->asec);
 		PUT16(p, 98, 0x200);
 		if(d->lsec != 0){
 			PUT16(p, 106, 1);
@@ -1097,10 +1098,24 @@ mkideblk(char *fn)
 		werrstr("disk file too small");
 		return -1;
 	}
+	/*
+	 * the bios geometry of a big disk has 255 heads; the drive's own
+	 * geometry has at most 16, or Windows takes cyl*heads*sec as the
+	 * disk's size (8 GB) instead of the LBA sector count
+	 */
+	if(d->phead <= 16){
+		d->acyl = d->pcyl;
+		d->ahead = d->phead;
+		d->asec = d->psec;
+	}else{
+		d->ahead = 16;
+		d->asec = 63;
+		d->acyl = d->size / (16*63) > 16383 ? 16383 : d->size / (16*63);
+	}
 	/* the current CHS translation starts as the default one, as on a real drive */
-	d->lcyl = d->pcyl;
-	d->lhead = d->phead;
-	d->lsec = d->psec;
+	d->lcyl = d->acyl;
+	d->lhead = d->ahead;
+	d->lsec = d->asec;
 	if(idediskno < 2){
 		cmos[0x12] |= 0xf << (1-idediskno) * 4;
 		cmos[0x19 + idediskno] = 47;
