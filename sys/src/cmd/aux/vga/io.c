@@ -212,6 +212,25 @@ vgactlw(char* attr, char* val)
 	ctlclean = 0;
 }
 
+/* vgactlw that tells instead of failing: -1 if the kernel refused it */
+int
+vgactltry(char* attr, char* val)
+{
+	int len;
+	char buf[128];
+
+	if(ctlfd == -1)
+		ctlfd = devopen("#v/vgactl", ORDWR);
+
+	seek(ctlfd, 0, 0);
+	len = snprint(buf, sizeof buf, "%s %s", attr, val);
+	trace("+vgactltry %s\n", buf);
+	if(write(ctlfd, buf, len) != len)
+		return -1;
+	ctlclean = 0;
+	return 0;
+}
+
 void
 vgactlpci(Pcidev *p)
 {

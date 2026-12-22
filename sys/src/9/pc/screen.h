@@ -124,6 +124,7 @@ struct VGAscr {
 
 	Rectangle	disp[4];	/* monitors' parts of the screen (extend); none: all on one */
 	int	ndisp;
+	int	dispdpi[4];	/* each one's dpi; 0: not known */
 };
 
 extern VGAscr vgascreen[];

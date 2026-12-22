@@ -292,6 +292,7 @@ enum
 	Scrollsize	=	12,
 	Scrollgap	=	4,
 	Margin =		4,
+	Pagepad =		6,
 	Border =		2,
 	Space  =		2,
 	Tabspace =	30,

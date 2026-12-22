@@ -122,10 +122,10 @@ menushow(Menu0 *m)
 		r.max.y = p.y+f->height;
 		c = im;
 		if(i == m->selection){
-			draw(m->window, r, m->selectcolor->image, nil, ZP);
+			draw(m->window, Rect(clipr.min.x, r.min.y, clipr.max.x, r.max.y), m->selectcolor->image, nil, ZP);
 			c = m->selecttextcolor->image;
 		}
-		q = _ctlalignpoint(r, stringwidth(f, m->line[i]), f->height, m->align%3);
+		q = _ctlalign(r, stringwidth(f, m->line[i]), f->height, m->align%3);
 		_string(m->window, q, c,
 			ZP, f, m->line[i], nil, strlen(m->line[i]),
 			clipr, nil, ZP, SoverD);
@@ -154,7 +154,7 @@ menusize(Menu0 *m)
 		y += f->height;
 	}
 
-	return Pt(x+2*m->border, y+2*m->border);
+	return Pt(x+2*m->border+2*_ctlpad(), y+2*m->border);
 }
 
 static void

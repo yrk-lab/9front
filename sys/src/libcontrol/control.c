@@ -546,8 +546,24 @@ _ctlalignment(char *s)
 	return i;
 }
 
+/* text to a control's left or right edge */
+int
+_ctlpad(void)
+{
+	return scalesize(display, 4);
+}
+
+/* text kept a few pixels off r's left and right edges */
 Point
 _ctlalignpoint(Rectangle r, int dx, int dy, int align)
+{
+	r.min.x += _ctlpad();
+	r.max.x -= _ctlpad();
+	return _ctlalign(r, dx, dy, align);
+}
+
+Point
+_ctlalign(Rectangle r, int dx, int dy, int align)
 {
 	Point p;
 

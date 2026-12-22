@@ -144,6 +144,32 @@ linear(Vga* vga)
 }
 
 /*
+ * the dpi of display d (from 1; 0: the first that gives its size)
+ * at x pixels across, from its EDID's size; 0 if not known
+ */
+static int
+edpi(Vga *vga, int d, int x)
+{
+	int i, dx, dpi;
+	Edid *e;
+
+	for(i=0; i<nelem(vga->edid); i++){
+		if((e = vga->edid[i]) == nil || d != 0 && i != d-1)
+			continue;
+		dx = e->dxmm;
+		if(dx == 0)
+			dx = e->dxcm*10;
+		if(dx == 0)
+			continue;
+		dpi = (x*254 + dx*5) / (dx*10);
+		if(dpi < 50 || dpi > 1000)	/* a projector, or nonsense */
+			continue;
+		return dpi;
+	}
+	return 0;
+}
+
+/*
  * the screen's dpi from the chosen monitor, or else the first
  * that gives its size,
  * for the mode's width; *dpi in plan9.ini wins
@@ -152,27 +178,15 @@ static void
 setdpi(Vga *vga)
 {
 	char buf[16], *p;
-	int i, dx, dpi;
-	Edid *e;
+	int dpi;
 
 	if((p = getenv("*dpi")) != nil){
 		free(p);
 		return;
 	}
-	for(i=0; i<nelem(vga->edid); i++){
-		if((e = vga->edid[i]) == nil || vga->display != 0 && i != vga->display-1)
-			continue;
-		dx = e->dxmm;
-		if(dx == 0)
-			dx = e->dxcm*10;
-		if(dx == 0)
-			continue;
-		dpi = (vga->mode->x*254 + dx*5) / (dx*10);
-		if(dpi < 50 || dpi > 1000)	/* a projector, or nonsense */
-			continue;
+	if((dpi = edpi(vga, vga->display, vga->mode->x)) > 0){
 		snprint(buf, sizeof buf, "%d", dpi);
 		vgactlw("dpi", buf);
-		return;
 	}
 }
 
@@ -933,10 +947,19 @@ main(int argc, char** argv)
 
 			/* the monitors' parts of an extended screen */
 			if(vga->extmode != nil){
-				snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d",
+				/* with each one's dpi where its EDID gives its size */
+				snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d %d %d",
 					0, 0, vga->mode->x, vga->mode->y,
-					vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
-				vgactlw("display", buf);
+					vga->display != 0 ? edpi(vga, vga->display, vga->mode->x) : 0,
+					vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y,
+					edpi(vga, vga->extend, vga->extmode->x));
+				if(vgactltry("display", buf) < 0){
+					/* a kernel without dpi in display lines */
+					snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d",
+						0, 0, vga->mode->x, vga->mode->y,
+						vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
+					vgactlw("display", buf);
+				}
 			}
 			touchmap(vga);
 

@@ -175,7 +175,7 @@ textbuttonshow(Textbutton *t)
 		r.min = p;
 		r.max.x = p.x+dx;
 		r.max.y = p.y+f->height;
-		q = _ctlalignpoint(r, stringwidth(f, t->line[i]), f->height, t->align%3);
+		q = _ctlalign(r, stringwidth(f, t->line[i]), f->height, t->align%3);
 		_string(t->screen, q, im,
 			ZP, f, t->line[i], nil, strlen(t->line[i]),
 			clipr, nil, ZP, SoverD);

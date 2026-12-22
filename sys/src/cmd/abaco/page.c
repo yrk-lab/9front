@@ -463,9 +463,13 @@ pagerender1(Page *p)
 	p->vscrollr.max.x = r.min.x+Scrollsize;
 	r.max.y -= Scrollsize;
 	r.min.x += Scrollsize;
-	p->r = r;
 	p->vscrollr.max.y = r.max.y;
 	p->hscrollr.min.x = r.min.x;
+	/* the text kept off the scroll bar and the window's edges */
+	r = insetrect(r, scalesize(display, Pagepad));
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		r = p->all;
+	p->r = r;
 	laypage(p);
 	pageredraw(p);
 }
@@ -479,11 +483,26 @@ pagerender(Page *p)
 		pagerender1(p);
 }
 
+/* the band pagerender1 keeps round the text, in the page's colour */
+static
+void
+pagepad(Page *p)
+{
+	Rectangle r;
+
+	r = p->all;
+	r.min.x += Scrollsize;
+	r.max.y -= Scrollsize;
+	if(rectinrect(p->r, r))
+		border(p->b, r, scalesize(display, Pagepad), getbg(p), ZP);
+}
+
 void
 pageredraw(Page *p)
 {
 	Rectangle r;
 
+	pagepad(p);
 	r = p->lay->r;
 	if(Dx(r)==0 || Dy(r)==0){
 		draw(p->b, p->r, pagecolor(0xFFFFFF), nil, ZP);
@@ -527,7 +546,7 @@ pageselect1(Page *p)	/* when called, button 1 is down */
 
 		scrled = pagescrollxy(p, x, y);
 		npos = getpt(p, mp);
-		if(opos.y <  npos.y){
+		if(opos.y < npos.y || opos.y == npos.y && opos.x <= npos.x){
 			p->top = opos;
 			p->bot = npos;
 		}else{
