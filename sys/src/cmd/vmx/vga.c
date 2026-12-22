@@ -361,12 +361,16 @@ kbdlayout(char *fn)
 	Bterm(bp);
 }
 
+static int mousegrab;	/* Ctrl-Alt toggles; the pointer stays in the window */
+
 void
 keyproc(void *)
 {
 	int fd, n;
 	static char buf[256];
 	static uvlong kdown[8], nkdown[8];
+	static int ctlalt;
+	int ca;
 	uvlong set, rls;
 	int i, j;
 	char *s;
@@ -402,9 +406,11 @@ keyproc(void *)
 				}
 			if(k == nil) vmdebug("unknown key %d", r);
 		}
-		/* Ctrl and Alt together: put the guest pointer back under the host's */
-		if((nkdown[0]>>29 & 1) != 0 && (nkdown[0]>>56 & 1) != 0)
-			mouseresync = 1;
+		/* Ctrl and Alt pressed together: grab the pointer or let it go */
+		ca = (nkdown[0]>>29 & 1) != 0 && (nkdown[0]>>56 & 1) != 0;
+		if(ca && !ctlalt)
+			mousegrab = !mousegrab;
+		ctlalt = ca;
 		for(i = 0; i < 8; i++){
 			if(nkdown[i] == kdown[i]) continue;
 			set = nkdown[i] & ~kdown[i];
@@ -461,18 +467,22 @@ wctlproc(void *)
  * (Mresync), then moved by the exact host offsets, which holds as
  * long as the guest does not accelerate the pointer.  Positions are
  * kept relative to the guest screen, so moving the window is harmless.
+ * Ctrl-Alt grabs the pointer for a guest that accelerates it: the
+ * host pointer is kept in the window and only its moves are passed.
+ * Ctrl-Alt again, or another window becoming current, lets it go.
  */
 void
 mousethread(void *)
 {
 	Mouse m, mm;
-	Point p, last, size;
-	int gotm, hidden, in, cur;
+	Point p, last, size, mid;
+	int gotm, hidden, in, cur, grab;
 	ulong c;
 	static Cursor blank;
 
 	gotm = 0;
 	hidden = 0;
+	grab = 0;
 	mm.xy = ZP;
 	mm.buttons = 0;
 	last = ZP;
@@ -489,7 +499,20 @@ mousethread(void *)
 
 		switch(alt(a)){
 		case 0:
-			in = cur && mouseactive && ptinrect(m.xy, picr);
+			if(mousegrab && !(cur && mouseactive))
+				mousegrab = 0;
+			if(mousegrab != grab){
+				grab = mousegrab;
+				mid = divpt(addpt(picr.min, picr.max), 2);
+				if(grab){
+					/* grabbed: the host pointer stays in the window, only moves count */
+					moveto(mc, mid);
+					m.xy = mid;
+					last = subpt(mid, picr.min);
+				}else
+					mouseresync = 1;
+			}
+			in = grab || cur && mouseactive && ptinrect(m.xy, picr);
 			if(in != hidden){
 				setcursor(mc, in ? &blank : nil);
 				hidden = in;
@@ -505,8 +528,8 @@ mousethread(void *)
 				break;
 			}
 			p = subpt(m.xy, picr.min);
-			if((mouseresync || !eqpt(size, subpt(picr.max, picr.min))) && m.buttons == 0){
-				/* new mode, guest mouse reset or Ctrl-Alt: position unknown */
+			if(!grab && (mouseresync || !eqpt(size, subpt(picr.max, picr.min))) && m.buttons == 0){
+				/* new mode, guest mouse reset or grab let go: position unknown */
 				mouseresync = 0;
 				size = subpt(picr.max, picr.min);
 				mm.xy = p;
@@ -515,6 +538,13 @@ mousethread(void *)
 				mm.xy = addpt(mm.xy, subpt(p, last));
 			mm.buttons = mm.buttons & Mresync | m.buttons;
 			last = p;
+			if(grab){
+				mid = divpt(addpt(picr.min, picr.max), 2);
+				if(!ptinrect(m.xy, insetrect(Rpt(mid, mid), -50))){
+					moveto(mc, mid);
+					last = subpt(mid, picr.min);
+				}
+			}
 			gotm = 1;
 			break;
 		case 1:
@@ -524,11 +554,17 @@ mousethread(void *)
 			gotm = 0;
 			break;
 		case 2:
-			/* another window took over: show the host pointer there */
+			/* another window took over: show the host pointer there, let go */
 			cur = c;
-			if(!cur && hidden){
-				setcursor(mc, nil);
-				hidden = 0;
+			if(!cur){
+				if(grab){
+					mousegrab = grab = 0;
+					mouseresync = 1;
+				}
+				if(hidden){
+					setcursor(mc, nil);
+					hidden = 0;
+				}
 			}
 			break;
 		}
