@@ -463,9 +463,13 @@ pagerender1(Page *p)
 	p->vscrollr.max.x = r.min.x+Scrollsize;
 	r.max.y -= Scrollsize;
 	r.min.x += Scrollsize;
-	p->r = r;
 	p->vscrollr.max.y = r.max.y;
 	p->hscrollr.min.x = r.min.x;
+	/* the text kept off the scroll bar and the window's edges */
+	r = insetrect(r, scalesize(display, Pagepad));
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		r = p->all;
+	p->r = r;
 	laypage(p);
 	pageredraw(p);
 }

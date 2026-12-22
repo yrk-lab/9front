@@ -43,7 +43,7 @@ wininit(Window *w, Window *, Rectangle r)
 	r1.max.y = r.max.y - font->height - 1;
 	w->page.all = r1;
 	w->page.b = screen;
-	draw(screen, r1, display->white, nil, ZP);
+	draw(screen, r1, pagecolor(0xFFFFFF), nil, ZP);
 	r1.min.y = r1.max.y++;
 	draw(screen, r1, tagcols[BORD], nil, ZP);
 	r1.min.y = r1.max.y;
@@ -85,7 +85,7 @@ winresize(Window *w, Rectangle r, int safe)
 			w->r.max.y = r1.min.y;
 			return w->r.max.y;
 		}
-		draw(screen, r1, display->white, nil, ZP);
+		draw(screen, r1, pagecolor(0xFFFFFF), nil, ZP);
 		w->page.all = r1;
 		pagerender(&w->page);
 		r1.min.y = r1.max.y++;

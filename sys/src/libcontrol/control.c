@@ -546,21 +546,24 @@ _ctlalignment(char *s)
 	return i;
 }
 
+enum { Ctlpad = 4 };	/* text to a control's left or right edge */
+
 Point
 _ctlalignpoint(Rectangle r, int dx, int dy, int align)
 {
 	Point p;
 
 	p = r.min;	/* in case of trouble */
+	/* text kept a few pixels off the left and right edges */
 	switch(align%3){
 	case 0:	/* left */
-		p.x = r.min.x;
+		p.x = r.min.x + scalesize(display, Ctlpad);
 		break;
 	case 1:	/* center */
 		p.x = r.min.x+(Dx(r)-dx)/2;
 		break;
 	case 2:	/* right */
-		p.x = r.max.x-dx;
+		p.x = r.max.x-dx - scalesize(display, Ctlpad);
 		break;
 	}
 	switch((align/3)%3){
