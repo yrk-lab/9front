@@ -5,9 +5,16 @@
 
 /*
  * bootquiet=1: plan9.ini's lines, the memory map and the loading are
- * not shown; errors and the prompt to edit still are
+ * not shown; errors and the prompt to edit still are, and the wait
+ * for a key after plan9.ini is 0.3 s instead of 1 s
  */
 static int quiet;
+
+/*
+ * the bios clock (18.2 Hz) at each stage, passed to the kernel as
+ * *bootms=config wait load vbe, each in ms (55 ms steps)
+ */
+static ulong ticks[5] = { ~0UL };
 
 void
 putc(int c)
@@ -38,7 +45,7 @@ readn(void *f, void *data, int len)
 	p = data;
 	e = p + len;
 	while(p < e){
-		if(((ulong)p & 0xF000) == 0 && !quiet){
+		if(((ulong)p & 0xC000) == 0 && !quiet){	/* reads are up to 16K */
 			putc('\b');
 			putc(hex[((ulong)p>>16)&0xF]);
 		}
@@ -104,6 +111,16 @@ strchr(char *s, int c)
 			return s;
 
 	return nil;
+}
+
+/*
+ * 9bootiso reads itself in with what is above, which has to be in its
+ * first 2K: add code from here on
+ */
+void
+tick(int i)
+{
+	ticks[i] = *(volatile ulong*)0x46c;
 }
 
 void
@@ -254,6 +271,8 @@ configure(void *f, char *path)
 
 	if(once){
 		once = 0;
+		if(ticks[0] == ~0UL)
+			tick(0);
 Clear:
 		memset(BOOTLINE, 0, BOOTLINELEN);
 
@@ -333,8 +352,10 @@ Loop:
 		close(f);
 		f = nil;
 
-		if(kern != nil && (nowait==0 || timeout(1000)))
+		tick(1);
+		if(kern != nil && (nowait==0 || timeout(quiet ? 300 : 1000)))
 			goto Loop;
+		tick(2);
 	}
 
 	if(kern == nil){
@@ -743,6 +764,23 @@ vbeconf(void)
 	*confend = 0;
 }
 
+/* *bootms=config wait load vbe, in ms */
+static void
+bootms(void)
+{
+	int i;
+
+	memmove(confend, "*bootms=", 8);
+	confend += 8;
+	for(i = 1; i < 5; i++){
+		if(i > 1)
+			*confend++ = ' ';
+		confend = decfmt(confend, (ticks[i] - ticks[i-1])*55);
+	}
+	*confend++ = '\n';
+	*confend = 0;
+}
+
 static ulong
 beswal(ulong l)
 {
@@ -792,9 +830,12 @@ bootkern(void *f)
 	close(f);
 	unload();
 
+	tick(3);
 	if(!quiet)
 		print("boot\n");
 	vbeconf();
+	tick(4);
+	bootms();
 
 	jump(e);
 

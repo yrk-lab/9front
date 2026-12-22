@@ -31,6 +31,7 @@ void print(char *s);
 
 char *configure(void *f, char *path);
 char *bootkern(void *f);
+void tick(int i);
 
 /* a20.s */
 int a20(void);
