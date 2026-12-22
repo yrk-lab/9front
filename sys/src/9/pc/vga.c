@@ -49,7 +49,6 @@ static int	fresh = Nline;	/* lines since a window system went: the strip shows n
 static int	legend;
 static Memimage	*logo;
 static int	logogen;	/* counts the logos made */
-int	logodpi;	/* the dpi down the logo was made at, 0 if none */
 static Memimage	*small;	/* the logo made smaller for the full console */
 static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
 static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
@@ -171,7 +170,6 @@ loadlogo(VGAscr *scr)
 	freememimage(logo);
 	logo = memlogo((char*)p, n, dx, dy);
 	logodx = dx;
-	logodpi = logo != nil? dy : 0;
 	logogen++;
 }
 
