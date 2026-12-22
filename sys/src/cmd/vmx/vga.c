@@ -35,7 +35,6 @@ static Image *img, *bg;
 static Mousectl *mc;
 static Rectangle picr;
 Channel *kbdch, *mousech;
-u8int mousegrab;
 extern u8int mouseactive;
 static uchar *sfb;
 
@@ -362,8 +361,6 @@ kbdlayout(char *fn)
 	Bterm(bp);
 }
 
-static vlong kbwatchdog; /* used to release mouse grabbing if keyproc is stuck */
-
 void
 keyproc(void *)
 {
@@ -386,11 +383,9 @@ keyproc(void *)
 			memmove(buf, buf+n, sizeof(buf)-n);
 		}
 		if(buf[0] == 0){
-			kbwatchdog = 0;
 			n = read(fd, buf, sizeof(buf)-1);
 			if(n <= 0)
 				sysfatal("read /dev/kbd: %r");
-			kbwatchdog = nanosec();
 			buf[n-1] = 0;
 			buf[n] = 0;
 		}
@@ -407,10 +402,9 @@ keyproc(void *)
 				}
 			if(k == nil) vmdebug("unknown key %d", r);
 		}
-		if(mousegrab && (nkdown[0]>>29 & 1) != 0 && (nkdown[0]>>56 & 1) != 0){
-			mousegrab = 0;
-			setcursor(mc, nil);
-		}
+		/* Ctrl and Alt together: put the guest pointer back under the host's */
+		if((nkdown[0]>>29 & 1) != 0 && (nkdown[0]>>56 & 1) != 0)
+			mouseresync = 1;
 		for(i = 0; i < 8; i++){
 			if(nkdown[i] == kdown[i]) continue;
 			set = nkdown[i] & ~kdown[i];
@@ -427,57 +421,71 @@ keyproc(void *)
 	}
 }
 
+/*
+ * The guest pointer follows the host pointer while it is over the
+ * guest screen; nothing is grabbed and the host pointer is hidden
+ * there, so only one pointer shows.  The PS/2 mouse only reports
+ * moves: the guest pointer is first pinned at 0,0 by a large move
+ * (Mresync), then moved by the exact host offsets, which holds as
+ * long as the guest does not accelerate the pointer.  Positions are
+ * kept relative to the guest screen, so moving the window is harmless.
+ */
 void
 mousethread(void *)
 {
-	Mouse m;
-	static Mouse mm, om;
-	int gotm;
-	Point mid;
-	Rectangle grabout;
-	int clicked;
+	Mouse m, mm;
+	Point p, last, size;
+	int gotm, hidden, in;
 	static Cursor blank;
-	
+
 	gotm = 0;
-	clicked = 0;
+	hidden = 0;
+	mm.xy = ZP;
+	mm.buttons = 0;
+	last = ZP;
+	size = ZP;
+	mouseresync = 1;
 	for(;;){
 		Alt a[] = {
 			{mc->c, &m, CHANRCV},
 			{mousech, &mm, gotm ? CHANSND : CHANNOP},
 			{nil, nil, CHANEND},
 		};
-		
+
 		switch(alt(a)){
 		case 0:
-			mid = divpt(addpt(picr.max, picr.min), 2);
-			grabout = insetrect(Rpt(mid, mid), -50);
-			if(!ptinrect(m.xy, picr)){
-				clicked = 0;
-				break;
+			in = mouseactive && ptinrect(m.xy, picr);
+			if(in != hidden){
+				setcursor(mc, in ? &blank : nil);
+				hidden = in;
 			}
-			if(!mousegrab){
-				if(clicked && (m.buttons & 1) == 0 && mouseactive){
-					mousegrab = 1;
-					setcursor(mc, &blank);
+			if(!mouseactive)
+				break;
+			if(!in){
+				/* dragged off the guest screen: pass the buttons, not the moves */
+				if(m.buttons != (mm.buttons & ~Mresync)){
+					mm.buttons = mm.buttons & Mresync | m.buttons;
+					gotm = 1;
 				}
-				clicked = m.buttons & 1;
 				break;
 			}
-			if(kbwatchdog != 0 && nanosec() - kbwatchdog > 1000ULL*1000*1000)
-				mousegrab = 0;
+			p = subpt(m.xy, picr.min);
+			if((mouseresync || !eqpt(size, subpt(picr.max, picr.min))) && m.buttons == 0){
+				/* new mode, guest mouse reset or Ctrl-Alt: position unknown */
+				mouseresync = 0;
+				size = subpt(picr.max, picr.min);
+				mm.xy = p;
+				mm.buttons = Mresync;
+			}else
+				mm.xy = addpt(mm.xy, subpt(p, last));
+			mm.buttons = mm.buttons & Mresync | m.buttons;
+			last = p;
 			gotm = 1;
-			if(!ptinrect(m.xy, grabout)){
-				moveto(mc, mid);
-				m.xy = mid;
-				om.xy = mid;
-			}
-			mm.xy = addpt(mm.xy, subpt(m.xy, om.xy));
-			om = m;
-			mm.buttons = m.buttons;
 			break;
 		case 1:
 			sendnotif(i8042kick, nil);
-			mm.xy = Pt(0,0);
+			mm.xy = ZP;
+			mm.buttons &= ~Mresync;
 			gotm = 0;
 			break;
 		}

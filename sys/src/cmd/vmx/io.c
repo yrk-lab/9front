@@ -661,6 +661,7 @@ struct I8042 {
 };
 Channel *kbdch, *mousech;
 u8int mouseactive;
+int mouseresync;
 typedef struct PCKeyb PCKeyb;
 struct PCKeyb {
 	u8int buf[64];
@@ -685,6 +686,8 @@ struct PCMouse {
 	u8int scaling21, res;
 	u8int ratepp, ratep, rate;
 	int scroll;
+	int pinning;	/* moving the guest pointer to the top-left corner */
+	Point target;	/* where to move it from there */
 } mouse = {
 	.res = 2,
 	.rate = 100
@@ -752,8 +755,19 @@ updatemouse(void)
 	Mouse m;
 	
 	while(nbrecv(mousech, &m) > 0){
-		mouse.xy = addpt(mouse.xy, m.xy);
-		mouse.buttons = m.buttons;
+		if(m.buttons & Mresync){
+			/*
+			 * the guest pointer goes to its top-left corner,
+			 * where its position is known, then to m.xy
+			 */
+			mouse.xy = Pt(-Mpinmove, -Mpinmove);
+			mouse.target = m.xy;
+			mouse.pinning = 1;
+		}else if(mouse.pinning)
+			mouse.target = addpt(mouse.target, m.xy);
+		else
+			mouse.xy = addpt(mouse.xy, m.xy);
+		mouse.buttons = m.buttons & ~Mresync;
 		if(m.buttons & 24)
 			mouse.scroll += (m.buttons>>2 & 6) - 3;
 		mouse.gotmouse = 1;
@@ -767,6 +781,8 @@ clearmouse(void)
 	mouse.xy = Pt(0, 0);
 	mouse.scroll = 0;
 	mouse.gotmouse = 0;
+	mouse.pinning = 0;
+	mouseresync = 1;
 }
 
 static void
@@ -794,6 +810,10 @@ mousepacket(int force)
 	mouse.xy.x -= dx;
 	mouse.xy.y += dy;
 	mouse.scroll -= dz;
+	if(mouse.pinning && eqpt(mouse.xy, ZP)){
+		mouse.xy = mouse.target;
+		mouse.pinning = 0;
+	}
 	mouse.gotmouse = mouse.xy.x != 0 || mouse.xy.y != 0 || mouse.scroll != 0;
 }
 
