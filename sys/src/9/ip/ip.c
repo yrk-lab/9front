@@ -344,6 +344,12 @@ ipiput4(Fs *f, Ipifc *ifc, Block *bp)
 		if(!ip->iprouting)
 			goto drop;
 
+		/* don't forward link-local (rfc3927 2.7) */
+		if(isv4linklocal(h->src) || isv4linklocal(h->dst)){
+			ip->stats[OutDiscards]++;
+			goto drop;
+		}
+
 		/* don't forward to source's network */
 		rh.r = nil;
 		rh.a = nil;

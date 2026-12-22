@@ -488,8 +488,12 @@ sendarpreq(Fs *f, Arpent *a)
 /*
  *  send a gratuitous arp to refresh arp caches
  */
+/*
+ *  gratuitous arp for ip, or with probe, an rfc3927 probe
+ *  for it (sender ip 0.0.0.0)
+ */
 static void
-sendgarp(Ipifc *ifc, uchar *ip)
+sendgarp(Ipifc *ifc, uchar *ip, int probe)
 {
 	Block *bp;
 	Etherarp *e;
@@ -498,7 +502,10 @@ sendgarp(Ipifc *ifc, uchar *ip)
 	bp = newEARP();
 	e = (Etherarp*)bp->rp;
 	memmove(e->tpa, ip+IPv4off, sizeof(e->tpa));
-	memmove(e->spa, ip+IPv4off, sizeof(e->spa));
+	if(probe)
+		memset(e->spa, 0, sizeof(e->spa));
+	else
+		memmove(e->spa, ip+IPv4off, sizeof(e->spa));
 	memmove(e->sha, ifc->mac, sizeof(e->sha));
 	memset(e->d, 0xff, sizeof(e->d));		/* ethernet broadcast */
 	memmove(e->s, ifc->mac, sizeof(e->s));
@@ -511,6 +518,29 @@ sendgarp(Ipifc *ifc, uchar *ip)
 	hnputs(e->op, ARPREQUEST);
 
 	devtab[er->achan->type]->bwrite(er->achan, bp, 0);
+}
+
+/*
+ *  an arp from another station for one of our tentative
+ *  addresses, as sender or as target of its probe, is a
+ *  conflict (rfc3927 2.2.1): enter it in the arp cache,
+ *  where ipconfig looks, as for ipv6 dad.
+ */
+static void
+tentativearp(Ipifc *ifc, Etherarp *e)
+{
+	Etherrock *er = ifc->arg;
+	uchar ip[IPaddrlen];
+	Iplifc *lifc;
+
+	if(memcmp(e->sha, ifc->mac, sizeof(e->sha)) == 0)
+		return;
+	v4tov6(ip, e->spa);
+	if(nhgetl(e->spa) == 0 && nhgets(e->op) == ARPREQUEST)
+		v4tov6(ip, e->tpa);
+	if((lifc = iplocalonifc(ifc, ip)) == nil || !lifc->tentative)
+		return;
+	arpenter(er->f, V4, ip+IPv4off, e->sha, sizeof(e->sha), ip+IPv4off, ifc, 0);
 }
 
 static void
@@ -529,6 +559,8 @@ recvarp(Ipifc *ifc)
 	rlock(ifc);
 
 	e = (Etherarp*)ebp->rp;
+	if((e->sha[0] & 1) == 0)
+		tentativearp(ifc, e);
 	switch(nhgets(e->op)) {
 	default:
 		break;
@@ -579,7 +611,11 @@ recvarp(Ipifc *ifc)
 		 * refresh the senders address.
 		 */
 		forme = arpforme(er->f, V4, e->tpa, e->spa, ifc);
-		if(arpenter(er->f, V4, e->spa, e->sha, sizeof(e->sha), e->tpa, ifc, !forme) < 0 || !forme)
+		if(nhgetl(e->spa) == 0){
+			/* a probe (rfc3927 2.2.1): answer, nothing to enter */
+			if(!forme)
+				break;
+		} else if(arpenter(er->f, V4, e->spa, e->sha, sizeof(e->sha), e->tpa, ifc, !forme) < 0 || !forme)
 			break;
 
 		rbp = newEARP();
@@ -595,6 +631,9 @@ recvarp(Ipifc *ifc)
 		memmove(r->sha, ifc->mac, sizeof(r->sha));
 		memmove(r->spa, e->tpa, sizeof(r->spa));
 		memmove(r->d, e->sha, sizeof(r->d));
+		/* rfc3927 2.5, but not to our own announcement looped back */
+		if(isv4linklocal(r->spa) && memcmp(e->sha, ifc->mac, sizeof(e->sha)) != 0)
+			memset(r->d, 0xff, sizeof(r->d));
 		memmove(r->s, ifc->mac, sizeof(r->s));
 
 		runlock(ifc);
@@ -706,7 +745,7 @@ etherareg(Fs *f, Ipifc *ifc, Iplifc *lifc, uchar *ip)
 		return;
 
 	if(isv4(ip)){
-		sendgarp(ifc, ip);
+		sendgarp(ifc, ip, lifc->tentative && ipcmp(lifc->local, ip) == 0);
 		return;
 	}
 
