@@ -136,7 +136,7 @@ cannot open it.
 Some file servers drop such a lock when the file sees no access
 for a few minutes;
 .I vmx
-reads one byte from each exclusive-use image every minute to keep it.
+reads from each exclusive-use image every minute to keep it.
 .SS "Multiboot kernels"
 .PP
 If the specified kernel complies with the Multiboot specification, then \fIargs\fR is concatenated with spaces and passed as the \fIcmdline\fR; the \fL-m\fR modules are passed as boot modules.
