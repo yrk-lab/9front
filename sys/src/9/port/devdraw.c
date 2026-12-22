@@ -1549,10 +1549,11 @@ printmesg(char *fmt, uchar *a, int plsprnt)
  * The caller draws bands until none is left unclaimed, and then waits
  * only for bands a helper has begun: a helper slow to run, its
  * processor busy, finds nothing left and costs the caller nothing.
- * A message is often less work than an idle processor takes to notice
- * a woken kproc, so helpers stay awake, yielding to other processes,
- * until the client's flush ('v') ends the frame, or for Spin ticks
- * without a band.
+ * A processor that halted when idle runs a proc made ready only at its
+ * next clock tick, unless it waits with mwait: ready sends no IPI. So
+ * helpers stay awake, yielding to other processes, until Spin ticks
+ * pass without a band, the flush ('v') between a client's frames
+ * included; and the caller waits for the helpers' bands awake too.
  */
 enum
 {
@@ -1575,7 +1576,6 @@ struct Tjob
 	int	nband;
 	int	next;	/* the next band to claim */
 	int	busy;	/* bands helpers are drawing */
-	Rendez	done;
 };
 
 struct Thelp
@@ -1587,7 +1587,6 @@ struct Thelp
 static Tjob	tjob;
 static Thelp	thelp[Maxhelp];
 static int	nthelp;
-static int	tframe;	/* bands drawn since the last flush */
 
 /* claim and draw bands until none is left; a helper counts its own */
 static void
@@ -1595,7 +1594,7 @@ tbands(int helper)
 {
 	Tjob *j;
 	Rectangle r;
-	int b, idle;
+	int b;
 
 	j = &tjob;
 	for(;;){
@@ -1614,10 +1613,8 @@ tbands(int helper)
 		_memtridraw(j->par, r, j->zoff);
 		if(helper){
 			lock(j);
-			idle = --j->busy == 0;
+			j->busy--;
 			unlock(j);
-			if(idle)
-				wakeup(&j->done);
 		}
 	}
 }
@@ -1626,12 +1623,6 @@ static int
 tgo(void *a)
 {
 	return ((Thelp*)a)->go;
-}
-
-static int
-tidle(void*)
-{
-	return tjob.busy == 0;
 }
 
 static void
@@ -1643,7 +1634,7 @@ thelper(void *a)
 	h = a;
 	for(;;){
 		t = m->ticks;
-		while(!h->go && tframe && m->ticks - t < Spin){
+		while(!h->go && m->ticks - t < Spin){
 			if(tjob.next < tjob.nband){
 				tbands(1);
 				t = m->ticks;
@@ -1697,17 +1688,16 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	j->nband = (Dy(clipr)+j->h-1)/j->h;
 	j->next = 0;
 	unlock(j);
-	tframe = 1;
 	for(i=0; i<nthelp && i<j->nband-1; i++){
 		thelp[i].go = 1;
 		wakeup(&thelp[i]);
 	}
 	tbands(0);
-	while(waserror())
-		;
-	while(!tidle(nil))
-		sleep(&j->done, tidle, nil);
-	poperror();
+	/* helpers are drawing the bands left: wait for them awake */
+	while(j->busy > 0){
+		yield();
+		coherence();
+	}
 }
 
 void
@@ -2322,7 +2312,6 @@ drawmesg(Client *client, void *av, int n)
 			printmesg(fmt="", a, 0);
 			m = 1;
 			drawflush();
-			tframe = 0;
 			continue;
 
 		/* apply affine transform: 'w' dstid[4] P[2*4] R[4*4] srcid[4] P[2*4] mskid[4] P[2*4] M[3*3*4] flags[1] */
