@@ -1931,6 +1931,7 @@ v3don(void)
 	if(!v3d.hwaccel)	/* echo hwaccel off >/dev/vgactl */
 		return 0;
 	if(v3d.init == 0){
+		v3d.init = -1;	/* its print may draw on the screen */
 		v3d.init = v3dinit();
 		if(v3d.init > 0){
 			memsynchook = v3dsync;
