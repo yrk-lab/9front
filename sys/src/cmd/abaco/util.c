@@ -443,7 +443,7 @@ static struct {
 	"Regular", 10,	"Regular", 11,	"Regular", 13,	"Regular", 16,	"Regular", 20,
 	"Italic", 10,	"Italic", 11,	"Italic", 13,	"Italic", 16,	"Italic", 20,
 	"Bold", 10,	"Bold", 11,	"Bold", 13,	"Bold", 16,	"Bold", 20,
-	"Mono", 10,	"Mono", 13,	"Mono", 15,	"Mono", 18,	"Mono", 20,
+	"Mono", 10,	"Mono", 11,	"Mono", 13,	"Mono", 16,	"Mono", 20,
 };
 
 /*
