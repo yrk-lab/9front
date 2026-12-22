@@ -422,9 +422,41 @@ keyproc(void *)
 }
 
 /*
+ * Whether the window is the current one, from /dev/wctl: its first
+ * read tells the state, each later one waits for a change
+ * (minx miny maxx maxy current|notcurrent visible|hidden).
+ * Without a wctl (no window system) the screen counts as current.
+ */
+static Channel *curch;
+
+static void
+wctlproc(void *)
+{
+	char buf[129], *f[6];
+	int fd, n, c, old;
+
+	threadsetname("wctlproc");
+	fd = open("/dev/wctl", OREAD);
+	if(fd < 0)
+		return;
+	old = 1;
+	while((n = read(fd, buf, sizeof buf - 1)) > 0){
+		buf[n] = 0;
+		if(tokenize(buf, f, nelem(f)) < 5)
+			continue;
+		c = strcmp(f[4], "current") == 0;
+		if(c != old){
+			old = c;
+			sendul(curch, c);
+		}
+	}
+	close(fd);
+}
+
+/*
  * The guest pointer follows the host pointer while it is over the
  * guest screen; nothing is grabbed and the host pointer is hidden
- * there, so only one pointer shows.  The PS/2 mouse only reports
+ * there while the window is current, so only one pointer shows.  The PS/2 mouse only reports
  * moves: the guest pointer is first pinned at 0,0 by a large move
  * (Mresync), then moved by the exact host offsets, which holds as
  * long as the guest does not accelerate the pointer.  Positions are
@@ -435,7 +467,8 @@ mousethread(void *)
 {
 	Mouse m, mm;
 	Point p, last, size;
-	int gotm, hidden, in;
+	int gotm, hidden, in, cur;
+	ulong c;
 	static Cursor blank;
 
 	gotm = 0;
@@ -444,17 +477,19 @@ mousethread(void *)
 	mm.buttons = 0;
 	last = ZP;
 	size = ZP;
+	cur = 1;
 	mouseresync = 1;
 	for(;;){
 		Alt a[] = {
 			{mc->c, &m, CHANRCV},
 			{mousech, &mm, gotm ? CHANSND : CHANNOP},
+			{curch, &c, CHANRCV},
 			{nil, nil, CHANEND},
 		};
 
 		switch(alt(a)){
 		case 0:
-			in = mouseactive && ptinrect(m.xy, picr);
+			in = cur && mouseactive && ptinrect(m.xy, picr);
 			if(in != hidden){
 				setcursor(mc, in ? &blank : nil);
 				hidden = in;
@@ -487,6 +522,14 @@ mousethread(void *)
 			mm.xy = ZP;
 			mm.buttons &= ~Mresync;
 			gotm = 0;
+			break;
+		case 2:
+			/* another window took over: show the host pointer there */
+			cur = c;
+			if(!cur && hidden){
+				setcursor(mc, nil);
+				hidden = 0;
+			}
 			break;
 		}
 	}
@@ -910,6 +953,8 @@ vgainit(int new)
 	mc = initmouse(nil, screen);
 	kbdch = chancreate(sizeof(ulong), 128);
 	mousech = chancreate(sizeof(Mouse), 32);
+	curch = chancreate(sizeof(ulong), 4);
+	proccreate(wctlproc, nil, 4096);
 	proccreate(mousethread, nil, 4096);
 	proccreate(keyproc, nil, 4096);
 	proccreate(drawproc, nil, 4096);

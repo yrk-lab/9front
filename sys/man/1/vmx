@@ -80,7 +80,8 @@ flag behaves the same as
 .B -v
 but also creates a new window for the screen.
 The mouse is not grabbed: while the pointer is over the guest screen,
-the host pointer is hidden and the guest pointer follows it.
+the host pointer is hidden while the window is current and the guest
+pointer follows it.
 The PS/2 mouse only reports movement, so the guest pointer is first
 moved to the top-left corner and then by the same amounts as the host
 pointer; this stays exact only if the guest does not accelerate the
