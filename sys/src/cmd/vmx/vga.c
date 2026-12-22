@@ -769,26 +769,39 @@ drawfb(int redraw)
 }
 
 /*
- * size the window to the guest's screen, so no border shows around
- * it; the window keeps its top left corner.  screen->r is the window
- * less its border (getwindow insets it by Borderwidth)
+ * size the window to the guest's screen, as vncv and rd do: always
+ * for a new guest mode (force), and after a resize by hand only when
+ * the window got larger than the guest screen, so no border shows.
+ * A smaller window shows part of the screen.  screen->r is the window
+ * less its border (getwindow insets it by Borderwidth).
  */
 static void
-fitwindow(void)
+fitwindow(int force)
 {
 	int fd;
-	Rectangle r;
+	Point d;
 
 	if(curmode == nil || curmode->w <= 0 || curmode->h <= 0)
 		return;
-	if(Dx(screen->r) == curmode->w && Dy(screen->r) == curmode->h)
+	if(force)
+		d = Pt(curmode->w, curmode->h);
+	else{
+		d = subpt(screen->r.max, screen->r.min);
+		if(d.x > curmode->w){
+			d.x = curmode->w;
+			force = 1;
+		}
+		if(d.y > curmode->h){
+			d.y = curmode->h;
+			force = 1;
+		}
+	}
+	if(!force || eqpt(d, subpt(screen->r.max, screen->r.min)))
 		return;
-	r = insetrect(screen->r, -Borderwidth);
 	fd = open("/dev/wctl", OWRITE);
 	if(fd < 0)
 		return;
-	fprint(fd, "resize -r %d %d %d %d", r.min.x, r.min.y,
-		r.min.x + curmode->w + 2*Borderwidth, r.min.y + curmode->h + 2*Borderwidth);
+	fprint(fd, "resize -dx %d -dy %d", d.x + 2*Borderwidth, d.y + 2*Borderwidth);
 	close(fd);
 }
 
@@ -821,9 +834,11 @@ drawproc(void *)
 				sysfatal("resize failed: %r");
 			screeninit((event & 2) != 0);
 		}
-		/* the first screen and every new mode; not a resize by hand */
+		/* the first screen and every new mode; a resize by hand is capped */
 		if((event & 5) != 0)
-			fitwindow();
+			fitwindow(1);
+		else if((event & 2) != 0)
+			fitwindow(0);
 		if(curmode == &textmode)
 			drawtext();
 		else if(curmode == &planarmode)

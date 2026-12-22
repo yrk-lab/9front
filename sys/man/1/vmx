@@ -84,6 +84,8 @@ With
 the window is sized to the guest screen and gets its old size back when
 .I vmx
 exits.
+A window made larger by hand shrinks back to the guest screen; a smaller
+one shows part of it.
 The mouse is not grabbed: while the pointer is over the guest screen,
 the host pointer is hidden while the window is current and the guest
 pointer follows it.
