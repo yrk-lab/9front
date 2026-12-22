@@ -85,3 +85,4 @@ int hypervcpuid(u32int, u32int *);
 int hypervmsr(int, u32int, uvlong *);
 void ioapicirq(int, int);
 void vmreset(void);
+void keeplock(int);

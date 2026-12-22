@@ -228,6 +228,8 @@ picture of it with its name under it, the current one ringed.
 Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
 Super-1 on go to that desktop and show its windows; a tile dragged to
 a desktop in the row or on the bar moves its window there.
+A desktop or space dragged along the row takes the place it is let
+go at.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
@@ -246,9 +248,14 @@ see
 .IR vga (3)
 and
 .IR vga (8))
-each monitor has a bar, desktops, fullscreen spaces and Overview
-of its own, and the backdrop's mark at its bottom right.
+each monitor has a bar, desktops and fullscreen spaces of its own,
+and the backdrop's mark at its bottom right.
+Overview comes up on every monitor at once.
 The keys and the bar act on the monitor under the mouse.
+In Overview a tile dragged to another monitor moves its window to
+the desktop shown there, or to the desktop it is let go on, in the
+same place; a space dragged to another monitor moves there, its
+window still fullscreen, after the desktop shown.
 A window is on the monitor its middle is on; moved onto another,
 it joins the desktop shown there.
 When a monitor goes, its windows come to the first one's desktop
@@ -267,6 +274,9 @@ and puts it back.
 Button 2 on a window's border does the same.
 .B Overview
 is as above.
+.B Move
+on a desktop or space on the bar, button 3 held, drags it along the
+bar to the place it is let go at.
 .B Exit
 asks first, as
 .IR mothra (1)

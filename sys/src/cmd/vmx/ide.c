@@ -803,6 +803,7 @@ mkidecd(char *fn)
 		return -1;
 	d->size = seek(fd, 0, 2);
 	d->fd = fd;
+	keeplock(fd);
 	d->flags |= IDEPRESENT | IDEATAPI;
 	idereset(d);
 	idediskno++;
@@ -1128,6 +1129,7 @@ mkideblk(char *fn)
 	PUT16(p, 10, 1);
 	d->flags |= IDEPRESENT;
 	d->fd = fd;
+	keeplock(fd);
 	d->dmapend = 0;
 	idereset(&ide[idediskno]);
 	idediskno++;

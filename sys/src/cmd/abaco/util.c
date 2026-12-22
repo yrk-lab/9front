@@ -435,6 +435,64 @@ static char *deffontpaths[] = {
 #include "fonts.h"
 };
 
+/* the face and size at 13 of each of fonts.h's, for fontsrv */
+static struct {
+	char	*style;
+	int	size;
+} fsfonts[] = {
+	"Regular", 10,	"Regular", 11,	"Regular", 13,	"Regular", 16,	"Regular", 20,
+	"Italic", 10,	"Italic", 11,	"Italic", 13,	"Italic", 16,	"Italic", 20,
+	"Bold", 10,	"Bold", 11,	"Bold", 13,	"Bold", 16,	"Bold", 20,
+	"Mono", 10,	"Mono", 13,	"Mono", 15,	"Mono", 18,	"Mono", 20,
+};
+
+/*
+ * The face style (Regular, Bold, Italic or Mono) of $font's family at
+ * size, scaled by $font's size over 13, when $font is served by
+ * fontsrv(4) (/mnt/font/FamilyRegular/13a/font); nil if it isn't or
+ * the face isn't there.  Bold and Italic fall back to $font's face.
+ */
+static char*
+fsfont(char *style, int size)
+{
+	static char *dir, *fam, *aa;
+	static int base, tried;
+	char *s, *e, *name;
+	int n;
+
+	if(!tried){
+		tried = 1;
+		if((s = getenv("font")) == nil)
+			return nil;
+		if(strncmp(s, "/mnt/font/", 10) == 0
+		&& (e = strchr(s+10, '/')) != nil
+		&& (n = strtol(e+1, &aa, 10)) > 0
+		&& (*aa == '/' || strncmp(aa, "a/", 2) == 0)){
+			dir = smprint("%.*s", (int)(e-(s+10)), s+10);
+			aa = *aa == 'a' ? "a" : "";
+			base = n;
+			fam = strdup(dir);
+			n = strlen(fam);
+			if(n > 7 && strcmp(fam+n-7, "Regular") == 0)
+				fam[n-7] = 0;
+		}
+		free(s);
+	}
+	if(dir == nil)
+		return nil;
+	size = (size*base + 6)/13;
+	if(strcmp(style, "Regular") == 0)
+		name = smprint("/mnt/font/%s/%d%s/font", dir, size, aa);
+	else
+		name = smprint("/mnt/font/%s%s/%d%s/font", fam, style, size, aa);
+	if(name != nil && access(name, AREAD) == 0)
+		return name;
+	free(name);
+	if(strcmp(style, "Bold") == 0 || strcmp(style, "Italic") == 0)
+		return fsfont("Regular", size*13/base);
+	return nil;
+}
+
 static char *fontpaths[NumFnt];
 static Font *fonts[NumFnt];
 
@@ -466,7 +524,8 @@ Error:
 		free(fontpaths[i]);
 Default:
 	for(i=0; i<NumFnt; i++)
-		fontpaths[i] = deffontpaths[i];
+		if((fontpaths[i] = fsfont(fsfonts[i].style, fsfonts[i].size)) == nil)
+			fontpaths[i] = deffontpaths[i];
 }
 
 Font *
@@ -474,6 +533,8 @@ getfont(int i)
 {
 	if(fonts[i] == nil){
 		fonts[i] = openfont(display, fontpaths[i]);
+		if(fonts[i] == nil && fontpaths[i] != deffontpaths[i])
+			fonts[i] = openfont(display, deffontpaths[i]);
 		if(fonts[i] == nil)
 			error("can't open font file");
 	}

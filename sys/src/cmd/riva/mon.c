@@ -161,6 +161,121 @@ wmonfix(Window *w)
 	barchanged();
 }
 
+/* r moved from monitor o to n, where it was on o, kept inside n's desktop */
+static Rectangle
+monput(Rectangle r, Mon *o, Mon *n)
+{
+	Rectangle d;
+
+	d = n->mdeskr;
+	r = rectaddpt(rectsubpt(r, o->r.min), n->r.min);
+	if(Dx(r) > Dx(d))
+		r.max.x = r.min.x + Dx(d);
+	if(Dy(r) > Dy(d))
+		r.max.y = r.min.y + Dy(d);
+	if(r.max.x > d.max.x)
+		r = rectaddpt(r, Pt(d.max.x-r.max.x, 0));
+	if(r.max.y > d.max.y)
+		r = rectaddpt(r, Pt(0, d.max.y-r.max.y));
+	if(r.min.x < d.min.x)
+		r = rectaddpt(r, Pt(d.min.x-r.min.x, 0));
+	if(r.min.y < d.min.y)
+		r = rectaddpt(r, Pt(0, d.min.y-r.min.y));
+	return r;
+}
+
+/*
+ * w, shown and not fullscreen, to monitor m, onto its desktop d (-1:
+ * the one shown), in the same place there; on a desktop not shown it
+ * goes hidden
+ */
+void
+monsend(Window *w, int m, int d)
+{
+	Mon *o, *n;
+	Rectangle r;
+	Image *i;
+
+	if(w == nil || w->deleted || w->fullscreen || m < 0 || m >= nmon || Dx(w->screenr) <= 0)
+		return;
+	n = &mon[m];
+	if(d < 0 || d >= n->mndesk)
+		d = n->mcurdesk;
+	if(n->mdeskfrom[d] != 0)
+		d = n->mdeskfrom[d]-1;
+	if(m == w->mon){
+		deskmove(w, d);
+		return;
+	}
+	o = &mon[w->mon];
+	if(w->desk >= 0 && w->desk < Maxdesk){
+		if(o->mdeskcur[w->desk] == w)
+			o->mdeskcur[w->desk] = nil;
+		if(o->mdeskfrom[w->desk] != 0)
+			nbsendul(cmdc, Cspaces);
+	}
+	r = monput(w->screenr, o, n);
+	w->mon = m;
+	w->desk = d;
+	if(d != n->mcurdesk){
+		w->deskaway = 1;
+		whideat(w, r);
+	}else{
+		i = allocwindow(wscreen, r, Refbackup, DNofill);
+		if(i == nil)
+			return;
+		incref(w);
+		wsendctlmesg(w, Reshaped, r, i);
+		wclose(w);
+	}
+	barchanged();
+}
+
+/*
+ * fullscreen w with its space to monitor m: the space goes from its
+ * monitor, and a new one comes after the desktop m shows; w is there
+ * at m's size, hidden till that space is shown
+ */
+void
+fullsend(Window *w, int m)
+{
+	Mon *o, *n;
+	Window *v;
+	int s, from, t, i;
+
+	if(w == nil || w->deleted || !w->fullscreen || m < 0 || m >= nmon || m == w->mon)
+		return;
+	o = &mon[w->mon];
+	n = &mon[m];
+	s = w->desk;
+	if(s < 0 || s >= o->mndesk || o->mdeskfrom[s] == 0 || n->mndesk >= Maxdesk)
+		return;
+	setmon(w->mon);
+	from = deskfrom[s]-1;
+	if(curdesk == s)
+		deskswitch(from, 0);
+	/* any other window on the space stays, on the desktop it came from */
+	for(i=0; i<nwindow; i++){
+		v = window[i];
+		if(v != w && !v->deleted && onmon(v) && v->desk == s)
+			v->desk = from;
+	}
+	w->desk = -1;
+	deskcut(s);
+	w->mon = m;
+	setmon(m);
+	t = curdesk;
+	if(deskfrom[t] != 0)
+		t = deskfrom[t]-1;
+	deskput(t+1);
+	deskfrom[t+1] = t+1;
+	w->desk = t+1;
+	w->deskaway = 1;
+	w->normr = monput(w->normr, o, n);
+	whideat(w, insetrect(n->r, -Selborder));
+	barchanged();
+}
+
 /*
  * r of a window on a monitor that was at o, now at n: moved and
  * scaled with it
