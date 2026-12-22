@@ -475,6 +475,8 @@ int hwblank = 0;
 
 /* a GPU's 'd' (virgltri.c), for images it keeps */
 int (*gpudraw)(Memdrawparam*);
+int gpu2d = 1;		/* vgactl's hwdraw: 'd' on the GPU too */
+ulong gpu2ddraws, gpu2dcalls;	/* those it took, and its calls for them */
 
 int
 hwdraw(Memdrawparam *par)
