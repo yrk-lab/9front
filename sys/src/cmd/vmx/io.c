@@ -107,7 +107,9 @@ rtcio(int isin, u16int port, u32int val, int sz, void *)
 		}
 	case 0x10070: return addr;
 	case 0x10071:
-		tm = gmtime(time(nil));
+		tm = nil;
+		if(addr < 0xa || addr == 0x32)
+			tm = gmtime(time(nil));
 		switch(addr){
 		case 0x00: return bcd(cmos[0xb], tm->sec);
 		case 0x02: return bcd(cmos[0xb], tm->min);

@@ -516,6 +516,8 @@ processexit(char *msg)
 	strcpy(msgc, msg);
 	nf = tokenize(msgc, f, nelem(f));
 	if(nf < 2) sysfatal("invalid wait message: %s", msg);
+	if(*f[0] != '*')
+		rcforget();
 	memset(&ei, 0, sizeof(ei));
 	ei.raw = msg;
 	ei.name = f[0];

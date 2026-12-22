@@ -275,8 +275,10 @@ struct Vmx {
 	} state;
 	int index, machno;
 	char errstr[ERRMAX];
-	Ureg ureg;
+	Ureg ureg; /* pc, sp and flags too, while the guest is stopped */
+	Lock ureglock; /* rawuregs against starting the guest */
 	uvlong tscoffset;
+	int tscfixed; /* tscoffset was set through the registers: leave it alone */
 	u32int procbctls;
 	uintptr cr2;
 	uintptr xcr0;
@@ -399,26 +401,26 @@ parseval(char *s)
 	return v;
 }
 
-static char *
-cr0fakeread(Vmx *, char *p, char *e)
+static uvlong
+cr0fakeread(Vmx *)
 {
 	uvlong guest, mask, shadow;
-	
+
 	guest = vmcsread(GUEST_CR0);
 	mask = vmcsread(GUEST_CR0MASK);
 	shadow = vmcsread(GUEST_CR0SHADOW);
-	return seprint(p, e, "%#.*ullx", sizeof(uintptr) * 2, guest & ~mask | shadow & mask);
+	return guest & ~mask | shadow & mask;
 }
 
-static char *
-cr4fakeread(Vmx *, char *p, char *e)
+static uvlong
+cr4fakeread(Vmx *)
 {
 	uvlong guest, mask, shadow;
-	
+
 	guest = vmcsread(GUEST_CR4);
 	mask = vmcsread(GUEST_CR4MASK);
 	shadow = vmcsread(GUEST_CR4SHADOW);
-	return seprint(p, e, "%#.*ullx", sizeof(uintptr) * 2, guest & ~mask | shadow & mask);
+	return guest & ~mask | shadow & mask;
 }
 
 static void
@@ -439,89 +441,79 @@ updatelma(void)
 	vmcswrite(VMENTRY_CTLS, ectrl);
 }
 
-static int
-cr0realwrite(Vmx *, char *s)
+static void
+cr0realwrite(Vmx *, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmcswrite(GUEST_CR0, vmcsread(GUEST_CR0) & CR0KERNEL | v & ~CR0KERNEL);
 	updatelma();
-	return 0;
 }
 
-static int
-cr0maskwrite(Vmx *, char *s)
+static void
+cr0maskwrite(Vmx *, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmcswrite(GUEST_CR0MASK, v | CR0KERNEL);
-	return 0;
 }
 
-static int
-eferwrite(Vmx *, char *s)
+static void
+eferwrite(Vmx *, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmcswrite(GUEST_IA32_EFER, v);
 	updatelma();
-	return 0;
 }
 
-static int
-cr4realwrite(Vmx *, char *s)
+static void
+cr4realwrite(Vmx *, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmcswrite(GUEST_CR4, vmcsread(GUEST_CR4) & CR4KERNEL | v & ~CR4KERNEL);
-	return 0;
 }
 
-static int
-cr4maskwrite(Vmx *, char *s)
+static void
+cr4maskwrite(Vmx *, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmcswrite(GUEST_CR4MASK, v | CR4KERNEL);
-	return 0;
 }
 
-static int
-dr7write(Vmx *vmx, char *s)
+static void
+dr7write(Vmx *vmx, uvlong v)
 {
-	uvlong v;
-	
-	v = (u32int) parseval(s);
 	vmcswrite(GUEST_DR7, vmx->dr[7] = (u32int) v);
-	return 0;
 }
 
-static int
-xcr0write(Vmx *vmx, char *s)
+static void
+xcr0write(Vmx *vmx, uvlong v)
 {
-	vmx->xcr0 = (parseval(s) | 1) & m->xcr0;
-	return 0;
+	vmx->xcr0 = (v | 1) & m->xcr0;
 }
 
-static int
-readonly(Vmx *, char *)
+static void
+readonly(Vmx *, uvlong)
 {
-	return -1;
 }
 
-static int
-dr6write(Vmx *vmx, char *s)
+static void
+dr6write(Vmx *vmx, uvlong v)
 {
-	uvlong v;
-	
-	v = parseval(s);
 	vmx->dr[6] = (u32int) v;
-	return 0;
+}
+
+static uvlong
+tscread(Vmx *vmx)
+{
+	return vmx->tscoffset;
+}
+
+/*
+ * Normally the guest's TSC stands still while the guest is stopped.
+ * Setting the offset makes it follow the host's instead, at that distance.
+ */
+static void
+tscwrite(Vmx *vmx, uvlong v)
+{
+	if((vmx->procbctls & PROCB_TSCOFFSET) == 0)
+		return;
+	vmx->tscoffset = v;
+	vmx->tscfixed = 1;
+	vmcswrite(VMCS_TSC_OFFSET, v);
 }
 
 typedef struct GuestReg GuestReg;
@@ -529,15 +521,21 @@ struct GuestReg {
 	int offset;
 	u8int size; /* in bytes; 0 means == uintptr */
 	char *name;
-	char *(*read)(Vmx *, char *, char *);
-	int (*write)(Vmx *, char *);
+	uvlong (*read)(Vmx *);
+	void (*write)(Vmx *, uvlong);
 };
 #define VMXVAR(x) ~(ulong)&(((Vmx*)0)->x)
 #define UREG(x) VMXVAR(ureg.x)
+
+/*
+ * regs lists the registers in this order, and register i is at offset
+ * 8*i in regsraw.  The first NUREG are kept in vmx->ureg while the guest
+ * is stopped, so regsraw gets at them without going through kvmx.
+ */
 static GuestReg guestregs[] = {
-	{GUEST_RIP, 0, "pc"},
-	{GUEST_RSP, 0, "sp"},
-	{GUEST_RFLAGS, 0, "flags"},
+	{UREG(pc), 0, "pc"},
+	{UREG(sp), 0, "sp"},
+	{UREG(flags), 0, "flags"},
 	{UREG(ax), 0, "ax"},
 	{UREG(bx), 0, "bx"},
 	{UREG(cx), 0, "cx"},
@@ -554,6 +552,11 @@ static GuestReg guestregs[] = {
 	{UREG(r13), 0, "r13"},
 	{UREG(r14), 0, "r14"},
 	{UREG(r15), 0, "r15"},
+#endif
+#ifdef RMACH
+#define NUREG 18
+#else
+#define NUREG 10
 #endif
 	{GUEST_GDTRBASE, 0, "gdtrbase"},
 	{GUEST_GDTRLIMIT, 4, "gdtrlimit"},
@@ -611,6 +614,7 @@ static GuestReg guestregs[] = {
 	{VMXVAR(dr[6]), 0, "dr6", nil, dr6write},
 	{VMXVAR(xcr0), 0, "xcr0", nil, xcr0write},
 	{GUEST_DR7, 0, "dr7", nil, dr7write},
+	{VMXVAR(tscoffset), 8, "tscoffset", tscread, tscwrite},
 	{VM_INSTRERR, 4, "instructionerror", nil, readonly},
 	{VM_EXREASON, 4, "exitreason", nil, readonly},
 	{VM_EXQUALIF, 0, "exitqualification", nil, readonly},
@@ -1122,7 +1126,7 @@ vmcsinit(Vmx *vmx)
 	vmx->vpid = 1;
 	vmcswrite(VM_VPID, vmx->vpid);
 	
-	vmcswrite(GUEST_RFLAGS, 2);
+	vmx->ureg.flags = 2;
 	
 	vmx->onentry = FLUSHVPID | FLUSHEPT;
 
@@ -1297,9 +1301,31 @@ processexit(Vmx *vmx)
 		case 8: /* NMI window */
 			return;
 		}
+	coherence();	/* ureg before state, for rawuregs */
 	vmx->state = VMXREADY;
 	vmx->got |= GOTEXIT;
 	vmx->onentry &= ~STEP;
+}
+
+static uvlong
+getreg(Vmx *vmx, GuestReg *r)
+{
+	if(r->read != nil)
+		return r->read(vmx);
+	if(r->offset >= 0)
+		return vmcsread(r->offset);
+	return *(uintptr*)((uchar*)vmx + ~r->offset);
+}
+
+static void
+setreg(Vmx *vmx, GuestReg *r, uvlong val)
+{
+	if(r->write != nil)
+		r->write(vmx, val);
+	else if(r->offset >= 0)
+		vmcswrite(r->offset, val);
+	else
+		*(uintptr*)((uchar*)vmx + ~r->offset) = val;
 }
 
 static int
@@ -1307,39 +1333,27 @@ cmdgetregs(VmCmd *cmd, va_list va)
 {
 	char *p0, *e;
 	GuestReg *r;
-	uvlong val;
 	int s;
 	char *p;
-	
+
 	p0 = va_arg(va, char *);
 	e = va_arg(va, char *);
 	p = p0;
-	for(r = guestregs; r < guestregs + nelem(guestregs); r++)
-		if(r->read != nil){
-			p = seprint(p, e, "%s ", r->name);
-			p = r->read(cmd->vmx, p, e);
-			p = strecpy(p, e, "\n");
-		}else{
-			if(r->offset >= 0)
-				val = vmcsread(r->offset);
-			else
-				val = *(uintptr*)((uchar*)cmd->vmx + ~r->offset);
-			s = r->size;
-			if(s == 0)
-				s = sizeof(uintptr);
-			p = seprint(p, e, "%s %#.*llux\n", r->name, s * 2, val);
-		}
+	for(r = guestregs; r < guestregs + nelem(guestregs); r++){
+		s = r->size;
+		if(s == 0)
+			s = sizeof(uintptr);
+		p = seprint(p, e, "%s %#.*llux\n", r->name, s * 2, getreg(cmd->vmx, r));
+	}
 	return p - p0;
 }
 
 static int
 setregs(Vmx *vmx, char *p0, char rs, char *fs)
 {
-	char *p, *q, *rp;
+	char *p, *q;
 	char *f[10];
 	GuestReg *r;
-	uvlong val;
-	int sz;
 	int rc;
 
 	p = p0;
@@ -1354,36 +1368,36 @@ setregs(Vmx *vmx, char *p0, char rs, char *fs)
 			continue;
 		if(rc != 2)
 			error("wrong number of fields");
-		
+
 		for(r = guestregs; r < guestregs + nelem(guestregs); r++)
 			if(strcmp(r->name, f[0]) == 0)
 				break;
 		if(r == guestregs + nelem(guestregs))
 			error("unknown register");
-		if(r->write != nil){
-			r->write(vmx, f[1]);
-			continue;
-		}
-		val = strtoull(f[1], &rp, 0);
-		sz = r->size;
-		if(sz == 0)
-			sz = sizeof(uintptr);
-		if(rp == f[1] || *rp != 0)
-			error("invalid value");
-		if(r->offset >= 0)
-			vmcswrite(r->offset, val);
-		else{
-			assert((u32int)~r->offset + sz <= sizeof(Vmx)); 
-			switch(sz){
-			case 1: *(u8int*)((u8int*)vmx + (u32int)~r->offset) = val; break;
-			case 2: *(u16int*)((u8int*)vmx + (u32int)~r->offset) = val; break;
-			case 4: *(u32int*)((u8int*)vmx + (u32int)~r->offset) = val; break;
-			case 8: *(u64int*)((u8int*)vmx + (u32int)~r->offset) = val; break;
-			default: error(Egreg);
-			}
-		}
+		setreg(vmx, r, parseval(f[1]));
 	}
 	return p - p0;
+}
+
+/*
+ * regsraw: n registers starting with number i, as 64-bit values
+ */
+static int
+cmdrawregs(VmCmd *cmd, va_list va)
+{
+	uvlong *v;
+	int i, n, wr;
+
+	v = va_arg(va, uvlong *);
+	i = va_arg(va, int);
+	n = va_arg(va, int);
+	wr = va_arg(va, int);
+	for(; n > 0; n--, i++, v++)
+		if(wr)
+			setreg(cmd->vmx, &guestregs[i], *v);
+		else
+			*v = getreg(cmd->vmx, &guestregs[i]);
+	return 0;
 }
 
 static int
@@ -1436,7 +1450,9 @@ cmdgo(VmCmd *cmd, va_list va)
 		setregs(vmx, r, ';', "=");
 	if(step)
 		vmx->onentry |= STEP;
+	lock(&vmx->ureglock);
 	vmx->state = VMXRUNNING;
+	unlock(&vmx->ureglock);
 	return 0;
 }
 
@@ -1586,7 +1602,7 @@ cmdwait(VmCmd *cp, va_list va)
 	else
 		p = seprint(p, e, "%s ", exitreasons[rno]);
 	p = seprint(p, e, "%#ullx pc %#ullx sp %#ullx ilen %#ullx iinfo %#ullx",
-		qual, vmcsread(GUEST_RIP), vmcsread(GUEST_RSP),
+		qual, (uvlong)vmx->ureg.pc, (uvlong)vmx->ureg.sp,
 		vmcsread(VM_EXINSTRLEN), vmcsread(VM_EXINSTRINFO));
 	if((intr & 1<<11) != 0)
 		p = seprint(p, e, " excode %#ullx", vmcsread(VM_EXINTRCODE));
@@ -1816,7 +1832,7 @@ vmxproc(void *vmxp)
 				vmx->onentry &= ~POSTEX;
 			}
 			if((vmx->onentry & POSTIRQ) != 0 && (vmx->onentry & STEP) == 0){
-				if((vmx->onentry & POSTEX) == 0 && (vmcsread(GUEST_RFLAGS) & 1<<9) != 0 && (vmcsread(GUEST_CANINTR) & 3) == 0){
+				if((vmx->onentry & POSTEX) == 0 && (vmx->ureg.flags & 1<<9) != 0 && (vmcsread(GUEST_CANINTR) & 3) == 0){
 					vmcswrite(VMENTRY_INTRINFO, vmx->irq.info);
 					vmcswrite(VMENTRY_INTRCODE, vmx->irq.code);
 					vmcswrite(VMENTRY_INTRILEN, vmx->irq.ilen);
@@ -1837,6 +1853,9 @@ vmxproc(void *vmxp)
 				vmx->onentry &= ~FLUSHEPT;
 			}
 			vmcswrite(PROCB_CTLS, procbctls);
+			vmcswrite(GUEST_RIP, vmx->ureg.pc);
+			vmcswrite(GUEST_RSP, vmx->ureg.sp);
+			vmcswrite(GUEST_RFLAGS, vmx->ureg.flags);
 			vmx->got &= ~GOTEXIT;
 			
 			x = splhi();
@@ -1855,7 +1874,7 @@ vmxproc(void *vmxp)
 			if(vmx->cr2 != getcr2())
 				putcr2(vmx->cr2);
 			cycles(&start);
-			if(useend){
+			if(useend && !vmx->tscfixed){
 				vmx->tscoffset -= end - start + adj;
 				vmcswrite(VMCS_TSC_OFFSET, vmx->tscoffset);
 			}
@@ -1874,6 +1893,9 @@ vmxproc(void *vmxp)
 			if(rc < 0)
 				error("vmlaunch failed");
 			vmx->launched = 1;
+			vmx->ureg.pc = vmcsread(GUEST_RIP);
+			vmx->ureg.sp = vmcsread(GUEST_RSP);
+			vmx->ureg.flags = vmcsread(GUEST_RFLAGS);
 			processexit(vmx);
 		}else{
 			up->psstate = "Idle";
@@ -1896,6 +1918,7 @@ enum {
 	Qmap,
 	Qwait,
 	Qfpregs,
+	Qregsraw,
 };
 
 static Dirtab vmxdir[] = {
@@ -1905,6 +1928,7 @@ static Dirtab vmxdir[] = {
 	"map",		{ Qmap, 0, 0 },		0,		0660,
 	"wait",		{ Qwait, 0, 0 },	0,		0440,
 	"fpregs",	{ Qfpregs, 0, 0 },	0,		0660,
+	"regsraw",	{ Qregsraw, 0, 0 },	nelem(guestregs)*8,	0660,
 };
 
 enum {
@@ -2225,6 +2249,58 @@ vmxclose(Chan *ch)
 }
 
 
+/*
+ * Registers in vmx->ureg while the guest is stopped: no need to wake kvmx,
+ * which saves two context switches for each exit vmx(1) handles.
+ * Vmxtablock keeps the VM from going away.
+ */
+static int
+rawuregs(Vmx *vmx, uvlong *v, int i, int n, int wr)
+{
+	int ok;
+
+	if(i + n > NUREG)
+		return 0;
+	eqlock(&vmxtablock);
+	if(vmxlook(vmx->index) != vmx){
+		qunlock(&vmxtablock);
+		return 0;
+	}
+	lock(&vmx->ureglock);
+	ok = vmx->state == VMXREADY;
+	if(ok)
+		for(; n > 0; n--, i++, v++)
+			if(wr)
+				setreg(vmx, &guestregs[i], *v);
+			else
+				*v = getreg(vmx, &guestregs[i]);
+	unlock(&vmx->ureglock);
+	qunlock(&vmxtablock);
+	return ok;
+}
+
+static long
+regsraw(Vmx *vmx, void *a, long n, vlong off, int wr)
+{
+	uvlong v[nelem(guestregs)];
+
+	if(n < 0 || off < 0 || (n & 7) != 0 || (off & 7) != 0)
+		error(Ebadarg);
+	if(off >= sizeof(v))
+		return 0;
+	if(n > sizeof(v) - off)
+		n = sizeof(v) - off;
+	if(n == 0)
+		return 0;
+	if(wr)
+		memmove(v, a, n);
+	if(!rawuregs(vmx, v, off/8, n/8, wr))
+		vmxcmd(vmx, cmdrawregs, v, (int)(off/8), (int)(n/8), wr);
+	if(!wr)
+		memmove(a, v, n);
+	return n;
+}
+
 static long
 vmxread(Chan* c, void* a, long n, vlong off)
 {
@@ -2265,6 +2341,8 @@ vmxread(Chan* c, void* a, long n, vlong off)
 		if(off == 0)
 			vmxcmd(vmx, cmdgetregs, c->aux, (char *) c->aux + AUXSIZE);
 		return readstr(off, a, n, c->aux);
+	case Qregsraw:
+		return regsraw(vmx, a, n, off, 0);
 	case Qmap:
 		if(off == 0)
 			vmxcmd(vmx, cmdgetmeminfo, c->aux, (char *) c->aux + AUXSIZE);
@@ -2423,6 +2501,8 @@ vmxwrite(Chan* c, void* a, long n, vlong off)
 		poperror();
 		free(s);
 		return rc;
+	case Qregsraw:
+		return regsraw(vmx, a, n, off, 1);
 	case Qfpregs:
 		{
 			char buf[sizeof(FPsave)];

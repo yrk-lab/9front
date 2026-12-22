@@ -41,7 +41,7 @@ int mkvioblk(char *);
 int mkideblk(char *);
 int mkidecd(char *);
 u32int idebmio(int, u16int, u32int, int, void *);
-char* rcflush(int);
+void rcforget(void);
 void i8042kick(void *);
 #define GET8(p,n) (*((u8int*)(p)+(n)))
 #define GET16(p,n) (*(u16int*)((u8int*)(p)+(n)))
