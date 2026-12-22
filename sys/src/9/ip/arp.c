@@ -559,11 +559,14 @@ arpread(Arp *arp, char *s, ulong offset, int len)
 		rlock(ifc);
 		rlock(arp);
 		ipmove(ip, a->ip);
-		if(ifc->m == nil || a->state == 0 || a->ifc != ifc || a->ifcid != ifc->ifcid || !ipv6local(ifc, ia, 0, ip)){
+		if(ifc->m == nil || a->state == 0 || a->ifc != ifc || a->ifcid != ifc->ifcid){
 			runlock(arp);
 			runlock(ifc);
 			continue;
 		}
+		/* while probing, the only address is tentative: show the entry */
+		if(!ipv6local(ifc, ia, 0, ip))
+			ipmove(ia, isv4(ip)? v4prefix: IPnoaddr);
 		mname = ifc->m->name;
 		state = arpstate[a->state];
 		convmac(mac, a->mac, ifc->m->maclen);

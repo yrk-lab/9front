@@ -119,6 +119,7 @@ extern int	yflag;
 extern int	dupl_disc;
 
 extern int	nodhcpwatch;
+extern int	Lflag;
 extern int	sendhostname;
 extern char	*ndboptions;
 extern char	*ipnet;		/* put ipnet= tuple in ndb for raddr */
@@ -161,6 +162,12 @@ void	dhcpwatch(int);
 int	addoption(char*);
 
 /*
+ * IPv4 link-local
+ */
+int	zeroconf(void);
+void	lldrop(void);
+
+/*
  * IPv6
  */
 void	v6paraminit(Conf*);
@@ -170,6 +177,7 @@ void	doipv6(int);
 void	ea2lla(uchar *lla, uchar *ea);
 int	findllip(uchar *ip, Ipifc *ifc);
 int	ip6cfg(void);
+int	arpcheck(uchar*);
 int	validv6prefix(uchar *ip);
 void	genipmask(uchar *mask, int len);
 

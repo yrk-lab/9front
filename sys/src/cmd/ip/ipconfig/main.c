@@ -23,6 +23,7 @@ int	dolog;
 int	plan9 = 1;
 int	Oflag;
 int	rflag;
+int	Lflag;
 int	tflag;
 int	yflag;
 
@@ -56,7 +57,7 @@ static int	Ufmt(Fmt*);
 void
 usage(void)
 {
-	fprint(2, "usage: %s [-6dDGnNOpPrtuXy][-b baud][-c ctl]* [-U duid] [-g gw]"
+	fprint(2, "usage: %s [-6dDGLnNOpPrtuXy][-b baud][-c ctl]* [-U duid] [-g gw]"
 		"[-h host][-i ipnet][-m mtu][-s dns]...\n"
 		"\t[-f dbfile][-x mtpt][-o dhcpopt] type dev [verb] [laddr [mask "
 		"[raddr [fs [auth]]]]]\n", argv0);
@@ -424,6 +425,9 @@ main(int argc, char **argv)
 	case 'P':
 		beprimary = 0;
 		break;
+	case 'L':			/* IPv4 link-local if no DHCP */
+		Lflag = 1;
+		break;
 	case 'r':
 		rflag = 1;
 		break;
@@ -533,6 +537,13 @@ doadd(void)
 	}
 
 	if(!validip(conf.laddr)){
+		if(Lflag && dodhcp && !noconfig && isether()){
+			warning("no DHCP answer, using a link-local address");
+			if(zeroconf() < 0)
+				sysfatal("no link-local address on %s", conf.dev);
+			dhcpwatch(1);
+			return;
+		}
 		if(rflag && dodhcp && !noconfig){
 			warning("couldn't determine ip address, retrying");
 			dhcpwatch(1);

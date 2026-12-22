@@ -83,6 +83,7 @@ uchar	*onscreencbuf;
 #define onscreenc(x, y) &onscreencbuf[((y)*(xmax+2) + (x))]
 
 uchar	*screenchangebuf;
+uchar	*cursorbuf;
 uint	scrolloff;
 
 #define	screenchange(y)	screenchangebuf[((y)+scrolloff) % (ymax+1)]
@@ -93,16 +94,13 @@ int	attr, defattr;
 Rectangle selrect;
 
 Image	*cursorsave;
-Image	*bordercol;
 Image	*colors[8];
 Image	*hicolors[8];
 Image	*red;
-Image	*green;
 Image	*fgcolor;
 Image	*bgcolor;
 Image	*fgselected;
 Image	*bgselected;
-Image	*highlight;
 
 uint rgbacolors[8] = {
 	0x000000FF,	/* black */
@@ -325,9 +323,6 @@ threadmain(int argc, char **argv)
 	ftsize.x = stringwidth(font, "m");
 
 	red = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DRed);
-	green = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DGreen);
-	bordercol = allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0xCCCCCCCC);
-	highlight = allocimage(display, Rect(0,0,1,1), CHAN1(CAlpha,8), 1, 0x80);
 
 	for(i=0; i<8; i++){
 		colors[i] = allocimage(display, Rect(0,0,1,1), screen->chan, 1,
@@ -443,7 +438,7 @@ drawscreen(void)
 		}
 		if(*onscreenr(x, y) == 0)
 			runestringn(screen, pt(x, y),
-				bordercol,
+				fgselected,
 				ZP, font, L">", 1);
 	}
 
@@ -453,21 +448,35 @@ drawscreen(void)
 void
 drawcursor(void)
 {
-	Image *col;
+	int n, m;
+	uintptr *p;
+	uchar *b;
 	Rectangle r;
 
 	hidecursor();
 	if(cursoron == 0)
 		return;
 
-	col = (hostin != nil || blocked || hostclosed) ? red : bordercol;
 	r = Rpt(pt(x, y), pt(x+1, y+1));
 
 	cursorsave = allocimage(display, r, screen->chan, 0, DNofill);
 	draw(cursorsave, r, screen, nil, r.min);
 
-	border(screen, r, 2, col, ZP);
-	
+	if(hostin != nil || blocked || hostclosed){
+		border(screen, r, 2, red, ZP);
+		return;
+	}
+
+	n = Dy(r) * bytesperline(r, cursorsave->depth);
+	if(cursorbuf == nil && (cursorbuf = malloc(n)) == nil)
+		return;
+	unloadimage(cursorsave, r, cursorbuf, n);
+	m = n;
+	for(p=(uintptr*)cursorbuf; m>=sizeof *p; m-=sizeof *p, p++)
+		*p = ~*p;
+	for(b=(uchar*)p; m>0; m--, b++)
+		*b = ~*b;
+	loadimage(screen, r, cursorbuf, n);
 }
 
 void

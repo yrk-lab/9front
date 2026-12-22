@@ -534,10 +534,10 @@ ipifcadd(Ipifc *ifc, char **argv, int argc, int tentative, Iplifc *lifcp)
 	if(ipcmp(mask, IPallbits) == 0)
 		type |= Rptpt;
 
-	if(isv4(ip) || ipcmp(ip, IPnoaddr) == 0){
+	if(isv4(ip) || ipcmp(ip, IPnoaddr) == 0)
 		type |= Rv4;
+	if(ipcmp(ip, IPnoaddr) == 0)
 		tentative = 0;
-	}
 
 	wlock(ifc);
 	if(ifc->m == nil || ifc->m == &unboundmedium){
@@ -573,6 +573,9 @@ ipifcadd(Ipifc *ifc, char **argv, int argc, int tentative, Iplifc *lifcp)
 			lifc->tentative = tentative;
 			goto done;
 		}
+		/* rfc3927 link-local: each try probes, each add announces */
+		if(isv4(ip) && (tentative || isv4linklocal(ip+IPv4off)))
+			goto done;
 		wunlock(ifc);
 		poperror();
 		return nil;
@@ -1405,7 +1408,8 @@ ipv4local(Ipifc *ifc, uchar *local, int prefixlen, uchar *remote)
 
 	b = -1;
 	for(lifc = ifc->lifc; lifc != nil; lifc = lifc->next){
-		if((lifc->type & Rv4) == 0 || ipcmp(lifc->local, IPnoaddr) == 0)
+		if((lifc->type & Rv4) == 0 || ipcmp(lifc->local, IPnoaddr) == 0
+		|| lifc->tentative)
 			continue;
 
 		if(prefixlen && comprefixlen(lifc->local+IPv4off, local, IPv4addrlen) < prefixlen)

@@ -708,6 +708,7 @@ extern void	hnputs_csum(void *p, ushort v, uchar *pcsum);
 #define	ipmove(x, y) memmove(x, y, IPaddrlen)
 #define	ipcmp(x, y) ( (x)[IPaddrlen-1] != (y)[IPaddrlen-1] || memcmp(x, y, IPaddrlen) )
 #define	isv4mcast(ip4)	((ip4)[0] >= 0xe0 && (ip4)[0] < 0xf0)
+#define	isv4linklocal(ip4)	((ip4)[0] == 169 && (ip4)[1] == 254)
 
 extern uchar IPv4bcast[IPaddrlen];
 extern uchar IPv4bcastobs[IPaddrlen];

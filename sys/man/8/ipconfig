@@ -5,7 +5,7 @@ ipconfig, rip, linklocal \- Internet configuration and routing
 .in +0.25i
 .ti -0.25i
 .B ip/ipconfig
-.RB [ -6DGNOPdnprtuXy ]
+.RB [ -6DGLNOPdnprtuXy ]
 .RB [ -U
 .IR duid ]
 .RB [ -b
@@ -202,6 +202,26 @@ configuration, create an
 tuple with the value of
 .I ipnet
 and the gathered network attributes.
+.TP
+.B L
+if DHCP gets no answer on an ethernet, configure an IPv4
+link-local address in 169.254/16 (RFC 3927) instead of exiting,
+and keep trying DHCP in a background process.
+The address is chosen from the MAC address, so it is the same
+on every boot unless another station has it.
+.I Ipconfig
+probes for it by writing
+.B try
+three times, which sends ARP probes, and looks in
+.B /net/arp
+for an answer, as for IPv6;
+it announces the address by writing
+.B add
+twice.
+When a DHCP lease comes, the link-local address is removed
+once no TCP conversation uses it;
+when the lease is lost, a link-local address is configured again.
+Nothing is done if another interface has a link-local address.
 .TP
 .B m
 the maximum IP packet size to use on this interface.
