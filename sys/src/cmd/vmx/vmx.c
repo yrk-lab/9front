@@ -679,8 +679,9 @@ vmreset(void)
 }
 
 /*
- * The machine runs in a child process; when the guest resets it,
- * a fresh child starts it again, with no devices or memory left
+ * The machine runs in a child process (vmx run again with
+ * vmxmachine set); when the guest resets it, a fresh child starts it
+ * again, with no devices or memory left
  * over from the last run.  When vmx drew in the window it was
  * started in (-v), that window gets its old size back at the end.
  */
@@ -698,6 +699,10 @@ supervise(int argc, char **argv)
 	char buf[256], st[256], err[ERRMAX], *f[6], *p;
 	Waitmsg *w;
 
+	if((p = getenv("vmxmachine")) != nil){
+		free(p);
+		return;
+	}
 	takeover = 0;
 	/* options only: their arguments do not start with - */
 	for(i = 1; i < argc; i++){
@@ -720,14 +725,22 @@ supervise(int argc, char **argv)
 				snprint(buf, sizeof(buf), "resize -r %s %s %s %s", f[0], f[1], f[2], f[3]);
 		}
 	}
+	atnotify(superviseintr, 1);
 	for(;;){
-		switch(rfork(RFPROC|RFFDG|RFREND)){
+		switch(rfork(RFPROC|RFFDG|RFREND|RFENVG)){
 		case -1:
 			sysfatal("rfork: %r");
 		case 0:
-			return;
+			/* a fresh exec: libthread here still has the parent's pid */
+			atnotify(superviseintr, 0);
+			putenv("vmxmachine", "1");
+			exec(argv[0], argv);
+			snprint(st, sizeof(st), "/bin/%s", argv[0]);
+			exec(st, argv);
+			snprint(st, sizeof(st), "/proc/%d/text", getppid());
+			exec(st, argv);
+			sysfatal("exec: %r");
 		}
-		atnotify(superviseintr, 1);
 		while((w = wait()) == nil){
 			rerrstr(err, sizeof(err));
 			if(strstr(err, "interrupt") == nil)
