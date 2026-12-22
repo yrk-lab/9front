@@ -1350,10 +1350,21 @@ dqadd(Memdrawparam *par)
 	return 1;
 }
 
+/*
+ * Whether a 'd' may go to the GPU now. Not with a Lock held: the
+ * console draws under one, where starting the engine, which prints,
+ * would wait for that lock for ever, and nothing may sleep.
+ */
+static int
+may2d(void)
+{
+	return gpu2d && hwaccel && up != nil && islo() && up->nlocks == 0;
+}
+
 static int
 igfx2d(Memdrawparam *par)
 {
-	if(!gpu2d || !hwaccel || up == nil || !islo())
+	if(!may2d())
 		return 0;
 	if(ig.init <= 0 && !igfxon())
 		return 0;
@@ -2473,7 +2484,7 @@ igfxon(void)
 static int
 igfxfirst(Memdrawparam *par)
 {
-	if(!gpu2d || !hwaccel || up == nil || !islo())
+	if(!may2d())
 		return 0;
 	if(par->op != SoverD || par->dst->depth != 32
 	|| (par->state & Fullmask) == Fullmask
