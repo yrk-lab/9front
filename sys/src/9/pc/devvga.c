@@ -388,7 +388,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		 * one's dpi (0: not known); none: one monitor
 		 */
 		n = 4;
-		if((cb->nf-1) % 5 == 0 && (cb->nf-1)/5 <= nelem(scr->disp) && (cb->nf-1) % 4 != 0)
+		if(cb->nf > 1 && (cb->nf-1) % 5 == 0)	/* never a count of fours for up to 4 */
 			n = 5;
 		if((cb->nf-1) % n != 0 || (cb->nf-1)/n > nelem(scr->disp))
 			error(Ebadarg);
