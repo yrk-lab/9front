@@ -84,6 +84,17 @@ shrinit(void)
 	mptid = 1;
 }
 
+static Chan*
+dummychan(void)
+{
+	static Chan *dummy;
+
+	if(dummy == nil)
+		dummy = namec("#c/mordor", Amount, 0, 0);
+	incref(dummy);
+	return dummy;
+}
+
 static void
 putmpt(Mpt *mpt)
 {
@@ -503,8 +514,7 @@ shrcreate(Chan *c, char *name, int omode, ulong perm)
 		if(strlen(name) >= sizeof(up->genbuf))
 			error(Etoolong);
 
-		/* get a dummy file to put until it gets mounted */
-		nc = namec("#c/mordor", Amount, 0, 0);
+		nc = dummychan();
 		if(waserror()){
 			cclose(nc);
 			nexterror();
@@ -563,6 +573,7 @@ shrremove(Chan *c)
 	Shr *shr, **sl;
 	Sch *sch;
 	Mpt *mpt;
+	Chan *nc, *bc;
 	Mhead *h;
 	int i;
 
@@ -604,19 +615,26 @@ shrremove(Chan *c)
 		qunlock(&shrslk);
 		break;
 	case Qcmpt:
+		nc = dummychan();
 		mpt = sch->mpt;
 		h = &shr->umh;
 		wlock(&h->lock);
 		for(i = 0; i < h->nmount; i++) {
 			if(h->mount[i] == &mpt->m) {
 				memmove(h->mount+i, h->mount+i+1, (--h->nmount-i)*sizeof(Mount*));
+				bc = mpt->m.to;
+				mpt->m.to = nc;
+				wunlock(&h->lock);
 				putmpt(mpt);
-				break;
+				ccloseq(bc);
+				goto Clunk;
 			}
 		}
 		wunlock(&h->lock);
+		cclose(nc);
 		break;
 	}
+Clunk:
 	poperror();
 	shrclunk(c);
 }

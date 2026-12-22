@@ -159,7 +159,7 @@ enum {
 	RXClong      = 1<<5, /* rx long packets */
 	RXCmultimask = 3<<12, /* rx multicast filter mask */
 	RXCmulti     = 0<<12, /* rx multicast filter */
-	RXCbroad     = 1<<14, /* rx broadcast */
+	RXCbroad     = 1<<15, /* rx broadcast */
 	RXCvfe       = 1<<18, /* rx vlan filter enable */
 	RXCsize      = 0<<16, /* rx size 2048 */
 	RXCsizeex    = 1<<25, /* rx size extension */
