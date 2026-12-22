@@ -423,7 +423,17 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 				strcpy(err, "window not current");
 				return -1;
 			}
-			i = allocwindow(wscreen, r, Refbackup, DNofill);
+			/*
+			 * the old picture till the program draws its new
+			 * size, held as at the end of a resize by hand
+			 */
+			comphold(1);
+			i = liveimage(w, r);
+			flushimage(display, 1);
+			if(i != nil && w->mouseopen && w->drawsown)
+				compholdfor(i);
+			else
+				comphold(0);
 		} else { /* hidden */
 			if(eqrect(r, w->i->r))
 				return 1;

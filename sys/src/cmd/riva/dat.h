@@ -185,6 +185,7 @@ struct Window
 	uchar		conskbd;	/* kbdon: cons reads as kbd */
 	uchar		keyup;
 	uchar		winnameread;
+	uchar		drawsown;	/* its program read winname since it opened mouse: it draws itself */
 	char			*label;
 	char			*dir;
 	int			mon;		/* the monitor it is on */

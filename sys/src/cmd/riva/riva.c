@@ -24,7 +24,6 @@ void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
 void	backdropdrag(void);
-static Image*	liveimage(Window*, Rectangle);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -1614,7 +1613,6 @@ drag(Window *w)
 	Point p, op, d, dm, om;
 	Rectangle r;
 	Pace pace;
-	Image *i;
 	vlong t0;
 	int live, moved, to, onbar;
 
@@ -1695,7 +1693,7 @@ drag(Window *w)
  * a window's new image at r while it is resized live: the old
  * picture at the top left, the back colour only where it was not
  */
-static Image*
+Image*
 liveimage(Window *w, Rectangle r)
 {
 	Image *i;
@@ -1707,11 +1705,17 @@ liveimage(Window *w, Rectangle r)
 	wcompimage(w, i);
 	dx = Dx(w->i->r);
 	dy = Dy(w->i->r);
+	/*
+	 * a new size of a window that draws itself: the inside of the
+	 * old border only, as the new border comes when the window takes
+	 * its size, or a slow program's window collects one each step
+	 */
+	if((Dx(r) != dx || Dy(r) != dy) && w->mouseopen && w->drawsown){
+		draw(i, insetrect(Rect(r.min.x, r.min.y, r.min.x+dx, r.min.y+dy), Selborder),
+			w->i, nil, addpt(w->i->r.min, Pt(Selborder, Selborder)));
+		return i;
+	}
 	draw(i, r, w->i, nil, w->i->r.min);
-	if(Dx(r) > dx)
-		draw(i, Rect(r.min.x+dx, r.min.y, r.max.x, r.max.y), role[DBack], nil, ZP);
-	if(Dy(r) > dy)
-		draw(i, Rect(r.min.x, r.min.y+dy, r.max.x, r.max.y), role[DBack], nil, ZP);
 	return i;
 }
 
@@ -1776,7 +1780,7 @@ bandsize(Window *w)
 			i = liveimage(w, or);
 			if(i != nil){
 				flushimage(display, 1);
-				if(w->mouseopen && w->winnameread)
+				if(w->mouseopen && w->drawsown)
 					compholdfor(i);
 				wsendctlmesg(w, Reshaped, or, i);
 				held = nsec()/1000000;
@@ -1858,7 +1862,7 @@ bandsize(Window *w)
 	comphold(1);
 	i = liveimage(w, or);
 	flushimage(display, 1);
-	if(i != nil && w->mouseopen && w->winnameread)
+	if(i != nil && w->mouseopen && w->drawsown)
 		compholdfor(i);
 	else
 		comphold(0);
