@@ -369,73 +369,127 @@ mixcol(ulong a, ulong b, int k, int n)
 /*
  * riva's first frames on the bare console: the kernel's boot screen
  * again, the logo on the dark desk where the kernel drew it, held a
- * moment, then gliding to the backdrop's mark as the desk turns to
- * the theme's
+ * moment, then the theme's desk and the logo gliding on it to the
+ * backdrop's mark
  */
 enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
 
 /*
- * frame k of Steps of the glide on i: the logo from the boot screen's
- * place (k = 0) to the backdrop's mark (k = Steps), easing out, the
- * desk and the logo's colour from the boot screen's to the theme's
+ * the logo's place in frame k of Steps of the glide: from the boot
+ * screen's (k = 0) to the backdrop's mark (k = Steps), easing out
  */
-static int
-glideframe(Image *i, int k)
+static Rectangle
+glidespot(int k)
 {
-	Rectangle s;
-	Point c, p0, p1, p;
-	Image *desk, *col;
+	Rectangle s, r;
+	Point p0, p1;
 
 	/* on the first monitor, as the boot screen */
 	s = mon[0].r;
-	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
-	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
-	p1 = subpt(s.max, subpt(logo->r.max, logo->r.min));
-	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
-	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Steps));
-	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Steps));
-	if(desk == nil || col == nil){
-		freeimage(desk);
-		freeimage(col);
-		return -1;
+	r = rectsubpt(logo->r, logo->r.min);
+	p0 = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
+	p0 = subpt(p0, divpt(r.max, 2));
+	p1 = subpt(s.max, r.max);
+	p1 = addpt(p1, Pt(-r.max.y*19/100, -r.max.y*11/100));
+	p0.x += (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
+	p0.y += (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
+	return rectaddpt(r, p0);
+}
+
+/*
+ * all of i: the logo at r on the desk, in the boot screen's colours or
+ * the theme's; the logo in one piece, not to blink on a bare screen
+ */
+static int
+glidedesk(Image *i, Rectangle r, int boot)
+{
+	Image *desk, *col, *t;
+	int rc;
+
+	rc = -1;
+	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, boot? Bootdesk: rolecol(DDesk));
+	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, boot? Bootlogo: rolecol(DDeskmark));
+	t = allocimage(display, r, screen->chan, 0, DNofill);
+	if(desk != nil && col != nil && t != nil){
+		draw(t, r, desk, nil, ZP);
+		draw(t, r, col, logo, logo->r.min);
+		draw(i, r, t, nil, r.min);
+		border(i, r, -(Dx(screen->r)+Dy(screen->r)), desk, ZP);
+		flushimage(display, 1);
+		rc = 0;
 	}
-	p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
-	p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
-	draw(i, screen->r, desk, nil, ZP);
-	draw(i, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
-	flushimage(display, 1);
 	freeimage(desk);
 	freeimage(col);
-	return 0;
+	freeimage(t);
+	return rc;
+}
+
+/*
+ * the logo from o to r on i, on the theme's desk: scrolled there, then
+ * the desk drawn only where that uncovers it
+ */
+static void
+glidemove(Image *i, Rectangle o, Rectangle r)
+{
+	Rectangle e;
+
+	draw(i, r, i, nil, o.min);
+	if(rectXrect(o, r)){
+		/* beside r, then above or below it */
+		e = o;
+		if(r.min.x > o.min.x)
+			e.max.x = r.min.x;
+		else
+			e.min.x = r.max.x;
+		draw(i, e, role[DDesk], nil, ZP);
+		if(r.min.x > o.min.x)
+			o.min.x = r.min.x;
+		else
+			o.max.x = r.max.x;
+		if(r.min.y > o.min.y)
+			o.max.y = r.min.y;
+		else
+			o.min.y = r.max.y;
+	}
+	draw(i, o, role[DDesk], nil, ZP);
+	flushimage(display, 1);
 }
 
 /*
  * the glide's frames from from to to (0 or Steps) after the first one
  * held hold ms, by the clock: a frame is the one due when it can be
- * drawn, so a slow screen drops frames instead of slowing the glide
+ * drawn, so a slow screen drops frames instead of slowing the glide.
+ * the boot screen's colours are at its place only, changed at once:
+ * on one desk a frame is a scroll, not the whole screen
  */
 static void
 glide(Image *i, int from, int to, int hold)
 {
+	Rectangle o, r;
 	vlong t0, t;
-	int k, n;
+	int n;
 
-	if(glideframe(i, from) < 0)
+	r = glidespot(from);
+	if(glidedesk(i, r, from == 0) < 0)
 		return;
 	sleep(hold);
 	t0 = nsec();
+	if(from == 0 && glidedesk(i, r, 0) < 0)
+		return;
 	for(n=0; n<Steps;){
 		t = (nsec()-t0)/1000000;
 		n = t/Step + 1;
 		if(n > Steps)
 			n = Steps;
-		k = from < to? from+n : from-n;
-		if(glideframe(i, k) < 0)
-			return;
+		o = r;
+		r = glidespot(from < to? from+n : from-n);
+		glidemove(i, o, r);
 		t = (nsec()-t0)/1000000;
 		if(n < Steps && t < (vlong)n*Step)
 			sleep(n*Step - t);
 	}
+	if(to == 0)
+		glidedesk(i, r, 1);
 }
 
 void
