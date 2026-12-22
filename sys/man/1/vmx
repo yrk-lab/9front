@@ -86,8 +86,11 @@ The PS/2 mouse only reports movement, so the guest pointer is first
 moved to the top-left corner and then by the same amounts as the host
 pointer; this stays exact only if the guest does not accelerate the
 pointer (in Windows, turn off "Enhance pointer precision").
-Pressing Ctrl and Alt simultaneously moves the guest pointer back under
-the host pointer.
+Pressing Ctrl and Alt simultaneously grabs the pointer, for a guest
+that accelerates it: the host pointer stays in the window and only its
+movement is passed on.
+Pressing them again, or making another window current, lets it go, and
+the guest pointer moves back under the host pointer.
 Valid values for the argument are
 .TP
 .B text
