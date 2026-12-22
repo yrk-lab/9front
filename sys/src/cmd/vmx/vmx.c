@@ -492,6 +492,47 @@ sleeperproc(void *)
 	}
 }
 
+/*
+ * A file server may drop an exclusive-use (DMEXCL) lock on a file
+ * that sees no reads or writes for a while (cwfs: 5 minutes), and
+ * then fails the holder's next access.  Read a byte from every
+ * such disk image once a minute so an idle guest keeps its lock.
+ */
+enum { Nkeep = 8, Keepms = 60*1000 };
+static int keepfd[Nkeep];
+static int nkeep;
+
+static void
+keepproc(void *)
+{
+	int i;
+	uchar b;
+
+	threadsetname("keeplock");
+	for(;;){
+		sleep(Keepms);
+		for(i = 0; i < nkeep; i++)
+			if(pread(keepfd[i], &b, 1, 0) < 0)
+				vmerror("keeplock: %r");
+	}
+}
+
+void
+keeplock(int fd)
+{
+	Dir *d;
+
+	d = dirfstat(fd);
+	if(d == nil)
+		return;
+	if((d->mode & DMEXCL) != 0 && nkeep < Nkeep){
+		keepfd[nkeep++] = fd;
+		if(nkeep == 1)
+			proccreate(keepproc, nil, 4096);
+	}
+	free(d);
+}
+
 static void
 runloop(void)
 {

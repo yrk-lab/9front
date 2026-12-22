@@ -809,6 +809,7 @@ mkvioblk(char *fn)
 	mkvioqueue(d, 32, viowakeup);
 	d->io = vioblkio;
 	d->blk.fd = fd;
+	keeplock(fd);
 	d->blk.size = seek(fd, 0, 2) >> 9;
 	proccreate(vioblkproc, d, 16384);
 	return 0;
