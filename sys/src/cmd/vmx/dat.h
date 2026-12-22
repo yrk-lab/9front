@@ -18,6 +18,13 @@ enum {
 	BY2PG = 4096
 };
 
+/* mouse messages from the window to the PS/2 mouse */
+enum {
+	Mresync = 1<<30,	/* xy is the absolute guest position */
+	Mpinmove = 4096,	/* move that pins the guest pointer at 0,0 */
+};
+extern int mouseresync;	/* guest position unknown, resync on next move */
+
 #define RPC "pc"
 #define RSP "sp"
 #define RAX "ax"
