@@ -378,7 +378,12 @@ and
 .IR n ,
 which moves the window to desktop
 .IR n ,
-counted from 1.
+counted from 1, and
+.B noliveresize
+and
+.BR liveresize :
+a window that can't follow every size as it comes
+is resized by an outline, as on a far screen.
 .B Current
 on a window of another desktop shows that desktop.
 .B New

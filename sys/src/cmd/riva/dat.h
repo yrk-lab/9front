@@ -196,6 +196,7 @@ struct Window
 	uchar		homecur;	/* the current window when its monitor went */
 	int			desk;		/* the desktop it is on, of its monitor's */
 	uchar		deskaway;	/* hidden because its desktop is not shown */
+	uchar		noliveresize;	/* resized by an outline, not live (wctl) */
 	uchar		soloed;		/* hidden to leave the current window alone */
 	uchar		fullscreen;
 	Rectangle		normr;		/* where it was before fullscreen */

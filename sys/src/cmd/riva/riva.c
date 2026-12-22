@@ -1732,7 +1732,7 @@ bandsize(Window *w)
 	or = w->screenr;
 	but = mouse->buttons;
 	startp = onscreen(mouse->xy);
-	live = golive();
+	live = golive() && !w->noliveresize;
 	pending = 0;
 	last = 0;
 	held = 0;
