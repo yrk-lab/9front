@@ -143,7 +143,7 @@ If the screen is too slow for that, it goes straight to the marks.
 Text in other windows is dimmed.
 The scroll bar is a narrow thumb outlined like the border.
 .PP
-A status bar along the top of the screen shows four tiles, a
+A status bar along the top of the screen shows the overview mark, a
 miniature of each desktop and the current window's label, and,
 from the right, a sun and moon switch, the date and time, the
 battery
@@ -218,11 +218,11 @@ Nothing else changes until Super is let go, when the framed window
 becomes current and comes to the top; Escape first leaves things as
 they were.
 .PP
-Button 1 on the tiles shows the desktop
+Button 1 on the mark shows the desktop
 .BR "Overview" :
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
-Button 1 on one makes it current; Escape or the tiles again leaves.
+Button 1 on one makes it current; Escape or the mark again leaves.
 Over them is a row of the desktops and fullscreen spaces, each a
 picture of it with its name under it, the current one ringed.
 Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
@@ -232,11 +232,11 @@ The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
 picks.
-Button 2 on the tiles is a menu of the desktop's windows, top first,
+Button 2 on the mark is a menu of the desktop's windows, top first,
 then the hidden ones; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release
 comes to the top.
-Button 3 on the tiles is the button 3 menu.
+Button 3 on the mark is the button 3 menu.
 .PP
 On a screen extended over several monitors (the
 .B display
@@ -536,8 +536,8 @@ that reads them from
 .BR /dev/kprint ,
 as
 .IR cons (3)
-describes; while that window is hidden and has new lines, the tiles
-on the bar have a dot.
+describes; while that window is hidden and has new lines, the mark
+on the bar has a dot.
 When another program holds
 .B /dev/kprint
 already,
