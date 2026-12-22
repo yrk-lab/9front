@@ -42,7 +42,8 @@ struct IDE {
 	u8int head;
 	int fd;
 	vlong size;
-	int pcyl, phead, psec;
+	int pcyl, phead, psec;	/* bios geometry */
+	int acyl, ahead, asec;	/* ata default geometry: at most 16 heads */
 	int lcyl, lhead, lsec;
 	/* atapi */
 	uchar pkt[12];
@@ -67,6 +68,7 @@ static void atapiwr(IDE *, u16int);
 static u16int atapird(IDE *);
 int idediskno;
 enum {
+	Rdchunk = 128,	/* sectors per pread when reading */
 	/* ctrl */
 	IDESRST = 4,
 	IDENIEN = 2,
@@ -264,12 +266,13 @@ ideioproc(void *dp)
 	IDE *d;
 	IDEIO *io;
 	vlong a;
-	uchar *p;
-	int i, n;
+	uchar *p, *cbuf;
+	int i, n, cbase, ccnt, r;
 	
 	d = dp;
 	io = &d->io;
 	threadsetname("ide");
+	cbuf = emalloc(Rdchunk * 512);
 	for(;;){
 		qlock(io);
 		io->state = IIOIDLE;
@@ -300,7 +303,30 @@ ideioproc(void *dp)
 				qunlock(io);
 			}
 		}else{
+			/*
+			 * Read the command's sectors in chunks: one pread per
+			 * sector is slow on devices with a high per-request cost
+			 * (USB disks, remote files).
+			 */
+			cbase = ccnt = 0;
 			for(i = 0; i < n; i++){
+				if(i >= cbase + ccnt){
+					cbase = i;
+					ccnt = n - i;
+					if(ccnt > Rdchunk)
+						ccnt = Rdchunk;
+					werrstr("eof");
+					r = pread(d->fd, cbuf, ccnt * 512, (a+i)*512);
+					if(r < 512){
+						vmerror("ide%zd: read: %r", d - ide);
+						qlock(io);
+						io->err = IDEUNC;
+						qunlock(io);
+						sendnotif(idesecrdone, d);
+						break;
+					}
+					ccnt = r / 512;
+				}
 				qlock(io);
 				while(!io->scratched && io->rbufwp == (u16int)((io->rbufrp & ~511) + sizeof(io->rbuf)))
 					rsleep(io);
@@ -309,17 +335,7 @@ ideioproc(void *dp)
 					break;
 				}
 				p = io->rbuf + (io->rbufwp & sizeof(io->rbuf) - 1);
-				qunlock(io);
-				werrstr("eof");
-				if(pread(d->fd, p, 512, (a+i)*512) < 512){
-					vmerror("ide%zd: read: %r", d - ide);
-					qlock(io);
-					io->err = IDEUNC;
-					qunlock(io);
-					sendnotif(idesecrdone, d);
-					break;
-				}
-				qlock(io);
+				memmove(p, cbuf + (i - cbase) * 512, 512);
 				if(io->rbufrp == io->rbufwp)
 					sendnotif(idesecrdone, d);
 				io->rbufwp += 512;
@@ -881,11 +897,11 @@ idecmd(IDE *d, u8int cmd)
 		strcpy((char*)p+46, ".2.781  ");
 		sprint((char*)p+54, "%-40s", "jhidks s");
 		PUT16(p, 0, 0x40);
-		PUT16(p, 2, d->pcyl);
-		PUT16(p, 6, d->phead);
-		PUT16(p, 8, d->psec << 9);
+		PUT16(p, 2, d->acyl);
+		PUT16(p, 6, d->ahead);
+		PUT16(p, 8, d->asec << 9);
 		PUT16(p, 10, 512);
-		PUT16(p, 12, d->psec);
+		PUT16(p, 12, d->asec);
 		PUT16(p, 98, 0x200);
 		if(d->lsec != 0){
 			PUT16(p, 106, 1);
@@ -1082,6 +1098,24 @@ mkideblk(char *fn)
 		werrstr("disk file too small");
 		return -1;
 	}
+	/*
+	 * the bios geometry of a big disk has 255 heads; the drive's own
+	 * geometry has at most 16, or Windows takes cyl*heads*sec as the
+	 * disk's size (8 GB) instead of the LBA sector count
+	 */
+	if(d->phead <= 16){
+		d->acyl = d->pcyl;
+		d->ahead = d->phead;
+		d->asec = d->psec;
+	}else{
+		d->ahead = 16;
+		d->asec = 63;
+		d->acyl = d->size / (16*63) > 16383 ? 16383 : d->size / (16*63);
+	}
+	/* the current CHS translation starts as the default one, as on a real drive */
+	d->lcyl = d->acyl;
+	d->lhead = d->ahead;
+	d->lsec = d->asec;
 	if(idediskno < 2){
 		cmos[0x12] |= 0xf << (1-idediskno) * 4;
 		cmos[0x19 + idediskno] = 47;

@@ -9,6 +9,7 @@ vmx \- x86 virtualization interface
 .B #X/n/fpregs
 .B #X/n/map
 .B #X/n/regs
+.B #X/n/regsraw
 .B #X/n/status
 .B #X/n/wait
 .fi
@@ -95,6 +96,28 @@ Writes to the file (in the same format) write to the referenced registers (if po
 Multiple lines can be written at once but all lines written must be newline terminated.
 
 .PP
+The
+.B regsraw
+file contains the same registers in binary, each as 8 bytes in the machine's byte order.
+Register
+.IR i ,
+counting from zero in the order of the
+.B regs
+file, is at offset 8*\fIi\fR.
+Offsets and counts must be multiples of 8.
+The first registers, up to but not including
+.BR gdtrbase ,
+are those that cost the least to read and write.
+
+.PP
+The register
+.B tscoffset
+is added to the processor's time stamp counter to make the guest's.
+By default the kernel changes it so that the guest's counter stands still while the guest does not run.
+Setting the register stops that:
+from then on the offset is constant.
+
+.PP
 Some registers (\fLCR0\fR and \fLCR4\fR) are split into three registers, suffixed \fLreal\fR, \fLfake\fR and \fLmask\fR.
 In this case, \fLreal\fR corresponds to the bits that affect actual CPU execution, \fLfake\fR corresponds to the bits read back by the guest and the bits set in \fLmask\fR are those "owned" by the host.
 The guest is free to modify the bits that it owns (in which case it always has the same value in both \fLreal\fR and \fLfake\fR), but attempting to change a host-owned bit from the status in \fLfake\fR causes a VM exit.
@@ -105,6 +128,10 @@ Reading the
 .B wait
 file will stall the reading process until the virtual CPU reaches a point where it cannot continue (a "VM exit").
 This may be due to the an access to hardware or a software exception.
+The virtual CPU runs in the process that reads
+.BR wait ,
+and only while there is one;
+that process is wired to the processor that the virtual CPU was created for.
 Each exit is indicated by a single line in a format compatible with
 .I tokenize
 (see
@@ -148,7 +175,9 @@ file contains the virtual CPU's floating point registers, in the same binary for
 Destroy the current virtual CPU.
 .TP
 \fLgo\fR [ \fIregs\fR ]
-Launch the virtual CPU.
+Launch the virtual CPU, to run when
+.B wait
+is read.
 \fIRegs\fR is an optional list of register changes in the format \fIname\fL=\fIvalue\fL;\fR that will be applied before launching.
 .TP
 .B stop

@@ -31,6 +31,46 @@ skipinstr(ExitInfo *ei)
 	rset(RPC, rget(RPC) + ei->ilen);
 }
 
+/*
+ * Address size and segment of a string I/O instruction, from its prefixes.
+ * The exit's instruction information should have them, but inside another
+ * virtual machine it can be 0, whatever VMX_BASIC says.
+ */
+static int
+stringinfo(ExitInfo *ei, int *aszp, int *segp)
+{
+	uvlong v;
+	u32int perm;
+	int i, asz, asz67, seg;
+
+	perm = rget("csperm");
+	if((rget("cr0real") & 1) == 0 || (rget(RFLAGS) & 1<<17) != 0)
+		asz = 0, asz67 = 1;
+	else if((perm & 1<<13) != 0)
+		asz = 2, asz67 = 1;
+	else if((perm & 1<<14) != 0)
+		asz = 1, asz67 = 0;
+	else
+		asz = 0, asz67 = 1;
+	seg = SEGDS;
+	for(i = 0; i < ei->ilen - 1; i++){
+		if(x86access(SEGCS, rget(RPC) + i, 2 << asz, &v, 1, ACCX, nil) < 0)
+			return -1;
+		switch((u8int)v){
+		case 0x26: seg = SEGES; break;
+		case 0x2e: seg = SEGCS; break;
+		case 0x36: seg = SEGSS; break;
+		case 0x3e: seg = SEGDS; break;
+		case 0x64: seg = SEGFS; break;
+		case 0x65: seg = SEGGS; break;
+		case 0x67: asz = asz67; break;
+		}
+	}
+	*aszp = 2 << asz;
+	*segp = seg;
+	return 0;
+}
+
 static void
 iohandler(ExitInfo *ei)
 {
@@ -40,7 +80,6 @@ iohandler(ExitInfo *ei)
 	u32int val;
 	uvlong vval;
 	uintptr cx;
-	static int seglook[8] = {SEGES, SEGCS, SEGSS, SEGDS, SEGFS, SEGGS};
 	TLB tlb;
 	
 	port = ei->qual >> 16 & 0xffff;
@@ -55,13 +94,10 @@ iohandler(ExitInfo *ei)
 		skipinstr(ei);
 		return;
 	}
+	if(stringinfo(ei, &asz, &seg) < 0)
+		return;
 	if((rget("flags") & 0x400) != 0) inc = -len;
 	else inc = len;
-	switch(ei->iinfo >> 7 & 7){
-	case 0: asz = 2; break;
-	default: asz = 4; break;
-	case 2: asz = 8; break;
-	}
 	if((ei->qual & 1<<5) != 0)
 		cx = rgetsz(RCX, asz);
 	else
@@ -69,8 +105,6 @@ iohandler(ExitInfo *ei)
 	addr = isin ? rget(RDI) : rget(RSI);
 	if(isin)
 		seg = SEGES;
-	else
-		seg = seglook[ei->iinfo >> 15 & 7];
 	memset(&tlb, 0, sizeof(TLB));
 	for(; cx > 0; cx--){
 		if(isin){
@@ -191,14 +225,19 @@ static int xsavesz[] = {
 static void
 cpuid(ExitInfo *ei)
 {
-	u32int ax, bx, cx, dx;
+	u32int ax, bx, cx, dx, hv[4];
 	CPUID cp;
 
 	ax = rget(RAX);
 	cx = rget(RCX);
 	bx = dx = 0;
 	cp = getcpuid(ax, cx);
-	switch(ax){
+	if(hypervcpuid(ax, hv)){
+		ax = hv[0];
+		bx = hv[1];
+		cx = hv[2];
+		dx = hv[3];
+	}else switch(ax){
 	case 0x00: /* highest register & GenuineIntel */
 		ax = MIN(cpuidmax, 0x18);
 		bx = cp.bx;
@@ -210,13 +249,14 @@ cpuid(ExitInfo *ei)
 		bx = cp.bx & 0xffff;
 		/* some features removed, hypervisor added */
 		cx = cp.cx & 0x76de3217 | 0x80000000UL;
-		dx = cp.dx & 0x0f8aa579;
-		if(leaf1.cx & 1<<27){
-			if(rget("cr4real") & Cr4Osxsave)
-				cx |= 1<<27;
-		}else{
-			cx &= ~0x1c000000;
-		}
+		dx = cp.dx & 0x0f8aa579 | 1<<9 | cp.dx & 1<<11;	/* local APIC (apic.c), SEP */
+		dx |= cp.dx & (1<<12 | 1<<16 | 1<<17);	/* MTRR, PAT, PSE36 */
+		/*
+		 * No XSAVE, OSXSAVE, AVX: the guest's extended state is not
+		 * kept across host context switches, and the Windows boot
+		 * manager crashed now and then after enabling AVX.
+		 */
+		cx &= ~0x1c000000;
 		break;
 	case 0x02: goto literal; /* cache stuff */
 	case 0x03: goto zero; /* processor serial number */
@@ -228,8 +268,7 @@ cpuid(ExitInfo *ei)
 			ax = 0;
 			bx = cp.bx & 0x2369;
 			cx = 0;
-			if((leaf1.cx & 1<<27) == 0)
-				bx &= ~0xdc230020;
+			bx &= ~0xdc230020;	/* AVX family: no XSAVE (leaf 1) */
 		}else{
 			goto zero;
 		}
@@ -240,6 +279,7 @@ cpuid(ExitInfo *ei)
 	case 0x0b: goto zero; /* extended topology */
 	case 0x0c: goto zero;
 	case 0x0d: /* extended state */
+		goto zero;	/* XSAVE not offered (leaf 1) */
 		if((leaf1.cx & 1<<27) == 0)
 			goto zero;
 		if(cx == 0){ /* main leaf */
@@ -329,10 +369,33 @@ rdwrmsr(ExitInfo *ei)
 		else rset("pat", val);
 		break;
 	case 0x8B: val = 0; break; /* microcode update */
+	case 0x174: /* IA32_SYSENTER_CS */
+		if(rd) val = rget("sysentercs");
+		else rset("sysentercs", val);
+		break;
+	case 0x175: /* IA32_SYSENTER_ESP */
+		if(rd) val = rget("sysenteresp");
+		else rset("sysenteresp", val);
+		break;
+	case 0x176: /* IA32_SYSENTER_EIP */
+		if(rd) val = rget("sysentereip");
+		else rset("sysentereip", val);
+		break;
+	case 0x1B: /* IA32_APIC_BASE */
+		val = apicbase(!rd, val);
+		break;
+	case 0xFE: /* IA32_MTRRCAP: no variable ranges, no fixed ones */
+		if(rd) val = 0;
+		break;
+	case 0x2FF: /* IA32_MTRR_DEF_TYPE: enabled, write-back */
+		if(rd) val = 0xc06;
+		break;
 	case 0x1A0: /* IA32_MISC_ENABLE */
 		if(rd) val = msr.miscen;
 		break;
 	default:
+		if(hypervmsr(rd, cx, &val))
+			break;
 		if(rd){
 			vmdebug("read from unknown MSR %#ux ignored", cx);
 			val = 0;
@@ -494,6 +557,8 @@ processexit(char *msg)
 	strcpy(msgc, msg);
 	nf = tokenize(msgc, f, nelem(f));
 	if(nf < 2) sysfatal("invalid wait message: %s", msg);
+	if(*f[0] != '*')
+		rcforget();
 	memset(&ei, 0, sizeof(ei));
 	ei.raw = msg;
 	ei.name = f[0];

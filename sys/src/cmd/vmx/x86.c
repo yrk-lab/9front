@@ -53,10 +53,32 @@ translate32(uintptr va, uintptr *pa, int *perm)
 }
 
 static uintptr
-translatepae(uintptr, uintptr *, int *)
+translatepae(uintptr va, uintptr *pa, int *perm)
 {
-	vmerror("PAE translation not implemented");
-	return 0;
+	void *pdpt, *pd, *pt;
+	u64int pdpe, pde, pte;
+
+	if(sizeof(uintptr) != 4 && va >> 32 != 0) return 0;
+	pdpt = gptr(rget("cr3") & 0xffffffe0, 32);
+	if(pdpt == nil) return 0;
+	pdpe = GET64(pdpt, (va >> 30) * 8);
+	if((pdpe & 1) == 0) return 0;
+	pd = gptr(pdpe & 0xffffffffff000ULL, 4096);
+	if(pd == nil) return 0;
+	pde = GET64(pd, (va >> 21 & 511) * 8);
+	if((pde & 1) == 0) return 0;
+	if(perm != nil) *perm = pde;
+	if((pde & 0x80) != 0){
+		*pa = (pde & 0xfffffffe00000ULL) | (va & 0x1fffffULL);
+		return 0x200000ULL - (va & 0x1fffffULL);
+	}
+	pt = gptr(pde & 0xffffffffff000ULL, 4096);
+	if(pt == nil) return 0;
+	pte = GET64(pt, (va >> 12 & 511) * 8);
+	if((pte & 1) == 0) return 0;
+	if(perm != nil) *perm &= pte;
+	*pa = (pte & 0xffffffffff000ULL) | (va & 0xfffULL);
+	return 0x1000ULL - (va & 0xfffULL);
 }
 
 static uintptr
