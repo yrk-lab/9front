@@ -288,6 +288,7 @@ TEXT splfhi(SB), 1, $-4
 	RETURN
 
 TEXT spllo(SB), 1, $-4
+	MRS	DAIF, R0
 	MSR	$0x3, DAIFClr
 	RETURN
 
