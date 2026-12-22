@@ -191,15 +191,15 @@ struct Ov
 	int	cw;
 	int	sel;
 	Window	*was;		/* the fullscreen window on top before */
-	Rectangle	rowr;		/* the row, labels and all */
-	Rectangle	deskm[Maxdesk];	/* the pictures */
-	int	rowcw;		/* their labels' width */
+	Rectangle	orowr;		/* the row, labels and all */
+	Rectangle	odeskm[Maxdesk];	/* the pictures */
+	int	orowcw;		/* their labels' width */
 };
 static Ov	ovs[Maxmon];
 static Ov	*ov = ovs;
-#define	rowr	(ov->rowr)
-#define	deskm	(ov->deskm)
-#define	rowcw	(ov->rowcw)
+#define	rowr	(ov->orowr)
+#define	deskm	(ov->odeskm)
+#define	rowcw	(ov->orowcw)
 
 /* monitor m the one worked on, its overview too */
 static void
