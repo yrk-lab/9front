@@ -1705,11 +1705,17 @@ liveimage(Window *w, Rectangle r)
 	wcompimage(w, i);
 	dx = Dx(w->i->r);
 	dy = Dy(w->i->r);
+	/*
+	 * a new size of a window that draws itself: the inside of the
+	 * old border only, as the new border comes when the window takes
+	 * its size, or a slow program's window collects one each step
+	 */
+	if((Dx(r) != dx || Dy(r) != dy) && w->mouseopen && w->drawsown){
+		draw(i, insetrect(Rect(r.min.x, r.min.y, r.min.x+dx, r.min.y+dy), Selborder),
+			w->i, nil, addpt(w->i->r.min, Pt(Selborder, Selborder)));
+		return i;
+	}
 	draw(i, r, w->i, nil, w->i->r.min);
-	if(Dx(r) > dx)
-		draw(i, Rect(r.min.x+dx, r.min.y, r.max.x, r.max.y), role[DBack], nil, ZP);
-	if(Dy(r) > dy)
-		draw(i, Rect(r.min.x, r.min.y+dy, r.max.x, r.max.y), role[DBack], nil, ZP);
 	return i;
 }
 
