@@ -423,6 +423,7 @@ enum
 	Topshadow,	/* rounded, the shadow of the top window */
 	Barshadow,	/* square, a shadow below it only, under every window */
 	Floatbar,	/* as Barshadow, its shadow over what is under it */
+	Fullscreen,	/* square, no shadow, its border never shown */
 	Nshadow	= 3,
 	Ndeco	= 128,
 };
@@ -655,6 +656,8 @@ extent(Comp *c, Memimage *l)
 	switch(howof(c, l)){
 	case Plain:
 		return l->layer->screenr;
+	case Fullscreen:
+		return insetrect(l->layer->screenr, Borderwidth);
 	case Barshadow:
 	case Floatbar:
 		r = l->layer->screenr;
@@ -812,6 +815,8 @@ hides(Comp *c, Memimage *l, Rectangle r)
 	if(l->layer->save == nil)
 		return 0;
 	R = l->layer->screenr;
+	if(howof(c, l) == Fullscreen)
+		R = insetrect(R, Borderwidth);
 	rc = roundof(c, l);
 	return rectinrect(r, Rect(R.min.x+rc, R.min.y, R.max.x-rc, R.max.y))
 		|| rectinrect(r, Rect(R.min.x, R.min.y+rc, R.max.x, R.max.y-rc));
@@ -879,6 +884,7 @@ compose1(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 {
 	Memscreen *s;
 	Memimage *l, *f, *m, *sh, *bsh;
+	Rectangle R;
 	int how;
 
 	s = c->ds->screen;
@@ -914,6 +920,12 @@ compose1(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 		case Plain:
 		case Barshadow:
 			drawlayer(dst, r, l, nil, nil);
+			continue;
+		case Fullscreen:
+			/* past its screen's edge it may be over another one */
+			R = r;
+			if(rectclip(&R, insetrect(l->layer->screenr, Borderwidth)))
+				drawlayer(dst, R, l, nil, nil);
 			continue;
 		}
 		sh = nil;
@@ -2844,7 +2856,7 @@ drawmesg(Client *client, void *av, int n)
 			dst = drawimage(client, dstid);
 			if(dst->layer == nil)
 				error("image is not a window");
-			if(c < Plain || c > Floatbar)
+			if(c < Plain || c > Fullscreen)
 				error("bad window composition");
 			if((cp = compof(dst->layer->screen)) != nil)
 				compdeco(cp, dst, c, compimage(client, ni));

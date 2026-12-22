@@ -274,6 +274,20 @@ compinit(void)
 	if(rc >= 0 && flushimage(display, 0) >= 0)
 		composing = 2;
 	freeimage(t);
+	/*
+	 * a devdraw that leaves out a fullscreen window's border, which
+	 * may be over the next monitor; an older one keeps it, Kplain
+	 */
+	compfull = 0;
+	t = allocwindow(wscreen, Rpt(screen->r.min, addpt(screen->r.min, Pt(1, 1))), Refbackup, DNofill);
+	if(t == nil)
+		return;
+	_lockdisplay(display);
+	rc = drawcmd(display, "blbl", 'k', t->id, Kfull, 0);
+	_unlockdisplay(display);
+	if(rc >= 0 && flushimage(display, 0) >= 0)
+		compfull = 1;
+	freeimage(t);
 }
 
 /*
@@ -392,7 +406,7 @@ wcompimage(Window *w, Image *i)
 	if(w == nil || w->deleted || i == nil)
 		return;
 	if(w->fullscreen){
-		mark(i, Kplain, nil);
+		mark(i, compfull? Kfull : Kplain, nil);
 		return;
 	}
 	switch(wgrad(w)){

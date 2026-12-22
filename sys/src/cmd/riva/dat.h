@@ -458,8 +458,10 @@ enum	/* how devdraw composes a window ('k') */
 	Ktop,		/* rounded, with the current window's shadow */
 	Kbar,		/* square, a short shadow below it on the backdrop: the bar */
 	Kfloat,		/* as Kbar, its shadow over windows: the bar over a fullscreen one */
+	Kfull,		/* square, no shadow, its border never shown: a fullscreen window */
 };
 int	composing;	/* devdraw took 'K'; 2 if 'J' and Kfloat too */
+int	compfull;	/* devdraw takes Kfull */
 
 enum	/* moves and resizes */
 {
