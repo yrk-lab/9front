@@ -726,21 +726,34 @@ drawbar(void)
 	draw(bar, Rect(r.min.x, r.max.y-1, r.max.x, r.max.y), role[DBorder], nil, ZP);
 	cy = r.min.y+2 + chipht/2;
 
-	/* four tiles, the overview's mark: filled as the minis' windows */
+	/*
+	 * the overview's mark: three windows as the minis draw them, a
+	 * tall one at the left and two stacked at its right, the lower
+	 * one lit as the current
+	 */
 	x = r.min.x+10;
-	n = (chipht*7/10-2)/2;	/* a tile's side */
-	tilesr = Rect(x-6, r.min.y, x+2*n+2+6, r.max.y);
-	for(d=0; d<4; d++){
-		f = Rect(0, 0, n, n);
-		f = rectaddpt(f, Pt(x+(d&1)*(n+2), cy-n-1+(d>>1)*(n+2)));
-		roundfill(bar, f, 1, role[DTextdim], ZP);
-		draw(bar, insetrect(f, 1), role[DOutline], nil, ZP);
+	n = (chipht*7/10-2)/2;	/* the mark is 2n+2 high */
+	wid = 3*n/2+1+n+1;
+	tilesr = Rect(x-6, r.min.y, x+wid+6, r.max.y);
+	for(d=0; d<3; d++){
+		f.min = Pt(x, cy-n-1);
+		f.max = Pt(x+3*n/2, cy+n+1);
+		if(d > 0){
+			f.min.x = f.max.x+1;
+			f.max.x = x+wid;
+			if(d == 1)
+				f.max.y = f.min.y+n;
+			else
+				f.min.y += n+1;
+		}
+		draw(bar, f, role[d == 2? DOutlinehi : DOutline], nil, ZP);
+		border(bar, f, 1, role[DBorder], ZP);
 	}
 	if(kprintnew && wkprint != nil && ishidden(wkprint))
-		fillellipse(bar, Pt(x+2*n+2, cy-n-1), 2, 2, role[DAlert], ZP);
+		fillellipse(bar, Pt(x+wid, cy-n-1), 2, 2, role[DAlert], ZP);
 	else
 		kprintnew = 0;
-	x += 2*n+2+14;
+	x += wid+14;
 
 	/* the desktops */
 	m = barband(0, 0);
