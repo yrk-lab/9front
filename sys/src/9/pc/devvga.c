@@ -520,7 +520,10 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		z = strtoul(cb->f[1], &p, 0);
 		if(*p || z < 0 || z > 2000)
 			error(Ebadarg);
+		qlock(&drawlock);
 		drawdpi = z;	/* programs see it at their next getwindow */
+		vgabootdpi(scr);
+		qunlock(&drawlock);
 		return;
 
 	case CMhwaccel:

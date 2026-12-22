@@ -538,6 +538,29 @@ vgabootlogo(void)
 	unlock(&vgascreenlock);
 }
 
+/*
+ * called with drawlock held, from vgactl: the screen's dpi is known
+ * now, or another; the logo again at it, as riva draws it, on the
+ * screen too unless a window system has that
+ */
+void
+vgabootdpi(VGAscr *scr)
+{
+	int gen;
+
+	if(scr->gscreen == nil || screenputs != vgascreenputs)
+		return;
+	gen = logogen;
+	loadlogo(scr);
+	fitlogo(scr);
+	if(gen == logogen || drawscreenused())
+		return;
+	lock(&vgascreenlock);
+	drawboot(scr);
+	flushmemscreen(scr->gscreen->clipr);
+	unlock(&vgascreenlock);
+}
+
 /* called with drawlock held, from vgactl */
 void
 vgabootcons(VGAscr *scr, char *how)

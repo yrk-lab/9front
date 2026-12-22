@@ -940,6 +940,8 @@ main(int argc, char** argv)
 			}
 			touchmap(vga);
 
+			/* before the kernel draws the boot screen's logo at it */
+			setdpi(vga);
 			vgactlw("drawinit", "");
 
 			if(vga->hwgc == 0 || cflag)
@@ -956,7 +958,6 @@ main(int argc, char** argv)
 			if(tilt != nil && *tilt != '\0')
 				vgactlw("tilt", tilt);
 
-			setdpi(vga);
 			keepmode(mode);
 
 			if(pflag)

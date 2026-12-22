@@ -459,6 +459,20 @@ static	Comp*	compof(Memscreen*);
 void	(*drawscreengone)(void);	/* the screen's driver: no window system on it now */
 	DImage*	drawlookup(Client*, int, int);
 
+/* whether a window system has its screen on the display; with drawlock held */
+int
+drawscreenused(void)
+{
+	DScreen *ds;
+
+	if(screenimage == nil)
+		return 0;
+	for(ds=dscreen; ds!=nil; ds=ds->next)
+		if(ds->screen->image->layer == nil && ds->screen->image->data == screenimage->data)
+			return 1;
+	return 0;
+}
+
 /*
  * the client that made a screen on the display is gone, its window
  * system with it: the windows its programs still hold are put off
@@ -1395,13 +1409,9 @@ drawfreedscreen(DScreen *this)
 	 * making its screen anew after a resize)
 	 */
 	if(screenimage != nil && this->screen->image->layer == nil
-	&& this->screen->image->data == screenimage->data && drawscreengone != nil){
-		for(ds=dscreen; ds!=nil; ds=ds->next)
-			if(ds->screen->image->layer == nil && ds->screen->image->data == screenimage->data)
-				break;
-		if(ds == nil)
-			drawscreengone();
-	}
+	&& this->screen->image->data == screenimage->data && drawscreengone != nil
+	&& !drawscreenused())
+		drawscreengone();
 	if(this->dimage)
 		drawfreedimage(this->dimage);
 	if(this->dfill)
