@@ -2298,9 +2298,13 @@ v3dlink(void)
 		v3dpower(1);
 		setclkrate(ClkV3d, 0);
 	}
-	if((R(IDENT0) & 0xFFFFFF) != 0x443356)
-		print("v3d: no 3D engine: IDENT0 %#ux, clock %lud Hz\n",
+	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
+		/* start_cd.elf, which gpu_mem=16 loads, has no V3D */
+		print("v3d: no 3D engine: IDENT0 %#ux, clock %lud Hz"
+			" (gpu_mem too small?)\n",
 			R(IDENT0), getclkrate(ClkV3d));
+		return;
+	}
 	v3d.mem = xspanalloc(Nslot*Slotsize, BY2PG, 0);
 	if(v3d.mem == nil){
 		print("v3d: no memory\n");
