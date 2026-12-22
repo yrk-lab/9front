@@ -137,6 +137,8 @@ void		_ctlputsnarf(Rune*);
 Rune*		_ctlgetsnarf(void);
 int		_ctlalignment(char*);
 Point		_ctlalignpoint(Rectangle, int, int, int);
+Point		_ctlalign(Rectangle, int, int, int);
+int		_ctlpad(void);
 void		_ctlfocus(Control*, int);
 void		_activategroup(Control*);
 void		_deactivategroup(Control*);
