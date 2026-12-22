@@ -19,6 +19,8 @@
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 
 uvlong (*gpubusy)(void);
+extern int gpu2d;
+extern ulong gpu2ddraws, gpu2dcalls;
 uvlong (*blitbusy)(void);
 
 enum {
@@ -93,6 +95,7 @@ enum {
 	CMtextmode,
 	CMtype,
 	CMsoftscreen,
+	CMhwdraw,
 	CMpcidev,
 	CMtilt,
 	CMbootcons,
@@ -104,6 +107,7 @@ static Cmdtab vgactlmsg[] = {
 	CMactualsize,	"actualsize",	2,
 	CMdrawinit,	"drawinit",	1,
 	CMhwaccel,	"hwaccel",	2,
+	CMhwdraw,	"hwdraw",	2,
 	CMhwblank,	"hwblank",	2,
 	CMhwgc,		"hwgc",		2,
 	CMlinear,	"linear",	0,
@@ -252,6 +256,10 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		p = seprint(p, e, "hwgc %s\n",
 			scr->cur != nil ? scr->cur->name : "off");
 		p = seprint(p, e, "hwaccel %s\n", hwaccel ? "on" : "off");
+		p = seprint(p, e, "hwdraw %s\n", gpu2d ? "on" : "off");
+		if(gpu2dcalls != 0)
+			p = seprint(p, e, "gpudraw 'd' %lud calls %lud\n",
+				gpu2ddraws, gpu2dcalls);
 		if(gpubusy != nil || blitbusy != nil)
 			p = seprint(p, e, "gpubusy render %llud blit %llud\n",
 				gpubusy != nil ? gpubusy() : 0,
@@ -546,6 +554,15 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			break;
 		return;
 	
+	case CMhwdraw:
+		if(strcmp(cb->f[1], "on") == 0)
+			gpu2d = 1;
+		else if(strcmp(cb->f[1], "off") == 0)
+			gpu2d = 0;
+		else
+			break;
+		return;
+
 	case CMhwblank:
 		if(strcmp(cb->f[1], "on") == 0)
 			hwblank = 1;

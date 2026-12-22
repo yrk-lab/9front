@@ -34,6 +34,9 @@
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
 extern int hwaccel;
+extern void (*gpuflush)(void);
+extern int gpu2d;
+extern ulong gpu2ddraws, gpu2dcalls;
 
 enum {
 	/* render command streamer */
@@ -207,6 +210,37 @@ static struct {
 #define	Vbuf	(Gbase + ig.slot*Slotsz + 0x20000)
 
 static int	gpuidle(void);
+
+/*
+ * Draws of an opaque colour through a GREY8 mask (the glyphs of an
+ * anti-aliased font), all with the same dst, mask and colour, queued
+ * to go out as one batch: a batch a glyph would be slower than
+ * memdraw. They go out before anything else touches dst or writes the
+ * mask (dqtouch, at memsync), and before the screen is shown.
+ */
+enum {
+	Maxq	= 2048,
+	Mindraw	= 64*64,	/* pixels: below, one draw is left to memdraw */
+};
+
+typedef struct Dqent Dqent;
+struct Dqent
+{
+	Rectangle	r;
+	Point	mp;
+};
+
+static struct {
+	Memimage	dst, src, mask;	/* copies: their clipr may change */
+	ulong	srgba;
+	Rectangle	bbox;	/* of the r's */
+	int	n;
+	int	replay;	/* memdraw draws them: igfxdraw stays out */
+	Dqent	e[Maxq];
+} dq;
+
+static void	dqflush(void);
+static void	dqtouch(Memdata*, int);
 
 static u32int
 fu(float f)
@@ -403,7 +437,7 @@ hwwait(Hw *h)
 	if(h != nil && waitseq(h->seq) < 0)
 		return -1;
 	if(ig.init > 0 && (int)(((u32int*)gpage(Hws))[Seqno] - ig.seq) >= 0)
-		memsyncall = igfxbltpending() != 0;
+		memsyncall = igfxbltpending() != 0 || dq.n != 0;
 	return 0;
 }
 
@@ -470,7 +504,7 @@ waitseq(u32int s)
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	hangdump(ig.mmio[Acthd]);
-	memsyncall = 0;
+	memsyncall = dq.n != 0;
 	t0 = fastticks(nil);
 	if(ig.resets > 0 && fastticks2us(t0 - ig.lastreset) > Resetgap*1000000ULL)
 		ig.resets = 0;
@@ -503,7 +537,7 @@ gpuidle(void)
 		return 0;
 	if(waitseq(ig.seq) < 0)
 		return -1;
-	memsyncall = igfxbltpending() != 0;
+	memsyncall = igfxbltpending() != 0 || dq.n != 0;
 	return 0;
 }
 
@@ -1088,6 +1122,8 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 {
 	Zcopy *z;
 
+	if(dq.n != 0)
+		dqtouch(i != nil ? i->data : nil, mode);
 	if(i == nil){		/* the image pool may move blocks */
 		gpuidle();
 		igfxbltwait();
@@ -1127,6 +1163,8 @@ igfxfreed(Memdata *md)
 	Hw *h;
 	Zcopy *z;
 
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
 	h = md->hw;
 	hwwait(h);
 	md->hw = nil;
@@ -1150,6 +1188,7 @@ igfxfreed(Memdata *md)
  */
 static int	igfxzclear(Zcopy*, u32int);
 static int	igfxtri(Memtriparam*, Rectangle, Point);
+static int	igfxon(void);
 
 enum {
 	Mincopy	= 256*256,	/* pixels: below, the CPU's copy is as fast */
@@ -1211,6 +1250,127 @@ igfxcopy(Memdrawparam *par)
 	return r;
 }
 
+/*
+ * gpudraw: a big SoverD through a full mask, of an image with alpha
+ * or a translucent colour, as igfxcopy's two triangles. The shader's
+ * colour is the source's, and the blender rounds the rest once; near
+ * a half it may go the other way than memdraw, one off.
+ */
+static int
+igfxblend(Memdrawparam *par)
+{
+	Memimage *src;
+	Memtriparam t;
+	Vertex v[6];
+	Point d;
+	int i, r;
+	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
+
+	src = par->src;
+	if(par->op != SoverD || (par->state & Fullmask) != Fullmask)
+		return 0;
+	if(par->state & Simplesrc){
+		if((par->srgba & 0xFF) == 0xFF)
+			return 0;
+	}else if((src->flags & Falpha) == 0 || src->depth != 32)
+		return 0;
+	d = subpt(par->r.max, par->r.min);
+	if(d.x*d.y < Mindraw)
+		return 0;
+	memset(v, 0, sizeof v);
+	for(i = 0; i < 6; i++){
+		v[i].xy.x = (corner[i] & 1 ? par->r.max.x : par->r.min.x) << 4;
+		v[i].xy.y = (corner[i] & 2 ? par->r.max.y : par->r.min.y) << 4;
+		v[i].uv.x = (corner[i] & 1 ? d.x : 0) << 16;
+		v[i].uv.y = (corner[i] & 2 ? d.y : 0) << 16;
+		v[i].q = ~0;
+		v[i].c = ~0;
+	}
+	memset(&t, 0, sizeof t);
+	t.dst = par->dst;
+	t.src = src;
+	t.sp = par->sr.min;
+	t.v = v;
+	t.n = 6;
+	t.op = SoverD;
+	t.r = par->r;
+	ig.disjoint = 1;
+	r = igfxtri(&t, par->r, ZP);
+	ig.disjoint = 0;
+	if(r){
+		gpu2ddraws++;
+		gpu2dcalls++;
+	}
+	return r;
+}
+
+/* gpudraw: queue a draw of an opaque colour through a GREY8 mask */
+static int
+dqadd(Memdrawparam *par)
+{
+	Memimage *dst, *mask;
+
+	dst = par->dst;
+	mask = par->mask;
+	if(par->op != SoverD || mask == nil || (par->state & Fullmask) == Fullmask)
+		return 0;
+	if((par->state & Simplesrc) == 0 || (par->srgba & 0xFF) != 0xFF)
+		return 0;
+	if(mask->chan != GREY8 || (mask->flags & Frepl) != 0)
+		return 0;
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf)
+		return 0;
+	if(mask->data == dst->data || Dx(mask->r) > Maxside || Dy(mask->r) > Maxside
+	|| Dx(dst->r) > Maxrt || Dy(dst->r) > Maxrt)
+		return 0;
+	if(dq.n != 0 && (dq.n == Maxq || par->srgba != dq.srgba
+	|| dst->data != dq.dst.data || dst->zero != dq.dst.zero
+	|| dst->width != dq.dst.width || !eqrect(dst->r, dq.dst.r)
+	|| mask->data != dq.mask.data || mask->zero != dq.mask.zero
+	|| mask->width != dq.mask.width || !eqrect(mask->r, dq.mask.r)))
+		dqflush();
+	if(dq.n == 0){
+		dq.dst = *dst;
+		dq.dst.clipr = dst->r;
+		dq.dst.layer = nil;
+		dq.src = *par->src;
+		dq.src.layer = nil;
+		dq.mask = *mask;
+		dq.mask.clipr = mask->r;
+		dq.mask.layer = nil;
+		dq.srgba = par->srgba;
+		dq.bbox = par->r;
+	}else
+		combinerect(&dq.bbox, par->r);
+	dq.e[dq.n].r = par->r;
+	dq.e[dq.n].mp = par->mr.min;
+	dq.n++;
+	gpu2ddraws++;
+	memsyncall = 1;		/* memdraw asks before it touches them */
+	return 1;
+}
+
+/*
+ * Whether a 'd' may go to the GPU now. Not with a Lock held: the
+ * console draws under one, where starting the engine, which prints,
+ * would wait for that lock for ever, and nothing may sleep.
+ */
+static int
+may2d(void)
+{
+	return gpu2d && hwaccel && up != nil && islo() && up->nlocks == 0;
+}
+
+static int
+igfx2d(Memdrawparam *par)
+{
+	if(!may2d())
+		return 0;
+	if(ig.init <= 0 && !igfxon())
+		return 0;
+	return dqadd(par) || igfxblend(par);
+}
+
 static int
 igfxdraw(Memdrawparam *par)
 {
@@ -1219,6 +1379,8 @@ igfxdraw(Memdrawparam *par)
 	u32int v;
 	ulong i;
 
+	if(dq.replay)
+		return 0;
 	dst = par->dst;
 	z = zof(dst->data);
 	if(hwaccel && ig.init > 0 && z != nil && eqrect(par->r, dst->r) && eqrect(z->r, dst->r)
@@ -1241,8 +1403,15 @@ igfxdraw(Memdrawparam *par)
 		z->state = Zgpu;
 		return 1;
 	}
-	if(igfxcopy(par))
+	if(igfxcopy(par) || igfx2d(par))
 		return 1;
+	if(dq.n != 0){
+		dqtouch(dst->data, Mwrite);
+		if(par->src != nil)
+			dqtouch(par->src->data, Mread);
+		if(par->mask != nil)
+			dqtouch(par->mask->data, Mread);
+	}
 	/* what the CPU or the blitter draws waits for the batches using its images */
 	hwwait(dst->data->hw);
 	if(par->src != nil)
@@ -1884,6 +2053,129 @@ hangdump(u32int a)
 		lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], bad);
 }
 
+/* the queued draws by memdraw, when the GPU cannot */
+static void
+dqmemdraw(int n)
+{
+	int i;
+
+	dq.replay = 1;
+	for(i = 0; i < n; i++)
+		memimagedraw(&dq.dst, dq.e[i].r, &dq.src, dq.src.r.min,
+			&dq.mask, dq.e[i].mp, SoverD);
+	dq.replay = 0;
+}
+
+/*
+ * The queued draws, as one batch: two triangles each, textured with
+ * the mask, whose value the shader multiplies the colour by (sw takes
+ * all four channels from the mask's). The colour is opaque, so the
+ * alpha is the mask's value, and the blender's one rounding of
+ * colour·mask + dst·(1 - mask) is memdraw's CALC12.
+ */
+static void
+dqflush(void)
+{
+	static Call c;
+	Memimage *dst, *mask;
+	Dqent *e;
+	Hw *hd, *hm;
+	float *g, col[4], x, y, u, v;
+	int i, j, k, n, w, h;
+	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
+
+	n = dq.n;
+	if(n == 0)
+		return;
+	dq.n = 0;	/* a memsync from here on does not come back */
+	dst = &dq.dst;
+	mask = &dq.mask;
+	memset(&c, 0, sizeof c);
+	c.op = SoverD;
+	c.m.tex = 1;
+	c.m.o = dst->r.min;
+	c.m.tw = Dx(mask->r);
+	c.m.th = Dy(mask->r);
+	c.texfmt = L8;		/* sw is 0: the value, for all four */
+	c.texpitch = mask->width*sizeof(ulong);
+	c.rtw = Dx(dst->r);
+	c.rth = Dy(dst->r);
+	c.rtpitch = dst->width*sizeof(ulong);
+	c.dr = rectsubpt(dq.bbox, c.m.o);
+	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
+		return;
+	c.disjoint = n == 1;
+	if(ig.init <= 0 || (hd = gethw(dst->data)) == nil || (hm = gethw(mask->data)) == nil
+	|| (c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min),
+		(ulong)(c.rth-1)*c.rtpitch + c.rtw*4)) == ~0
+	|| (c.texga = gaddr(&hm->tex, byteaddr(mask, mask->r.min),
+		(ulong)(c.m.th-1)*c.texpitch + c.m.tw)) == ~0
+	|| (c.texga & 3) != 0
+	|| slotfree() < 0 || ig.init <= 0){
+		dqmemdraw(n);
+		return;
+	}
+	c.gm[0] = hd->rt;
+	c.gm[1] = hm->tex;
+	setstate(&c);
+	for(i = 0; i < 4; i++)
+		col[i] = (dq.srgba >> (24-8*i) & 0xFF)*(1.0/255);
+	g = gpage(Vbuf);
+	for(e = dq.e; e < dq.e + n; e++){
+		w = Dx(e->r);
+		h = Dy(e->r);
+		x = e->r.min.x - c.m.o.x;
+		y = e->r.min.y - c.m.o.y;
+		u = e->mp.x - mask->r.min.x;
+		v = e->mp.y - mask->r.min.y;
+		for(j = 0; j < 6; j++){
+			k = corner[j];
+			g[0] = x + (k & 1)*w;
+			g[1] = y + (k>>1)*h;
+			g[2] = 0;
+			g[3] = 1;
+			g[4] = col[0];
+			g[5] = col[1];
+			g[6] = col[2];
+			g[7] = col[3];
+			g[8] = (u + (k & 1)*w)/c.m.tw;
+			g[9] = (v + (k>>1)*h)/c.m.th;
+			g[10] = 0;
+			g[11] = 1;
+			g += Vfloats;
+		}
+	}
+	run(mkbatch(&c, 6*n));
+	gstamp(c.gm[0]);
+	gstamp(c.gm[1]);
+	hd->seq = ig.seq;
+	hd->disc = 0;
+	hm->seq = ig.seq;
+	gpu2dcalls++;
+}
+
+/*
+ * The image of md (any, if nil) is about to be touched: the queue goes
+ * out if it draws on it, or if it reads what is to be written. Reads
+ * of the colour and the mask can go first: memimagedraw reads the
+ * colour before every glyph.
+ */
+static void
+dqtouch(Memdata *md, int mode)
+{
+	if(md == nil || md == dq.dst.data
+	|| mode != Mread && (md == dq.mask.data || md == dq.src.data))
+		dqflush();
+}
+
+/* gpuflush: the screen is about to be shown, with softscreen or without */
+static void
+dqscreen(void)
+{
+	if(dq.n != 0 && dq.dst.data == ig.scr->gscreendata)
+		dqflush();
+}
+
 /*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
@@ -1902,6 +2194,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
+	if(dq.n != 0)
+		dqflush();
 	if(p->op != S && p->op != SoverD)
 		return 0;
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
@@ -2165,21 +2459,48 @@ igfxzclear(Zcopy *z, u32int v)
 }
 
 static int (*othertri)(Memtriparam*, Rectangle, Point);
+static int	igfxfirst(Memdrawparam*);
 
+/* the engine started, if it was not */
 static int
-igfxgo(Memtriparam *p, Rectangle r, Point zoff)
+igfxon(void)
 {
-	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
-		return 0;
 	if(ig.init == 0){
+		ig.init = -1;	/* its prints may draw */
 		ig.init = igfxinit();
 		if(ig.init > 0){
 			memsynchook = igfxsync;
 			memfreehook = igfxfreed;
 			gpudraw = igfxdraw;
 			gpubusy = igfxbusy;
-		}
+			gpuflush = dqscreen;
+		}else if(gpudraw == igfxfirst)
+			gpudraw = nil;	/* not this GPU */
 	}
+	return ig.init > 0;
+}
+
+/* gpudraw until the first 'd' worth starting the engine for */
+static int
+igfxfirst(Memdrawparam *par)
+{
+	if(!may2d())
+		return 0;
+	if(par->op != SoverD || par->dst->depth != 32
+	|| (par->state & Fullmask) == Fullmask
+		&& ((par->state & Simplesrc) != 0 || (par->src->flags & Falpha) == 0)
+	|| (par->state & Fullmask) != Fullmask
+		&& (par->mask == nil || par->mask->chan != GREY8))
+		return 0;
+	return igfxon() && igfxdraw(par);
+}
+
+static int
+igfxgo(Memtriparam *p, Rectangle r, Point zoff)
+{
+	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
+		return 0;
+	igfxon();
 	if(ig.init < 0)
 		return othertri != nil ? othertri(p, r, zoff) : 0;
 	return igfxtri(p, r, zoff);
@@ -2191,4 +2512,6 @@ igfxtrilink(void)
 {
 	othertri = gputri;
 	gputri = igfxgo;
+	if(gpudraw == nil)
+		gpudraw = igfxfirst;
 }
