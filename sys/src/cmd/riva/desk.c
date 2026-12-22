@@ -254,15 +254,16 @@ slideframe(Image *o, Image *f, Rectangle r, Image *a, Image *b, int dir, int dx,
 static void
 slideby(Image *o, Image *f, Rectangle r, Image *a, Image *b, int dir, int shade, int fresh, int dx, int dx1)
 {
-	vlong t0, ms;
-	int t, k, x;
+	vlong t0, t1, ms;
+	int t, k, x, left;
 
 	ms = Slidetime*abs(dx1-dx)/Dx(r);
 	if(ms < 2*Slidestep)
 		ms = 2*Slidestep;
 	t0 = nsec();
 	for(;;){
-		t = (nsec()-t0)/(ms*1000LL);
+		t1 = nsec();
+		t = (t1-t0)/(ms*1000LL);
 		if(t > 1000)
 			t = 1000;
 		k = 1000 - (1000-t)*(1000-t)/1000;
@@ -275,7 +276,10 @@ slideby(Image *o, Image *f, Rectangle r, Image *a, Image *b, int dir, int shade,
 		flushimage(display, 1);
 		if(t == 1000)
 			break;
-		sleep(Slidestep);
+		/* Slidestep from this frame's start, not after it */
+		left = Slidestep - (nsec()-t1)/1000000;
+		if(left > 0)
+			sleep(left);
 	}
 }
 
