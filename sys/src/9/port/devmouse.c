@@ -749,7 +749,7 @@ clampin(Point p, Rectangle r)
 static Point
 clampdisp(Point p, Point o)
 {
-	Rectangle r;
+	Rectangle r, from;
 	Point q, b;
 	int i, d, bd, n, side;
 
@@ -763,9 +763,10 @@ clampdisp(Point p, Point o)
 			return p;
 	/* the side of o's monitor p went past: 1 across, 2 up or down */
 	side = 0;
+	memset(&from, 0, sizeof from);
 	for(i=0; i<n; i++)
 		if(ptinrect(o, mousedisp[i])){
-			r = mousedisp[i];
+			r = from = mousedisp[i];
 			if(p.x < r.min.x || p.x >= r.max.x)
 				side = 1;
 			else if(p.y < r.min.y || p.y >= r.max.y)
@@ -776,9 +777,12 @@ clampdisp(Point p, Point o)
 	bd = -1;
 	for(i=0; i<n; i++){
 		r = mousedisp[i];
-		if(side == 1 && (p.x < r.min.x || p.x >= r.max.x))
+		/* beyond the side, not beside it */
+		if(side == 1 && (p.x < r.min.x || p.x >= r.max.x
+		|| r.min.x < from.max.x && r.max.x > from.min.x))
 			continue;
-		if(side == 2 && (p.y < r.min.y || p.y >= r.max.y))
+		if(side == 2 && (p.y < r.min.y || p.y >= r.max.y
+		|| r.min.y < from.max.y && r.max.y > from.min.y))
 			continue;
 		q = clampin(p, r);
 		d = abs(q.x-p.x) + abs(q.y-p.y);
