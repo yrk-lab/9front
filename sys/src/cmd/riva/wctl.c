@@ -35,6 +35,8 @@ enum
 	Nofullscreen,
 	Solo,
 	Nosolo,
+	Liveresize,
+	Noliveresize,
 };
 
 static char *cmds[] = {
@@ -55,6 +57,8 @@ static char *cmds[] = {
 	[Nofullscreen]	= "nofullscreen",
 	[Solo]	= "solo",
 	[Nosolo]	= "nosolo",
+	[Liveresize]	= "liveresize",
+	[Noliveresize]	= "noliveresize",
 	nil
 };
 
@@ -568,6 +572,11 @@ writewctl(Xfid *x, char *err)
 			strcpy(err, arg);
 			return -1;
 		}
+		return 1;
+	case Liveresize:
+	case Noliveresize:
+		/* a program that can't take every size as it comes: an outline */
+		w->noliveresize = cmd == Noliveresize;
 		return 1;
 	}
 

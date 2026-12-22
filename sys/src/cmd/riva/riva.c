@@ -24,6 +24,7 @@ void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
 void	backdropdrag(void);
+static Image*	liveimage(Window*, Rectangle);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -1447,7 +1448,11 @@ sweep(Window *w, Point *start)
 	bandend();
 	if(mouse->buttons != 0 || !goodrect(r))
 		goto Rescue;
-	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	/* an old window's picture kept till it draws its new size */
+	if(w != nil)
+		i = liveimage(w, r);
+	else
+		i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i == nil)
 		goto Rescue;
 	riosetcursor(corners[whichcorner(i->r, mouse->xy)]);
@@ -1682,9 +1687,8 @@ drag(Window *w)
 			readmouse(mousectl);
 		return nil;
 	}
-	i = allocwindow(wscreen, r, Refbackup, DNofill);
-	wcompimage(w, i);
-	return i;
+	/* the picture moved with it, not an image not yet drawn */
+	return liveimage(w, r);
 }
 
 /*
@@ -1732,7 +1736,7 @@ bandsize(Window *w)
 	or = w->screenr;
 	but = mouse->buttons;
 	startp = onscreen(mouse->xy);
-	live = golive();
+	live = golive() && !w->noliveresize;
 	pending = 0;
 	last = 0;
 	held = 0;
@@ -1845,23 +1849,19 @@ bandsize(Window *w)
 			readmouse(mousectl);
 		return nil;
 	}
-	if(live){
-		/*
-		 * the last size held as the others, until the program
-		 * flushes (a second at most); it gets it as the button
-		 * goes up
-		 */
-		comphold(1);
-		i = liveimage(w, or);
-		flushimage(display, 1);
-		if(i != nil && w->mouseopen && w->winnameread)
-			compholdfor(i);
-		else
-			comphold(0);
-		return i;
-	}
-	i = allocwindow(wscreen, or, Refbackup, DNofill);
-	wcompimage(w, i);
+	/*
+	 * the last size held as the others, until the program flushes
+	 * (a second at most); it gets it as the button goes up.  After
+	 * an outline too: the old picture and the back colour, never an
+	 * image not yet drawn
+	 */
+	comphold(1);
+	i = liveimage(w, or);
+	flushimage(display, 1);
+	if(i != nil && w->mouseopen && w->winnameread)
+		compholdfor(i);
+	else
+		comphold(0);
 	return i;
 }
 
