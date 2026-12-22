@@ -73,6 +73,7 @@ uvlong apicbase(int, uvlong);
 void intrupdate(void);
 void picoutput(int, int);
 int apicack(int);
+int lapictpr(int);
 uvlong apicmsr(int, int, uvlong);
 uvlong apicfreq(void);
 void apicassist(u32int *);
