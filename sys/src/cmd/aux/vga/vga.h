@@ -350,6 +350,7 @@ extern ulong inportl(long);
 extern void outportl(long, ulong);
 extern char* vgactlr(char*, char*);
 extern void vgactlw(char*, char*);
+extern int vgactltry(char*, char*);
 extern char* readbios(long, long);
 extern void dumpbios(long);
 extern void error(char*, ...);
