@@ -432,6 +432,7 @@ static void
 movcr(ExitInfo *ei)
 {
 	u32int q;
+	uvlong v;
 	
 	q = ei->qual;
 	switch(q & 15){
@@ -471,6 +472,26 @@ movcr(ExitInfo *ei)
 			break;
 		default:
 			vmerror("unknown CR4 operation %d", q);
+			postexc("#ud", NOERRC);
+		}
+		break;
+	case 8:	/* bits 7:4 of the local APIC's task priority */
+		switch(q >> 4 & 3){
+		case 0:
+			v = rget(x86reg[q >> 8 & 15]);
+			if((v & ~0xfULL) != 0){
+				postexc("#gp", 0);
+				break;
+			}
+			lapictpr(v << 4);
+			skipinstr(ei);
+			break;
+		case 1:
+			rset(x86reg[q >> 8 & 15], lapictpr(-1) >> 4);
+			skipinstr(ei);
+			break;
+		default:
+			vmerror("unknown CR8 operation %d", q);
 			postexc("#ud", NOERRC);
 		}
 		break;

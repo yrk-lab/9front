@@ -744,6 +744,15 @@ lapicmmio(uintptr pa, void *val, int sz, int wr)
 	return 0;
 }
 
+/* CR8: set the task priority if val >= 0, return it */
+int
+lapictpr(int val)
+{
+	if(val >= 0)
+		lapicwrite(LTPR, val);
+	return lapicread(LTPR);
+}
+
 /* Hyper-V's MSRs for EOI, ICR and TPR */
 uvlong
 apicmsr(int wr, int r, uvlong val)
