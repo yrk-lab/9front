@@ -969,7 +969,7 @@ void
 vgainit(int new)
 {
 	char buf[512];
-	int i;
+	int i, fd;
 	PCIDev *d;
 	extern void vesainit(void);
 
@@ -995,6 +995,11 @@ vgainit(int new)
 	snprint(buf, sizeof(buf), "-dx %d -dy %d", maxw+50, maxh+50);
 	if((new && newwindow(buf) < 0) || initdraw(nil, nil, "vmx") < 0)
 		sysfatal("failed to initialize graphics: %r");
+	/* riva: resize by outline, not by redrawing the guest at every step */
+	if((fd = open("/dev/wctl", OWRITE)) >= 0){
+		write(fd, "noliveresize", 12);
+		close(fd);
+	}
 	textfont = openfont(display, "/lib/font/bit/vga/unicode.font");
 	if(textfont == nil)
 		textfont = display->defaultfont;

@@ -751,6 +751,7 @@ supervise(int argc, char **argv)
 		free(w);
 	}
 	if(buf[0] != 0 && (fd = open("/dev/wctl", OWRITE)) >= 0){
+		write(fd, "liveresize", 10);
 		write(fd, buf, strlen(buf));
 		close(fd);
 	}
