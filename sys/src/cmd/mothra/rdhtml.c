@@ -35,16 +35,63 @@ struct Fontdata{
 	"lucidasans/typeunicode.16", 0, 0,
 };
 
-/* fontsrv(4)'s Go fonts for the same slots, where it serves them */
+/* the face and size at 13 of each slot, for fontsrv */
 static struct{
-	char *name;
+	char *style;
 	int size;
-}gofontlist[4][4]={
-	"GoRegular", 11,	"GoRegular", 13,	"GoRegular", 16,	"GoRegular", 20,
-	"GoItalic", 11,	"GoItalic", 13,	"GoItalic", 16,	"GoItalic", 20,
-	"GoBold", 11,	"GoBold", 13,	"GoBold", 16,	"GoBold", 20,
-	"GoMono", 11,	"GoMono", 13,	"GoMono", 18,	"GoMono", 24,
+}fsfontlist[4][4]={
+	"Regular", 11,	"Regular", 13,	"Regular", 16,	"Regular", 20,
+	"Italic", 11,	"Italic", 13,	"Italic", 16,	"Italic", 20,
+	"Bold", 11,	"Bold", 13,	"Bold", 16,	"Bold", 20,
+	"Mono", 11,	"Mono", 13,	"Mono", 18,	"Mono", 24,
 };
+
+/*
+ * The face style (Regular, Bold, Italic or Mono) of $font's family at
+ * size, scaled by $font's size over 13, when $font is served by
+ * fontsrv(4) (/mnt/font/FamilyRegular/13a/font); nil if it isn't or
+ * the face isn't there.  Bold and Italic fall back to $font's face.
+ */
+static char*
+fsfont(char *style, int size)
+{
+	static char *dir, *fam, *aa;
+	static int base, tried;
+	char *s, *e, *name;
+	int n;
+
+	if(!tried){
+		tried = 1;
+		if((s = getenv("font")) == nil)
+			return nil;
+		if(strncmp(s, "/mnt/font/", 10) == 0
+		&& (e = strchr(s+10, '/')) != nil
+		&& (n = strtol(e+1, &aa, 10)) > 0
+		&& (*aa == '/' || strncmp(aa, "a/", 2) == 0)){
+			dir = smprint("%.*s", (int)(e-(s+10)), s+10);
+			aa = *aa == 'a' ? "a" : "";
+			base = n;
+			fam = strdup(dir);
+			n = strlen(fam);
+			if(n > 7 && strcmp(fam+n-7, "Regular") == 0)
+				fam[n-7] = 0;
+		}
+		free(s);
+	}
+	if(dir == nil)
+		return nil;
+	size = (size*base + 6)/13;
+	if(strcmp(style, "Regular") == 0)
+		name = smprint("/mnt/font/%s/%d%s/font", dir, size, aa);
+	else
+		name = smprint("/mnt/font/%s%s/%d%s/font", fam, style, size, aa);
+	if(name != nil && access(name, AREAD) == 0)
+		return name;
+	free(name);
+	if(strcmp(style, "Bold") == 0 || strcmp(style, "Italic") == 0)
+		return fsfont("Regular", size*13/base);
+	return nil;
+}
 
 static struct{
 	char *prefix;
@@ -57,16 +104,16 @@ static struct{
 };
 
 Font *pl_whichfont(int f, int s, int *space){
-	char name[NNAME];
+	char name[NNAME], *fs;
 
 	assert(f >= 0 && f < 4);
 	assert(s >= 0 && s < 4);
 
 	if(fontlist[f][s].font==0){
-		snprint(name, sizeof(name), "/mnt/font/%s/%da/font",
-			gofontlist[f][s].name, gofontlist[f][s].size);
-		if(access(name, AREAD)==0)
-			fontlist[f][s].font=openfont(display, name);
+		if((fs=fsfont(fsfontlist[f][s].style, fsfontlist[f][s].size))!=nil){
+			fontlist[f][s].font=openfont(display, fs);
+			free(fs);
+		}
 		if(fontlist[f][s].font==0){
 			snprint(name, sizeof(name), "/lib/font/bit/%s.font", fontlist[f][s].name);
 			fontlist[f][s].font=openfont(display, name);
