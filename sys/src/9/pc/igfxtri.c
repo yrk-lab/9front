@@ -1253,8 +1253,8 @@ igfxcopy(Memdrawparam *par)
 /*
  * gpudraw: a big SoverD through a full mask, of an image with alpha
  * or a translucent colour, as igfxcopy's two triangles. The shader's
- * colour is the source's, and the blender rounds the rest once, as
- * memdraw does.
+ * colour is the source's, and the blender rounds the rest once; near
+ * a half it may go the other way than memdraw, one off.
  */
 static int
 igfxblend(Memdrawparam *par)
