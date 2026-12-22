@@ -228,22 +228,41 @@ chandone(void *a)
 	return (i & hc->hcintmsk) != 0;
 }
 
+/*
+ * The interrupt handler masks a channel's interrupt when it wakes
+ * the waiter up; one that is to wait more needs it back, or it
+ * would miss the end of the transfer and sleep till the timeout.
+ */
+static void
+chanrearm(Ctlr *ctlr, int chan)
+{
+	filock(ctlr);
+	ctlr->regs->haintmsk |= 1<<chan;
+	fiunlock(ctlr);
+}
+
 static int
 chanwait(Ep *ep, Ctlr *ctlr, Hostchan *hc, int mask)
 {
 	int intr, ointr, chan;
-	ulong start, now;
+	ulong start, now, ticks;
 
 	if(waserror()){
 		chanhalt(ep, hc);
 		nexterror();
 	}
 	chan = hc - ctlr->regs->hchan;
+	ticks = MACHP(0)->ticks;
 	for(;;){
 	restart:
 		tsleep(&ctlr->chanintr[chan], chandone, hc, 1000);
-		if((intr = hc->hcint) == 0)
-			error("channel timeout");
+		if((intr = hc->hcint) == 0){
+			if(TK2MS(MACHP(0)->ticks - ticks) >= 1000)
+				error("channel timeout");
+			/* a wakeup meant for the last transfer */
+			chanrearm(ctlr, chan);
+			goto restart;
+		}
 		if(intr & Chhltd){
 			poperror();
 			return intr;
@@ -265,6 +284,7 @@ chanwait(Ep *ep, Ctlr *ctlr, Hostchan *hc, int mask)
 				if(intr != Nak)
 					dprint("ep%d.%d await %x after %ldµs intr %x -> %x\n",
 						ep->dev->nb, ep->nb, mask, now - start, ointr, intr);
+				chanrearm(ctlr, chan);
 				goto restart;
 			}
 			now = fastticks(0);
@@ -278,6 +298,7 @@ chanwait(Ep *ep, Ctlr *ctlr, Hostchan *hc, int mask)
 		chanhalt(ep, hc);
 		logdump(ep);
 		hc->hcintmsk = mask = Chhltd;
+		chanrearm(ctlr, chan);
 	}
 }
 
