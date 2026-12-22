@@ -170,6 +170,7 @@ void	doipv6(int);
 void	ea2lla(uchar *lla, uchar *ea);
 int	findllip(uchar *ip, Ipifc *ifc);
 int	ip6cfg(void);
+int	arpcheck(uchar*);
 int	validv6prefix(uchar *ip);
 void	genipmask(uchar *mask, int len);
 

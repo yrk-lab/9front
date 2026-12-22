@@ -323,10 +323,10 @@ arpenter(uchar *ip, uchar *mac)
 	return 1;
 }
 
-static int
+int
 arpcheck(uchar *ip)
 {
-	char buf[256], *f[5], *p;
+	char buf[256], mac[32], *f[5], *p;
 	uchar addr[IPaddrlen];
 	Biobuf *bp;
 	int rv;
@@ -337,14 +337,16 @@ arpcheck(uchar *ip)
 		warning("couldn't open %s: %r", buf);
 		return -1;
 	}
+	/* our own entry is no duplicate */
+	snprint(mac, sizeof mac, "%E", conf.hwa);
 	rv = 0;
 	while((p = Brdline(bp, '\n')) != nil){
 		p[Blinelen(bp)-1] = 0;
-		if(tokenize(p, f, nelem(f)) < 3)
+		if(tokenize(p, f, nelem(f)) < 4)
 			continue;
-		if(parseip(addr, f[2]) != -1)
+		if(parseip(addr, f[2]) == -1)
 			continue;
-		if(ipcmp(addr, ip) == 0){
+		if(ipcmp(addr, ip) == 0 && strcmp(f[3], mac) != 0){
 			rv = 1;
 			break;
 		}
