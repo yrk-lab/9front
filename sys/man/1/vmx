@@ -79,6 +79,11 @@ The
 flag behaves the same as
 .B -v
 but also creates a new window for the screen.
+With
+.BR -v ,
+the window is sized to the guest screen and gets its old size back when
+.I vmx
+exits.
 The mouse is not grabbed: while the pointer is over the guest screen,
 the host pointer is hidden while the window is current and the guest
 pointer follows it.
@@ -165,6 +170,11 @@ where the options correspond to the \fLboot\fR options and the assignments to th
 .PP
 If the specified kernel is a Linux kernel (which must be 2.6.22 or newer and in \fLbzImage\fR format), \fIargs\fR are concatenated with spaces and passed as the \fIcmdline\fR (see \fLDocumentation/admin-guide/kernel-parameters.txt\fR).
 The first boot module is passed as the \fIinitrd\fR; any further boot modules are ignored.
+.PP
+When the guest resets the machine,
+.I vmx
+starts it again with the same arguments; it exits when the guest
+powers off or an error stops it.
 .SH SOURCE
 .B /sys/src/cmd/vmx
 .SH SEE ALSO

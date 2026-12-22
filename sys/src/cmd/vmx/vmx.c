@@ -668,15 +668,93 @@ usage(void)
 void (*kconfig)(void);
 
 /*
- * The guest reset the machine.  vmx exits with status "reset";
- * a loop around it starts the machine again, for example
- *	while(vmx -b bios ... >[2]/dev/null; ~ $status *reset) ;
+ * The guest reset the machine: this process exits with status
+ * "reset" and supervise starts the machine again.
  */
 void
 vmreset(void)
 {
 	vmerror("system reset");
 	threadexitsall("reset");
+}
+
+/*
+ * The machine runs in a child process (vmx run again with
+ * vmxmachine set); when the guest resets it, a fresh child starts it
+ * again, with no devices or memory left
+ * over from the last run.  When vmx drew in the window it was
+ * started in (-v), that window gets its old size back at the end.
+ */
+static int
+superviseintr(void *, char *msg)
+{
+	/* the child gets interrupts; keep waiting for it */
+	return strcmp(msg, "interrupt") == 0;
+}
+
+static void
+supervise(int argc, char **argv)
+{
+	int i, fd, n, takeover;
+	char buf[256], st[256], err[ERRMAX], *f[6], *p;
+	Waitmsg *w;
+
+	if((p = getenv("vmxmachine")) != nil){
+		free(p);
+		return;
+	}
+	takeover = 0;
+	/* options only: their arguments do not start with - */
+	for(i = 1; i < argc; i++){
+		if(argv[i][0] != '-' || argv[i][1] == '-')
+			continue;
+		for(p = argv[i]+1; *p != 0; p++){
+			if(*p == 'w')
+				takeover = -1;
+			if(*p == 'v' && takeover == 0)
+				takeover = 1;
+		}
+	}
+	buf[0] = 0;
+	if(takeover > 0 && (fd = open("/dev/wctl", OREAD)) >= 0){
+		n = read(fd, st, sizeof(st)-1);
+		close(fd);
+		if(n > 0){
+			st[n] = 0;
+			if(tokenize(st, f, nelem(f)) >= 4)
+				snprint(buf, sizeof(buf), "resize -r %s %s %s %s", f[0], f[1], f[2], f[3]);
+		}
+	}
+	atnotify(superviseintr, 1);
+	for(;;){
+		switch(rfork(RFPROC|RFFDG|RFREND|RFENVG)){
+		case -1:
+			sysfatal("rfork: %r");
+		case 0:
+			/* a fresh exec: libthread here still has the parent's pid */
+			atnotify(superviseintr, 0);
+			putenv("vmxmachine", "1");
+			exec(argv[0], argv);
+			snprint(st, sizeof(st), "/bin/%s", argv[0]);
+			exec(st, argv);
+			snprint(st, sizeof(st), "/proc/%d/text", getppid());
+			exec(st, argv);
+			sysfatal("exec: %r");
+		}
+		while((w = wait()) == nil){
+			rerrstr(err, sizeof(err));
+			if(strstr(err, "interrupt") == nil)
+				break;
+		}
+		if(w == nil || strstr(w->msg, "reset") == nil)
+			break;
+		free(w);
+	}
+	if(buf[0] != 0 && (fd = open("/dev/wctl", OWRITE)) >= 0){
+		write(fd, buf, strlen(buf));
+		close(fd);
+	}
+	exits(w == nil ? "wait" : w->msg);
 }
 
 void
@@ -692,6 +770,7 @@ threadmain(int argc, char **argv)
 	int newwin = 0;
 	int i;
 
+	supervise(argc, argv);
 	quotefmtinstall();
 	mainid = threadid();
 	cpuidinit();
