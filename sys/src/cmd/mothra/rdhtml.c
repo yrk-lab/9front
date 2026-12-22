@@ -35,6 +35,17 @@ struct Fontdata{
 	"lucidasans/typeunicode.16", 0, 0,
 };
 
+/* fontsrv(4)'s Go fonts for the same slots, where it serves them */
+static struct{
+	char *name;
+	int size;
+}gofontlist[4][4]={
+	"GoRegular", 11,	"GoRegular", 13,	"GoRegular", 16,	"GoRegular", 20,
+	"GoItalic", 11,	"GoItalic", 13,	"GoItalic", 16,	"GoItalic", 20,
+	"GoBold", 11,	"GoBold", 13,	"GoBold", 16,	"GoBold", 20,
+	"GoMono", 11,	"GoMono", 13,	"GoMono", 18,	"GoMono", 24,
+};
+
 static struct{
 	char *prefix;
 	int len;
@@ -52,8 +63,14 @@ Font *pl_whichfont(int f, int s, int *space){
 	assert(s >= 0 && s < 4);
 
 	if(fontlist[f][s].font==0){
-		snprint(name, sizeof(name), "/lib/font/bit/%s.font", fontlist[f][s].name);
-		fontlist[f][s].font=openfont(display, name);
+		snprint(name, sizeof(name), "/mnt/font/%s/%da/font",
+			gofontlist[f][s].name, gofontlist[f][s].size);
+		if(access(name, AREAD)==0)
+			fontlist[f][s].font=openfont(display, name);
+		if(fontlist[f][s].font==0){
+			snprint(name, sizeof(name), "/lib/font/bit/%s.font", fontlist[f][s].name);
+			fontlist[f][s].font=openfont(display, name);
+		}
 		if(fontlist[f][s].font==0) fontlist[f][s].font=font;
 		fontlist[f][s].space=stringwidth(fontlist[f][s].font, "0");
 	}

@@ -435,6 +435,11 @@ static char *deffontpaths[] = {
 #include "fonts.h"
 };
 
+/* fontsrv(4)'s Go fonts, in the same order, where it serves them */
+static char *gofontpaths[] = {
+#include "gofonts.h"
+};
+
 static char *fontpaths[NumFnt];
 static Font *fonts[NumFnt];
 
@@ -466,7 +471,10 @@ Error:
 		free(fontpaths[i]);
 Default:
 	for(i=0; i<NumFnt; i++)
-		fontpaths[i] = deffontpaths[i];
+		if(access(gofontpaths[i], AREAD) == 0)
+			fontpaths[i] = gofontpaths[i];
+		else
+			fontpaths[i] = deffontpaths[i];
 }
 
 Font *
@@ -474,6 +482,8 @@ getfont(int i)
 {
 	if(fonts[i] == nil){
 		fonts[i] = openfont(display, fontpaths[i]);
+		if(fonts[i] == nil && fontpaths[i] == gofontpaths[i])
+			fonts[i] = openfont(display, deffontpaths[i]);
 		if(fonts[i] == nil)
 			error("can't open font file");
 	}

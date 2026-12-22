@@ -23,6 +23,7 @@ HFILES=\
 	dat.h\
 	fns.h\
 	fonts.h\
+	gofonts.h\
 
 </sys/src/cmd/mkone
 
