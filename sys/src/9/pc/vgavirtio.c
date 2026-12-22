@@ -104,6 +104,7 @@ mkvq(Vq *q, int size)
 	p += sizeof(Vring);
 	q->usedent = (Vused*)p;
 	q->lastused = 0;
+	q->avail->flags = 1;	/* no interrupts: we poll, nobody takes them */
 	return 0;
 }
 
