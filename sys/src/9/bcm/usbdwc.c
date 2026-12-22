@@ -481,10 +481,11 @@ chanio(Ep *ep, Hostchan *hc, int dir, int pid, void *a, int len)
 			if(i & (Nyet|Frmovrun))
 				continue;
 			if(i & Nak){
-				if(ep->ttype == Tintr)
-					tsleep(&up->sleep, return0, 0, ep->pollival);
-				else
-					tsleep(&up->sleep, return0, 0, 1);
+				/* nothing yet: eptrans waits without the channel */
+				if(ep->ttype == Tintr && nleft == len)
+					return -1;
+				tsleep(&up->sleep, return0, 0,
+					ep->ttype == Tintr? ep->pollival: 1);
 				continue;
 			}
 			logdump(ep);
@@ -557,6 +558,7 @@ static long
 eptrans(Ep *ep, int rw, void *a, long n)
 {
 	Hostchan *hc;
+	long nt;
 
 	if(ep->clrhalt){
 		ep->clrhalt = 0;
@@ -565,26 +567,35 @@ eptrans(Ep *ep, int rw, void *a, long n)
 		if(ep->mode != OWRITE)
 			ep->toggle[Read] = DATA0;
 	}
-	hc = chanalloc(ep);
-	if(waserror()){
-		ep->toggle[rw] = hc->hctsiz & Pid;
-		chanhalt(ep, hc);
+	for(;;){
+		hc = chanalloc(ep);
+		if(waserror()){
+			ep->toggle[rw] = hc->hctsiz & Pid;
+			chanhalt(ep, hc);
+			chanrelease(ep, hc);
+			if(strcmp(up->errstr, Estalled) == 0)
+				return 0;
+			nexterror();
+		}
+		chansetup(hc, ep);
+		if(Slowbulkin && rw == Read && ep->ttype == Tbulk)
+			nt = multitrans(ep, hc, rw, a, n);
+		else{
+			nt = chanio(ep, hc, rw == Read? Epin : Epout, ep->toggle[rw],
+				a, n);
+			ep->toggle[rw] = hc->hctsiz & Pid;
+		}
 		chanrelease(ep, hc);
-		if(strcmp(up->errstr, Estalled) == 0)
-			return 0;
-		nexterror();
+		poperror();
+		if(nt >= 0)
+			return nt;
+		/*
+		 * an idle interrupt endpoint: there are only 8 channels,
+		 * so a few keyboards and mice holding theirs while they
+		 * have nothing to say would leave none for the ethernet
+		 */
+		tsleep(&up->sleep, return0, 0, ep->pollival);
 	}
-	chansetup(hc, ep);
-	if(Slowbulkin && rw == Read && ep->ttype == Tbulk)
-		n = multitrans(ep, hc, rw, a, n);
-	else{
-		n = chanio(ep, hc, rw == Read? Epin : Epout, ep->toggle[rw],
-			a, n);
-		ep->toggle[rw] = hc->hctsiz & Pid;
-	}
-	chanrelease(ep, hc);
-	poperror();
-	return n;
 }
 
 static long
