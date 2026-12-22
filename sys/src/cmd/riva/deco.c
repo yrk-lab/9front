@@ -409,18 +409,41 @@ glideframe(Image *i, int k)
 	return 0;
 }
 
+/*
+ * the glide's frames from from to to (0 or Steps) after the first one
+ * held hold ms, by the clock: a frame is the one due when it can be
+ * drawn, so a slow screen drops frames instead of slowing the glide
+ */
+static void
+glide(Image *i, int from, int to, int hold)
+{
+	vlong t0, t;
+	int k, n;
+
+	if(glideframe(i, from) < 0)
+		return;
+	sleep(hold);
+	t0 = nsec();
+	for(n=0; n<Steps;){
+		t = (nsec()-t0)/1000000;
+		n = t/Step + 1;
+		if(n > Steps)
+			n = Steps;
+		k = from < to? from+n : from-n;
+		if(glideframe(i, k) < 0)
+			return;
+		t = (nsec()-t0)/1000000;
+		if(n < Steps && t < (vlong)n*Step)
+			sleep(n*Step - t);
+	}
+}
+
 void
 bootglide(void)
 {
-	int k;
-
 	if(logo == nil || background == role[DDesk])
 		return;
-	for(k=0; k<=Steps; k++){
-		if(glideframe(screen, k) < 0)
-			return;
-		sleep(k == 0? Hold : Step);
-	}
+	glide(screen, 0, Steps, Hold);
 }
 
 /*
@@ -432,18 +455,13 @@ void
 haltglide(void)
 {
 	Image *i;
-	int k;
 
 	if(logo == nil || background == role[DDesk])
 		return;
 	i = allocwindow(wscreen, screen->r, Refnone, DNofill);
 	if(i == nil)
 		return;
-	for(k=Steps; k>=0; k--){
-		if(glideframe(i, k) < 0)
-			break;
-		sleep(k == Steps? Hold/2 : Step);
-	}
+	glide(i, Steps, 0, Hold/2);
 }
 
 /*
