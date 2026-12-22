@@ -482,6 +482,7 @@ minirect(Rectangle m, Rectangle r)
 
 /* where things are on the bar, for clicks */
 static Image	*dimmask;	/* leaves 60% of what is under it */
+static Image	*edgemask;	/* lets 55% through */
 
 /* the label being edited, if editing */
 static int	editing;
@@ -727,9 +728,9 @@ drawbar(void)
 	cy = r.min.y+2 + chipht/2;
 
 	/*
-	 * the overview's mark: three windows as the minis draw them, a
-	 * tall one at the left and two stacked at its right, the lower
-	 * one lit as the current
+	 * the overview's mark: three windows, a tall one at the left and
+	 * two stacked at its right, edged in text at 55% over the bar,
+	 * filled with the back colour, the lower one lit as the current
 	 */
 	x = r.min.x+10;
 	n = (chipht*7/10-2)/2;	/* the mark is 2n+2 high */
@@ -746,8 +747,8 @@ drawbar(void)
 			else
 				f.min.y += n+1;
 		}
-		draw(bar, f, role[d == 2? DOutlinehi : DOutline], nil, ZP);
-		border(bar, f, 1, role[DBorder], ZP);
+		draw(bar, f, role[DText], edgemask, ZP);
+		draw(bar, insetrect(f, 1), role[d == 2? DOutlinehi : DBack], nil, ZP);
 	}
 	if(kprintnew && wkprint != nil && ishidden(wkprint))
 		fillellipse(bar, Pt(x+wid, cy-n-1), 2, 2, role[DAlert], ZP);
@@ -1016,6 +1017,7 @@ barinit(void)
 	curmon = c;
 	if(barc == nil){
 		dimmask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x666666FF);
+		edgemask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x8C8C8CFF);
 		barc = chancreate(sizeof(ulong), 1);
 		threadcreate(barthread, nil, STACK);
 		proccreate(clockproc, nil, STACK);
