@@ -5,8 +5,8 @@
 #include "fns.h"
 
 /*
- * Realtek RTL8139 fast ethernet, I/O ports only: Windows XP and 10
- * drive it with their own drivers.
+ * Realtek RTL8139 fast ethernet, through I/O ports and a memory BAR:
+ * Windows XP and 10 drive it with their own drivers.
  */
 
 enum {
@@ -64,6 +64,8 @@ enum {
 	Version = 0x74000000,	/* RTL8139C */
 	Versionmask = 0x7cc00000,
 
+	Mmiobase = 0xfebff000,	/* memory BAR of the first card, next ones below */
+
 	/* 93C46 states */
 	EEidle = 0,
 	EEcmd,
@@ -84,7 +86,11 @@ struct Rtl {
 	u16int ee[64];
 	int eemode, eetick, eeaddr, eesk, eedo;
 	u16int eein, eeout;
+	uintptr mmio;
 };
+
+static Rtl *rtls[8];
+static int nrtl;
 
 static u32int crctab[256];
 
@@ -467,6 +473,30 @@ rtlio(int isin, u16int port, u32int val, int sz, void *a)
 	return r;
 }
 
+/* the same registers through the memory BAR, which Windows uses */
+static int
+rtlmmio(uintptr pa, void *val, int sz, int wr)
+{
+	uvlong *vp;
+	Rtl *d;
+	int i;
+
+	vp = val;
+	for(i = 0; i < nrtl; i++){
+		d = rtls[i];
+		if(pa >= d->mmio && pa < d->mmio + 256){
+			if(wr)
+				rtlio(0, pa - d->mmio, *vp, sz, d);
+			else
+				*vp = rtlio(1, pa - d->mmio, 0, sz, d);
+			return 0;
+		}
+	}
+	if(!wr)
+		*vp = 0;
+	return 0;
+}
+
 int
 mkrtl8139(char *net)
 {
@@ -490,6 +520,14 @@ mkrtl8139(char *net)
 	d->pci = mkpcidev(allocbdf(), 0x8139 << 16 | 0x10ec, 0x02000010, 1);
 	d->pci->subid = 0x813910ec;
 	mkpcibar(d->pci, BARIO, 0, 256, rtlio, d);
+	if(nrtl == nelem(rtls)){
+		werrstr("rtl8139: too many cards");
+		return -1;
+	}
+	d->mmio = Mmiobase - nrtl * BY2PG;
+	mkpcibar(d->pci, BARMEM32, d->mmio, BY2PG, nil, nil);
+	mkregion(d->mmio, d->mmio + BY2PG, REGR|REGW)->mmio = rtlmmio;
+	rtls[nrtl++] = d;
 	rtlreset(d, 0);
 	proccreate(rtlrproc, d, 8192);
 	return 0;
