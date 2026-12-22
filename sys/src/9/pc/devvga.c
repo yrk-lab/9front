@@ -239,9 +239,6 @@ vgaread(Chan* c, void* a, long n, vlong off)
 				p = seprint(p, e, "actualsize %dx%d\n", r.max.x, r.max.y);
 			if(drawdpi > 0)
 				p = seprint(p, e, "dpi %d\n", drawdpi);
-			/* the boot screen's logo's, kept when dpi changes */
-			if(logodpi > 0)
-				p = seprint(p, e, "logodpi %d\n", logodpi);
 			p = seprint(p, e, "tilt %s\n", tiltstr[scr->tilt]);
 			for(i=0; i<scr->ndisp; i++)
 				p = seprint(p, e, "display %d %d %d %d\n",
