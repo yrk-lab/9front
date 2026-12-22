@@ -31,6 +31,7 @@ enum {
 	Anar = 0x66,
 	Anlpar = 0x68,
 	Aner = 0x6a,
+	Cscr = 0x74,
 
 	/* Cr */
 	Rst = 0x10,
@@ -154,6 +155,7 @@ rtlreset(Rtl *d, int irq)
 	PUT16(d->r, Anar, 0x05e1);
 	PUT16(d->r, Anlpar, 0x05e1);
 	PUT16(d->r, Aner, 0x0001);
+	PUT16(d->r, Cscr, 0x0340);	/* link at 100, heartbeat, LD */
 	d->tctr0 = nanosec();
 	d->eemode = EEidle;
 	if(irq)
@@ -184,6 +186,7 @@ rtltx(Rtl *d, int n)
 		memset(buf + len, 0, 60 - len);
 		len = 60;
 	}
+	vmdebug("rtl8139: tx %d bytes, descriptor %d", len, n);
 	if(write(d->fd, buf, len) < len)
 		vmerror("rtl8139: write: %r");
 	PUT32(d->r, Tsd + 4*n, tsd | Own | Tstok);
@@ -259,6 +262,7 @@ rtlrx(Rtl *d, uchar *b, int n)
 		rtlirq(d);
 		return;
 	}
+	vmdebug("rtl8139: rx %d bytes at %#ux", n, d->cbr);
 	PUT16(hdr, 0, st | Rxsok);
 	PUT16(hdr, 2, n + 4);
 	crc = ethercrc(b, n);
@@ -456,6 +460,10 @@ rtlio(int isin, u16int port, u32int val, int sz, void *a)
 			rtlirq(d);
 	}
 	qunlock(d);
+	if(isin)
+		vmdebug("rtl8139: in %#.2ux/%d = %#ux", port, sz, r);
+	else
+		vmdebug("rtl8139: out %#.2ux/%d %#ux", port, sz, val);
 	return r;
 }
 
