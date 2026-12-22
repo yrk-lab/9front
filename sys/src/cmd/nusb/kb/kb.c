@@ -1238,7 +1238,7 @@ readerproc(void* a)
 {
 	char	err[ERRMAX], mbuf[80];
 	ushort	lastk[Nkey], uks[Nkey], dks[Nkey], nuks, ndks;
-	int	i, c, bpress, lastb, nlastk, stopped;
+	int	i, c, bpress, lastb, nlastk, stopped, nzero;
 	int	abs, x, y, z, b;
 	Hidreport p;
 	Hidslot lasts[nelem(p.s)], *s, *l;
@@ -1249,7 +1249,7 @@ readerproc(void* a)
 
 	memset(&p, 0, sizeof(p));
 	memset(lasts, 0, sizeof(lasts));
-	lastb = nlastk = 0;
+	lastb = nlastk = nzero = 0;
 
 	for(;;){
 		if(f->ep == nil)
@@ -1267,11 +1267,19 @@ readerproc(void* a)
 				break;
 			c += i;
 		}
-		if(c <= 0){
-			if(c < 0)
-				rerrstr(err, sizeof(err));
-			else
-				strcpy(err, "zero read");
+		/*
+		 * an empty packet, which some touch screens send and means
+		 * nothing, or the endpoint stalled, for which the kernel
+		 * says the same: if there are more, clear the stall
+		 */
+		if(c == 0){
+			if(++nzero % 64 != 2 || unstall(f->dev, f->ep, Ein) == 0)
+				continue;
+			c = -1;
+		}
+		nzero = 0;
+		if(c < 0){
+			rerrstr(err, sizeof(err));
 
 			fprint(2, "%s: hid: %s: read: %s\n", argv0, f->ep->dir, err);
 
