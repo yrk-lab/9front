@@ -375,16 +375,14 @@ mixcol(ulong a, ulong b, int k, int n)
 enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
 
 /*
- * frame k of Steps of the glide on i: the logo from the boot screen's
- * place (k = 0) to the backdrop's mark (k = Steps), easing out, the
- * desk and the logo's colour from the boot screen's to the theme's
+ * the logo's place in frame k of Steps of the glide: from the boot
+ * screen's (k = 0) to the backdrop's mark (k = Steps), easing out
  */
-static int
-glideframe(Image *i, int k)
+static Rectangle
+gliderect(int k)
 {
 	Rectangle s;
 	Point c, p0, p1, p;
-	Image *desk, *col;
 
 	/* on the first monitor, as the boot screen */
 	s = mon[0].r;
@@ -392,17 +390,67 @@ glideframe(Image *i, int k)
 	p0 = subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2));
 	p1 = subpt(s.max, subpt(logo->r.max, logo->r.min));
 	p1 = addpt(p1, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
-	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Steps));
-	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Steps));
+	p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
+	p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
+	return rectaddpt(rectsubpt(logo->r, logo->r.min), p);
+}
+
+/* fill the part of r outside n with col */
+static void
+uncover(Image *i, Rectangle r, Rectangle n, Image *col)
+{
+	if(!rectXrect(r, n)){
+		draw(i, r, col, nil, ZP);
+		return;
+	}
+	if(r.min.y < n.min.y)
+		draw(i, Rect(r.min.x, r.min.y, r.max.x, n.min.y), col, nil, ZP);
+	if(r.max.y > n.max.y)
+		draw(i, Rect(r.min.x, n.max.y, r.max.x, r.max.y), col, nil, ZP);
+	if(r.min.x < n.min.x)
+		draw(i, Rect(r.min.x, max(r.min.y, n.min.y), n.min.x, min(r.max.y, n.max.y)), col, nil, ZP);
+	if(r.max.x > n.max.x)
+		draw(i, Rect(n.max.x, max(r.min.y, n.min.y), r.max.x, min(r.max.y, n.max.y)), col, nil, ZP);
+}
+
+/*
+ * frame k of Steps of the glide on i, after frame was (-1: none), the
+ * desk and the logo's colour going from the boot screen's to the
+ * theme's.  Only what changed is drawn: the whole desk only when its
+ * colour changes (the light theme's); else the logo moved by a copy
+ * of itself where its colour stays, or drawn again where it doesn't,
+ * and the desk filled in where it was
+ */
+static int
+glideframe(Image *i, int k, int was)
+{
+	Rectangle r, o;
+	ulong dc, lc;
+	Image *desk, *col;
+
+	dc = mixcol(Bootdesk, rolecol(DDesk), k, Steps);
+	lc = mixcol(Bootlogo, rolecol(DDeskmark), k, Steps);
+	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, dc);
+	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, lc);
 	if(desk == nil || col == nil){
 		freeimage(desk);
 		freeimage(col);
 		return -1;
 	}
-	p.x = p0.x + (p1.x-p0.x)*(k*(2*Steps-k))/(Steps*Steps);
-	p.y = p0.y + (p1.y-p0.y)*(k*(2*Steps-k))/(Steps*Steps);
-	draw(i, screen->r, desk, nil, ZP);
-	draw(i, rectaddpt(rectsubpt(logo->r, logo->r.min), p), col, logo, logo->r.min);
+	r = gliderect(k);
+	if(was < 0 || mixcol(Bootdesk, rolecol(DDesk), was, Steps) != dc){
+		draw(i, screen->r, desk, nil, ZP);
+		draw(i, r, col, logo, logo->r.min);
+	}else{
+		o = gliderect(was);
+		if(mixcol(Bootlogo, rolecol(DDeskmark), was, Steps) == lc)
+			draw(i, r, i, nil, o.min);
+		else{
+			draw(i, r, desk, nil, ZP);
+			draw(i, r, col, logo, logo->r.min);
+		}
+		uncover(i, o, r, desk);
+	}
 	flushimage(display, 1);
 	freeimage(desk);
 	freeimage(col);
@@ -418,10 +466,11 @@ static void
 glide(Image *i, int from, int to, int hold)
 {
 	vlong t0, t;
-	int k, n;
+	int k, n, was;
 
-	if(glideframe(i, from) < 0)
+	if(glideframe(i, from, -1) < 0)
 		return;
+	was = from;
 	sleep(hold);
 	t0 = nsec();
 	for(n=0; n<Steps;){
@@ -430,8 +479,9 @@ glide(Image *i, int from, int to, int hold)
 		if(n > Steps)
 			n = Steps;
 		k = from < to? from+n : from-n;
-		if(glideframe(i, k) < 0)
+		if(k != was && glideframe(i, k, was) < 0)
 			return;
+		was = k;
 		t = (nsec()-t0)/1000000;
 		if(n < Steps && t < (vlong)n*Step)
 			sleep(n*Step - t);
