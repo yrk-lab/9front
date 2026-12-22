@@ -82,6 +82,8 @@ struct Lapic {
 	u32int lvt[7];	/* cmci timer therm perf lint0 lint1 error */
 	u32int ticr, tdcr;
 	u32int isr[8], irr[8], tmr[8];
+	u32int posted[8];	/* given to the cpu since the last ack */
+	u32int again[8];	/* came once more after that */
 	vlong tstart;	/* when the count was loaded */
 	vlong tnext;	/* next expiry, or -1 */
 };
@@ -213,7 +215,7 @@ offerassist(int v)
 	u32int w;
 	int i;
 
-	if(assist == nil || assisted != ANO || bitget(lapic.tmr, v)
+	if(assist == nil || assisted != ANO || bitget(lapic.tmr, v) || bitget(lapic.again, v)
 	|| hypervautoeoi(v) || bithigh(lapic.isr) >= 0)
 		return;
 	for(i = 0; i < nelem(lapic.irr); i++)
@@ -269,6 +271,8 @@ intrupdate(void)
 			state = VMRUNNING;
 		irqactive = v;
 		irqsrc = src;
+		if(src == 2)
+			bitset(lapic.posted, v, 1);
 	}else if(v < 0 && irqactive >= 0){
 		if(assisted == AOFFER)
 			unassist();
@@ -301,7 +305,9 @@ apicack(int n)
 	irqactive = -1;
 	irqsrc = 0;
 	if(n >= 0 && n < 256 && bitget(lapic.irr, n)){
-		bitset(lapic.irr, n, 0);
+		bitset(lapic.irr, n, bitget(lapic.again, n));
+		bitset(lapic.again, n, 0);
+		bitset(lapic.posted, n, 0);
 		if(!hypervautoeoi(n))
 			bitset(lapic.isr, n, 1);
 		if(assisted == AOFFER)
@@ -319,6 +325,13 @@ lapicaccept(int v, int level)
 		lapic.esr |= 1<<6;	/* received illegal vector */
 		return;
 	}
+	/*
+	 * The cpu may have taken the last one already, and the guest handled
+	 * it, without our having heard: then this one is not the same.  One
+	 * too many does no harm, one too few can leave the guest halted.
+	 */
+	if(bitget(lapic.irr, v) && bitget(lapic.posted, v))
+		bitset(lapic.again, v, 1);
 	bitset(lapic.irr, v, 1);
 	bitset(lapic.tmr, v, level);
 	intrupdate();
@@ -629,6 +642,8 @@ lapicreset(void)
 	memset(lapic.isr, 0, sizeof lapic.isr);
 	memset(lapic.irr, 0, sizeof lapic.irr);
 	memset(lapic.tmr, 0, sizeof lapic.tmr);
+	memset(lapic.posted, 0, sizeof lapic.posted);
+	memset(lapic.again, 0, sizeof lapic.again);
 	lapic.id = 0;
 	lapic.tpr = 0;
 	lapic.ldr = 0;
