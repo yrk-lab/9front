@@ -273,6 +273,8 @@ dhcpwatch(int needconfig)
 				if(!noconfig){
 					ipunconfig();
 					needconfig = 1;
+					if(Lflag)
+						zeroconf();
 				}
 			} else
 				conf.lease -= t;
@@ -289,6 +291,7 @@ dhcpwatch(int needconfig)
 			 */
 			putndb(1);
 			refresh();
+			lldrop();
 		}
 	}
 }

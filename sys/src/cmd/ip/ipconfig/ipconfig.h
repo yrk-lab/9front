@@ -119,6 +119,7 @@ extern int	yflag;
 extern int	dupl_disc;
 
 extern int	nodhcpwatch;
+extern int	Lflag;
 extern int	sendhostname;
 extern char	*ndboptions;
 extern char	*ipnet;		/* put ipnet= tuple in ndb for raddr */
@@ -159,6 +160,12 @@ void	dhcpinit(void);
 void	dhcpquery(int, int);
 void	dhcpwatch(int);
 int	addoption(char*);
+
+/*
+ * IPv4 link-local
+ */
+int	zeroconf(void);
+void	lldrop(void);
 
 /*
  * IPv6
