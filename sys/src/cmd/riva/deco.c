@@ -369,10 +369,10 @@ mixcol(ulong a, ulong b, int k, int n)
 /*
  * riva's first frames on the bare console: the kernel's boot screen
  * again, the logo on the dark desk where the kernel drew it, held a
- * moment, then the theme's desk and the logo gliding on it to the
- * backdrop's mark
+ * moment, then the desk and the logo fading in place to the theme's
+ * colours, then the logo gliding to the backdrop's mark
  */
-enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25 };
+enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25, Fades = 8 };
 
 /*
  * the logo's place in frame k of Steps of the glide: from the boot
@@ -397,18 +397,19 @@ glidespot(int k)
 }
 
 /*
- * all of i: the logo at r on the desk, in the boot screen's colours or
- * the theme's; the logo in one piece, not to blink on a bare screen
+ * all of i: the logo at r on the desk, in colours k of Fades from the
+ * boot screen's (0) to the theme's (Fades); the logo in one piece, not
+ * to blink on a bare screen
  */
 static int
-glidedesk(Image *i, Rectangle r, int boot)
+glidedesk(Image *i, Rectangle r, int k)
 {
 	Image *desk, *col, *t;
 	int rc;
 
 	rc = -1;
-	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, boot? Bootdesk: rolecol(DDesk));
-	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, boot? Bootlogo: rolecol(DDeskmark));
+	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Fades));
+	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Fades));
 	t = allocimage(display, r, screen->chan, 0, DNofill);
 	if(desk != nil && col != nil && t != nil){
 		draw(t, r, desk, nil, ZP);
@@ -455,41 +456,81 @@ glidemove(Image *i, Rectangle o, Rectangle r)
 	flushimage(display, 1);
 }
 
+/* frames 1 to n of what step draws, by the clock, Step ms apart */
+static int
+clocked(int n, int (*step)(Image*, int, void*), Image *i, void *a)
+{
+	vlong t0, t;
+	int k;
+
+	t0 = nsec();
+	for(k=0; k<n;){
+		t = (nsec()-t0)/1000000;
+		k = t/Step + 1;
+		if(k > n)
+			k = n;
+		if(step(i, k, a) < 0)
+			return -1;
+		t = (nsec()-t0)/1000000;
+		if(k < n && t < (vlong)k*Step)
+			sleep(k*Step - t);
+	}
+	return 0;
+}
+
+typedef struct Glide Glide;
+struct Glide {
+	int	from, to;
+	Rectangle	r;
+};
+
+static int
+fadestep(Image *i, int k, void *a)
+{
+	Glide *g;
+
+	g = a;
+	return glidedesk(i, g->r, g->from == 0? k : Fades-k);
+}
+
+static int
+movestep(Image *i, int k, void *a)
+{
+	Glide *g;
+	Rectangle o;
+
+	g = a;
+	o = g->r;
+	g->r = glidespot(g->from < g->to? g->from+k : g->from-k);
+	glidemove(i, o, g->r);
+	return 0;
+}
+
 /*
  * the glide's frames from from to to (0 or Steps) after the first one
  * held hold ms, by the clock: a frame is the one due when it can be
  * drawn, so a slow screen drops frames instead of slowing the glide.
- * the boot screen's colours are at its place only, changed at once:
- * on one desk a frame is a scroll, not the whole screen
+ * The colours fade only where the logo is the boot screen's, so the
+ * move is on one desk: a frame there is a scroll, not the whole screen
  */
 static void
 glide(Image *i, int from, int to, int hold)
 {
-	Rectangle o, r;
-	vlong t0, t;
-	int n;
+	Glide g;
 
-	r = glidespot(from);
-	if(glidedesk(i, r, from == 0) < 0)
+	g.from = from;
+	g.to = to;
+	g.r = glidespot(from);
+	if(glidedesk(i, g.r, from == 0? 0 : Fades) < 0)
 		return;
 	sleep(hold);
-	t0 = nsec();
-	if(from == 0 && glidedesk(i, r, 0) < 0)
+	if(from == 0 && clocked(Fades, fadestep, i, &g) < 0)
 		return;
-	for(n=0; n<Steps;){
-		t = (nsec()-t0)/1000000;
-		n = t/Step + 1;
-		if(n > Steps)
-			n = Steps;
-		o = r;
-		r = glidespot(from < to? from+n : from-n);
-		glidemove(i, o, r);
-		t = (nsec()-t0)/1000000;
-		if(n < Steps && t < (vlong)n*Step)
-			sleep(n*Step - t);
+	clocked(Steps, movestep, i, &g);
+	if(to == 0){
+		g.from = Steps;
+		clocked(Fades, fadestep, i, &g);
 	}
-	if(to == 0)
-		glidedesk(i, r, 1);
 }
 
 void
