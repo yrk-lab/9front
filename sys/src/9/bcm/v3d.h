@@ -104,6 +104,7 @@ enum {
 	Sigsbdone	= 5,	/* scoreboard unlock */
 	Sigloadc	= 8,	/* the tile buffer's colour into r4 */
 	Sigloadtmu0	= 10,	/* TMU 0's next result into r4 */
+	Sigloadtmu1	= 11,
 	Sigsmallimm	= 13,	/* raddr_b is a small immediate */
 
 	Condalways	= 1,
@@ -159,6 +160,7 @@ enum {
 	Wtlbcolour	= 46,
 	Wsfurecip	= 52,	/* 1/x into r4, two instructions later */
 	Wtmu0s		= 56,	/* alone: a 32-bit read at that bus address */
+	Wtmu1s		= 60,
 
 	/* small immediates: 0-15 as such, 16-31 -16 to -1 (a shift
 	 * uses the low 5 bits), 40 is 1/256 */

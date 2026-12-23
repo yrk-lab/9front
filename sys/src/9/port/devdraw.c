@@ -2891,9 +2891,22 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 		_memtridraw(par, clipr, zoff);
 }
 
+/* a GPU's memyuvdraw, set by its driver; 0 leaves the picture to memdraw */
+int (*gpuyuv)(Memyuvparam*, Rectangle);
+
 void
 memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
+	static Memdrawparam avoid;
+
+	if(gpuyuv != nil && _memyuvdirect(par)){
+		/* keep a software cursor out of the way, as memyuvsync does */
+		avoid.dst = par->dst;
+		avoid.r = clipr;
+		hwdraw(&avoid);
+		if(gpuyuv(par, clipr))
+			return;
+	}
 	memyuvsync(par, clipr);
 	/* the others go through memimagedraw, for one process at a time */
 	if(!_memyuvdirect(par) || !inbands(nil, par, clipr, ZP))
