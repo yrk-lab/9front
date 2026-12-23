@@ -6,13 +6,15 @@
 
 /*
  * Before an image's pixels: its Memdata* and the caller's pc, then
- * padding so that the pixels start on 32 bytes, as a GPU reading them
- * as a texture or drawing on them may need. The kernel's pool gives no
- * such alignment by itself: its arenas start on 8 bytes. It moves
- * blocks by its quantum, 32, so memimagemove keeps the offset.
+ * padding so that the pixels start on 64 bytes, as a GPU reading them
+ * as a texture or drawing on them may need, and so that no line of the
+ * CPU's cache holds pixels a GPU draws and something else besides. The
+ * kernel's pool gives no such alignment by itself: its arenas start on
+ * 8 bytes. It moves blocks by its quantum, 32, which memimagemove
+ * keeps the offset in: a block moved may be on 32 only.
  */
 enum {
-	Align	= 32,
+	Align	= 64,
 	Hdr	= sizeof(Memdata*)+sizeof(ulong)+Align-1,	/* at most */
 
 	Padwidth	= 16,	/* 32-bit images wider than this have padded rows */
@@ -104,6 +106,8 @@ allocmemimage(Rectangle r, ulong chan)
 	if(d == 32 && w > Padwidth)
 		w = (w+3) & ~3;
 	nw = w*Dy(r);
+	if(d == 32 && w > Padwidth)
+		nw = (nw + Align/sizeof(ulong)-1) & ~(ulong)(Align/sizeof(ulong)-1);
 	if(nw >= ((1UL<<31)-Hdr)/sizeof(ulong)){
 		werrstr("bad rectangle %R, depth %d", r, d);
 		return nil;
