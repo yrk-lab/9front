@@ -24,6 +24,7 @@ struct Graph
 {
 	Well;
 	long		*data;
+	uchar		*unreach;	/* for each of data: the host was unreachable */
 	int		ndata;
 	char		*label;
 	char		*name;		/* as shown */
@@ -243,8 +244,11 @@ redraw(Graph *g, int vmax)
 
 	/* the well whole, then the columns over it */
 	wellclear(g);
-	for(i=1; i<Dx(g->r); i++)
+	for(i=1; i<Dx(g->r); i++){
 		drawdatum(g, g->r.max.x-i, g->data[i-1], g->data[i], vmax);
+		if(g->unreach[i-1])
+			drawmark(g, g->r.max.x-i);
+	}
 	drawdatum(g, g->r.min.x, g->data[i], g->data[i], vmax);
 	glabel(g);
 }
@@ -315,12 +319,14 @@ update1(Graph *g, long v, long vmax, long mark)
 
 	memmove(g->data+1, g->data, (g->ndata-1)*sizeof(g->data[0]));
 	g->data[0] = v;
+	memmove(g->unreach+1, g->unreach, g->ndata-1);
+	g->unreach[0] = mark != 0;
 	g->last = v;
 	if(g->mark){
 		/* the name stays put: the whole graph again */
 		redraw(g, vmax);
 	}else{
-		/* the middle one to the left; the columns in the corners drawn again, cut */
+		/* the middle one to the left; the corners' columns, cut, and the fading ones drawn again */
 		wellshift(g);
 		for(x=g->r.min.x-1; (x = wellnext(g, x)) < g->r.max.x; ){
 			k = g->r.max.x - x;
@@ -328,11 +334,11 @@ update1(Graph *g, long v, long vmax, long mark)
 				k = g->ndata-1;
 			clearcol(g, x);
 			drawdatum(g, x, g->data[k-1], g->data[k], vmax);
+			if(g->unreach[k-1])
+				drawmark(g, x);
 		}
 		glabel(g);
 	}
-	if(mark)
-		drawmark(g, g->r.max.x-1);
 	if(v>vmax){
 		g->overflow = 1;
 		sprint(buf, "%ld", v);
@@ -730,8 +736,11 @@ resize(void)
 			ondata = g->ndata;
 			g->ndata = Dx(g->r)+1;
 			g->data = erealloc(g->data, g->ndata*sizeof(long));
-			if(g->ndata > ondata)
+			g->unreach = erealloc(g->unreach, g->ndata);
+			if(g->ndata > ondata){
 				memset(g->data+ondata, 0, (g->ndata-ondata)*sizeof(long));
+				memset(g->unreach+ondata, 0, g->ndata-ondata);
+			}
 			wellframe(g);
 			g->overflow = 0;
 			*g->msg = 0;

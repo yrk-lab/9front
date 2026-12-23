@@ -317,7 +317,40 @@ labcell(Well *w, int col, Rectangle lab)
 		w->mark = 1;
 }
 
-/* w's well: the frame in its look, the inside the well's colour; the fill made for its height */
+/* the columns of a graph wid wide, from the oldest, that fade */
+static int
+agedcols(int wid)
+{
+	return 2*wid/5;
+}
+
+/* a row wid long: a quarter at the oldest column up to all where the aged ones end */
+static Image*
+mkage(int wid)
+{
+	uchar *buf;
+	Image *i;
+	int x, n;
+
+	if(wid <= 0)
+		return nil;
+	i = allocimage(display, Rect(0, 0, wid, 1), GREY8, 1, DWhite);
+	if(i == nil)
+		return nil;
+	buf = malloc(wid);
+	if(buf == nil){
+		freeimage(i);
+		return nil;
+	}
+	n = agedcols(wid);
+	for(x=0; x<wid; x++)
+		buf[x] = x < n? 0xFF*(n+3*x)/(4*n) : 0xFF;
+	loadimage(i, i->r, buf, wid);
+	free(buf);
+	return i;
+}
+
+/* w's well: the frame in its look, the inside the well's colour; the fill and the fading made for its size */
 void
 wellframe(Well *w)
 {
@@ -334,6 +367,11 @@ wellframe(Well *w)
 			w->fade = mkfade(hue[w->colindex][1], Dy(w->r), 0xF2, 0x40);
 		w->fadeht = Dy(w->r);
 		w->fadegen = themegen;
+	}
+	if(w->age == nil || w->agew != Dx(w->r)){
+		freeimage(w->age);
+		w->age = mkage(Dx(w->r));
+		w->agew = Dx(w->r);
 	}
 	r = w->well;
 	rad = decor[look][1];
@@ -381,23 +419,33 @@ wellclear(Well *w)
 		}
 }
 
-/* the graph a column to the left, but for the corners' columns, drawn again (wellnext) */
+/* the first column wellshift moves: past the corner's and those that fade */
+static int
+shiftmin(Well *w)
+{
+	int n;
+
+	n = agedcols(Dx(w->r));
+	return w->r.min.x + (n > w->ir? n : w->ir);
+}
+
+/* the graph a column to the left, but for the corners' and the fading columns, drawn again (wellnext) */
 void
 wellshift(Well *w)
 {
 	Rectangle r;
 
-	r = Rect(w->r.min.x+w->ir, w->r.min.y, w->r.max.x-w->ir-1, w->r.max.y);
+	r = Rect(shiftmin(w), w->r.min.y, w->r.max.x-w->ir-1, w->r.max.y);
 	if(Dx(r) > 0)
 		draw(screen, r, screen, nil, Pt(r.min.x+1, r.min.y));
 }
 
-/* after column x, the next to draw again after wellshift: the corners' and the newest */
+/* after column x, the next to draw again after wellshift: the corners', the fading and the newest */
 int
 wellnext(Well *w, int x)
 {
 	x++;
-	if(x == w->r.min.x+w->ir && x < w->r.max.x-w->ir-1)
+	if(x == shiftmin(w) && x < w->r.max.x-w->ir-1)
 		x = w->r.max.x-w->ir-1;
 	return x;
 }
@@ -436,23 +484,26 @@ clearcol(Well *w, int x)
 
 /*
  * a sample's column at x over the well: the line from row y0 to y1
- * (the last value's to this one's), the fill under it fading down
+ * (the last value's to this one's), the fill under it fading down;
+ * the older columns fainter, by age
  */
 void
 drawcol(Well *w, int x, int y0, int y1)
 {
 	int c, top, bot;
+	Point a;
 
 	c = w->colindex;
+	a = Pt(x-w->r.min.x, 0);
 	colspan(w, x, &top, &bot);
 	if(y0 < top)
 		y0 = top;
 	if(y1 > bot)
 		y1 = bot;
 	if(w->fade != nil && y1 < bot)
-		draw(screen, Rect(x, y1, x+1, bot), w->fade, nil, Pt(0, y1-w->r.min.y));
+		gendraw(screen, Rect(x, y1, x+1, bot), w->fade, Pt(0, y1-w->r.min.y), w->age, a);
 	if(y0 < y1)
-		draw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], nil, ZP);
+		gendraw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], ZP, w->age, a);
 }
 
 /*

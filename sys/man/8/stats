@@ -100,7 +100,9 @@ fraction of the number of swap pages configured by the machine.
 current temperature reported by the cpu.
 .PD
 .PP
-The graphs are plotted with time on the horizontal axis.
+The graphs are plotted with time on the horizontal axis,
+the newest value at the right;
+the oldest two fifths fade into the background.
 The vertical axes range from 0 to 1000*sleepsecs, 
 multiplied by the number of processors on the machine
 when appropriate.

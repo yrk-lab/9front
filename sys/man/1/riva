@@ -154,7 +154,7 @@ if there is one), a wifi mark when on a wifi network (its name is
 in the bar's
 .B wifi
 file, below), the keyboard layout and small load graphs, each with
-its name faint behind it.
+its name faint behind it and its oldest part fading.
 Button 1 on the date drops a month calendar under it; a click
 elsewhere or Escape takes it away.
 Button 2 on it shows the time alone, or the date again.

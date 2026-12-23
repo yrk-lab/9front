@@ -1,7 +1,8 @@
 /*
  * graphs drawn in wells, as stats(8) and ip/gping(8) draw them: each
  * in a frame round as the window system's chips, in the theme's
- * colours, the value a line with a fill under it fading down
+ * colours, the value a line with a fill under it fading down; the
+ * oldest part of the graph fades into the well
  */
 typedef struct Well	Well;
 
@@ -27,6 +28,8 @@ struct Well
 	Image		*fade;		/* the fill, a column of r's height */
 	int		fadeht;		/* the height fade was made for */
 	int		fadegen;	/* and the theme */
+	Image		*age;		/* how much shows of r's columns, the old ones faint */
+	int		agew;		/* the width age was made for */
 	int		ir;		/* r's corners' radius */
 	int		*inset;		/* rows cut off a corner's columns, ir of them */
 	int		mark;		/* its name a watermark in r */
