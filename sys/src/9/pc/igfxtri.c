@@ -33,6 +33,7 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
+extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern int hwaccel;
 extern void (*gpuflush)(void);
 extern int gpu2d;
@@ -99,7 +100,9 @@ enum {
 	Sdepth	= 0x100,	/* DEPTH_STENCIL_STATE */
 	Scc	= 0x140,	/* COLOR_CALC_STATE */
 	Ssamp	= 0x180,	/* SAMPLER_STATE */
+	Ssamp1	= 0x190,	/* SAMPLER_STATE of a video call's table */
 	Sborder	= 0x200,	/* border colour: zero, transparent black */
+	Syuv	= 0x280,	/* RENDER_SURFACE_STATE: u, v and the table of a video call */
 	Skern	= 0x400,	/* the pixel shader, 64-aligned */
 	Ssize	= 0x10000,
 
@@ -127,6 +130,7 @@ enum {
 	B8G8R8X8	= 0x0E9,
 	R8G8B8X8	= 0x0EB,
 	L8	= 0x146,
+	R32G32F	= 0x085,
 	D24S8	= 2,	/* D24_UNORM_S8_UINT, its stencil unused: D24_UNORM_X8 drops computed depth's conversion */
 	D16	= 5,
 };
@@ -918,6 +922,58 @@ mkkernel(u32int *k, int tex, int gouraud, int *sw, int zout)
 	 * as tested (ARF 0x20).
 	 */
 	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<13 | 1<<12);
+	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
+		k[0] = Ofnop;
+		k[1] = k[2] = k[3] = 0;
+		k += 4;
+	}
+}
+
+/*
+ * The kernel for a 'V'. Attribute 1 is the pixel's column and row in
+ * a table of two rows, then the constants 1/4 and 3/4, the middles of
+ * those: a column's or a row's texel holds where to sample the luma
+ * plane, and where the chroma planes, worked out by memdraw's code so
+ * that both take the same samples; only the sampler's fractions, of 8
+ * bits, differ. m holds what each channel takes of y, u, v and 1.
+ *
+ * g20 is the column's texel, g28 the row's, g36 y, g44 u, g52 v.
+ */
+static void
+mkyuvkernel(u32int *k, double m[3][4])
+{
+	int i, ch;
+	Op t;
+
+	for(i = 0; i < 2; i++){		/* sampler 1, entry 4 */
+		k = pln(k, mrf(2), 8, 16*i, 2);
+		k = inst(k, Ofmov, 4, 0, mrf(4), grf(9, 16*i+12, Rscalar), none);
+		k = send(k, Sfsampler, 20+8*i, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | 1<<8 | 4);
+	}
+	for(i = 0; i < 3; i++){		/* sampler 0, entries 1 to 3 */
+		ch = 2*(i != 0);
+		k = inst(k, Ofmov, 4, 0, mrf(2), grf(20+ch, 0, Rvec8), none);
+		k = inst(k, Ofmov, 4, 0, mrf(4), grf(28+ch, 0, Rvec8), none);
+		k = send(k, Sfsampler, 36+8*i, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | 0<<8 | i+1);
+	}
+	for(ch = 0; ch < 3; ch++){
+		t = grf(60, 0, 0);
+		k = inst(k, Ofmul, 4, 0, t, grf(36, 0, Rvec8), imm);
+		k[-1] = fu(m[ch][0]);
+		for(i = 1; i < 3; i++){
+			if(m[ch][i] == 0)
+				continue;
+			k = inst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(36+8*i, 0, Rvec8), imm);
+			k[-1] = fu(m[ch][i]);
+			k = inst(k, Ofadd, 4, 0, t, grf(60, 0, Rvec8), grf(62, 0, Rvec8));
+		}
+		k = inst(k, Ofadd, 4, 0, mrf(2+2*ch), grf(60, 0, Rvec8), imm);
+		k[-4] |= Sat;
+		k[-1] = fu(m[ch][3]);
+	}
+	/* alpha: c's, 1; then the write, as mkkernel's */
+	k = inst(k, Ofmov, 4, 0, mrf(8), grf(7, 16+12, Rscalar), none);
+	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | 8<<25 | 0<<20 | 12<<13 | 1<<12);
 	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
 		k[0] = Ofnop;
 		k[1] = k[2] = k[3] = 0;
@@ -1734,18 +1790,34 @@ struct Call
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
-	Gmap	*gm[3];	/* the mappings it uses */
+	Gmap	*gm[4];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
+	int	yuv;	/* a 'V': the texture is y, and these are u, v and the table */
+	struct {
+		ulong	ga;
+		int	w, h, pitch;
+	} s[3];
+	double	mat[3][4];	/* mkyuvkernel's */
 };
+
+/* RENDER_SURFACE_STATE of a linear texture of one level */
+static void
+texsurf(u32int *s, int fmt, ulong ga, int w, int h, int pitch)
+{
+	s[0] = 1<<29 | fmt<<18;		/* SURFTYPE_2D */
+	s[1] = ga;
+	s[2] = (h-1)<<19 | (w-1)<<6;
+	s[3] = (pitch-1)<<3;
+}
 
 /* the state of a call, and its kernel */
 static void
 setstate(Call *c)
 {
 	u32int *s;
-	int zf;
+	int i, zf;
 
 	memset(gpage(State), 0, Skern);
 	s = gpage(State + Ssurf);
@@ -1761,11 +1833,7 @@ setstate(Call *c)
 	s[0] = Ssurf;			/* entry 0: the target */
 	s[1] = Stex;			/* entry 1: the texture */
 	if(c->m.tex){
-		s = gpage(State + Stex);
-		s[0] = 1<<29 | c->texfmt<<18;
-		s[1] = c->texga;
-		s[2] = (c->m.th-1)<<19 | (c->m.tw-1)<<6;	/* one level */
-		s[3] = (c->texpitch-1)<<3;
+		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.tw, c->m.th, c->texpitch);
 		s = gpage(State + Ssamp);	/* SAMPLER_STATE */
 		s[0] = c->smooth<<17		/* mag filter: 1 linear, 0 nearest */
 			| c->smooth<<14;	/* min filter */
@@ -1774,6 +1842,19 @@ setstate(Call *c)
 		s[2] = Sborder;			/* border colour pointer */
 		if(c->smooth)
 			s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
+	}
+	if(c->yuv){
+		s = gpage(State + Sbind);
+		for(i = 0; i < 3; i++){
+			s[2+i] = Syuv + i*0x20;
+			texsurf(gpage(State + Syuv + i*0x20), i < 2 ? L8 : R32G32F,
+				c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch);
+		}
+		s = gpage(State + Ssamp);
+		s[1] = 2<<6 | 2<<3;		/* TCX, TCY: clamp to the edge */
+		s = gpage(State + Ssamp1);
+		s[1] = 2<<6 | 2<<3;		/* nearest */
+		s[2] = Sborder;
 	}
 	s = gpage(State + Sccvp);
 	s[0] = fu(-1e35);		/* min depth */
@@ -1795,7 +1876,10 @@ setstate(Call *c)
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
-	mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->zdiscard);
+	if(c->yuv)
+		mkyuvkernel(gpage(State + Skern), c->mat);
+	else
+		mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->zdiscard);
 }
 
 /* each slot's last call and its vertices, for hangdump */
@@ -1924,7 +2008,7 @@ mkbatch(Call *c, int n)
 	b[i++] = 0x78140007;		/* 3DSTATE_WM */
 	b[i++] = Skern;
 	b[i++] = (c->m.tex ? 1<<27 : 0)	/* samplers 1-4 */
-		| 2<<18;		/* binding table entries */
+		| (c->yuv ? 5 : 2)<<18;	/* binding table entries */
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
 		| ((c->m.tex && c->gouraud ? 10 : 6)
@@ -2385,6 +2469,150 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	return 1;
 }
 
+/* a table row's n texels: where between texels 0 and 1 of the planes */
+static void
+yuvtable(float *f, Memyuvtap *luma, Memyuvtap *chroma, int n, int ln, int cn)
+{
+	Memyuvtap *t;
+
+	for(; n > 0; n--){
+		t = luma++;
+		*f++ = (t->i + 0.5 + (t->j != t->i ? t->f*(1.0/(1<<Yuvwbits)) : 0))/ln;
+		t = chroma++;
+		*f++ = (t->i + 0.5 + (t->j != t->i ? t->f*(1.0/(1<<Yuvwbits)) : 0))/cn;
+	}
+}
+
+/*
+ * gpuyuv: the part r of a video picture, as two triangles shaded by
+ * mkyuvkernel. The table it reads follows the vertices.
+ */
+static int
+igfxyuv(Memyuvparam *par, Rectangle r)
+{
+	static Call c;
+	Memimage *dst, *im[3];
+	Memyuvmatrix *m;
+	Memyuvtap *t;
+	Hw *hd, *h[3];
+	float *g, *tab;
+	ulong ga;
+	int i, k, nx, ny, w;
+	enum { Tab = 0x1000 };	/* from Vbuf */
+
+	if(!may2d() || ig.init <= 0 && !igfxon())
+		return 0;
+	if(dq.n != 0)
+		dqflush();
+	dst = par->dst;
+	nx = Dx(r);
+	ny = Dy(r);
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+		return 0;
+	memset(&c, 0, sizeof c);
+	c.yuv = 1;
+	c.disjoint = 1;
+	c.opaque = 1;
+	c.op = S;
+	c.smooth = (par->flags & Ysmooth) != 0;
+	c.m.o = dst->r.min;
+	c.rtw = Dx(dst->r);
+	c.rth = Dy(dst->r);
+	if(c.rtw > Maxrt || c.rth > Maxrt)
+		return 0;
+	c.dr = rectsubpt(r, c.m.o);
+	if((hd = gethw(dst->data)) == nil)
+		return 0;
+	c.rtpitch = dst->width*sizeof(ulong);
+	c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min), (ulong)(c.rth-1)*c.rtpitch + c.rtw*4);
+	if(c.rtga == ~0)
+		return 0;
+	c.gm[0] = hd->rt;
+
+	im[0] = par->y;
+	im[1] = par->u;
+	im[2] = par->v;
+	for(i = 0; i < 3; i++){
+		w = Dx(im[i]->r);
+		k = Dy(im[i]->r);
+		if(w > Maxside || k > Maxside || (h[i] = gethw(im[i]->data)) == nil)
+			return 0;
+		ga = gaddr(&h[i]->tex, byteaddr(im[i], im[i]->r.min),
+			(ulong)(k-1)*im[i]->width*sizeof(ulong) + w);
+		if(ga == ~0 || (ga & 3) != 0)
+			return 0;
+		c.gm[1+i] = h[i]->tex;
+		if(i == 0){
+			c.m.tex = 1;
+			c.m.tw = w;
+			c.m.th = k;
+			c.texfmt = L8;
+			c.texga = ga;
+			c.texpitch = im[i]->width*sizeof(ulong);
+		}else{
+			c.s[i-1].ga = ga;
+			c.s[i-1].w = w;
+			c.s[i-1].h = k;
+			c.s[i-1].pitch = im[i]->width*sizeof(ulong);
+		}
+	}
+
+	m = _memyuvmatrix(par->flags);
+	for(i = 0; i < 3; i++)
+		c.mat[i][0] = m->y*(1.0/(1<<Yuvcbits));
+	c.mat[0][2] = m->rv*(1.0/(1<<Yuvcbits));
+	c.mat[1][1] = m->gu*(1.0/(1<<Yuvcbits));
+	c.mat[1][2] = m->gv*(1.0/(1<<Yuvcbits));
+	c.mat[2][1] = m->bu*(1.0/(1<<Yuvcbits));
+	for(i = 0; i < 3; i++)
+		c.mat[i][3] = -(c.mat[i][0]*m->y0 + (c.mat[i][1] + c.mat[i][2])*128)/255;
+
+	w = nx > ny ? nx : ny;		/* the table's */
+	t = malloc(2*w*sizeof *t);
+	if(t == nil)
+		return 0;
+	if(slotfree() < 0 || ig.init <= 0){
+		free(t);
+		return 0;
+	}
+	c.s[2].ga = Vbuf + Tab;
+	c.s[2].w = w;
+	c.s[2].h = 2;
+	c.s[2].pitch = w*2*sizeof(float);
+	setstate(&c);
+	tab = gpage(Vbuf + Tab);
+	_memyuvtaps(par, 0, r.min.x, nx, t, t+nx);
+	yuvtable(tab, t, t+nx, nx, c.m.tw, c.s[0].w);
+	_memyuvtaps(par, 1, r.min.y, ny, t, t+ny);
+	yuvtable(tab + 2*w, t, t+ny, ny, c.m.th, c.s[0].h);
+	free(t);
+
+	g = gpage(Vbuf);
+	for(i = 0; i < 6; i++){
+		k = "\0\1\2\2\1\3"[i];
+		*g++ = c.dr.min.x + (k & 1)*nx;
+		*g++ = c.dr.min.y + (k>>1)*ny;
+		*g++ = 0;
+		*g++ = 1;
+		*g++ = 1;		/* c: white, for its alpha */
+		*g++ = 1;
+		*g++ = 1;
+		*g++ = 1;
+		*g++ = (double)((k & 1)*nx)/w;
+		*g++ = (double)((k>>1)*ny)/w;
+		*g++ = 0.25;
+		*g++ = 0.75;
+	}
+	run(mkbatch(&c, 6));
+	for(i = 0; i < nelem(c.gm); i++)
+		gstamp(c.gm[i]);
+	hd->seq = ig.seq;
+	hd->disc = 0;
+	for(i = 0; i < 3; i++)
+		h[i]->seq = ig.seq;
+	return 1;
+}
+
 /*
  * igfxdraw: depth copy z filled with v, a Z16 or Z24 value, by a
  * rectangle that passes the depth test always and writes depth alone.
@@ -2474,8 +2702,12 @@ igfxon(void)
 			gpudraw = igfxdraw;
 			gpubusy = igfxbusy;
 			gpuflush = dqscreen;
-		}else if(gpudraw == igfxfirst)
-			gpudraw = nil;	/* not this GPU */
+		}else{			/* not this GPU */
+			if(gpudraw == igfxfirst)
+				gpudraw = nil;
+			if(gpuyuv == igfxyuv)
+				gpuyuv = nil;
+		}
 	}
 	return ig.init > 0;
 }
@@ -2514,4 +2746,6 @@ igfxtrilink(void)
 	gputri = igfxgo;
 	if(gpudraw == nil)
 		gpudraw = igfxfirst;
+	if(gpuyuv == nil)
+		gpuyuv = igfxyuv;
 }

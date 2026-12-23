@@ -35,6 +35,7 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);	/* screen.c */
 extern void (*gpuflush)(void);		/* devdraw.c */
 extern int (*gpuyuv)(Memyuvparam*, Rectangle);
+extern ulong gpuyuvs;
 extern char* (*gpustat)(char*, char*);	/* devbootcons.c */
 extern int (*gpuctl)(char*, char*);
 
@@ -120,7 +121,6 @@ static struct {
 	int	hwdraw;		/* 'd' and 'V' too, vgactl's hwdraw */
 	ulong	ndrawn, nrefused;	/* calls */
 	ulong	ndraws;		/* of them, 'd's */
-	ulong	nyuvs;		/* and 'V's */
 	int	longest;	/* shader, in instructions */
 	char	*nogo;	/* the last refusal */
 } v3d = {
@@ -2526,7 +2526,6 @@ v3dyuv(Memyuvparam *par, Rectangle clipr)
 	cachedwbinvse(v3d.rows, v3d.nrows);
 	run(&c, dr, fbb, nil, 0, ns);
 	v3d.ndrawn++;
-	v3d.nyuvs++;
 	return 1;
 }
 
@@ -2541,7 +2540,7 @@ v3dstat(char *p, char *e)
 		"v3d clock %lud of %lud Hz, core %lud of %lud\n",
 		v3d.hwaccel ? "on" : "off",
 		v3d.hwdraw ? "on" : "off", v3d.busyns,
-		v3d.ndrawn, v3d.ndraws, v3d.nyuvs, v3d.nrefused,
+		v3d.ndrawn, v3d.ndraws, gpuyuvs, v3d.nrefused,
 		v3d.nogo != nil ? v3d.nogo : "none", v3d.longest,
 		getclkrate(ClkV3d), getclkmax(ClkV3d),
 		getclkrate(ClkV3d-1), getclkmax(ClkV3d-1));
