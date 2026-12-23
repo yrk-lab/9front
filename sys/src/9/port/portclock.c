@@ -140,10 +140,13 @@ timerdel(Timer *dt)
 			sched();
 }
 
+extern void wdtick(uintptr);
+
 static void
 hzclock(Ureg *ur)
 {
 	m->ticks++;
+	wdtick(ur->pc);
 	if(m->proc)
 		m->proc->pc = ur->pc;
 
