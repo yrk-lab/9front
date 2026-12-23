@@ -1,7 +1,8 @@
 /*
  * At the first 'T': check virgl's coverage against memdraw and time
  * both (a frame: clears on the CPU, then triangles), and use virgl
- * only if it has no gaps and is faster.
+ * only if it has no gaps and is faster. At the first 'V' the same for
+ * video, where the pixels must be memdraw's.
  * *virgl=0 or *virgl=1 in plan9.ini locks the choice.
  */
 #include "u.h"
@@ -25,7 +26,9 @@ enum {
 };
 
 int	virgltri(Memtriparam*, Rectangle, Point);
+int	virglyuv(Memyuvparam*, Rectangle);
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern int hwaccel;	/* devvga: echo hwaccel off >/dev/vgactl */
 
 static ulong seed = 2463534242UL;
@@ -174,20 +177,27 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 	return fastticks2us(best);
 }
 
+/* *virgl: 0, 1, or -1 if it is not there */
+static int
+virglconf(void)
+{
+	char *s;
+
+	if((s = getconf("*virgl")) == nil)
+		return -1;
+	return atoi(s) != 0;
+}
+
 static int
 check(void)
 {
 	static Vertex tv[3*Ntime];
 	Memimage *src, *tsrc, *dst, *zb;
 	Vertex *v;
-	char *s;
-	int i, k, x, y, bad, ntie, lock;
+	int i, k, x, y, bad, ntie;
 	long g, c;
 
-	lock = -1;
-	if((s = getconf("*virgl")) != nil)
-		lock = atoi(s) != 0;
-	if(lock == 0){
+	if(virglconf() == 0){
 		print("virgl: off (*virgl=0)\n");
 		return 0;
 	}
@@ -240,10 +250,89 @@ out:
 		print("virgl: off: coverage has gaps\n");
 		return 0;
 	}
-	k = lock == 1 || g >= 0 && g < c;
+	k = virglconf() == 1 || g >= 0 && g < c;
 	print("virgl: coverage %s, a test frame %ldµs, memdraw %ldµs: %s%s\n",
 		ntie ? "exactly one" : "exact", g, c, k ? "on" : "off",
-		lock == 1 ? " (*virgl=1)" : "");
+		virglconf() == 1 ? " (*virgl=1)" : "");
+	return k;
+}
+
+/* microseconds for a frame of video, the best of 3, as timed; -1 if the GPU refused */
+static long
+timedyuv(int gpu, Memyuvparam *p)
+{
+	uvlong t0, t, best;
+	int i;
+
+	best = ~0ULL;
+	for(i=0; i<3; i++){
+		t0 = fastticks(nil);
+		memsync(p->y, p->y->r, Mwrite);	/* a new picture */
+		memsync(p->u, p->u->r, Mwrite);
+		memsync(p->v, p->v->r, Mwrite);
+		if(gpu){
+			if(!virglyuv(p, p->r))
+				return -1;
+		}else
+			memyuvdraw(p, p->r);	/* gpuyuv is nil here */
+		memsync(p->dst, Rect(p->r.max.x-1, p->r.max.y-1, p->r.max.x, p->r.max.y), Mread);
+		t = fastticks(nil) - t0;
+		if(t < best)
+			best = t;
+	}
+	return fastticks2us(best);
+}
+
+static int
+checkyuv(void)
+{
+	Memimage *m[5];
+	Memyuvparam p;
+	long g[2], c[2];
+	int i, k, x, y, bad;
+
+	if(virglconf() == 0)
+		return 0;
+	k = 0;
+	m[0] = allocmemimage(Rect(0, 0, 640, 360), GREY8);
+	m[1] = allocmemimage(Rect(0, 0, 320, 180), GREY8);
+	m[2] = allocmemimage(Rect(0, 0, 320, 180), GREY8);
+	m[3] = allocmemimage(Rect(0, 0, 960, 540), XRGB32);
+	m[4] = allocmemimage(Rect(0, 0, 960, 540), XRGB32);
+	for(i=0; i<5; i++)
+		if(m[i] == nil)
+			goto out;
+	for(i=0; i<3; i++)
+		for(y=0; y<Dy(m[i]->r); y++)
+			for(x=0; x<Dx(m[i]->r); x++)
+				*byteaddr(m[i], Pt(x, y)) = rnd();
+	p.y = m[0];
+	p.u = m[1];
+	p.v = m[2];
+	p.r = m[3]->r;
+	p.sr = Rect(0, 0, 640<<16, 360<<16);
+	p.op = S;
+	bad = 0;
+	for(i=0; i<2; i++){
+		p.flags = i ? Ysmooth : 0;
+		p.dst = m[3];
+		if((g[i] = timedyuv(1, &p)) < 0)
+			goto out;	/* no virgl here: nothing to say */
+		p.dst = m[4];
+		c[i] = timedyuv(0, &p);
+		memsync(m[3], m[3]->r, Mread);
+		for(y=0; y<Dy(p.r); y++)
+			for(x=0; x<Dx(p.r); x++)
+				if((*(u32int*)byteaddr(m[3], Pt(x, y)) ^ *(u32int*)byteaddr(m[4], Pt(x, y))) & 0xFFFFFF)
+					bad++;
+	}
+	k = bad == 0 && (virglconf() == 1 || g[0]+g[1] < c[0]+c[1]);
+	print("virgl: video, %d pixels wrong, a test frame %ldµs, smooth %ldµs, memdraw %ldµs, %ldµs: %s\n",
+		bad, g[0], g[1], c[0], c[1], k ? "on" : "off");
+out:
+	for(i=0; i<5; i++)
+		if(m[i] != nil)
+			freememimage(m[i]);
 	return k;
 }
 
@@ -264,8 +353,26 @@ virglgo(Memtriparam *p, Rectangle r, Point zoff)
 	return virgltri(p, r, zoff);
 }
 
+static int
+virglyuvgo(Memyuvparam *p, Rectangle r)
+{
+	static int on = -1;
+	int (*yuv)(Memyuvparam*, Rectangle);
+
+	if(!hwaccel)
+		return 0;
+	if(on < 0){
+		yuv = gpuyuv;
+		gpuyuv = nil;
+		on = checkyuv();
+		gpuyuv = yuv;
+	}
+	return on && virglyuv(p, r);
+}
+
 void
 virglchecklink(void)
 {
 	gputri = virglgo;
+	gpuyuv = virglyuvgo;
 }

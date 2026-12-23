@@ -2484,7 +2484,7 @@ yuvtable(float *f, Memyuvtap *luma, Memyuvtap *chroma, int n, int ln, int cn)
 }
 
 /*
- * gpuyuv: the part r of a video picture, as two triangles shaded by
+ * The part r of a video picture, as two triangles shaded by
  * mkyuvkernel. The table it reads follows the vertices.
  */
 static int
@@ -2500,8 +2500,6 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	int i, k, nx, ny, w;
 	enum { Tab = 0x1000 };	/* from Vbuf */
 
-	if(!may2d() || ig.init <= 0 && !igfxon())
-		return 0;
 	if(dq.n != 0)
 		dqflush();
 	dst = par->dst;
@@ -2687,6 +2685,7 @@ igfxzclear(Zcopy *z, u32int v)
 }
 
 static int (*othertri)(Memtriparam*, Rectangle, Point);
+static int (*otheryuv)(Memyuvparam*, Rectangle);
 static int	igfxfirst(Memdrawparam*);
 
 /* the engine started, if it was not */
@@ -2705,8 +2704,6 @@ igfxon(void)
 		}else{			/* not this GPU */
 			if(gpudraw == igfxfirst)
 				gpudraw = nil;
-			if(gpuyuv == igfxyuv)
-				gpuyuv = nil;
 		}
 	}
 	return ig.init > 0;
@@ -2738,7 +2735,17 @@ igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 	return igfxtri(p, r, zoff);
 }
 
-/* after virglcheck in the configuration: another GPU's 'T', if not this one */
+static int
+igfxyuvgo(Memyuvparam *par, Rectangle r)
+{
+	if(!may2d())
+		return 0;
+	if(igfxon())
+		return igfxyuv(par, r);
+	return otheryuv != nil ? otheryuv(par, r) : 0;
+}
+
+/* after virglcheck in the configuration: another GPU's, if not this one */
 void
 igfxtrilink(void)
 {
@@ -2746,6 +2753,6 @@ igfxtrilink(void)
 	gputri = igfxgo;
 	if(gpudraw == nil)
 		gpudraw = igfxfirst;
-	if(gpuyuv == nil)
-		gpuyuv = igfxyuv;
+	otheryuv = gpuyuv;
+	gpuyuv = igfxyuvgo;
 }
