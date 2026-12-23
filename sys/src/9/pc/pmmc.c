@@ -218,20 +218,22 @@ pmmcinit(SDio *io)
 
 	pcienable(p);
 
-	if(p->did == 0x1180 && p->vid == 0xe823){	/* Ricoh */
-		/* Enable SD2.0 mode. */
-		pcicfgw8(p, 0xf9, 0xfc);
-		pcicfgw8(p, 0x150, 0x10);
-		pcicfgw8(p, 0xf9, 0x00);
+	/* the interrupt can be an msi, a memory write: needs bus mastering */
+	pcisetbme(p);
 
+	if(p->vid == 0x1180 && (p->did == 0xe822 || p->did == 0xe823)){	/* Ricoh */
 		/*
 		 * Some SD/MMC cards don't work with the default base
-		 * clock frequency of 200MHz.  Lower it to 50Hz.
+		 * clock frequency of 200MHz.  Lower it to 50MHz.
+		 * Linux also sets the SD2.0 mode bit at 0x150 (key 0xf9),
+		 * which is out of reach of config mechanism #1.
 		 */
 		pcicfgw8(p, 0xfc, 0x01);
 		pcicfgw8(p, 0xe1, 50);
 		pcicfgw8(p, 0xfc, 0x00);
 	}
+	print("pmmc: %T %.4ux/%.4ux caps %.8ux base %d\n", p->tbdf, p->vid, p->did,
+		CR32(c, Rcap), pcicfgr8(p, 0xe1));
 
 	/* probe again for next device */
 	return 1;
@@ -285,7 +287,7 @@ setclkfreq(Ctlr *c, uint hz)
 	int i;
 
 	if(hz == 0){
-		CR16(c, Rclc) |= ~4;	/* sd clock disable */
+		CR16(c, Rclc) &= ~4;	/* sd clock disable */
 		return;
 	}
 
@@ -332,6 +334,15 @@ resetctlr(Ctlr *c)
 	setpower(c, 1);	
 	setclkfreq(c, 400000);
 	iunlock(c);
+}
+
+static void
+cardsettle(Ctlr *c)
+{
+	int i;
+
+	for(i=100; (CR32(c, Rpres) & Pcrdst) == 0 && i>=0; i--)
+		tsleep(&up->sleep, return0, nil, 10);
 }
 
 static int
@@ -424,8 +435,20 @@ pmmccmd(SDio *io, SDiocmd *iocmd, u32int arg, u32int *resp)
 			mode |= Mcnt | Mblk;
 	}
 
-	if(c->change)
+	/*
+	 * an insert/remove interrupt can be a bounce: resetting
+	 * here (back to 400kHz, 1 bit) under a running card breaks
+	 * it.  start from a clean controller when sdmmc
+	 * (re)initializes a card, which begins with GO_IDLE_STATE.
+	 */
+	if(c->change){
+		c->change = 0;
+		cardsettle(c);
+	}
+	if(iocmd->index == 0 && iocmd->data == 0){
 		resetctlr(c);
+		cardsettle(c);
+	}
 	if((CR32(c, Rpres) & Pcrdin) == 0)
 		error("no card");
 
