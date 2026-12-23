@@ -61,6 +61,11 @@ the size is the monitor's preferred timing, read from its EDID
 through the VESA BIOS, at 32 bits per pixel; a BIOS that gives no
 EDID, as some laptops' do, leaves no limit, and the largest mode
 the BIOS lists is used, which on a laptop is its panel's.
+Displays named after a comma, as in
+.BR vgasize=auto,lvds,vga ,
+are left to
+.IR vga (8):
+the BIOS shows this mode on those it picks.
 The mode is the largest VESA BIOS mode of that depth with a
 linear framebuffer that fits in the size, passed on to the kernel as
 .BR *bootscreen= ;

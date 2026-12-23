@@ -568,9 +568,11 @@ decval(char **s)
  * linear framebuffer, set just before the kernel runs and passed
  * on as *bootscreen, so the kernel's boot screen is there from its
  * first line; auto takes the size from the monitor's EDID, at 32
- * bits.  Without a mode of that size the largest that fits will do,
- * till vga(8) sets the size itself.  When anything is missing the
- * screen stays in text mode, and a line says why.
+ * bits.  The displays vga(8) lets either name after a comma are left
+ * to it: the BIOS picks its own.  Without a mode of that size the
+ * largest that fits will do, till vga(8) sets the size itself.  When
+ * anything is missing the screen stays in text mode, and a line says
+ * why.
  */
 static void
 vbewhy(char *why, ulong w, ulong h, ulong d, char *from)
@@ -634,7 +636,7 @@ vbeconf(void)
 			ph = b[22];
 		}
 	}
-	if(memcmp(s, "auto", 5) == 0){
+	if(memcmp(s, "auto", 4) == 0 && (s[4] == 0 || s[4] == ',')){
 		d = 32;
 		if(!dt){
 			w = h = 0xFFFF;
