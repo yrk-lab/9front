@@ -4,7 +4,7 @@ vmx \- virtual PC
 .SH SYNOPSIS
 .B vmx
 [
-.B -D
+.B -DH
 ]
 [
 .B -M
@@ -63,6 +63,13 @@ argument.
 .PP
 .B -D
 enables debug messages.
+.PP
+.B -H
+offers the guest the parts of Microsoft's Hyper-V interface that save it exits:
+a page from which it computes the time, and a cheap end of interrupt.
+Windows uses them; the guest's time stamp counter then also counts while
+.I vmx
+handles an exit.
 .PP
 If
 .B -v

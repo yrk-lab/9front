@@ -96,6 +96,14 @@ struct Ioapic {
 };
 static Ioapic ioapic;
 
+/*
+ * Hyper-V's assist word: bit 0 set says that the guest need not tell the
+ * end of the interrupt in service, clearing the bit will do.  Assisted
+ * means that the bit was set and what became of it is not known yet.
+ */
+static u32int *assist;
+static int assisted;
+
 static int picout, picvec;	/* what the 8259s present */
 static int irqsrc;	/* who gave irqactive: 0 nobody, 1 the 8259s, 2 the local APIC */
 
@@ -228,15 +236,43 @@ apicack(int n)
 	irqsrc = 0;
 	if(n >= 0 && n < 256 && bitget(lapic.irr, n)){
 		bitset(lapic.irr, n, 0);
+		if(assist != nil && bithigh(lapic.isr) < 0 && bithigh(lapic.irr) < 0 && !bitget(lapic.tmr, n)){
+			assisted = 1;
+			*assist |= 1;
+		}
 		bitset(lapic.isr, n, 1);
 	}
 	intrupdate();
 	return 1;
 }
 
+static void isrdone(void);
+
+/*
+ * See whether the guest has ended the interrupt by the assist word, and if
+ * not, take the bit back: it has to tell, as something waits for the end.
+ */
+static void
+unassist(void)
+{
+	u32int w;
+
+	if(!assisted)
+		return;
+	assisted = 0;
+	do{
+		w = *assist;
+		if((w & 1) == 0){
+			isrdone();
+			return;
+		}
+	}while(!acasl((Along*)assist, w, w & ~1));
+}
+
 static void
 lapicaccept(int v, int level)
 {
+	unassist();
 	if(v < 16){
 		lapic.esr |= 1<<6;	/* received illegal vector */
 		return;
@@ -490,7 +526,7 @@ apicadvance(void)
 }
 
 static void
-lapiceoi(void)
+isrdone(void)
 {
 	int v;
 
@@ -502,6 +538,17 @@ lapiceoi(void)
 		bitset(lapic.tmr, v, 0);
 		ioapiceoi(v);
 	}
+}
+
+static void
+lapiceoi(void)
+{
+	if(assisted){
+		/* it looked before the bit was set */
+		assisted = 0;
+		*assist &= ~1;
+	}
+	isrdone();
 	intrupdate();
 }
 
@@ -562,6 +609,7 @@ lapicreset(void)
 static u32int
 lapicread(u32int off)
 {
+	unassist();
 	switch(off){
 	case LID: return lapic.id;
 	case LVER: return 6 << 16 | 0x14;	/* 7 LVT entries, integrated APIC */
@@ -656,6 +704,43 @@ lapicmmio(uintptr pa, void *val, int sz, int wr)
 	else
 		*vp = lapicread(off);
 	return 0;
+}
+
+/* Hyper-V's MSRs for EOI, ICR and TPR */
+uvlong
+apicmsr(int wr, int r, uvlong val)
+{
+	switch(r){
+	case 0:
+		if(wr)
+			lapicwrite(LEOI, 0);
+		return 0;
+	case 1:
+		if(wr){
+			lapicwrite(LICRHI, val >> 32);
+			lapicwrite(LICRLO, val);
+			return val;
+		}
+		return (uvlong)lapicread(LICRHI) << 32 | lapicread(LICRLO);
+	default:
+		if(wr)
+			lapicwrite(LTPR, val);
+		return lapicread(LTPR);
+	}
+}
+
+uvlong
+apicfreq(void)
+{
+	return 1000000000 / BUSNS;
+}
+
+/* where the guest wants the assist word, or nil */
+void
+apicassist(u32int *p)
+{
+	unassist();
+	assist = p;
 }
 
 /* IA32_APIC_BASE */
