@@ -467,6 +467,85 @@ builtin(Vga *vga, int d)
 }
 
 /*
+ * Where an extending display sits by the first: b@right (the
+ * default), b@left, b@above, b@below.
+ */
+static int
+extside(char *s)
+{
+	static char *side[] = {
+		[ExtRight]	"right",
+		[ExtLeft]	"left",
+		[ExtAbove]	"above",
+		[ExtBelow]	"below",
+	};
+	int i;
+
+	for(i=0; i<nelem(side); i++)
+		if(strcmp(s, side[i]) == 0)
+			return i;
+	error("main: extend side %s: not right, left, above or below\n", s);
+	return ExtRight;
+}
+
+/*
+ * An extended screen: the box holding both displays' parts, and
+ * where each part's top left corner is.  Side by side the top edges
+ * are level; one above the other both are centred across.
+ */
+static void
+extendbox(Vga *vga)
+{
+	int ax, ay, bx, by;
+
+	ax = vga->mode->x;
+	ay = vga->mode->y;
+	bx = vga->extmode->x;
+	by = vga->extmode->y;
+	memset(vga->orgx, 0, sizeof vga->orgx);
+	memset(vga->orgy, 0, sizeof vga->orgy);
+	switch(vga->extside){
+	default:
+	case ExtRight:
+	case ExtLeft:
+		vga->virtx = ax + bx;
+		vga->virty = ay > by ? ay : by;
+		if(vga->extside == ExtRight)
+			vga->orgx[1] = ax;
+		else
+			vga->orgx[0] = bx;
+		break;
+	case ExtAbove:
+	case ExtBelow:
+		vga->virtx = ax > bx ? ax : bx;
+		vga->virty = ay + by;
+		vga->orgx[0] = (vga->virtx - ax)/2;
+		vga->orgx[1] = (vga->virtx - bx)/2;
+		if(vga->extside == ExtAbove)
+			vga->orgy[0] = by;
+		else
+			vga->orgy[1] = ay;
+		break;
+	}
+}
+
+/*
+ * display d's part of an extended screen (d 0 the first, 1 the
+ * extending one): min x, min y, max x, max y in r
+ */
+static void
+extpart(Vga *vga, int d, int *r)
+{
+	Mode *m;
+
+	m = d == 0 ? vga->mode : vga->extmode;
+	r[0] = vga->orgx[d];
+	r[1] = vga->orgy[d];
+	r[2] = r[0] + m->x;
+	r[3] = r[1] + m->y;
+}
+
+/*
  * Map touch input onto the part of an extended screen the touch
  * panel shows.  USB touch panels are add-on monitors, so it is
  * the external one, the smaller if both are; $touchdisplay names
@@ -478,7 +557,7 @@ static void
 touchmap(Vga *vga)
 {
 	char *sel, buf[64];
-	int t, fd;
+	int t, fd, r[4];
 
 	t = 0;
 	if((sel = getenv("touchdisplay")) != nil){
@@ -495,13 +574,10 @@ touchmap(Vga *vga)
 		else
 			t = vga->display;
 	}
-	if(vga->extmode != nil && t != 0 && t == vga->display)
-		snprint(buf, sizeof buf, "absrect %d %d %d %d",
-			0, 0, vga->mode->x, vga->mode->y);
-	else if(vga->extmode != nil && t != 0 && t == vga->extend)
-		snprint(buf, sizeof buf, "absrect %d %d %d %d",
-			vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
-	else
+	if(vga->extmode != nil && t != 0 && (t == vga->display || t == vga->extend)){
+		extpart(vga, t == vga->extend, r);
+		snprint(buf, sizeof buf, "absrect %d %d %d %d", r[0], r[1], r[2], r[3]);
+	}else
 		snprint(buf, sizeof buf, "absrect");
 	if((fd = open("#m/mousectl", OWRITE)) < 0)
 		return;
@@ -560,7 +636,7 @@ main(int argc, char** argv)
 {
 	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt, *mode;
 	char *type, *vtype, *sel;
-	int virtual, len, i;
+	int virtual, len, i, ra[4], rb[4];
 	Ctlr *ctlr;
 	Vga *vga;
 
@@ -713,10 +789,14 @@ main(int argc, char** argv)
 		}
 		if((vga->display = finddisplay(vga, sel)) == 0)
 			error("main: no display %s\n", sel);
-		/* a, b: b extends the screen to the right of a */
+		/* a, b: b extends the screen, right of a or at the side b@side gives */
 		if((sel = cutdisplay(&psize)) != nil){
 			if(vga->mirror != 0 || strchr(sel, '+') != nil)
 				error("main: mirror and extend at once not supported\n");
+			if((p = strchr(sel, '@')) != nil){
+				*p++ = 0;
+				vga->extside = extside(p);
+			}
 			if((vga->extend = finddisplay(vga, sel)) == 0)
 				error("main: no display %s\n", sel);
 			if(vga->extend == vga->display)
@@ -797,13 +877,8 @@ main(int argc, char** argv)
 			if(vga->virtx < vga->mode->x || vga->virty < vga->mode->y)
 				error("virtual size smaller than physical size\n");
 		}
-		else if(vga->extmode != nil){
-			/* both side by side, top edges level */
-			vga->virtx = vga->mode->x + vga->extmode->x;
-			vga->virty = vga->mode->y;
-			if(vga->extmode->y > vga->virty)
-				vga->virty = vga->extmode->y;
-		}
+		else if(vga->extmode != nil)
+			extendbox(vga);
 		else{
 			vga->virtx = vga->mode->x;
 			vga->virty = vga->mode->y;
@@ -948,16 +1023,18 @@ main(int argc, char** argv)
 			/* the monitors' parts of an extended screen */
 			if(vga->extmode != nil){
 				/* with each one's dpi where its EDID gives its size */
+				extpart(vga, 0, ra);
+				extpart(vga, 1, rb);
 				snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d %d %d",
-					0, 0, vga->mode->x, vga->mode->y,
+					ra[0], ra[1], ra[2], ra[3],
 					vga->display != 0 ? edpi(vga, vga->display, vga->mode->x) : 0,
-					vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y,
+					rb[0], rb[1], rb[2], rb[3],
 					edpi(vga, vga->extend, vga->extmode->x));
 				if(vgactltry("display", buf) < 0){
 					/* a kernel without dpi in display lines */
 					snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d",
-						0, 0, vga->mode->x, vga->mode->y,
-						vga->mode->x, 0, vga->mode->x+vga->extmode->x, vga->extmode->y);
+						ra[0], ra[1], ra[2], ra[3],
+						rb[0], rb[1], rb[2], rb[3]);
 					vgactlw("display", buf);
 				}
 			}
