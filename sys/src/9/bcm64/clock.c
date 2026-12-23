@@ -78,13 +78,9 @@ enum {
 	Istatus = 1<<2,
 };
 
-int	clockmissed;	/* times the compare register was set too late */
-long	clocklate, clockperiod;
-
 static void
 clockintr(Ureg *ureg, void *)
 {
-	static int told;
 	Systimers *tn;
 
 	if(m->machno != 0)
@@ -93,11 +89,6 @@ clockintr(Ureg *ureg, void *)
 	/* dismiss interrupt */
 	tn->cs = 1<<3;
 	timerintr(ureg, 0);
-	if(clockmissed != told){
-		told = clockmissed;
-		iprint("clock: set too late %d times, the last with %ld us, at most %ld us late\n",
-			told, clockperiod, clocklate);
-	}
 }
 
 static void
@@ -187,7 +178,7 @@ timerset(uvlong next)
 {
 	Systimers *tn;
 	uvlong now;
-	long period, late;
+	long period;
 
 	now = fastticks(nil);
 	period = next - now;
@@ -205,13 +196,8 @@ timerset(uvlong next)
 		 * 71 minutes away: an FIQ, which splhi lets in, may have
 		 * taken longer than period between the read and the write.
 		 */
-		while((late = tn->clo - tn->c3) >= 0 && (tn->cs & 1<<3) == 0){
-			clockmissed++;
-			clockperiod = period;
-			if(late > clocklate)
-				clocklate = late;
+		while((long)(tn->c3 - tn->clo) <= 0 && (tn->cs & 1<<3) == 0)
 			tn->c3 = tn->clo + MinPeriod;
-		}
 	}
 }
 
