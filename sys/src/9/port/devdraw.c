@@ -2082,16 +2082,19 @@ int	dispdpi[4];	/* that of each of mousedisp; 0 if not known */
 int	samesize = 1;	/* sizes the same on every monitor, by its dpi */
 
 /*
- * the monitor i's middle is on, or the nearest: its place in mousedisp;
- * -1 for an image not on the screen
+ * the monitor what is drawn on i shows on: of mousedisp the one i's
+ * middle is on, or the nearest; the first for the screen itself; -1
+ * for an image not on the screen
  */
 static int
-imagedisp(Memimage *i)
+imagemon(Memimage *i)
 {
 	Point p;
 	Rectangle r;
 	int j, m, d, md;
 
+	if(i == screenimage)
+		return 0;
 	p = divpt(addpt(i->r.min, i->r.max), 2);
 	for(; i->layer != nil; i = i->layer->screen->image)
 		p = addpt(p, i->layer->delta);
@@ -2120,8 +2123,9 @@ imagedisp(Memimage *i)
 
 /*
  * the dpi for what is drawn on i: on a screen extended over several
- * monitors, to the screen's as that of the monitor i is on is to the
- * first's; 0, not known, for an image not on the screen
+ * monitors that of the one i is on (imagemon), to the
+ * screen's as that monitor's own is to the first's; 0, not known, for
+ * an image not on the screen
  */
 static int
 imagedpi(Memimage *i)
@@ -2130,7 +2134,7 @@ imagedpi(Memimage *i)
 
 	if(!samesize || i == screenimage || nmousedisp < 2 || drawdpi <= 0 || dispdpi[0] <= 0)
 		return drawdpi;
-	if((m = imagedisp(i)) < 0)
+	if((m = imagemon(i)) < 0)
 		return 0;
 	if(dispdpi[m] <= 0)
 		return drawdpi;
@@ -2341,7 +2345,7 @@ clientvb(Client *cl)
 	for(i=0; i<NHASH && m<0; i++)
 		for(d=cl->dimage[i]; d!=nil && m<0; d=d->next)
 			if(d->image != nil && d->image->layer != nil)
-				m = imagedisp(d->image);
+				m = imagemon(d->image);
 	dunlock();
 	return &vbs[m < 0 ? 0 : m];
 }
