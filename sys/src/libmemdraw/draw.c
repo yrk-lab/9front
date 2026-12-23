@@ -442,7 +442,7 @@ struct Param {
 
 static Readfn	greymaskread, replread, readptr;
 static Writefn	nullwrite;
-static Calcfn	alphacalc0, alphacalc14, alphacalc2810, alphacalc3679, alphacalc5, alphacalc11, alphacalcS;
+static Calcfn	alphacalc0, alphacalc14, alphacalc2810, alphacalc3679, alphacalc5, alphacalc11, alphacalcS, alphacalcC;
 static Calcfn	boolcalc14, boolcalc236789, boolcalc1011;
 
 static Readfn*	readfn(Memimage*);
@@ -656,7 +656,10 @@ alphadraw(Memdrawparam *par)
 		 * If there is no alpha channel, we'll ask for a grey channel
 		 * and pretend it is the alpha.
 		 */
-		if(mask->flags&Falpha){
+		if(mask->flags&Fcomp && op == SoverD && !isgrey){
+			rdmask = readfn(mask);
+			calc = alphacalcC;
+		}else if(mask->flags&Falpha){
 			rdmask = readalphafn(mask);
 			z->mpar.alphaonly = 1;
 		}else{
@@ -1090,6 +1093,48 @@ alphacalcS(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 			bdst.alpha += bdst.delta;
 		}
 		bmask.alpha += bmask.delta;
+	}
+}
+
+/*
+ * SoverD through an Fcomp mask: red, green and blue each with the
+ * alpha the mask's own has, for text smoothed by a panel's stripes.
+ * The alpha of dst, if it has one, takes the mask's brightness.
+ */
+static void
+alphacalcC(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
+{
+	int i, sa, mr, mg, mb, ma, sadelta;
+	ulong t;
+
+	USED(grey, op);
+	sadelta = bsrc.alpha == &ones ? 0 : bsrc.delta;
+	for(i=0; i<dx; i++){
+		mr = *bmask.red;
+		mg = *bmask.grn;
+		mb = *bmask.blu;
+		if((mr|mg|mb) != 0){
+			sa = *bsrc.alpha;
+			*bdst.red = CALC12(mr, *bsrc.red, 255-CALC11(sa, mr, t), *bdst.red, t);
+			*bdst.grn = CALC12(mg, *bsrc.grn, 255-CALC11(sa, mg, t), *bdst.grn, t);
+			*bdst.blu = CALC12(mb, *bsrc.blu, 255-CALC11(sa, mb, t), *bdst.blu, t);
+			if(bdst.alpha != &ones){
+				ma = RGB2K(mr, mg, mb);
+				*bdst.alpha = CALC12(ma, sa, 255-CALC11(sa, ma, t), *bdst.alpha, t);
+			}
+		}
+		bmask.red += bmask.delta;
+		bmask.grn += bmask.delta;
+		bmask.blu += bmask.delta;
+		bsrc.red += bsrc.delta;
+		bsrc.grn += bsrc.delta;
+		bsrc.blu += bsrc.delta;
+		bsrc.alpha += sadelta;
+		bdst.red += bdst.delta;
+		bdst.grn += bdst.delta;
+		bdst.blu += bdst.delta;
+		if(bdst.alpha != &ones)
+			bdst.alpha += bdst.delta;
 	}
 }
 

@@ -68,10 +68,11 @@ scalesize(Display *d, int n)
 /*
  * the name to open for a dpi, as plan9port takes it: of a pair a,b
  * the second at twice DefaultDPI or more, and a fontsrv name's size,
- * /mnt/font/name/13a/font, scaled
+ * /mnt/font/name/13a/font, scaled.  Its a, smoothed in grey, becomes
+ * r or b on a monitor with stripes in that order, sub.
  */
 static char*
-dpiname(Display *d, char *name, int dpi)
+dpiname(Display *d, char *name, int dpi, int sub)
 {
 	char *p, *q;
 	int n, m;
@@ -84,7 +85,12 @@ dpiname(Display *d, char *name, int dpi)
 	if(strncmp(name, "/mnt/font/", 10) != 0 || (p = strchr(name+10, '/')) == nil)
 		return strdup(name);
 	n = strtol(p+1, &q, 10);
-	if(n <= 0 || q == p+1 || (m = scaledpi(d, n, dpi)) == n)
+	if(n <= 0 || q == p+1)
+		return strdup(name);
+	m = scaledpi(d, n, dpi);
+	if(sub != 0 && q[0] == 'a' && q[1] == '/')
+		return smprint("%.*s%d%c%s", (int)(p+1-name), name, m, sub == Subbgr? 'b' : 'r', q+1);
+	if(m == n)
 		return strdup(name);
 	return smprint("%.*s%d%s", (int)(p+1-name), name, m, q);
 }
@@ -104,17 +110,22 @@ readfont(Display *d, char *s)
 	return f;
 }
 
-/* name at the size for dpi, and that size kept; 0: name as it is */
+/*
+ * name at the size for dpi and smoothed for stripes in the order sub,
+ * and kept so; 0: as name has it.  A fontsrv without those: in grey.
+ */
 Font*
-openfontdpi(Display *d, char *name, int dpi)
+openfontdpi(Display *d, char *name, int dpi, int sub)
 {
 	Font *f;
 	char *s;
 
-	if((s = dpiname(d, name, dpi)) == nil)
+	if((s = dpiname(d, name, dpi, sub)) == nil)
 		return nil;
 	f = readfont(d, s);
 	free(s);
+	if(f == nil && sub != 0)
+		return openfontdpi(d, name, dpi, 0);
 	return f;
 }
 
@@ -135,7 +146,7 @@ openfont(Display *d, char *name)
 	Font *f;
 	Follow *w;
 
-	f = openfontdpi(d, name, d != nil? d->dpi : 0);
+	f = openfontdpi(d, name, d != nil? d->dpi : 0, d != nil? d->subpix : 0);
 	if(f == nil || d == nil)
 		return f;
 	if(strchr(name, ',') == nil && strncmp(name, "/mnt/font/", 10) != 0)
@@ -171,8 +182,8 @@ _unfollowfont(Font *f)
 }
 
 /*
- * d's dpi changed: each font that follows it opened again in place at
- * its new size; one that can't be stays as it was
+ * d's dpi or stripes changed: each font that follows them opened again
+ * in place as it is now; one that can't be stays as it was
  */
 void
 _refonts(Display *d)
@@ -183,9 +194,9 @@ _refonts(Display *d)
 
 	qlock(&followlk);
 	for(w=follow; w!=nil; w=w->next){
-		if(w->f->display != d || (s = dpiname(d, w->name, d->dpi)) == nil)
+		if(w->f->display != d || (s = dpiname(d, w->name, d->dpi, d->subpix)) == nil)
 			continue;
-		if(strcmp(s, w->f->name) != 0 && (f = readfont(d, s)) != nil){
+		if(strcmp(s, w->f->name) != 0 && (f = openfontdpi(d, w->name, d->dpi, d->subpix)) != nil){
 			t = *w->f;
 			*w->f = *f;
 			*f = t;

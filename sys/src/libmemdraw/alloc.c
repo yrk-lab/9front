@@ -200,7 +200,7 @@ memsetchan(Memimage *i, ulong chan)
 
 	i->depth = d;
 	i->chan = chan;
-	i->flags &= ~(Fgrey|Falpha|Fcmap|Fbytes|Fbuf);
+	i->flags &= ~(Fgrey|Falpha|Fcmap|Fbytes|Fbuf|Fcomp);
 	if(isbufchan(chan)){
 		/* buffers do not fill shift, mask and nbits */
 		i->flags |= Fbuf;

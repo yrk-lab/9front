@@ -129,6 +129,18 @@ static Cmdtab vgactlmsg[] = {
 extern Rectangle mousedisp[4];
 extern int nmousedisp;
 extern int dispdpi[4];	/* devdraw.c */
+extern int dispsubpix[4];
+
+/* the stripes' order as the picture has it on a tilted panel; 0 if they lie across */
+static int
+tiltsub(int sub, int tilt)
+{
+	if(sub == 0 || tilt & 1)
+		return 0;
+	if(tilt == 2)
+		return sub == Subrgb ? Subbgr : Subrgb;
+	return sub;
+}
 
 static void
 setmousedisp(VGAscr *scr)
@@ -139,7 +151,12 @@ setmousedisp(VGAscr *scr)
 	for(i=0; i<scr->ndisp && i<nelem(mousedisp); i++){
 		mousedisp[i] = scr->disp[i];
 		dispdpi[i] = scr->dispdpi[i];
+		dispsubpix[i] = tiltsub(scr->dispsub[i], scr->tilt);
 	}
+	drawsubpix = i > 0 ? dispsubpix[0] : 0;
+	/* the whole screen on one: nothing to keep the mouse in */
+	if(i == 1 && (scr->tilt != 0 || eqrect(scr->disp[0], Rect(0, 0, scr->width, scr->height))))
+		i = 0;
 	nmousedisp = i;
 }
 
@@ -253,9 +270,9 @@ vgaread(Chan* c, void* a, long n, vlong off)
 				p = seprint(p, e, "display %d %d %d %d",
 					scr->disp[i].min.x, scr->disp[i].min.y,
 					scr->disp[i].max.x, scr->disp[i].max.y);
-				if(scr->dispdpi[i] > 0)
-					p = seprint(p, e, " %d", scr->dispdpi[i]);
-				p = seprint(p, e, "\n");
+				p = seprint(p, e, " %d %s\n", scr->dispdpi[i],
+					scr->dispsub[i] == Subrgb ? "rgb" :
+					scr->dispsub[i] == Subbgr ? "bgr" : "-");
 			}
 			p = seprint(p, e, "samesize %s\n", samesize ? "on" : "off");
 		}
@@ -410,10 +427,14 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		/*
 		 * the monitors' rectangles in an extended screen, four
 		 * numbers each (minx miny maxx maxy), or five with each
-		 * one's dpi (0: not known); none: one monitor
+		 * one's dpi (0: not known), or six with the order of its
+		 * stripes too, rgb, bgr or - (not known), which no other
+		 * count has sixth; none: one monitor
 		 */
 		n = 4;
-		if(cb->nf > 1 && (cb->nf-1) % 5 == 0)	/* never a count of fours for up to 4 */
+		if(cb->nf > 6 && subpixorder(cb->f[6]) >= 0)
+			n = 6;
+		else if(cb->nf > 1 && (cb->nf-1) % 5 == 0)	/* never a count of fours for up to 4 */
 			n = 5;
 		if((cb->nf-1) % n != 0 || (cb->nf-1)/n > nelem(scr->disp))
 			error(Ebadarg);
@@ -427,21 +448,32 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			if(badrect(r) || r.min.x < 0 || r.min.y < 0
 			|| r.max.x > scr->width || r.max.y > scr->height)
 				error(Ebadarg);
-			if(n == 5 && ((z = strtol(cb->f[5+n*i], nil, 0)) < 0 || z > 2000))
+			if(n >= 5 && ((z = strtol(cb->f[5+n*i], nil, 0)) < 0 || z > 2000))
+				error(Ebadarg);
+			if(n == 6 && subpixorder(cb->f[6+n*i]) < 0)
 				error(Ebadarg);
 		}
+		/* only what programs draw for changed: they are told, by a resize */
+		z = scr->ndisp == (cb->nf-1)/n;
 		for(i=0; i<(cb->nf-1)/n; i++){
+			r = scr->disp[i];
 			scr->disp[i].min.x = strtol(cb->f[1+n*i], nil, 0);
 			scr->disp[i].min.y = strtol(cb->f[2+n*i], nil, 0);
 			scr->disp[i].max.x = strtol(cb->f[3+n*i], nil, 0);
 			scr->disp[i].max.y = strtol(cb->f[4+n*i], nil, 0);
-			scr->dispdpi[i] = n == 5 ? strtol(cb->f[5+n*i], nil, 0) : 0;
+			scr->dispdpi[i] = n >= 5 ? strtol(cb->f[5+n*i], nil, 0) : 0;
+			scr->dispsub[i] = n == 6 ? subpixorder(cb->f[6+n*i]) : 0;
+			if(!eqrect(r, scr->disp[i]))
+				z = 0;
 		}
 		scr->ndisp = (cb->nf-1)/n;
 		setmousedisp(scr);
 		qlock(&drawlock);
 		vgabootdpi(scr);	/* the boot screen's logo on each */
+		z = z && drawscreenused();
 		qunlock(&drawlock);
+		if(z)
+			mouseresize();
 		return;
 
 	case CMactualsize:
@@ -491,6 +523,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		z = scr->gscreen->depth;
 		deletescreenimage();
 		setscreensize(scr, scr->width, scr->height, z, chan, tilt);
+		setmousedisp(scr);
 		setactualsize(scr, r);
 		/* no break */
 	Init:

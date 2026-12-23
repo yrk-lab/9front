@@ -19,14 +19,14 @@
  */
 
 /*
- * the monitors' parts of the screen and dpi from vgactl; 0 if none.
+ * the monitors' parts of the screen, dpi and stripes from vgactl; 0 if none.
  * *same is set if sizes go by each one's dpi: samesize on, and the
  * screen's dpi known
  */
 static int
-readmons(Rectangle *r, int *dpi, int max, int *same)
+readmons(Rectangle *r, int *dpi, int *sub, int max, int *same)
 {
-	char buf[2048], *l, *e, *f[6];
+	char buf[2048], *l, *e, *f[7];
 	int fd, n, k, known, on;
 
 	*same = 0;
@@ -45,16 +45,21 @@ readmons(Rectangle *r, int *dpi, int max, int *same)
 	for(l=buf; l!=nil && *l!=0; l=e){
 		if((e = strchr(l, '\n')) != nil)
 			*e++ = 0;
-		/* display minx miny maxx maxy [dpi] */
+		/* display minx miny maxx maxy [dpi [rgb|bgr|-]] */
 		n = tokenize(l, f, nelem(f));
 		if(n == 2 && strcmp(f[0], "dpi") == 0)
 			known = atoi(f[1]) > 0;
 		if(n == 2 && strcmp(f[0], "samesize") == 0)
 			on = strcmp(f[1], "on") == 0;
-		if(k >= max || n < 5 || n > 6 || strcmp(f[0], "display") != 0)
+		if(k >= max || n < 5 || strcmp(f[0], "display") != 0)
 			continue;
 		r[k] = Rect(atoi(f[1]), atoi(f[2]), atoi(f[3]), atoi(f[4]));
-		dpi[k] = n == 6 ? atoi(f[5]) : 0;
+		dpi[k] = n >= 6 ? atoi(f[5]) : 0;
+		sub[k] = 0;
+		if(n >= 7 && strcmp(f[6], "rgb") == 0)
+			sub[k] = Subrgb;
+		else if(n >= 7 && strcmp(f[6], "bgr") == 0)
+			sub[k] = Subbgr;
 		r[k] = rectaddpt(r[k], screen->r.min);
 		/* not this screen's (riva in a window): one monitor */
 		if(!rectinrect(r[k], screen->r) || Dx(r[k]) <= 0 || Dy(r[k]) <= 0)
@@ -66,17 +71,18 @@ readmons(Rectangle *r, int *dpi, int max, int *same)
 }
 
 /*
- * riva's font for a dpi: libdraw's own at the display's, else one
- * opened for it and kept, as windows may have it still
+ * riva's font for a dpi and stripes: libdraw's own at the display's,
+ * else one opened for them and kept, as windows may have it still
  */
 static Font*
-monfont(int dpi)
+monfont(int dpi, int sub)
 {
 	typedef struct Dfont Dfont;
 	struct Dfont
 	{
 		int	dpi;
 		int	basedpi;
+		int	sub;
 		Font	*f;
 		Dfont	*next;
 	};
@@ -84,17 +90,18 @@ monfont(int dpi)
 	Dfont *d;
 	char *s;
 
-	if(dpi == display->dpi)
+	if(dpi == display->dpi && sub == display->subpix)
 		return display->defaultfont;
 	for(d=dfonts; d!=nil; d=d->next)
-		if(d->dpi == dpi && d->basedpi == display->basedpi)
+		if(d->dpi == dpi && d->basedpi == display->basedpi && d->sub == sub)
 			return d->f;
 	if((s = getenv("font")) == nil)
 		return display->defaultfont;
 	d = emalloc(sizeof *d);
 	d->dpi = dpi;
 	d->basedpi = display->basedpi;
-	d->f = openfontdpi(display, s, dpi);
+	d->sub = sub;
+	d->f = openfontdpi(display, s, dpi, sub);
 	free(s);
 	if(d->f == nil){
 		free(d);
@@ -114,13 +121,14 @@ void
 moninit(void)
 {
 	Rectangle r[Maxmon];
-	int dpi[Maxmon], i, n, cur, same;
+	int dpi[Maxmon], sub[Maxmon], i, n, cur, same;
 
-	n = readmons(r, dpi, Maxmon, &same);
+	n = readmons(r, dpi, sub, Maxmon, &same);
 	if(n == 0){
 		n = 1;
 		r[0] = screen->r;
 		dpi[0] = 0;
+		sub[0] = display->subpix;
 	}
 	cur = curmon != nil ? curmon - mon : 0;
 	for(i=0; i<n; i++){
@@ -135,7 +143,9 @@ moninit(void)
 		mon[i].sdpi = display->dpi;
 		if(same && dpi[0] > 0 && dpi[i] > 0)
 			mon[i].sdpi = (display->dpi*dpi[i] + dpi[0]/2) / dpi[0];
-		mon[i].mfont = monfont(mon[i].sdpi);
+		/* one monitor's is the screen's, whoever says it */
+		mon[i].sub = n == 1 ? display->subpix : sub[i];
+		mon[i].mfont = monfont(mon[i].sdpi, mon[i].sub);
 	}
 	for(i=n; i<nmon; i++){
 		freeimage(mon[i].mbar);
@@ -150,9 +160,9 @@ int
 monsame(void)
 {
 	Rectangle r[Maxmon];
-	int dpi[Maxmon], i, n, same;
+	int dpi[Maxmon], sub[Maxmon], i, n, same;
 
-	n = readmons(r, dpi, Maxmon, &same);
+	n = readmons(r, dpi, sub, Maxmon, &same);
 	if(n == 0){
 		n = 1;
 		r[0] = screen->r;

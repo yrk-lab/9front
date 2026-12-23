@@ -125,6 +125,7 @@ struct VGAscr {
 	Rectangle	disp[4];	/* monitors' parts of the screen (extend); none: all on one */
 	int	ndisp;
 	int	dispdpi[4];	/* each one's dpi; 0: not known */
+	int	dispsub[4];	/* the order of each one's stripes, Subrgb or Subbgr; 0: not known */
 };
 
 extern VGAscr vgascreen[];
@@ -180,6 +181,8 @@ extern void	vgablank(VGAscr*, int);
 extern Lock	vgascreenlock;
 extern int	drawdpi;
 extern int	samesize;
+extern int	drawsubpix;
+extern int	subpixorder(char*);
 
 #define ishwimage(i)	(vgascreen[0].gscreendata && (i)->data->bdata == vgascreen[0].gscreendata->bdata)
 

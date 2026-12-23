@@ -346,7 +346,7 @@ holdfont(Font *font, int pt)
 		return nil;
 	if(f != nil)
 		freefont(f);
-	f = openfontdpi(display, s, 0);
+	f = openfontdpi(display, s, 0, 0);
 	fpt = pt;
 	free(s);
 	return f;

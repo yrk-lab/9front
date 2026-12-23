@@ -90,7 +90,22 @@ In a screen extended over several monitors
 each monitor's rectangle in it, four numbers per monitor,
 the first the main one,
 or five with each monitor's dpi after its rectangle
-(0 if not known).
+(0 if not known),
+or six with the order of its stripes after that, left to right as the
+monitor stands:
+.BR rgb ,
+.B bgr
+or
+.B -
+(not known).
+Text on a monitor whose stripes are known is smoothed by them (see
+.IR fontsrv (4)),
+and in grey on one whose are not, or lie across, as they do with
+.B tilt
+.B left
+or
+.BR right .
+One monitor may have a line too, to give its stripes.
 With no numbers, or after
 .BR size ,
 the screen is on one monitor.
@@ -99,7 +114,9 @@ Reading
 gives a
 .B display
 line per monitor,
-with a fifth number, its dpi, where that is known.
+with all six.
+When only the dpi or the stripes change, programs are told as by a
+resize, and draw their text again.
 The hardware cursor shows on the monitor under it.
 .TP
 .BI tilt " value"

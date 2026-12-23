@@ -319,6 +319,7 @@ struct Display
 	int		dpi;	/* the window's monitor's, DefaultDPI if not known */
 	int		basedpi;	/* the screen's: its first monitor's */
 	int		vblankfd;	/* -1 before the first waitvblank */
+	int		subpix;	/* the order of its stripes: 0 (not known), Subrgb, Subbgr */
 };
 
 struct Vblank
@@ -488,6 +489,8 @@ extern Image*	thememix(Display*, ulong, int, int);
 enum
 {
 	DefaultDPI	= 133,	/* as plan9port: sizes are given at this dpi */
+	Subrgb	= 1,	/* the order of a monitor's stripes, from the left */
+	Subbgr	= 2,
 };
 extern int	scalesize(Display*, int);
 extern int	scaledpi(Display*, int, int);
@@ -617,7 +620,7 @@ extern void	affinewarp(Image*, Rectangle, Image*, Point, Warp, int);
  * Font management
  */
 extern Font*	openfont(Display*, char*);
-extern Font*	openfontdpi(Display*, char*, int);
+extern Font*	openfontdpi(Display*, char*, int, int);
 extern Font*	buildfont(Display*, char*, char*);
 extern void	freefont(Font*);
 extern Font*	mkfont(Subfont*, Rune);

@@ -111,14 +111,18 @@ initdraw(void(*error)(Display*, char*), char *fontname, char *label)
 	return geninitdraw(dev, error, fontname, label, dev, Refnone);
 }
 
-/* image id's dpi from the draw device, as the 13th field of ctl; 0 if not known */
+/*
+ * image id's dpi from the draw device, as the 13th field of ctl, and
+ * the order of its monitor's stripes, the 14th; 0 if not known
+ */
 static int
-askdpi(Display *d, int id)
+askdpi(Display *d, int id, int *sub)
 {
-	char info[13*12+1];
+	char info[14*12+1];
 	uchar b[4];
 	int n;
 
+	*sub = 0;
 	BPLONG(b, id);
 	if(write(d->ctlfd, b, sizeof b) != sizeof b)
 		return 0;
@@ -126,28 +130,36 @@ askdpi(Display *d, int id)
 	if(n < 13*12-1)
 		return 0;
 	info[n] = '\0';
+	if(n >= 14*12-1)
+		*sub = atoi(info+13*12);
 	return atoi(info+12*12);
 }
 
 /*
  * the screen's dpi again, and that of the monitor the window, i, is
- * on: the fonts follow it.  Kept while the window is off the screen.
+ * on, with its stripes: the fonts follow them.  Kept while the window is off the screen.
  */
 static void
 readdpi(Display *d, Image *i)
 {
-	int base, dpi;
+	int base, dpi, sub, s;
 
-	base = askdpi(d, 0);
-	if(base <= 0)
-		return;
+	base = askdpi(d, 0, &sub);
 	dpi = base;
-	if(i != nil && i != d->image && (dpi = askdpi(d, i->id)) <= 0)
+	if(i != nil && i != d->image && (dpi = askdpi(d, i->id, &s)) <= 0){
 		dpi = d->basedpi == base? d->dpi : base;
-	if(base == d->basedpi && dpi == d->dpi)
+		sub = base > 0? d->subpix : s;
+	}else if(i != nil && i != d->image)
+		sub = s;
+	if(base <= 0){		/* not known: sizes stay as they are */
+		base = d->basedpi;
+		dpi = d->dpi;
+	}
+	if(base == d->basedpi && dpi == d->dpi && sub == d->subpix)
 		return;
 	d->basedpi = base;
 	d->dpi = dpi;
+	d->subpix = sub;
 	_refonts(d);
 }
 
@@ -264,7 +276,7 @@ getwindow(Display *d, int ref)
 Display*
 initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 {
-	char buf[128], info[NINFO+12+1], *t;
+	char buf[128], info[NINFO+2*12+1], *t;
 	int n, datafd, ctlfd, reffd;
 	Display *disp;
 	Dir *dir;
@@ -357,6 +369,8 @@ initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 	if(n >= NINFO+11 && atoi(info+12*12) > 0)	/* a 13th field: the screen's dpi */
 		disp->dpi = atoi(info+12*12);
 	disp->basedpi = disp->dpi;
+	if(n >= NINFO+2*12-1)	/* and a 14th: the order of its stripes */
+		disp->subpix = atoi(info+13*12);
 	disp->dirno = atoi(info+0*12);
 	disp->fd = datafd;
 	disp->ctlfd = ctlfd;

@@ -29,6 +29,8 @@ extern void	bootcons(char*);
 /* devdraw.c */
 extern QLock	drawlock;
 extern int	drawdpi;
+extern int	drawsubpix;
+extern int	subpixorder(char*);
 extern void	(*drawscreengone)(void);
 extern int	(*blankleft)(void);
 

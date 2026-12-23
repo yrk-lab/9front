@@ -68,6 +68,9 @@ and
 .B samesize
 in
 .IR vga (3)).
+One with room for 14 gets a fourteenth, the order of the stripes on
+that monitor: 1 for red, green, blue, 2 for blue, green, red, or 0 if
+it is not known or the screen has no 8 bits of each.
 .PP
 The client can then open the directory
 .BI /dev/draw/ n /
@@ -417,6 +420,10 @@ as a font cache of
 character cells, each with
 ascent
 .IR ascent .
+If its channels are red, green and blue of 8 bits each with no alpha,
+each is that colour's own alpha as characters are drawn with
+.BR SoverD ,
+as for a font smoothed by a panel's stripes.
 .HP
 .B K
 .IR screenid [4]

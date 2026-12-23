@@ -426,7 +426,8 @@ struct Mon
 	Rectangle	r;		/* its part of the screen */
 	int	dpi;		/* its dpi from vgactl; 0: not known (the screen's) */
 	int	sdpi;		/* the dpi it is drawn for: display->dpi, or as dpi is to the first's */
-	Font	*mfont;		/* the font at that dpi */
+	int	sub;		/* the order of its stripes, as display->subpix */
+	Font	*mfont;		/* the font at that dpi, for those stripes */
 	int	mbarheight;	/* the status bar's, from the font */
 	int	mchipht;	/* its items', the font's and 4, even */
 	Rectangle	mdeskr;	/* r less the status bar: where windows go */
