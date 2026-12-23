@@ -11,6 +11,7 @@
 #include	<memlayer.h>
 #include	<cursor.h>
 #include	"screen.h"
+#include	"../port/video.h"
 
 enum
 {
@@ -24,6 +25,7 @@ enum
 	Qdata,
 	Qrefresh,
 	Qvblank,
+	Qvideo,
 };
 
 /*
@@ -41,6 +43,8 @@ enum
 #define	HASHMASK	(NHASH-1)
 #define	IOUNIT		(64*1024)
 
+#define	Vmsgsz		32	/* the parts of a video message but parameters and data */
+
 typedef struct Client Client;
 typedef struct Draw Draw;
 typedef struct DImage DImage;
@@ -50,6 +54,7 @@ typedef struct FChar FChar;
 typedef struct Refresh Refresh;
 typedef struct Refx Refx;
 typedef struct DName DName;
+typedef struct Vstream Vstream;
 
 struct Draw
 {
@@ -151,6 +156,21 @@ struct DScreen
 	DScreen*	next;
 };
 
+/* a stream of video to decode, its messages read as they come */
+struct Vstream
+{
+	QLock;
+	Video;
+	int	open;
+	int	dead;		/* a bad message: where the next begins is lost */
+	int	state;
+	uchar	msg[Vmsgsz];
+	uchar	*param;
+	ulong	nparam, ndata;
+	uchar	*p;		/* the part being read, */
+	ulong	got, want;	/* and how much of it is here */
+};
+
 static	Draw		sdraw;
 	QLock		drawlock;
 
@@ -168,6 +188,7 @@ extern	void		flushmemscreen(Rectangle);
 	void		drawfreedimage(DImage*);
 	Client*		drawclientofpath(ulong);
 	DImage*		allocdimage(Memimage*);
+static	void		videoclose(Vstream*);
 
 static	char Enodrawimage[] =	"unknown id for draw image";
 static	char Enodrawscreen[] =	"unknown id for draw screen";
@@ -308,6 +329,10 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case 4:
 		q.path = path|Qvblank;
 		devdir(c, q, "vblank", 0, eve, 0400, dp);
+		break;
+	case 5:
+		q.path = path|Qvideo;
+		devdir(c, q, "video", 0, eve, 0600, dp);
 		break;
 	default:
 		return -1;
@@ -1982,6 +2007,14 @@ drawopen(Chan *c, int omode)
 		cl = drawclient(c);
 		incref(&cl->r);
 		break;
+
+	case Qvideo:
+		if(videodev == nil)
+			error(Enodev);
+		cl = drawclient(c);
+		c->aux = smalloc(sizeof(Vstream));
+		incref(&cl->r);
+		break;
 	}
 	dunlock();
 	poperror();
@@ -2002,6 +2035,8 @@ drawclose(Chan *c)
 
 	if(QID(c->qid) < Qcolormap)	/* Qtopdir, Qnew, Q3rd, Q2nd have no client */
 		return;
+	if(QID(c->qid) == Qvideo && (c->flag&COPEN))
+		videoclose(c->aux);
 	dlock();
 	if(waserror()){
 		dunlock();
@@ -2311,6 +2346,197 @@ vblank(uvlong *msc, vlong *ust)
 	poperror();
 }
 
+/*
+ * Hardware video decoding, for /dev/draw/n/video: an open is a
+ * stream, of messages that begin with their size and may span writes.
+ * What a frame's parameters say is the driver's business.
+ */
+Videodev	*videodev;
+
+enum {
+	Vhead,		/* size[4] type[1] */
+	Vmsg,		/* the rest of an 'O' or 'S', the start of a 'D' */
+	Vparam,
+	Vdata,
+};
+
+static void
+videopart(Vstream *v, int state, uchar *p, ulong want)
+{
+	v->state = state;
+	v->p = p;
+	v->got = 0;
+	v->want = want;
+}
+
+static Memimage*
+videoplane(Client *cl, uchar *p, int dx, int dy)
+{
+	DImage *d;
+	Memimage *i;
+
+	d = drawlookup(cl, BGLONG(p), 1);
+	if(d == nil)
+		error(Enodrawimage);
+	i = d->image;
+	if(i->chan != GREY8 || i->layer != nil || dx > 0 && (Dx(i->r) != dx || Dy(i->r) != dy))
+		error("bad video plane");
+	return i;
+}
+
+/* 'S' surf[1] yid[4] uid[4] vid[4] x[2] y[2] */
+static void
+videoshow(Client *cl, Vstream *v, uchar *a)
+{
+	Memimage *y, *cb, *cr;
+	Point p;
+	int dx, dy;
+
+	if(a[0] >= v->nsurf)
+		error("bad video frame");
+	videodev->wait(v, a[0]);
+	dlock();
+	if(waserror()){
+		dunlock();
+		nexterror();
+	}
+	p = Pt(BGSHORT(a+13), BGSHORT(a+15));
+	y = videoplane(cl, a+1, 0, 0);
+	dx = Dx(y->r);
+	dy = Dy(y->r);
+	cb = videoplane(cl, a+5, (dx+1)/2, (dy+1)/2);
+	cr = videoplane(cl, a+9, (dx+1)/2, (dy+1)/2);
+	if((p.x|p.y) & 1
+	|| p.x+dx > v->mbw*16 || p.y+dy > v->mbh*16)
+		error("bad video frame");
+	memsync(y, y->r, Mover);
+	memsync(cb, cb->r, Mover);
+	memsync(cr, cr->r, Mover);
+	videodev->copy(v, a[0], p, y, cb, cr);
+	poperror();
+	dunlock();
+}
+
+/* a part is here: act on it, and say what comes next */
+static void
+videomesg(Client *cl, Vstream *v)
+{
+	ulong n;
+	char *s;
+
+	switch(v->state){
+	case Vhead:
+		n = BGLONG(v->msg);
+		switch(v->msg[4]){
+		case 'O':
+			if(v->open || n != 5+5)
+				break;
+			videopart(v, Vmsg, v->msg+5, 5);
+			return;
+		case 'S':
+			if(!v->open || n != 5+17)
+				break;
+			videopart(v, Vmsg, v->msg+5, 17);
+			return;
+		case 'D':
+			if(!v->open || n < 5+4)
+				break;
+			v->ndata = n - (5+4);
+			videopart(v, Vmsg, v->msg+5, 4);
+			return;
+		}
+		error("bad video message");
+
+	case Vmsg:
+		switch(v->msg[4]){
+		case 'O':		/* mbw[2] mbh[2] nsurf[1] */
+			v->mbw = BGSHORT(v->msg+5);
+			v->mbh = BGSHORT(v->msg+7);
+			v->nsurf = v->msg[9];
+			if(v->mbw == 0 || v->mbh == 0 || v->nsurf == 0)
+				error("bad video size");
+			dlock();
+			if(waserror()){
+				dunlock();
+				nexterror();
+			}
+			if((s = videodev->open(v)) != nil)
+				error(s);
+			v->open = 1;
+			poperror();
+			dunlock();
+			v->param = smalloc(v->maxparam);
+			break;
+		case 'S':
+			videoshow(cl, v, v->msg+5);
+			break;
+		case 'D':		/* nparam[4] param[nparam] data */
+			n = BGLONG(v->msg+5);
+			if(n == 0 || n > v->maxparam || n >= v->ndata || v->ndata-n > v->maxdata)
+				error("bad video frame");
+			v->nparam = n;
+			v->ndata -= n;
+			videopart(v, Vparam, v->param, n);
+			return;
+		}
+		break;
+
+	case Vparam:
+		videodev->wait(v, -1);	/* it reads the last frame's data */
+		videopart(v, Vdata, v->data, v->ndata);
+		return;
+
+	case Vdata:
+		if((s = videodev->decode(v, v->param, v->nparam, v->ndata)) != nil)
+			error(s);
+		break;
+	}
+	videopart(v, Vhead, v->msg, 5);
+}
+
+static long
+videowrite(Client *cl, Vstream *v, uchar *a, long n)
+{
+	uchar *e;
+	ulong m;
+
+	eqlock(v);
+	if(waserror()){
+		v->dead = 1;
+		qunlock(v);
+		nexterror();
+	}
+	if(v->dead)
+		error("video stream failed");
+	if(v->want == 0)
+		videopart(v, Vhead, v->msg, 5);
+	for(e = a+n; a < e; a += m){
+		m = v->want - v->got;
+		if(m > e-a)
+			m = e-a;
+		memmove(v->p + v->got, a, m);
+		v->got += m;
+		if(v->got == v->want)
+			videomesg(cl, v);
+	}
+	poperror();
+	qunlock(v);
+	return n;
+}
+
+static void
+videoclose(Vstream *v)
+{
+	if(v->open){
+		videodev->wait(v, -1);
+		dlock();
+		videodev->close(v);
+		dunlock();
+	}
+	free(v->param);
+	free(v);
+}
+
 long
 drawread(Chan *c, void *a, long n, vlong off)
 {
@@ -2324,6 +2550,7 @@ drawread(Chan *c, void *a, long n, vlong off)
 	ulong offset = off;
 	uvlong msc;
 	vlong ust;
+	Vstream *v;
 	char buf[80];
 
 	if(c->qid.type & QTDIR)
@@ -2336,6 +2563,12 @@ drawread(Chan *c, void *a, long n, vlong off)
 		vblank(&msc, &ust);
 		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud\n", msc, ust, cl->nflush);
 		return readstr(0, a, n, buf);
+	}
+	if(QID(c->qid) == Qvideo){
+		v = c->aux;
+		snprint(buf, sizeof buf, "%s frames %lud bad %lud busy %llud\n",
+			videodev->name, v->frames, v->bad, v->busy);
+		return readstr(off, a, n, buf);
 	}
 	dlock();
 	if(waserror()){
@@ -2464,6 +2697,8 @@ drawwrite(Chan *c, void *a, long n, vlong)
 	if(consdump)
 		error("kernel dump on the screen");
 	cl = drawclient(c);
+	if(QID(c->qid) == Qvideo)
+		return videowrite(cl, c->aux, a, n);
 	dlock();
 	if(waserror()){
 		drawwakeall();

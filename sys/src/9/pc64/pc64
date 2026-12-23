@@ -98,6 +98,7 @@ link
 
 	virglcheck	virgltri
 	igfxtri
+	igfxvid		mfxavc
 	i915tri
 
 misc

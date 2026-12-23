@@ -116,6 +116,8 @@ pcibcm.$O: ../port/pci.h
 
 devmouse.$O screen.$O devbootcons.$O: screen.h
 v3d.$O: v3d.h
+vcvid.$O vchiq.$O: vchiq.h
+vcvid.$O: ../port/video.h /sys/include/draw.h /sys/include/memdraw.h
 usbdwc.$O: dwcotg.h ../port/usb.h
 i2cbcm.$O i2cgpio.$O: ../port/i2c.h
 emmc.$O sdhc.$O sdhost.$O ether4330.$O: ../port/sd.h
@@ -127,6 +129,8 @@ screen.h:D: ../bcm/screen.h
 	echo '#include "../bcm/screen.h"' > screen.h
 v3d.h:D: ../bcm/v3d.h
 	echo '#include "../bcm/v3d.h"' > v3d.h
+vchiq.h:D: ../bcm/vchiq.h
+	echo '#include "../bcm/vchiq.h"' > vchiq.h
 dwcotg.h:D: ../bcm/dwcotg.h
 	echo '#include "../bcm/dwcotg.h"' > dwcotg.h
 
@@ -137,4 +141,4 @@ rebootcode.out:		rebootcode.$O cache.v8.$O
 	$LD -l -H6 -R1 -T0x1c00 -s -o $target $prereq
 
 $CONF.clean:
-	rm -rf $p$CONF s$p$CONF errstr.h screen.h dwcotg.h v3d.h $CONF.c boot$CONF.c
+	rm -rf $p$CONF s$p$CONF errstr.h screen.h dwcotg.h v3d.h vchiq.h $CONF.c boot$CONF.c

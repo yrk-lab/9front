@@ -36,6 +36,7 @@ link
 	emmc
 	sdhost
 	v3d
+	vcvid		vchiq vcsps
 #	i2cbcm		devi2c
 	i2cgpio		devi2c gpio
 
