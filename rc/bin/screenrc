@@ -32,7 +32,12 @@ if(test -f /dev/vgactl || bind -a '#v' /dev >[2] /dev/null){
 				rfork n
 				if(~ $monitor vesa auto)
 					aux/realemu
-				aux/vga -l $vgasize
+				# a chosen display that is not there: plain auto, the choice
+				# kept for vgawatch, for when it is plugged in
+				if(! aux/vga -l $vgasize && ~ $vgasize auto,*){
+					aux/vga -l auto
+					echo -n $vgasize >'#ec/vgasize'
+				}
 			}
 		}
 	}
