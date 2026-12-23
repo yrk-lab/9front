@@ -276,7 +276,9 @@ struct Hw
 	 * GPU drew since the CPU last looked: rectangles of the bytes of
 	 * the image's memory (bytesof), and that memory's row length.
 	 */
-	Rectangle	cpu;
+	Rectangle	cpu[Nspan];
+	ulong	part[Nspan];	/* bytes flushed of cpu[i], which stays */
+	int	ncpu;
 	int	cpup;
 	Rectangle	gpu[Nspan];
 	int	ngpu;
@@ -456,25 +458,63 @@ bytesof(Memimage *i, Rectangle r, int *pitch)
 
 #define	NONE(r)	((r).max.y <= (r).min.y)
 
+static int
+area(Rectangle r)
+{
+	return Dx(r)*Dy(r);
+}
+
+/*
+ * Add b to the *n rectangles at l: to one of them, unless a rectangle
+ * round both would be mostly bytes in neither. Its index.
+ */
+static int
+addspan(Rectangle *l, int *n, Rectangle b)
+{
+	Rectangle c;
+	int k, best, grow, g;
+
+	best = 0;
+	grow = 0;
+	for(k = 0; k < *n; k++){
+		if(rectinrect(b, l[k]))
+			return k;
+		c = l[k];
+		combinerect(&c, b);
+		g = area(c) - area(l[k]) - area(b);
+		if(k == 0 || g < grow){
+			best = k;
+			grow = g;
+		}
+	}
+	if(*n != 0 && (grow <= area(b)/2 || *n == Nspan)){
+		combinerect(&l[best], b);
+		return best;
+	}
+	l[*n] = b;
+	return (*n)++;
+}
+
 /* the CPU is about to write r of i */
 static void
 cpuwrites(Hw *h, Memimage *i, Rectangle r)
 {
 	Rectangle b;
-	int pitch;
+	int k, n, pitch;
 
 	b = bytesof(i, r, &pitch);
 	if(NONE(b))
 		return;
-	if(!NONE(h->cpu) && h->cpup != pitch){
-		cflushrect(h->md->bdata, h->cpup, h->cpu);
-		h->cpu = ZR;
+	if(h->ncpu != 0 && h->cpup != pitch){
+		for(k = 0; k < h->ncpu; k++)
+			cflushrect(h->md->bdata, h->cpup, h->cpu[k]);
+		h->ncpu = 0;
 	}
-	if(NONE(h->cpu))
-		h->cpu = b;
-	else
-		combinerect(&h->cpu, b);
 	h->cpup = pitch;
+	n = h->ncpu;
+	k = addspan(h->cpu, &h->ncpu, b);
+	if(k == n)
+		h->part[k] = 0;
 }
 
 static void
@@ -507,40 +547,45 @@ gpudrop(Hw *h)
  * The GPU is about to use r of i: what the CPU wrote there goes to
  * memory. A line of the cache left dirty would later be written over
  * the GPU's pixels in it, so the lines r only touches go too, and
- * at the end of a row those reach into the next.
+ * at the end of a row those reach into the next. A rectangle flushed
+ * in parts stays, as the rest of it is still to go; when the parts
+ * come to its size, all of it goes, so that many draws on it (the
+ * calls of a frame) do not flush the same lines each time.
  */
 static void
 gpuuses(Hw *h, Memimage *i, Rectangle r)
 {
-	Rectangle b;
-	int pitch;
+	Rectangle b, c;
+	int k, pitch;
 
-	if(NONE(h->cpu))
+	if(h->ncpu == 0)
 		return;
 	b = bytesof(i, r, &pitch);
 	if(NONE(b))
 		return;
-	if(h->cpup != pitch)
-		b = h->cpu;
-	else{
-		b.min.x -= Linesz-1;
-		b.max.x += Linesz-1;
-		if(b.min.x < 0 || b.max.x > pitch)
-			b = Rect(0, b.min.y-1, pitch, b.max.y+1);
-		if(rectinrect(h->cpu, b))
-			b = h->cpu;
-		else if(!rectclip(&b, h->cpu))
-			return;
+	b.min.x -= Linesz-1;
+	b.max.x += Linesz-1;
+	if(b.min.x < 0 || b.max.x > pitch)
+		b = Rect(0, b.min.y-1, pitch, b.max.y+1);
+	for(k = 0; k < h->ncpu; ){
+		c = b;
+		if(h->cpup != pitch)
+			c = h->cpu[k];
+		else if(!rectclip(&c, h->cpu[k])){
+			k++;
+			continue;
+		}
+		h->part[k] += area(c);
+		if(h->part[k] < area(h->cpu[k])){
+			cflushrect(h->md->bdata, h->cpup, c);
+			k++;
+			continue;
+		}
+		cflushrect(h->md->bdata, h->cpup, h->cpu[k]);
+		h->ncpu--;
+		h->cpu[k] = h->cpu[h->ncpu];
+		h->part[k] = h->part[h->ncpu];
 	}
-	cflushrect(h->md->bdata, h->cpup, b);
-	if(eqrect(b, h->cpu))
-		h->cpu = ZR;
-}
-
-static int
-area(Rectangle r)
-{
-	return Dx(r)*Dy(r);
 }
 
 /*
@@ -550,8 +595,8 @@ area(Rectangle r)
 static void
 gpudrew(Hw *h, Memimage *i, Rectangle r)
 {
-	Rectangle b, c;
-	int k, best, grow, g, pitch;
+	Rectangle b;
+	int pitch;
 
 	b = bytesof(i, r, &pitch);
 	if(NONE(b))
@@ -566,21 +611,7 @@ gpudrew(Hw *h, Memimage *i, Rectangle r)
 		ig.glist = h;
 		memsyncall = 1;
 	}
-	best = 0;
-	grow = 0;
-	for(k = 0; k < h->ngpu; k++){
-		c = h->gpu[k];
-		combinerect(&c, b);
-		g = area(c) - area(h->gpu[k]) - area(b);
-		if(k == 0 || g < grow){
-			best = k;
-			grow = g;
-		}
-	}
-	if(h->ngpu != 0 && (grow <= area(b)/2 || h->ngpu == Nspan))
-		combinerect(&h->gpu[best], b);
-	else
-		h->gpu[h->ngpu++] = b;
+	addspan(h->gpu, &h->ngpu, b);
 }
 
 static void
@@ -701,7 +732,7 @@ gethw(Memdata *md)
 	}
 	if(h->a != md->bdata){
 		h->a = md->bdata;
-		h->cpu = ZR;
+		h->ncpu = 0;
 		gdrop(&h->rt);
 		gdrop(&h->tex);
 	}
