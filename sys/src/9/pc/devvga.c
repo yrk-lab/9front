@@ -93,6 +93,7 @@ enum {
 	CMbootcons,
 	CMdpi,
 	CMdisplay,
+	CMsamesize,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -112,11 +113,13 @@ static Cmdtab vgactlmsg[] = {
 	CMbootcons,	"bootcons",	2,
 	CMdpi,		"dpi",		2,
 	CMdisplay,	"display",	0,
+	CMsamesize,	"samesize",	2,
 };
 
 /* the mouse keeps to the monitors' parts of an extended screen (devmouse.c) */
 extern Rectangle mousedisp[4];
 extern int nmousedisp;
+extern int dispdpi[4];	/* devdraw.c */
 
 static void
 setmousedisp(VGAscr *scr)
@@ -124,8 +127,10 @@ setmousedisp(VGAscr *scr)
 	int i;
 
 	nmousedisp = 0;
-	for(i=0; i<scr->ndisp && i<nelem(mousedisp); i++)
+	for(i=0; i<scr->ndisp && i<nelem(mousedisp); i++){
 		mousedisp[i] = scr->disp[i];
+		dispdpi[i] = scr->dispdpi[i];
+	}
 	nmousedisp = i;
 }
 
@@ -243,6 +248,7 @@ vgaread(Chan* c, void* a, long n, vlong off)
 					p = seprint(p, e, " %d", scr->dispdpi[i]);
 				p = seprint(p, e, "\n");
 			}
+			p = seprint(p, e, "samesize %s\n", samesize ? "on" : "off");
 		}
 		p = seprint(p, e, "hwgc %s\n",
 			scr->cur != nil ? scr->cur->name : "off");
@@ -522,6 +528,19 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		if(*p || z < 0 || z > 2000)
 			error(Ebadarg);
 		drawdpi = z;	/* programs see it at their next getwindow */
+		return;
+
+	case CMsamesize:
+		if(strcmp(cb->f[1], "on") == 0)
+			z = 1;
+		else if(strcmp(cb->f[1], "off") == 0)
+			z = 0;
+		else
+			break;
+		if(samesize != z){
+			samesize = z;
+			mouseresize();	/* the window system lays out again */
+		}
 		return;
 
 	case CMhwaccel:
