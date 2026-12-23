@@ -303,10 +303,12 @@ static struct {
 } clk;
 
 /* the GPU is sent work */
+int igfxclklow;
+
 void
 igfxclkup(void)
 {
-	if(clk.mmio == nil)
+	if(clk.mmio == nil || igfxclklow)
 		return;
 	clk.used = 1;
 	if(!clk.up){

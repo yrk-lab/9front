@@ -96,6 +96,7 @@ enum {
 	CMpcidev,
 	CMtilt,
 	CMbootcons,
+	CMigfxtest,
 	CMdpi,
 	CMdisplay,
 };
@@ -114,6 +115,7 @@ static Cmdtab vgactlmsg[] = {
 	CMsoftscreen,	"softscreen",	2,
 	CMpcidev,	"pcidev",	2,
 	CMtilt,		"tilt",		2,
+	CMigfxtest,	"igfxtest",	2,
 	CMbootcons,	"bootcons",	2,
 	CMdpi,		"dpi",		2,
 	CMdisplay,	"display",	0,
@@ -438,6 +440,16 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		scr->palettedepth = z;
 		return;
 
+	case CMigfxtest: {
+		extern int igfxhangnext, igfxclklow;
+		extern void igfxteston(void);
+		if(strcmp(cb->f[1], "hang") == 0) igfxhangnext = 1;
+		else if(strcmp(cb->f[1], "on") == 0) igfxteston();
+		else if(strcmp(cb->f[1], "low") == 0) igfxclklow = 1;
+		else if(strcmp(cb->f[1], "top") == 0) igfxclklow = 0;
+		else error(Ebadarg);
+		return;
+	}
 	case CMsoftscreen:
 		if(strcmp(cb->f[1], "on") == 0)
 			scr->softscreen = 1;
