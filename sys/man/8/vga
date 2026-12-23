@@ -1,6 +1,6 @@
 .TH VGA 8
 .SH NAME
-vga \- configure a VGA card
+vga, vgahotplug \- configure a VGA card, follow monitors being plugged
 .SH SYNOPSIS
 .B aux/vga
 [
@@ -27,6 +27,19 @@ vga \- configure a VGA card
 [
 .I size
 ]
+]
+.PP
+.B aux/vgahotplug
+[
+.B -d
+]
+[
+.B -i
+.I ms
+]
+[
+.I command
+...
 ]
 .SH DESCRIPTION
 .I Vga
@@ -289,6 +302,36 @@ If no display gives a mode, or the controller is unknown,
 .I vga
 changes nothing and exits with an error, so the screen stays in
 text mode.
+.PP
+.I Vgahotplug
+reruns
+.I vga
+when a monitor is plugged into or pulled from a connector,
+so that
+.B auto
+follows it: the mirror starts on a monitor plugged in beside the
+built-in panel, moves to another one when that is pulled, and
+stops when the last one goes.
+It looks once a second (every
+.I ms
+milliseconds with
+.BR -i ),
+and runs the
+.I command
+given, by default
+.LR "aux/vga -l $vgasize" ,
+once a change has held for two looks in a row.
+.B -d
+prints the connectors' state and each change.
+It knows only Intel graphics with a PCH (Ironlake, Sandy Bridge
+and Ivy Bridge): their digital connectors by the PCH's hotplug
+status, the VGA connector by whether a monitor answers on its
+DDC pins.
+.IR Screenrc ,
+run at boot, starts it in the background when
+.B vgasize
+is
+.BR auto .
 .SH EXAMPLES
 Change the display resolution:
 .IP
@@ -350,6 +393,8 @@ display type (default
 VGA configuration file.
 .SH SOURCE
 .B /sys/src/cmd/aux/vga
+.br
+.B /sys/src/cmd/aux/vgahotplug.c
 .SH SEE ALSO
 .IR vga (3),
 .IR vgadb (6),

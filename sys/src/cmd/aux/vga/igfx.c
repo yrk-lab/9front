@@ -2870,15 +2870,53 @@ gmbusread(Igfx *igfx, int port, int addr, uchar *data, int len)
 	return n;
 }
 
+/*
+ * GMBUSST's in-use flag is the engine's lock: reading it returns the
+ * flag and sets it, writing it back clears it.  aux/vgahotplug probes
+ * the VGA port's DDC pins and backs off while the flag is set.
+ */
+static void
+gmbuslock(Igfx *igfx)
+{
+	int t;
+
+	for(t=0; t<100; t++){
+		if((rr(igfx, igfx->gmbus[GMBUSST].a) & 1<<15) == 0)
+			return;
+		sleep(10);
+	}
+	trace("%s: gmbus: in use for a second, taking it\n", igfx->ctlr->name);
+}
+
+static void
+gmbusunlock(Igfx *igfx, int ok)
+{
+	int t;
+
+	if(!ok){	/* cancel a cycle left running by a nak or a timeout */
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<31);
+		wr(igfx, igfx->gmbus[GMBUSCS].a, 0);
+	}
+	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
+	for(t=0; t<10 && (rr(igfx, igfx->gmbus[GMBUSST].a) & 1<<9) != 0; t++)
+		sleep(5);
+	wr(igfx, igfx->gmbus[GMBUSST].a, 1<<15);
+}
+
 static Edid*
 snarfgmedid(Igfx *igfx, int port, int addr)
 {
 	uchar buf[256];
+	int ok;
 
-	/* read twice */
-	if(gmbusread(igfx, port, addr, buf, 128) != 128)
+	if(igfx->gmbus[GMBUSCP].a == 0)
 		return nil;
-	if(gmbusread(igfx, port, addr, buf + 128, 128) != 128)
+	gmbuslock(igfx);
+	/* read twice */
+	ok = gmbusread(igfx, port, addr, buf, 128) == 128
+		&& gmbusread(igfx, port, addr, buf + 128, 128) == 128;
+	gmbusunlock(igfx, ok);
+	if(!ok)
 		return nil;
 
 	return parseedid128(edidshift(buf));

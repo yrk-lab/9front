@@ -33,6 +33,9 @@ if(test -f /dev/vgactl || bind -a '#v' /dev >[2] /dev/null){
 					aux/realemu
 				aux/vga -l $vgasize
 			}
+			# follow monitors being plugged in and out
+			if(~ $"vgasize auto* && test -x /bin/aux/vgahotplug)
+				aux/vgahotplug >[2]/dev/null &
 		}
 	}
 }

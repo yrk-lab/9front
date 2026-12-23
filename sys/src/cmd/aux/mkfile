@@ -48,6 +48,7 @@ TARG=\
 	unbflz\
 	usage\
 	usbsdmux\
+	vgahotplug\
 	write\
 	wacom\
 	wikifmt\
