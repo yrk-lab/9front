@@ -11,6 +11,8 @@
  * for. By itself the firmware gives them in the order they are shown
  * in, some frames late: vcsps.c has it give each at once.
  *
+ * Most luma values under 16 come out 1 lower than they should.
+ *
  * Needs start.elf: start_cd.elf, which gpu_mem=16 loads, has no codecs.
  */
 #include "u.h"
