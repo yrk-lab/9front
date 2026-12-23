@@ -457,8 +457,9 @@ bulkdone(void *a)
 }
 
 /*
- * n bytes at a, kernel memory, to or from the firmware: how many went,
- * or -1. Those that come need whole cache lines.
+ * n bytes at a, kernel memory, to or from the firmware: 0, or -1. It
+ * moves whole words, and both ends have to say the same number. Those
+ * that come go to whole cache lines.
  */
 int
 vchibulk(Vchi *v, int dir, void *a, long n)
@@ -467,8 +468,10 @@ vchibulk(Vchi *v, int dir, void *a, long n)
 	ulong pa, off;
 	int r;
 
-	if(dir == Vcrx && ((uintptr)a|n) & 63)
+	if(n & 3 || dir == Vcrx && (uintptr)a & 63){
+		print("vchiq: bad transfer: %#p %ld\n", a, n);
 		return -1;
+	}
 	qlock(&v->bulk[dir]);
 	if(v->open != 1 || v->bulk[dir].busy){
 		qunlock(&v->bulk[dir]);
@@ -493,8 +496,13 @@ vchibulk(Vchi *v, int dir, void *a, long n)
 	if(send((dir == Vctx ? Mbulktx : Mbulkrx)<<24 | v->msgid, m, sizeof m) == 0){
 		if(vcwaitfor(&v->bulk[dir], bulkdone, &v->bulk[dir].busy, Timeout) < 0)
 			print("vchiq: a transfer of %ld bytes did not finish\n", n);
-		else if(v->open == 1)
-			r = v->bulk[dir].actual;
+		else if(v->open == 1){
+			if(v->bulk[dir].actual == n)
+				r = 0;
+			else
+				print("vchiq: %s: %d of %ld bytes went\n",
+					dir == Vctx ? "send" : "receive", v->bulk[dir].actual, n);
+		}
 	}
 	/* busy still, if it may yet write there: no more transfers then */
 	if(dir == Vcrx)

@@ -444,6 +444,12 @@ outback(void *a)
 	return s->noutthere == 0 && s->npending == 0;
 }
 
+static int
+drained(void *a)
+{
+	return ((Stream*)a)->npending == 0;
+}
+
 /* the stream's first frame told the firmware more: set up the output again */
 static void
 reformat(Stream *s)
@@ -451,6 +457,8 @@ reformat(Stream *s)
 	qlock(&vid);
 	s->newfmt = 0;
 	s->running = 0;
+	/* disabling the port cuts off a frame on its way */
+	vcwaitfor(s, drained, s, Timeout);
 	if(action(s, &s->out, Adisable) < 0 || outport(s) < 0){
 		print("vcvid: cannot set up the output again\n");
 		s->dead = 1;
@@ -478,8 +486,9 @@ fetch(Out *o)
 		if(i < s->v->nsurf)
 			p = s->surf[i];
 		/* the firmware waits for its bulk, so it is taken whatever it is */
-		n = o->n + 63 & ~63;
+		n = o->n + 3 & ~3;
 		if(n > s->size || vchibulk(&vid, Vcrx, p, n) < 0){
+			print("vcvid: frame %ud lost, of %ud bytes\n", o->seq, o->n);
 			s->dead = 1;
 			o->n = 0;
 		}
@@ -574,8 +583,10 @@ viddecode(Video *v, uchar *param, ulong, ulong ndata)
 		iunlock(&vid.l);
 		qlock(&vid.feed);
 		if(give(s, &s->in, Ctx(s, 0), n, flags, s->seq) < 0
-		|| vchibulk(&vid, Vctx, v->data + o, n) < 0)
+		|| vchibulk(&vid, Vctx, v->data + o, n + 3 & ~3) < 0){
+			print("vcvid: frame %ud not sent, at %lud of %lud bytes\n", s->seq, o, ndata);
 			s->dead = 1;
+		}
 		qunlock(&vid.feed);
 	}
 	return s->dead ? "video decoder failed" : nil;
@@ -789,7 +800,7 @@ vidopen(Video *v)
 	s->size = s->pitch*s->rows*3/2;
 	v->maxparam = Avcparamsz;
 	v->maxdata = v->mbw*v->mbh*400 + 64*1024;	/* no macroblock takes more than 400 bytes */
-	v->data = mallocalign(v->maxdata, 64, 0, 0);
+	v->data = mallocalign(v->maxdata + 4, 64, 0, 0);
 	s->spare = mallocalign(s->size, 64, 0, 0);
 	if(v->data == nil || s->spare == nil)
 		goto Nomem;
