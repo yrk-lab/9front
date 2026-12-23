@@ -37,6 +37,8 @@ void pciirq(PCIDev *, int);
 u32int iowhine(int, u16int, u32int, int, void *);
 void elcr(u16int);
 int mkvionet(char *);
+int netopen(char *, uchar *, int *);
+int mkrtl8139(char *);
 int mkvioblk(char *);
 int mkideblk(char *);
 int mkidecd(char *);

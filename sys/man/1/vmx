@@ -138,6 +138,13 @@ It can also be prefixed by \fLfile!\fR to interpret the argument as a file inste
 format.
 The MAC address can be specified with the \fLea:\fInnnnnnnnnnnn\fL!\fR prefix,
 otherwise a random address is used.
+The card is a
+.I virtio
+network device, or with the
+.B rtl8139:
+prefix a Realtek RTL8139, which Windows has drivers for
+(without
+.BR hdr! ).
 .PP
 A
 .B -d
