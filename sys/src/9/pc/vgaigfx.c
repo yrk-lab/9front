@@ -213,7 +213,7 @@ igfxhotplug(VGAscr *scr)
 	r[Deier] = Master | hpdpch;
 }
 
-static int igfxblankleft(void);
+static int igfxblankleft(Point);
 
 static void
 igfxenable(VGAscr* scr)
@@ -807,11 +807,11 @@ igfxcurmove(VGAscr* scr, Point p)
 }
 
 /*
- * For devdraw's vblank file: the main display is the pipe that scans
- * the screen from its origin; the first, of a mirror's two.
+ * For devdraw's vblank file: the monitor is the pipe that scans the
+ * screen from org; the first, of a mirror's two.
  */
 static int
-igfxblankleft(void)
+igfxblankleft(Point org)
 {
 	VGAscr *scr;
 	u32int *r;
@@ -822,7 +822,7 @@ igfxblankleft(void)
 		return -1;
 	for(i=0; i<NPIPE && i<3; i++){
 		r = (u32int*)scr->mmio + i*0x1000/4;
-		if((r[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), ZP))
+		if((r[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), org))
 			continue;
 		l = (r[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
 		l -= r[0x70000/4] & 0x1FFF;		/* PIPExDSL, 0 is the picture's first */

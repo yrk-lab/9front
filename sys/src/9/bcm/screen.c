@@ -160,7 +160,7 @@ enum {
 };
 
 static int
-hvsblankleft(void)
+hvsblankleft(Point)
 {
 	u32int *r, ctl, stat, buf;
 	int i, l, w, ahead;

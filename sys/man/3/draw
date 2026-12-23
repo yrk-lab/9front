@@ -1092,15 +1092,15 @@ that should be refreshed.
 The
 .B vblank
 file is read-only.
-A read waits until the next vertical blank of the main display begins
-and returns a line such as
+A read waits until the next vertical blank begins of the monitor that
+the client's window is on, by its middle, and returns a line such as
 .IP
 .EX
-msc 123456 ust 9876543210 shown 4711
+msc 123456 ust 9876543210 shown 4711 held 1
 .EE
 .PP
 .B Msc
-counts the blanks,
+counts the monitor's blanks, each monitor's on its own,
 .B ust
 is the time the blank began, as
 .IR nsec (2)
@@ -1109,7 +1109,14 @@ and
 .B shown
 is how many
 .B v
-messages of this client had been drawn on the screen.
+messages of this client had been drawn on the screen, and
+.B held
+is 1 if what is drawn on the screen shows only at a
+.B v
+message, 0 if at once.
+Where it is held a client can draw before the blank and send only the
+.B v
+in it; the read has the drawing composed and finished meanwhile.
 The line is made of pairs of a name and a value; a reader should skip
 names it does not know.
 Where the display's driver cannot tell when the blank is,

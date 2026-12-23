@@ -430,12 +430,13 @@ enum {
 	AMODRM = 0x80,
 	AEb = 0x80,	AEv = 0x81,
 	AGb = 0x90,	AGv = 0x91,
+	AEz = 0x82,
 	AEw = 0x83,
 	ASw = 0xA3,
 };
 
 static char *anames[] = {
-	[ANOPE]"ANOPE",	[AEb]"AEb",	[AEv]"AEv",	[AGb]"AGb",	[AGv]"AGv",	[AIb]"AIb",	[AIz]"AIz",
+	[ANOPE]"ANOPE",	[AEb]"AEb",	[AEv]"AEv",	[AEz]"AEz",	[AGb]"AGb",	[AGv]"AGv",	[AIb]"AIb",	[AIz]"AIz",
 	[ASw]"ASw",	[AEw]"AEw",	[AOb]"AOb",	[AOv]"AOv",
 	[ACS]"ACS",	[ADS]"ADS",	[AES]"AES",	[AFS]"AFS",	[AGS]"AGS",	[ASS]"ASS",
 	[AAXb]"AAXb",	[ABXb]"ABXb",	[ACXb]"ACXb",	[ADXb]"ADXb",	[ABPb]"ABPb",	[ASPb]"ASPb",	[ASIb]"ASIb",	[ADIb]"ADIb",
@@ -447,17 +448,17 @@ static char *anames[] = {
 
 /* we only care about operations that can go to memory */
 static u32int optab[256] = {
-/*0*/	O(OADD,AEb,AGb), O(OADD,AEv,AGv), O(OADD,AGb,AEb), O(OADD,AGv,AEv), O(OADD,AAXb,AIb), O(OADD,AAXz,AIz), O(OPUSH,AES,0), O(OPOP,AES,0),
-	O(OOR,AEb,AGb), O(OOR,AEv,AGv), O(OOR,AGb,AEb), O(OOR,AGv,AEv), O(OOR,AAXb,AIb), O(OOR,AAXz,AIz), O(OPUSH,ACS,0), OTWO,
+/*0*/	O(OADD,AEb,AGb), O(OADD,AEv,AGv), O(OADD,AGb,AEb), O(OADD,AGv,AEv), O(OADD,AAXb,AIb), O(OADD,AAXv,AIz), O(OPUSH,AES,0), O(OPOP,AES,0),
+	O(OOR,AEb,AGb), O(OOR,AEv,AGv), O(OOR,AGb,AEb), O(OOR,AGv,AEv), O(OOR,AAXb,AIb), O(OOR,AAXv,AIz), O(OPUSH,ACS,0), OTWO,
 	
-/*1*/	O(OADC,AEb,AGb), O(OADC,AEv,AGv), O(OADC,AGb,AEb), O(OADC,AGv,AEv), O(OADC,AAXb,AIb), O(OADC,AAXz,AIz), O(OPUSH,ASS,0), O(OPOP,ASS,0),
-	O(OSBB,AEb,AGb), O(OSBB,AEv,AGv), O(OSBB,AGb,AEb), O(OSBB,AGv,AEv), O(OSBB,AAXb,AIb), O(OSBB,AAXz,AIz), O(OPUSH,ADS,0), O(OPOP,ADS,0),
+/*1*/	O(OADC,AEb,AGb), O(OADC,AEv,AGv), O(OADC,AGb,AEb), O(OADC,AGv,AEv), O(OADC,AAXb,AIb), O(OADC,AAXv,AIz), O(OPUSH,ASS,0), O(OPOP,ASS,0),
+	O(OSBB,AEb,AGb), O(OSBB,AEv,AGv), O(OSBB,AGb,AEb), O(OSBB,AGv,AEv), O(OSBB,AAXb,AIb), O(OSBB,AAXv,AIz), O(OPUSH,ADS,0), O(OPOP,ADS,0),
 	
-/*2*/	O(OAND,AEb,AGb), O(OAND,AEv,AGv), O(OAND,AGb,AEb), O(OAND,AGv,AEv), O(OAND,AAXb,AIb), O(OAND,AAXz,AIz), O(OSEG,AES,0), 0/*DAA*/,
-	O(OSUB,AEb,AGb), O(OSUB,AEv,AGv), O(OSUB,AGb,AEb), O(OSUB,AGv,AEv), O(OSUB,AAXb,AIb), O(OSUB,AAXz,AIz), O(OSEG,ACS,0), 0/*DAS*/,
+/*2*/	O(OAND,AEb,AGb), O(OAND,AEv,AGv), O(OAND,AGb,AEb), O(OAND,AGv,AEv), O(OAND,AAXb,AIb), O(OAND,AAXv,AIz), O(OSEG,AES,0), 0/*DAA*/,
+	O(OSUB,AEb,AGb), O(OSUB,AEv,AGv), O(OSUB,AGb,AEb), O(OSUB,AGv,AEv), O(OSUB,AAXb,AIb), O(OSUB,AAXv,AIz), O(OSEG,ACS,0), 0/*DAS*/,
 
-/*3*/	O(OXOR,AEb,AGb), O(OXOR,AEv,AGv), O(OXOR,AGb,AEb), O(OXOR,AGv,AEv), O(OXOR,AAXb,AIb), O(OXOR,AAXz,AIz), O(OSEG,ASS,0), 0/*AAA*/,
-	O(OCMP,AEb,AGb), O(OCMP,AEv,AGv), O(OCMP,AGb,AEb), O(OCMP,AGv,AEv), O(OCMP,AAXb,AIb), O(OCMP,AAXz,AIz), O(OSEG,ADS,0), 0/*AAS*/,
+/*3*/	O(OXOR,AEb,AGb), O(OXOR,AEv,AGv), O(OXOR,AGb,AEb), O(OXOR,AGv,AEv), O(OXOR,AAXb,AIb), O(OXOR,AAXv,AIz), O(OSEG,ASS,0), 0/*AAA*/,
+	O(OCMP,AEb,AGb), O(OCMP,AEv,AGv), O(OCMP,AGb,AEb), O(OCMP,AGv,AEv), O(OCMP,AAXb,AIb), O(OCMP,AAXv,AIz), O(OSEG,ADS,0), 0/*AAS*/,
 	
 /*4*/	0, 0, 0, 0, 0, 0, 0, 0, /* rex prefixes */
 	0, 0, 0, 0, 0, 0, 0, 0,
@@ -562,15 +563,23 @@ struct Instr {
 	} flags;
 	int seg;
 	u8int osz, asz;
+	u8int rex;
 	Oper op[2];
 };
 
 struct Step {
 	uintptr pc, npc;
-	u8int mode;
+	u8int mode;	/* code size in bytes: 2, 4, or 8 in 64-bit mode */
 	TLB tlb;
 	Instr;
 } step;
+
+enum {
+	REXB = 1,	/* 4th bit of modrm.rm, sib.base or the opcode's register */
+	REXX = 2,	/* of sib.index */
+	REXR = 4,	/* of modrm.reg */
+	REXW = 8,	/* 64-bit operand */
+};
 
 static int
 fetch8(int acc)
@@ -681,15 +690,29 @@ grab(void)
 again:
 	op = fetch8(0);
 	if(op < 0) return -1;
+	if(step.mode == 8){
+		if((op & 0xf0) == 0x40){
+			step.rex = op;
+			goto again;
+		}
+		if(op == 0x63){	/* MOVSXD, was ARPL */
+			inf = O(OMOVSX,AGv,AEz);
+			goto operands;
+		}
+	}
 	inf = optab[op];
 	if(inf == 0){ giveup(); return -1; }
+	switch((u8int)inf){
+	case OLOCK: case OREP: case OREPNE: case OOSZ: case OASZ: case OSEG:
+		step.rex = 0;	/* only counts right before the opcode */
+	}
 	switch((u8int)inf){
 	case OLOCK: step.flags |= INSLOCK; goto again;
 	case OREP: step.flags |= INSREP; goto again;
 	case OREPNE: step.flags |= INSREPNE; goto again;
-	case OOSZ: step.flags |= INSOSZ; step.osz = step.osz == 2 ? 4 : 2; goto again;
-	case OASZ: step.flags |= INSASZ; step.asz = step.asz == 2 ? 4 : 2; goto again;
-	case OSEG: step.seg = inf >> 8; goto again;
+	case OOSZ: step.flags |= INSOSZ; step.osz = step.mode == 2 ? 4 : 2; goto again;
+	case OASZ: step.flags |= INSASZ; step.asz = step.mode == 4 ? 2 : 4; goto again;
+	case OSEG: step.seg = (u8int)(inf >> 8) & 0xf; goto again;
 	case OTWO:
 		op = fetch8(0);
 		if(op < 0) return -1;
@@ -697,6 +720,9 @@ again:
 		if(inf == 0){ giveup(); return -1; }
 		break;
 	}
+operands:
+	if((step.rex & REXW) != 0)
+		step.osz = 8;
 	step.opcode = op;
 	if((u8int)(inf >> 8) >= AMODRM || (u8int)(inf >> 16) >= AMODRM || inf == OEX){
 		rc = fetch8(0);
@@ -756,6 +782,9 @@ again:
 			return -1;
 		}
 	}
+	/* these have no 32-bit form in 64-bit mode */
+	if(step.mode == 8 && step.osz == 4 && ((u8int)inf == OPUSH || (u8int)inf == OPOP))
+		step.osz = 8;
 	if(((u8int)(inf >> 8) & 0xf0) == AIMM){
 		rc = inf >> 8 & 0xf;
 	imm:
@@ -815,7 +844,7 @@ decreg(Oper *o, int n, int sz)
 {
 	o->type = OPREG;
 	o->sz = sz;
-	if(sz == 1 && n >= 4){
+	if(sz == 1 && n >= 4 && step.rex == 0){
 		o->addr = n ^ 0x14;
 		o->val = (u8int)(rget(x86reg[n&3]) >> 8);
 	}else{
@@ -827,12 +856,14 @@ decreg(Oper *o, int n, int sz)
 static void
 decmodrm(Oper *o, int sz)
 {
-	u8int mod, m;
+	u8int mod, m, x, b;
 	
 	mod = step.modrm >> 6;
 	m = step.modrm & 7;
+	b = (step.rex & REXB) != 0 ? 8 : 0;
+	x = (step.rex & REXX) != 0 ? 8 : 0;
 	if(mod == 3){
-		decreg(o, m, sz);
+		decreg(o, m | b, sz);
 		return;
 	}
 	o->type = OPMEM;
@@ -858,10 +889,12 @@ decmodrm(Oper *o, int sz)
 	}
 	if(m != 4){
 		if((step.modrm & 0xc7) == 5)
-			o->addr = 0;
+			o->addr = step.mode == 8 ? step.npc : 0;
 		else
-			o->addr = rget(x86reg[m]);
-		o->addr = (u32int)(o->addr + step.disp);
+			o->addr = rget(x86reg[m | b]);
+		o->addr += step.disp;
+		if(step.asz == 4)
+			o->addr = (u32int)o->addr;
 		if(step.seg < 0)
 			if(m == 5 && mod != 0)
 				step.seg = SEGSS;
@@ -869,14 +902,17 @@ decmodrm(Oper *o, int sz)
 				step.seg = SEGDS; 
 		return;
 	}
-	if((step.sib >> 3 & 7) != 4)
-		o->addr = rget(x86reg[step.sib >> 3 & 7]);
+	x |= step.sib >> 3 & 7;
+	if(x != 4)
+		o->addr = rget(x86reg[x]);
 	else
 		o->addr = 0;
 	o->addr <<= step.sib >> 6;
 	if((step.sib & 7) != 5 || mod != 0)
-		o->addr += rget(x86reg[step.sib & 7]);
-	o->addr = (u32int)(o->addr + step.disp);
+		o->addr += rget(x86reg[step.sib & 7 | b]);
+	o->addr += step.disp;
+	if(step.asz == 4)
+		o->addr = (u32int)o->addr;
 	if(step.seg < 0)
 		if((step.sib & 7) == 4 || (step.sib & 7) == 5 && mod != 0)
 			step.seg = SEGSS;
@@ -901,7 +937,9 @@ parseoper(void)
 		case AGPRz:
 			o->type = OPREG;
 			o->addr = f & 0xf;
-			o->val = rget(x86reg[f & 0xf]);
+			if((step.opcode & 0xf0) == 0x50 && (step.rex & REXB) != 0)
+				o->addr |= 8;	/* PUSH, POP */
+			o->val = rget(x86reg[o->addr]);
 			o->sz = sizes[(f >> 4) - 1];
 			break;
 		case ASEG:
@@ -921,6 +959,8 @@ parseoper(void)
 			o->type = OPIMM;
 			o->val = step.imm;
 			o->sz = sizes[f & 0xf];
+			if(step.osz == 8 && o->sz == 4)
+				o->val = (s32int)step.imm;
 			break;
 		case AEb:
 			decmodrm(o, sizes[f & 0xf]);
@@ -931,11 +971,25 @@ parseoper(void)
 			o->sz = 1;
 			break;
 		case AGb:
-			decreg(o, step.modrm >> 3 & 7, sizes[f & 0xf]);
+			decreg(o, step.modrm >> 3 & 7 | ((step.rex & REXR) != 0 ? 8 : 0), sizes[f & 0xf]);
 			break;
 		}
 	}
 	return 0;
+}
+
+/*
+ * In 64-bit mode an address size of 4 only cuts the address: segments
+ * stay flat, which x86access knows as its address size 8.
+ */
+static int
+stepaccess(int seg, uintptr addr, uvlong *v, int sz, int acc)
+{
+	if(step.mode != 8)
+		return x86access(seg, addr, step.asz, v, sz, acc, &step.tlb);
+	if(step.asz == 4)
+		addr = (u32int)addr;
+	return x86access(seg, addr, 8, v, sz, acc, &step.tlb);
 }
 
 static int
@@ -952,7 +1006,7 @@ opwrite(Oper *o, uvlong v)
 			rsetsz(n, v, o->sz);
 		return 0;
 	case OPMEM:
-		if(x86access(step.seg, o->addr, step.asz, &v, o->sz, ACCW, &step.tlb) < 0)
+		if(stepaccess(step.seg, o->addr, &v, o->sz, ACCW) < 0)
 			return -1;
 		return 0;
 	case OPSEG:
@@ -975,7 +1029,7 @@ opread(Oper *o, uvlong *v)
 		*v = o->val;
 		return 0;
 	case OPMEM:
-		if(x86access(step.seg, o->addr, step.asz, v, o->sz, ACCR, &step.tlb) < 0)
+		if(stepaccess(step.seg, o->addr, v, o->sz, ACCR) < 0)
 			return -1;
 		return 0;
 	default:
@@ -986,39 +1040,36 @@ opread(Oper *o, uvlong *v)
 }
 
 static vlong
-alu(int op, vlong a, int asz, vlong b, int bsz, uvlong *flags)
+alu(int op, uvlong a, int asz, uvlong b, int bsz, uvlong *flags)
 {
-	vlong c;
-	vlong amsk, sbit;
+	uvlong c, amsk, sbit;
 	u32int flout;
-	u8int p;
 	
 	flout = 0;
-	amsk = (-1ULL)>>64-8*asz;
-	sbit = 1<<8*asz-1;
-	b = b << 64 - 8*bsz >> 64 - 8*bsz;
+	amsk = -1ULL>>64-8*asz;
+	sbit = 1ULL<<8*asz-1;
+	b = (vlong)(b << 64 - 8*bsz) >> 64 - 8*bsz;
 	switch(op){
 	case OADD:
 	case OADC:
-		c = (a & amsk) + (b & amsk);
-		if(op == OADC) c += *flags & 1;
-		if((~(a ^ b) & (a ^ c) & 1<<sbit) != 0) flout |= OF;
-		if((a & 0xf) + (b & 0xf) >= 0x10) flout |= AF;
+		c = a + b;
+		if(op == OADC) c += *flags & CF;
+		if((~(a ^ b) & (a ^ c) & sbit) != 0) flout |= OF;
+		if(((a & b | (a | b) & ~c) & sbit) != 0) flout |= CF;
 		goto addsub;
 	case OSUB:
 	case OSBB:
 	case OCMP:
-		c = (a & amsk) - (b & amsk);
-		if(op == OSBB) c -= *flags & 1;
-		if(((a ^ b) & (a ^ c) & 1<<sbit) != 0) flout |= OF;
-		if((a & 0xf) < (b & 0xf)) flout |= AF;
+		c = a - b;
+		if(op == OSBB) c -= *flags & CF;
+		if(((a ^ b) & (a ^ c) & sbit) != 0) flout |= OF;
+		if(((~a & b | (~a | b) & c) & sbit) != 0) flout |= CF;
 	addsub:
-		if((c & ~amsk) != 0) flout |= CF;
+		if(((a ^ b ^ c) & 0x10) != 0) flout |= AF;
 	logic:
-		if((c & 1<<sbit) != 0) flout |= SF;
+		if((c & sbit) != 0) flout |= SF;
 		if((c & amsk) == 0) flout |= ZF;
-		p = c;
-		if(0x69966996 << (p ^ p >> 4) < 0) flout |= PF;
+		if((0x9669 >> ((int)(c ^ c >> 4) & 0xf) & 1) != 0) flout |= PF;
 		break;
 	case OAND: case OTEST: c = a & b; goto logic;
 	case OOR: c = a | b; goto logic;
@@ -1060,7 +1111,7 @@ opcstring(void)
 	switch((u8int)step.inf){
 	case OLODS:
 		for(; cx > 0; cx--){
-			if(x86access(srcseg, srcaddr, step.asz, &v, sz, ACCR, &step.tlb) < 0){
+			if(stepaccess(srcseg, srcaddr, &v, sz, ACCR) < 0){
 				rc = 0;
 				break;
 			}
@@ -1071,7 +1122,7 @@ opcstring(void)
 	case OSTOS:
 		v = rget(RAX);
 		for(; cx > 0; cx--){
-			if(x86access(SEGES, dstaddr, step.asz, &v, sz, ACCW, &step.tlb) < 0){
+			if(stepaccess(SEGES, dstaddr, &v, sz, ACCW) < 0){
 				rc = 0;
 				break;
 			}
@@ -1080,8 +1131,8 @@ opcstring(void)
 		break;
 	case OMOVS:
 		for(; cx > 0; cx--){
-			if(x86access(srcseg, srcaddr, step.asz, &v, sz, ACCR, &step.tlb) < 0 ||
-			   x86access(SEGES, dstaddr, step.asz, &v, sz, ACCW, &step.tlb) < 0){
+			if(stepaccess(srcseg, srcaddr, &v, sz, ACCR) < 0 ||
+			   stepaccess(SEGES, dstaddr, &v, sz, ACCW) < 0){
 				rc = 0;
 				break;
 			}
@@ -1094,8 +1145,10 @@ opcstring(void)
 		giveup();
 		return 0;
 	}
-	rsetsz(RSI, srcaddr, step.asz);
-	rsetsz(RDI, dstaddr, step.asz);
+	if((u8int)step.inf != OSTOS)
+		rsetsz(RSI, srcaddr, step.asz);
+	if((u8int)step.inf != OLODS)
+		rsetsz(RDI, dstaddr, step.asz);
 
 	if((step.flags & (INSREP|INSREPNE)) != 0)
 		rsetsz(RCX, cx, step.asz);
@@ -1121,7 +1174,12 @@ opcstack(void)
 		break;
 	case OPOP:
 		if(x86access(SEGSS, sp, spsz, &val, step.osz, ACCR, &step.tlb) < 0) return 0;
+		/* an address made from SP uses what it is after the POP */
+		if((step.flags & INSSIB) != 0 && (step.sib & 7) == 4 && (step.rex & REXB) == 0)
+			step.op[0].addr += step.osz;
 		if(opwrite(&step.op[0], val) < 0) return 0;
+		if(step.op[0].type == OPREG && step.op[0].addr == 4)
+			return 1;	/* POP SP: what was popped */
 		sp += step.osz;
 		break;
 	default:
@@ -1145,15 +1203,18 @@ x86step0(void)
 	step.npc = step.pc;
 	/*
 	 * code size: 16 bits in real and virtual 8086 mode and for 16 bit
-	 * code segments.  Long mode code is decoded as 32 bit code, as before.
+	 * code segments; 64 bits in long mode if the code segment has L set.
 	 */
 	if((rget("cr0real") & 1) == 0 || (rget(RFLAGS) & 1<<17) != 0)
 		step.mode = 2;
-	else if((rget("csperm") & (1<<13|1<<14)) == 0)
+	else if((rget("csperm") & 1<<13) != 0 && (rget("efer") & EferLme) != 0)
+		step.mode = 8;
+	else if((rget("csperm") & 1<<14) == 0)
 		step.mode = 2;
 	else
 		step.mode = 4;
-	step.asz = step.osz = step.mode;
+	step.asz = step.mode;
+	step.osz = step.mode == 2 ? 2 : 4;
 	if(grab() < 0 || parseoper() < 0)
 		return 0;
 //	print("flags=%#ux modrm=%#ux sib=%#ux disp=%#ullx imm=%#ullx\n", step.flags, step.modrm, step.sib, step.disp, step.imm);
@@ -1170,7 +1231,11 @@ x86step0(void)
 		if((step.flags & (INSREP|INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}
 		if(opread(&step.op[1], &val) < 0) return 0;
 		if((u8int)step.inf == OMOVSX)
-			val = step.op[1].sz == 1 ? (uvlong)(s8int)val : (uvlong)(s16int)val;
+			switch(step.op[1].sz){
+			case 1: val = (s8int)val; break;
+			case 2: val = (s16int)val; break;
+			case 4: val = (s32int)val; break;
+			}
 		else
 			val = step.op[1].sz == 1 ? (u8int)val : (u16int)val;
 		if(opwrite(&step.op[0], val) < 0) return 0;

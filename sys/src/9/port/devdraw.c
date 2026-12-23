@@ -2174,15 +2174,17 @@ imagesubpix(Memimage *i)
 }
 
 /*
- * The vertical blank, for /dev/draw/n/vblank. blankleft, set by the
- * screen's driver, returns in how many lines the main display's next
- * blank begins; 0 if it can't tell at this moment, -1 if it can't at
- * all, and then a 60 Hz timer stands in. The rest is done here: the
- * times of a line and of a frame are measured, and corrected from one
- * look at the line in each frame waited for, a while before its end.
+ * The vertical blank, for /dev/draw/n/vblank, of the monitor the
+ * client's window is on. blankleft, set by the screen's driver, returns
+ * in how many lines the next blank begins of the monitor that shows the
+ * screen from the point given; 0 if it can't tell at this moment, -1 if
+ * it can't at all, and then a 60 Hz timer stands in. The rest is done
+ * here, for each monitor on its own: the times of a line and of a frame
+ * are measured, and corrected from one look at the line in each frame
+ * waited for, a while before its end.
  * Nothing runs while nobody reads. Times are uptimes, which don't jump.
  */
-int	(*blankleft)(void);
+int	(*blankleft)(Point);
 
 enum {
 	Second	= 1000000000,
@@ -2190,7 +2192,9 @@ enum {
 	Nlook	= 80,
 };
 
-static struct {
+typedef struct Vb Vb;
+struct Vb
+{
 	QLock;
 	uvlong	msc;		/* blanks so far */
 	vlong	time;		/* of the last */
@@ -2198,16 +2202,20 @@ static struct {
 	vlong	line;		/* a line's time, 0 for the timer */
 	vlong	seen;		/* last look at the line */
 	Lock	look;		/* keeps a process from sched while it measures */
-} vb;
+};
+static Vb vbs[nelem(mousedisp)];
 
 /* the lines left, and the time that was so */
 static int
-vbleft(vlong *time)
+vbleft(Vb *vb, vlong *time)
 {
 	int l, s;
+	Point p;
 
+	l = vb - vbs;
+	p = l < nmousedisp ? mousedisp[l].min : ZP;
 	s = splhi();
-	l = blankleft != nil ? blankleft() : -1;
+	l = blankleft != nil ? blankleft(p) : -1;
 	todget(nil, nil, nil, time);
 	splx(s);
 	return l;
@@ -2260,14 +2268,14 @@ nap(vlong ns)
 
 /* the last blank was at t */
 static void
-vblast(vlong t)
+vblast(Vb *vb, vlong t)
 {
 	vlong n;
 
-	n = (t - vb.time + vb.period/2)/vb.period;
+	n = (t - vb->time + vb->period/2)/vb->period;
 	if(n > 0)
-		vb.msc += n;
-	vb.time = t;
+		vb->msc += n;
+	vb->time = t;
 }
 
 /*
@@ -2278,7 +2286,7 @@ vblast(vlong t)
  * frame apart, which they could be if other processes ran.
  */
 static int
-vbmeasure(void)
+vbmeasure(Vb *vb)
 {
 	int i, n, left, left0, last;
 	vlong t, t0, tlast, end[2], line;
@@ -2287,9 +2295,9 @@ vbmeasure(void)
 	line = 0;
 	left0 = last = 0;
 	t0 = tlast = 0;
-	lock(&vb.look);
+	lock(&vb->look);
 	for(i=0; i<Nlook && n<2; i++){
-		left = vbleft(&t);
+		left = vbleft(vb, &t);
 		if(left < 0)
 			break;
 		if(last != 0 && (left == 0 || left >= last)){
@@ -2310,88 +2318,127 @@ vbmeasure(void)
 		}
 		microdelay(1000);
 	}
-	unlock(&vb.look);
+	unlock(&vb->look);
 	if(n < 2)
 		return 0;
 	t = end[1] - end[0];
 	if(t < Second/250 || t > Second/28)
 		return 0;
-	vb.line = line;
-	vb.period = t;
-	vb.seen = end[1];
-	vblast(end[1]);
+	vb->line = line;
+	vb->period = t;
+	vb->seen = end[1];
+	vblast(vb, end[1]);
 	return 1;
 }
 
 /* brings vb up to date, by a look at the line */
 static void
-vbupdate(void)
+vbupdate(Vb *vb)
 {
 	int left;
 	vlong t, n, off;
 
-	left = vbleft(&t);
-	if(left > 0 && vb.line != 0 && t-vb.seen < Second){
-		off = t + left*vb.line - vb.time;
-		n = (off + vb.period/2)/vb.period;
-		off -= n*vb.period;
-		if(off < vb.period/50 && off > -vb.period/50){
-			vb.time += off/2;
+	left = vbleft(vb, &t);
+	if(left > 0 && vb->line != 0 && t-vb->seen < Second){
+		off = t + left*vb->line - vb->time;
+		n = (off + vb->period/2)/vb->period;
+		off -= n*vb->period;
+		if(off < vb->period/50 && off > -vb->period/50){
+			vb->time += off/2;
 			if(n > 0)
-				vb.period += off/n/4;
-			vb.seen = t;
+				vb->period += off/n/4;
+			vb->seen = t;
 		}else
-			vb.line = 0;	/* another mode */
+			vb->line = 0;	/* another mode */
 	}
 	if(left < 0)
-		vb.line = 0;
-	else if(vb.line == 0 || t-vb.seen >= Second){
-		vb.line = 0;
-		vbmeasure();
+		vb->line = 0;
+	else if(vb->line == 0 || t-vb->seen >= Second){
+		vb->line = 0;
+		vbmeasure(vb);
 	}
-	vbleft(&t);
-	if(vb.line == 0){
-		vb.period = Second/60;
-		vblast(t - t%vb.period);
-	}else if(t-vb.time >= vb.period)
-		vblast(t - (t-vb.time)%vb.period);
+	vbleft(vb, &t);
+	if(vb->line == 0){
+		vb->period = Second/60;
+		vblast(vb, t - t%vb->period);
+	}else if(t-vb->time >= vb->period)
+		vblast(vb, t - (t-vb->time)%vb->period);
 }
 
-/* waits for the next blank */
+/*
+ * what is drawn but not shown is composed, and the GPU sent to work,
+ * while a client waits for the blank: its flush in it is then left with
+ * the copy to the monitor alone
+ */
 static void
-vblank(uvlong *msc, vlong *ust)
+vbready(void)
+{
+	if(!sdraw.softscreen)
+		return;
+	dlock();
+	if(waserror()){
+		dunlock();
+		nexterror();
+	}
+	compflush();
+	if(gpuflush != nil)
+		gpuflush();
+	dunlock();
+	poperror();
+}
+
+/* the monitor cl's window is on; the main one if it has none */
+static Vb*
+clientvb(Client *cl)
+{
+	DImage *d;
+	int i, m;
+
+	m = -1;
+	dlock();
+	for(i=0; i<NHASH && m<0; i++)
+		for(d=cl->dimage[i]; d!=nil && m<0; d=d->next)
+			if(d->image != nil && d->image->layer != nil)
+				m = imagemon(d->image);
+	dunlock();
+	return &vbs[m < 0 ? 0 : m];
+}
+
+/* waits for the next blank of a monitor */
+static void
+vblank(Vb *vb, uvlong *msc, vlong *ust)
 {
 	uvlong last;
 	vlong t, now, ns;
 
-	eqlock(&vb);
+	eqlock(vb);
 	if(waserror()){
-		qunlock(&vb);
+		qunlock(vb);
 		nexterror();
 	}
-	vbupdate();
-	last = vb.msc;
-	while(vb.msc == last){
-		vbleft(&now);
-		t = vb.time + vb.period - now;
-		if(vb.line != 0 && t > vb.period/4 + Msec/2)
-			t -= vb.period/4;
+	vbupdate(vb);
+	last = vb->msc;
+	while(vb->msc == last){
+		vbleft(vb, &now);
+		t = vb->time + vb->period - now;
+		if(vb->line != 0 && t > vb->period/4 + Msec/2)
+			t -= vb->period/4;
 		if(t < Msec/50)
 			t = Msec/50;
-		qunlock(&vb);
+		qunlock(vb);
 		if(waserror()){
-			qlock(&vb);
+			qlock(vb);
 			nexterror();
 		}
 		nap(t);
 		poperror();
-		qlock(&vb);
-		vbupdate();
+		qlock(vb);
+		vbupdate(vb);
 	}
-	*msc = vb.msc;
+	*msc = vb->msc;
 	todget(&ns, nil, nil, &now);
-	*ust = ns - (now - vb.time);
-	qunlock(&vb);
+	*ust = ns - (now - vb->time);
+	qunlock(vb);
 	poperror();
 }
 
@@ -2609,8 +2656,10 @@ drawread(Chan *c, void *a, long n, vlong off)
 
 	cl = drawclient(c);
 	if(QID(c->qid) == Qvblank){
-		vblank(&msc, &ust);
-		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud\n", msc, ust, cl->nflush);
+		vbready();
+		vblank(clientvb(cl), &msc, &ust);
+		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud held %d\n",
+			msc, ust, cl->nflush, sdraw.softscreen);
 		return readstr(0, a, n, buf);
 	}
 	if(QID(c->qid) == Qvideo){

@@ -731,46 +731,60 @@ qhadvanced(void *a)
 
 /*
  * called when a qh is removed, to be sure the hw is not
- * keeping pointers into it.
+ * keeping pointers into it.  Intel's controllers may write
+ * to it once more after the first async advance: wait for two.
  */
 static void
 qhcoherency(Ctlr *ctlr)
 {
-	int i;
+	int i, n;
 
 	qlock(&ctlr->doorbell);
-	ctlr->opio->cmd |= Ciasync;	/* ask for intr. on async advance */
-	coherence();
-	for(i = 0; i < 3 && qhadvanced(ctlr) == 0; i++){
-		while(waserror())
-			;
-		tsleep(ctlr, qhadvanced, ctlr, Abortdelay);
-		poperror();
+	for(n = 0; n < 2; n++){
+		ctlr->opio->cmd |= Ciasync;	/* ask for intr. on async advance */
+		coherence();
+		for(i = 0; i < 3 && qhadvanced(ctlr) == 0; i++){
+			while(waserror())
+				;
+			tsleep(ctlr, qhadvanced, ctlr, Abortdelay);
+			poperror();
+		}
+		dprint("ehci: qhcoherency: doorbell %d\n", qhadvanced(ctlr));
+		if(qhadvanced(ctlr) == 0){
+			print("ehci: async advance doorbell did not ring\n");
+			ctlr->opio->cmd &= ~Ciasync;	/* try to clean */
+			break;
+		}
 	}
-	dprint("ehci: qhcoherency: doorbell %d\n", qhadvanced(ctlr));
-	if(i == 3)
-		print("ehci: async advance doorbell did not ring\n");
-	ctlr->opio->cmd &= ~Ciasync;	/* try to clean */
 	qunlock(&ctlr->doorbell);
+}
+
+/*
+ * take a ctl/bulk qh out of the circular list.
+ * ctlr must be ilocked.
+ */
+static void
+qhunlink(Ctlr *ctlr, Qh *qh)
+{
+	Qh *q;
+
+	for(q = ctlr->qhs; q->next != qh; q = q->next)
+		if(q->next == ctlr->qhs)
+			panic("ehci: qhunlink: no qh");
+	q->next = qh->next;
+	q->link = qh->link;
+	coherence();
 }
 
 static void
 qhfree(Ctlr *ctlr, Qh *qh)
 {
 	Td *td;
-	Qh *q;
 
 	ilock(ctlr);
-	if(qh->sched < 0){
-		for(q = ctlr->qhs; q != nil; q = q->next)
-			if(q->next == qh)
-				break;
-		if(q == nil)
-			panic("qhfree: nil q");
-		q->next = qh->next;
-		q->link = qh->link;
-		coherence();
-	}else
+	if(qh->sched < 0)
+		qhunlink(ctlr, qh);
+	else
 		unschedq(ctlr, qh);
 	qh->state = Qfree;	/* paranoia */
 	iunlock(ctlr);
@@ -2186,6 +2200,37 @@ aborttds(Qh *qh)
 }
 
 /*
+ * Stop a qh whose Tds are about to be released.
+ * The hw writes back the qh it is working on, and with that may
+ * undo a halt set by us: a ctl/bulk qh must be out of the list, and
+ * the hw done with it, before we touch it.  Otherwise a device that
+ * answers late has its data put in memory already freed.
+ */
+static void
+qhstop(Ctlr *ctlr, Qh *qh)
+{
+	if(qh->sched >= 0){
+		ilock(ctlr);
+		aborttds(qh);
+		iunlock(ctlr);
+		while(waserror())
+			;
+		tsleep(&up->sleep, return0, 0, Abortdelay);
+		poperror();
+		return;
+	}
+	ilock(ctlr);
+	qhunlink(ctlr, qh);
+	iunlock(ctlr);
+	qhcoherency(ctlr);
+	ilock(ctlr);
+	aborttds(qh);
+	qhlinkqh(qh, ctlr->qhs->next);
+	qhlinkqh(ctlr->qhs, qh);
+	iunlock(ctlr);
+}
+
+/*
  * Some controllers do not post the usb/error interrupt after
  * the work has been done. It seems that we must poll for them.
  */
@@ -2300,16 +2345,13 @@ epiowait(Hci *hp, Qio *io, int tmout, ulong load)
 		timedout = 1;
 	}else if(qh->state != Qdone && qh->state != Qclose)
 		panic("ehci: epio: queue state %d", qh->state);
-	if(timedout){
-		aborttds(qh);
-		qh->state = Qdone;
-		if(io->err == nil)
+	if(timedout || qh->state == Qclose){
+		if(qh->state != Qclose)
+			qh->state = Qdone;
+		if(timedout && io->err == nil)
 			io->err = "request timed out";
 		iunlock(ctlr);
-		while(waserror())
-			;
-		tsleep(&up->sleep, return0, 0, Abortdelay);
-		poperror();
+		qhstop(ctlr, qh);
 		ilock(ctlr);
 	}
 	if(qh->state != Qclose)
@@ -2402,9 +2444,9 @@ epio(Ep *ep, Qio *io, void *a, long count, int mustlock)
 		qh->state = Qrun;
 		coherence();
 		qhlinktd(qh, td0);
-		ctlr->nreqs++;
-		ctlr->load += load;
 	}
+	ctlr->nreqs++;		/* epiowait takes them back, even if closed */
+	ctlr->load += load;
 	iunlock(ctlr);
 
 	if(ctlr->poll.does)

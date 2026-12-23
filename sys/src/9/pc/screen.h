@@ -174,7 +174,7 @@ extern void	vgabootcons(VGAscr*, char*);
 extern void	vgabootdpi(VGAscr*);
 extern void	(*drawscreengone)(void);
 extern int	drawscreenused(void);
-extern int	(*blankleft)(void);
+extern int	(*blankleft)(Point);
 extern void	vgalinearpci(VGAscr*);
 extern void	vgalinearaddr(VGAscr*, uvlong, vlong);
 extern void	vgablank(VGAscr*, int);

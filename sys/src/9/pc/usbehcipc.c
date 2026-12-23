@@ -136,6 +136,9 @@ shutdown(Hci *hp)
 	/* disable interrupts */
 	opio->intr = 0;
 
+	/* halt it: the reset of a running controller is undefined */
+	ehcirun(ctlr, 0);
+
 	/* controller reset */
 	opio->cmd |= Chcreset;
 	coherence();
@@ -147,7 +150,6 @@ shutdown(Hci *hp)
 	if(i >= 100)
 		print("ehci %#p controller reset timed out\n", ctlr->capio);
 	delay(100);
-	ehcirun(ctlr, 0);
 	opio->frbase = 0;
 	iunlock(ctlr);
 }

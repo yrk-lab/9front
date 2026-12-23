@@ -32,7 +32,7 @@ extern int	drawdpi;
 extern int	drawsubpix;
 extern int	subpixorder(char*);
 extern void	(*drawscreengone)(void);
-extern int	(*blankleft)(void);
+extern int	(*blankleft)(Point);
 
 #define ishwimage(i)	1		/* for ../port/devdraw.c */
 

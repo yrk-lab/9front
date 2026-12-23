@@ -319,6 +319,7 @@ struct Vblank
 	uvlong		msc;	/* blanks so far */
 	vlong		ust;	/* nsec(2) when this one began */
 	ulong		shown;	/* this connection's visible flushes */
+	int		held;	/* drawing shows only at a visible flush */
 };
 
 struct Image
