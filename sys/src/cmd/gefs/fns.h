@@ -56,6 +56,7 @@ void	qput(Syncq*, Qent);
 
 Arena*	getarena(vlong);
 void	syncblk(Blk*);
+void	flushdev(void);
 void	enqueue(Blk*);
 void	epochstart(int);
 void	epochend(int);

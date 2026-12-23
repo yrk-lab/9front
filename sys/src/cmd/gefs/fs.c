@@ -97,6 +97,7 @@ wrwait(void)
 	aincv(&fs->qgen, 1);
 	while(fs->syncing != 0)
 		rsleep(&fs->syncrz);
+	flushdev();
 	tracev("flushed", agetv(&fs->qgen));
 }
 
@@ -775,7 +776,8 @@ clunkmount(Mount *mnt)
 	if(mnt == nil)
 		return;
 	qlock(&fs->mountlk);
-	if(aincl(&mnt->ref, -1) == 0){
+	if(aincl(&mnt->ref, -1) == 0
+	&& !((mnt->flag & Lmut) && ((Tree*)agetp(&mnt->root))->dirty)){
 		pp = nil;
 		for(p = agetp(&fs->mounts); p != nil; p = p->next){
 			if(p == mnt)

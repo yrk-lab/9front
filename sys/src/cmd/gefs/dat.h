@@ -592,6 +592,7 @@ struct Gefs {
 	Syncq	syncq[32];
 
 	int	fd;
+	int	rawfd;
 	Along	rdonly;
 	int	noauth;
 
