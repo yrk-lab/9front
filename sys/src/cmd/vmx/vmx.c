@@ -459,6 +459,7 @@ exitproc(void *)
 	}
 }
 
+uvlong tscbase;	/* the host's TSC when the guest's was 0 */
 vlong timerevent = -1;
 Lock timerlock;
 int timerid;
@@ -880,6 +881,12 @@ threadmain(int argc, char **argv)
 		biosregions();
 	apicinit();
 	vmxsetup();
+	/*
+	 * The guest's TSC has to go on while we handle an exit:
+	 * the timers it is measured against do.
+	 */
+	cycles(&tscbase);
+	rset("tscoffset", -tscbase);
 	hypervinit();
 	mksegment(segname);
 	if(biosfile != nil)
