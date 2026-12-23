@@ -6,9 +6,10 @@
  *
  * The firmware's decoder is a component of its MMAL, reached by
  * messages over VCHIQ: Linux's mmal-msg.h and mmal-vchiq.c. The
- * frames go in and come out by DMA. They come out in the order they
- * are shown in, each with the time stamp it went in with, which here
- * is its number; that says which surface it is for.
+ * frames go in and come out by DMA, each with the time stamp it went
+ * in with, which here is its number; that says which surface it is
+ * for. By itself the firmware gives them in the order they are shown
+ * in, some frames late: vcsps.c has it give each at once.
  *
  * Needs start.elf: start_cd.elf, which gpu_mem=16 loads, has no codecs.
  */
@@ -68,9 +69,11 @@ enum {
 	Maxin		= 4,		/* buffers */
 	Maxout		= 16,
 	Insize		= 128*1024,
+	Room		= 256,		/* for parameter sets to grow by */
 	Maxmb		= 120,		/* a side: it decodes up to 1920x1088 */
 	Timeout		= 2000,		/* ms */
 	Maxlate		= 3,
+	Maxfmt		= 3,
 };
 
 typedef struct Hdr Hdr;
@@ -176,11 +179,13 @@ struct Stream
 	int	ninfree, noutthere;	/* buffers of ours free, and with the firmware */
 	int	npending;	/* in vid.out */
 	int	nlate;		/* frames in a row that did not come out */
+	int	nfmt;		/* times the output was set up since a frame came */
 	u32int	seq;		/* the last frame's */
 	uchar	*surf[Avcmaxsurf];
 	u32int	want[Avcmaxsurf];	/* the frame it is for, */
 	int	have[Avcmaxsurf];	/* which is there */
 	uvlong	t[Avcmaxsurf];
+	uchar	sps[1024];
 	uchar	*spare;		/* for a frame no surface is for any more */
 	int	pitch, rows;
 	ulong	size;
@@ -195,6 +200,8 @@ struct Out
 	u32int	seq;
 	u32int	ctx;
 };
+
+int	vcsps(uchar*, int, uchar*, int);
 
 static struct {
 	QLock;			/* a call at a time */
@@ -459,7 +466,7 @@ reformat(Stream *s)
 	s->running = 0;
 	/* disabling the port cuts off a frame on its way */
 	vcwaitfor(s, drained, s, Timeout);
-	if(action(s, &s->out, Adisable) < 0 || outport(s) < 0){
+	if(++s->nfmt > Maxfmt || action(s, &s->out, Adisable) < 0 || outport(s) < 0){
 		print("vcvid: cannot set up the output again\n");
 		s->dead = 1;
 		wakeup(s);
@@ -495,6 +502,7 @@ fetch(Out *o)
 		if(o->n != 0 && i < s->v->nsurf){
 			s->v->busy += fastticks2ns(fastticks(nil) - s->t[i]);
 			s->v->frames++;
+			s->nfmt = 0;
 			if(o->flags & Bcorrupt)
 				s->v->bad++;
 			coherence();
@@ -545,6 +553,50 @@ canfeed(void *a)
 	return s->ninfree > 0 || s->newfmt || s->dead;
 }
 
+/*
+ * the first of the NAL units in p that end at e: its header byte, or e
+ */
+static uchar*
+nalunit(uchar *p, uchar *e)
+{
+	for(; e - p > 3; p++)
+		if(p[0] == 0 && p[1] == 0 && p[2] == 1)
+			return p + 3;
+	return e;
+}
+
+/* change the sequence parameter sets among the frame's data: its new size */
+static ulong
+setparams(Stream *s, uchar *data, ulong ndata)
+{
+	uchar *p, *q, *e, *lim;
+	int n;
+
+	e = data + ndata;
+	lim = data + s->v->maxdata + Room;
+	for(p = nalunit(data, e); p < e; p = nalunit(p, e)){
+		switch(*p & 31){
+		case 1:
+		case 5:
+			return e - data;	/* they come before the slices */
+		case 7:
+			q = nalunit(p, e);
+			if(q < e)
+				q -= 3;
+			while(q > p && q[-1] == 0)
+				q--;
+			n = vcsps(s->sps, sizeof s->sps, p, q - p);
+			if(n == 0 || n - (q - p) > lim - e)
+				break;
+			memmove(p + n, q, e - q);
+			memmove(p, s->sps, n);
+			e += n - (q - p);
+			p += n;
+		}
+	}
+	return e - data;
+}
+
 static char*
 viddecode(Video *v, uchar *param, ulong, ulong ndata)
 {
@@ -562,6 +614,7 @@ viddecode(Video *v, uchar *param, ulong, ulong ndata)
 	coherence();
 	s->want[surf] = s->seq;
 	s->t[surf] = fastticks(nil);
+	ndata = setparams(s, v->data, ndata);
 	for(o = 0; o < ndata; o += n){
 		n = ndata - o;
 		if(n > Insize)
@@ -800,7 +853,7 @@ vidopen(Video *v)
 	s->size = s->pitch*s->rows*3/2;
 	v->maxparam = Avcparamsz;
 	v->maxdata = v->mbw*v->mbh*400 + 64*1024;	/* no macroblock takes more than 400 bytes */
-	v->data = mallocalign(v->maxdata + 4, 64, 0, 0);
+	v->data = mallocalign(v->maxdata + Room + 4, 64, 0, 0);
 	s->spare = mallocalign(s->size, 64, 0, 0);
 	if(v->data == nil || s->spare == nil)
 		goto Nomem;
