@@ -2045,51 +2045,6 @@ static struct {
 	int	total;		/* a frame's lines, 0 for the timer */
 } vb;
 
-typedef struct Nap Nap;
-struct Nap
-{
-	Timer;
-	Rendez	r;
-	int	done;
-};
-
-static void
-napwake(Ureg*, Timer *t)
-{
-	Nap *n;
-
-	n = t->ta;
-	n->done = 1;
-	wakeup(&n->r);
-}
-
-static int
-napdone(void *a)
-{
-	return ((Nap*)a)->done;
-}
-
-/* tsleep counts in ms, too coarse to wake within the blank */
-static void
-nap(vlong ns)
-{
-	Nap n;
-
-	memset(&n, 0, sizeof n);
-	n.tmode = Trelative;
-	n.tns = ns;
-	n.tf = napwake;
-	n.ta = &n;
-	timeradd(&n);
-	if(waserror()){
-		timerdel(&n);
-		nexterror();
-	}
-	sleep(&n.r, napdone, &n);
-	poperror();
-	timerdel(&n);
-}
-
 /* the line, and the time it was read at */
 static int
 vbline(int *total, vlong *time)
@@ -2106,29 +2061,77 @@ vbline(int *total, vlong *time)
 	return l;
 }
 
+typedef struct Nap Nap;
+struct Nap
+{
+	Timer;
+	Rendez	r;
+	int	done;
+	int	line;		/* when it ended, however late the process runs */
+	int	total;
+	vlong	time;
+};
+
+static void
+napwake(Ureg*, Timer *t)
+{
+	Nap *n;
+
+	n = t->ta;
+	n->line = vbline(&n->total, &n->time);
+	n->done = 1;
+	wakeup(&n->r);
+}
+
+static int
+napdone(void *a)
+{
+	return ((Nap*)a)->done;
+}
+
+/* tsleep counts in ms, too coarse to wake within the blank */
+static void
+nap(Nap *n, vlong ns)
+{
+	memset(n, 0, sizeof *n);
+	n->tmode = Trelative;
+	n->tns = ns;
+	n->tf = napwake;
+	n->ta = n;
+	timeradd(n);
+	if(waserror()){
+		timerdel(n);
+		nexterror();
+	}
+	sleep(&n->r, napdone, n);
+	poperror();
+	timerdel(n);
+}
+
 /* the period, from two lines less than a frame apart; 0 if that fails */
 static vlong
 vbmeasure(void)
 {
-	int i, l0, l1, total, total1;
-	vlong t0, t1, period;
+	Nap n;
+	int i, l0, l1, total;
+	vlong t0, dt, period;
 
 	for(i=0; i<5; i++){
 		l0 = vbline(&total, &t0);
 		if(l0 < 0)
 			return 0;
-		nap(3*Msec);
-		l1 = vbline(&total1, &t1);
-		if(l1 < 0 || total1 != total)
+		nap(&n, 3*Msec);
+		if(n.line < 0 || n.total != total)
 			return 0;
-		if(t1-t0 > 4*Msec)
+		dt = n.time - t0;
+		if(dt > 4*Msec)
 			continue;
-		l1 -= l0;
+		l1 = n.line - l0;
 		if(l1 < 0)
 			l1 += total;
 		if(l1 == 0)
 			return 0;
-		period = (t1-t0)*total/l1;
+		period = dt*total/l1;
 		if(period >= Second/250 && period <= Second/20)
 			return period;
 	}
@@ -2169,6 +2172,7 @@ vbupdate(void)
 static void
 vblank(uvlong *msc, vlong *ust)
 {
+	Nap n;
 	uvlong last;
 	vlong t, now, ns;
 
@@ -2188,7 +2192,7 @@ vblank(uvlong *msc, vlong *ust)
 			qlock(&vb);
 			nexterror();
 		}
-		nap(t);
+		nap(&n, t);
 		poperror();
 		qlock(&vb);
 		now = vbupdate();
