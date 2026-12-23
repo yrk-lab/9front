@@ -12,6 +12,7 @@ draw \- screen graphics
 .BI /dev/draw/ n /colormap
 .BI /dev/draw/ n /refresh
 .BI /dev/draw/ n /vblank
+.BI /dev/draw/ n /video
 
 .ft L
 #include <u.h>
@@ -76,8 +77,9 @@ to access the
 .BR data ,
 .BR colormap ,
 .BR refresh ,
+.BR vblank ,
 and
-.B vblank
+.B video
 files associated with the connection.
 .PP
 Via the 
@@ -1109,6 +1111,77 @@ See
 .I waitvblank
 in
 .IR graphics (2).
+.PP
+The
+.B video
+file decodes H.264 in hardware.
+It can be opened only where the display's driver has a decoder.
+Each open is a stream of its own:
+the client reads the stream's headers itself, and writes messages that say
+how to decode each frame and when to put one into images.
+A message begins with its size in bytes, the size included, and its type,
+and may span writes.
+Numbers are little-endian.
+.TP
+.IB size [4]
+.BI O
+.IB mbw [2]
+.IB mbh [2]
+.IB nsurf [1]
+.br
+Start, with frames of
+.I mbw
+by
+.I mbh
+macroblocks of 16 by 16 pixels, and
+.I nsurf
+of them, at most 17, kept by the decoder.
+.TP
+.IB size [4]
+.BI D
+.IB nparam [4]
+.IB param [ nparam ]
+.I data
+.br
+Decode a frame.
+.I Param
+is described in
+.BR /sys/include/avc.h ;
+.I data
+is the coded frame, as it stands in the stream.
+The write returns when the frame before it is done.
+.TP
+.IB size [4]
+.BI S
+.IB surf [1]
+.IB yid [4]
+.IB uid [4]
+.IB vid [4]
+.IB x [2]
+.IB y [2]
+.br
+Wait for decoding to end, and copy the frame numbered
+.I surf
+into three
+.B k8
+images, as
+.B V
+takes them.
+The part copied begins at
+.IR x ,
+.IR y ,
+both even, and is as large as the first image;
+the other two are half its size, rounded up.
+.PP
+A bad message is refused with an error, and ends the stream.
+A read of the file returns a line such as
+.IP
+.EX
+h264 frames 250 bad 0 busy 670026296
+.EE
+.PP
+with how many frames were decoded, on how many of them the decoder failed,
+and the nanoseconds it took.
 .SH SOURCE
 .B /sys/src/9/port/devdraw.c
 .br
