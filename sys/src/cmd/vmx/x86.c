@@ -385,7 +385,7 @@ enum {
 	OREP,	OREPNE,	ORET,	OSBB,	OSCAS,	OSEG,	OSTOS,	OSUB,
 	OTEST,	OXCHG,	OXLAT,	OXOR,	OROL,	OROR,	ORCL,	ORCR,
 	OSHL,	OSHR,	OSAR,	ONOT,	ONEG,	ODIV,	OIDIV,	OMUL,
-	OJMP,
+	OJMP,	OMOVZX,	OMOVSX,	OTWO,
 };
 
 static char *onames[] = {
@@ -394,7 +394,7 @@ static char *onames[] = {
 	[OOR]"OOR", [OOSZ]"OOSZ", [OOUTS]"OOUTS", [OPOP]"OPOP", [OPOPA]"OPOPA", [OPOPF]"OPOPF", [OPUSH]"OPUSH", [OPUSHA]"OPUSHA", [OPUSHF]"OPUSHF",
 	[OREP]"OREP", [OREPNE]"OREPNE", [ORET]"ORET", [OSBB]"OSBB", [OSCAS]"OSCAS", [OSEG]"OSEG", [OSTOS]"OSTOS", [OSUB]"OSUB",
 	[OTEST]"OTEST", [OXCHG]"OXCHG", [OXLAT]"OXLAT", [OXOR]"OXOR", [OEX]"OEX", [OROL]"OROL", [OROR]"OROR", [ORCL]"ORCL", [ORCR]"ORCR",
-	[OSHL]"OSHL", [OSHR]"OSHR", [OSAR]"OSAR", [ONOT]"ONOT", [ONEG]"ONEG", [ODIV]"ODIV", [OIDIV]"OIDIV", [OMUL]"OMUL", [OJMP]"OJMP"
+	[OSHL]"OSHL", [OSHR]"OSHR", [OSAR]"OSAR", [ONOT]"ONOT", [ONEG]"ONEG", [ODIV]"ODIV", [OIDIV]"OIDIV", [OMUL]"OMUL", [OJMP]"OJMP", [OMOVZX]"OMOVZX", [OMOVSX]"OMOVSX", [OTWO]"OTWO"
 };
 #define enumconv(x,buf,tab) ((x)<nelem(tab)?(tab)[x]:(sprint(buf,"%d",(x)),buf))
 
@@ -430,12 +430,13 @@ enum {
 	AMODRM = 0x80,
 	AEb = 0x80,	AEv = 0x81,
 	AGb = 0x90,	AGv = 0x91,
+	AEw = 0x83,
 	ASw = 0xA3,
 };
 
 static char *anames[] = {
 	[ANOPE]"ANOPE",	[AEb]"AEb",	[AEv]"AEv",	[AGb]"AGb",	[AGv]"AGv",	[AIb]"AIb",	[AIz]"AIz",
-	[ASw]"ASw",	[AOb]"AOb",	[AOv]"AOv",
+	[ASw]"ASw",	[AEw]"AEw",	[AOb]"AOb",	[AOv]"AOv",
 	[ACS]"ACS",	[ADS]"ADS",	[AES]"AES",	[AFS]"AFS",	[AGS]"AGS",	[ASS]"ASS",
 	[AAXb]"AAXb",	[ABXb]"ABXb",	[ACXb]"ACXb",	[ADXb]"ADXb",	[ABPb]"ABPb",	[ASPb]"ASPb",	[ASIb]"ASIb",	[ADIb]"ADIb",
 	[AAXv]"AAXv",	[ABXv]"ABXv",	[ACXv]"ACXv",	[ADXv]"ADXv",	[ABPv]"ABPv",	[ASPv]"ASPv",	[ASIv]"ASIv",	[ADIv]"ADIv",
@@ -447,7 +448,7 @@ static char *anames[] = {
 /* we only care about operations that can go to memory */
 static u32int optab[256] = {
 /*0*/	O(OADD,AEb,AGb), O(OADD,AEv,AGv), O(OADD,AGb,AEb), O(OADD,AGv,AEv), O(OADD,AAXb,AIb), O(OADD,AAXz,AIz), O(OPUSH,AES,0), O(OPOP,AES,0),
-	O(OOR,AEb,AGb), O(OOR,AEv,AGv), O(OOR,AGb,AEb), O(OOR,AGv,AEv), O(OOR,AAXb,AIb), O(OOR,AAXz,AIz), O(OPUSH,ACS,0), 0,
+	O(OOR,AEb,AGb), O(OOR,AEv,AGv), O(OOR,AGb,AEb), O(OOR,AGv,AEv), O(OOR,AAXb,AIb), O(OOR,AAXz,AIz), O(OPUSH,ACS,0), OTWO,
 	
 /*1*/	O(OADC,AEb,AGb), O(OADC,AEv,AGv), O(OADC,AGb,AEb), O(OADC,AGv,AEv), O(OADC,AAXb,AIb), O(OADC,AAXz,AIz), O(OPUSH,ASS,0), O(OPOP,ASS,0),
 	O(OSBB,AEb,AGb), O(OSBB,AEv,AGv), O(OSBB,AGb,AEb), O(OSBB,AGv,AEv), O(OSBB,AAXb,AIb), O(OSBB,AAXz,AIz), O(OPUSH,ADS,0), O(OPOP,ADS,0),
@@ -511,6 +512,18 @@ static u32int optabC7[8] = {O(OMOV,AEv,AIz)};
 static u32int optabF6[8] = {O(OTEST,AEb,AIb), 0, O(ONOT,AEb,0), O(ONEG,AEb,0), O(OMUL,AAXb,AEb), O(OIMUL,AAXb,0), O(ODIV,AAXb,0), O(OIDIV,AAXb,0)};
 static u32int optabF7[8] = {O(OTEST,AEv,AIz), 0, O(ONOT,AEv,0), O(ONEG,AEv,0), O(OMUL,AAXv,AEv), O(OIMUL,AAXv,0), O(ODIV,AAXv,0), O(OIDIV,AAXv,0)};
 static u32int optabFE[8] = {O(OINC,AEb,0),O(ODEC,AEb,0)};
+/* two-byte opcodes after 0x0f: index by the second byte */
+static u32int
+optwo(int op)
+{
+	switch(op){
+	case 0xb6: return O(OMOVZX,AGv,AEb);
+	case 0xb7: return O(OMOVZX,AGv,AEw);
+	case 0xbe: return O(OMOVSX,AGv,AEb);
+	case 0xbf: return O(OMOVSX,AGv,AEw);
+	}
+	return 0;
+}
 static u32int optabFF[8] = {O(OINC,AEv,0),O(ODEC,AEv,0),OCALL,OCALL,OJMP,OJMP,O(OPUSH,AEv,0),0};
 
 typedef struct Instr Instr;
@@ -677,6 +690,12 @@ again:
 	case OOSZ: step.flags |= INSOSZ; step.osz = step.osz == 2 ? 4 : 2; goto again;
 	case OASZ: step.flags |= INSASZ; step.asz = step.asz == 2 ? 4 : 2; goto again;
 	case OSEG: step.seg = inf >> 8; goto again;
+	case OTWO:
+		op = fetch8(0);
+		if(op < 0) return -1;
+		inf = optwo(op);
+		if(inf == 0){ giveup(); return -1; }
+		break;
 	}
 	step.opcode = op;
 	if((u8int)(inf >> 8) >= AMODRM || (u8int)(inf >> 16) >= AMODRM || inf == OEX){
@@ -1145,6 +1164,15 @@ x86step0(void)
 	case OMOV:
 		if((step.flags & (INSREP|INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}
 		if(opread(&step.op[1], &val) < 0) return 0;
+		if(opwrite(&step.op[0], val) < 0) return 0;
+		return 1;
+	case OMOVZX: case OMOVSX:
+		if((step.flags & (INSREP|INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}
+		if(opread(&step.op[1], &val) < 0) return 0;
+		if((u8int)step.inf == OMOVSX)
+			val = step.op[1].sz == 1 ? (uvlong)(s8int)val : (uvlong)(s16int)val;
+		else
+			val = step.op[1].sz == 1 ? (u8int)val : (u16int)val;
 		if(opwrite(&step.op[0], val) < 0) return 0;
 		return 1;
 	case OSTOS: case OLODS: case OMOVS:
