@@ -98,6 +98,8 @@ const char ellipsis[] = "...";
 int ellipsisw;
 int spacew;
 
+void initicons(void);
+
 void*
 emalloc(ulong n)
 {
@@ -324,6 +326,8 @@ eresize(int new)
 
 	if(new && getwindow(display, Refnone)<0)
 		sysfatal("cannot reattach: %r");
+	if(new)
+		initicons();	/* the font follows the monitor's dpi */
 	sr = screen->r;
 	scrollr = sr;
 	scrollr.max.x = scrollr.min.x+Scrollwidth+Scrollgap;
@@ -543,6 +547,10 @@ initicons(void)
 
 	w = font->height;
 	h = font->height;
+	spacew = stringwidth(font, " ");
+	ellipsisw = stringwidth(font, ellipsis);
+	freeimage(expander[0]);
+	freeimage(expander[1]);
 	expander[0] = eallocimage(Rect(0, 0, w, h), 0, DNofill);
 	draw(expander[0], expander[0]->r, cols[Lfile].bg, nil, ZP);
 	p[0] = Pt(0.25*w, 0.25*h);
@@ -785,8 +793,6 @@ threadmain(int argc, char *argv[])
 	a[Ekeyboard].c = kctl->c;
 	initcols(b);
 	initicons();
-	spacew = stringwidth(font, " ");
-	ellipsisw = stringwidth(font, ellipsis);
 	eresize(0);
 	for(;;){
 		switch(alt(a)){

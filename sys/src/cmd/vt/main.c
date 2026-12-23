@@ -321,9 +321,6 @@ threadmain(int argc, char **argv)
 	menu3.item = menutext3;
 	pagemode = 0;
 	blocked = 0;
-	ftsize.y = font->height;
-	ftsize.x = stringwidth(font, "m");
-
 	red = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DRed);
 	green = allocimage(display, Rect(0,0,1,1), screen->chan, 1, DGreen);
 	bordercol = allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0xCCCCCCCC);
@@ -961,6 +958,9 @@ resized(void)
 		fprint(2, "can't reattach to window: %r\n");
 		exits("can't reattach to window");
 	}
+	/* the font follows the monitor's dpi */
+	ftsize.y = font->height;
+	ftsize.x = stringwidth(font, "m");
 	setdim((Dy(screen->r) - 2*INSET)/ftsize.y, (Dx(screen->r) - 2*INSET - ftsize.x)/ftsize.x);
 	exportsize();
 	if(resize_flag > 1)

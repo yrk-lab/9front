@@ -132,6 +132,7 @@ gencols(void)
 	int i, h;
 	ulong col, step;
 
+	rowh = font->height + 2;	/* the font follows the monitor's dpi */
 	h = Dy(screen->r) / rowh + 1;
 	if(ncols == h)
 		return;
@@ -274,7 +275,6 @@ threadmain(int argc, char **argv)
 	a[Cmouse].c = mctl->c;
 	a[Cresize].c = mctl->resizec;
 
-	rowh = font->height + 2;
 	clicks = malloc(sizeof(Rectangle)*ndata);
 
 	redraw(1);
