@@ -929,6 +929,40 @@ under
 .B S
 with an opaque mask.
 .HP
+.B V
+.IR dstid [4]
+.IR r [4*4]
+.IR yid [4]
+.IR uid [4]
+.IR vid [4]
+.IR sr [4*4]
+.IR flags [4]
+.br
+Convert the YCbCr picture in the
+.B GREY8
+images
+.IR yid ,
+.I uid
+and
+.I vid
+to RGB, and draw the part
+.I sr
+of it, in 16.16 fixed point, scaled to the rectangle
+.I r
+of
+.IR dstid ,
+as
+.I ycbcrdraw
+does (see
+.IR draw (2)).
+Images that do not make a picture,
+.I flags
+with other bits, and, unless
+.I r
+is empty, an empty
+.I sr
+are errors.
+.HP
 .B v
 .br
 Flush changes from a soft screen, if any, to the display buffer.

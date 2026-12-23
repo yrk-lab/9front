@@ -2392,10 +2392,11 @@ printmesg(char *fmt, uchar *a, int plsprnt)
 }
 
 /*
- * Triangles ('T') in bands of rows shared out among kprocs, one for
- * each processor but this one. Bands touch disjoint pixels of dst and
- * the depth buffer, so the result is that of one _memtridraw. The
- * caller holds drawlock, so there is one job at a time.
+ * Triangles ('T') and video ('V') in bands of rows shared out among
+ * kprocs, one for each processor but this one. Bands touch disjoint
+ * pixels of dst and the depth buffer, so the result is that of one
+ * _memtridraw or _memycbcrdraw. The caller holds drawlock, so there
+ * is one job at a time.
  *
  * The caller draws bands until none is left unclaimed, and then waits
  * only for bands a helper has begun: a helper slow to run, its
@@ -2420,6 +2421,7 @@ struct Tjob
 {
 	Lock;
 	Memtriparam	*par;
+	Memycbcrparam	*video;	/* the job instead, if not nil */
 	Rectangle	r;
 	Point	zoff;
 	int	h;	/* rows per band */
@@ -2462,7 +2464,10 @@ tbands(int helper)
 		if(r.min.y + j->h < r.max.y)
 			r.max.y = r.min.y + j->h;
 		unlock(j);
-		_memtridraw(j->par, r, j->zoff);
+		if(j->video != nil)
+			_memycbcrdraw(j->video, r);
+		else
+			_memtridraw(j->par, r, j->zoff);
 		if(helper){
 			lock(j);
 			idle = --j->busy == 0;
@@ -2511,19 +2516,14 @@ thelper(void *a)
 	}
 }
 
-/* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
-int (*gputri)(Memtriparam*, Rectangle, Point);
-
-void
-memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+/* par or, if not nil, video, clipped to clipr; 0 if too small to split */
+static int
+inbands(Memtriparam *par, Memycbcrparam *video, Rectangle clipr, Point zoff)
 {
 	static int started;
 	Tjob *j;
 	int i, n;
 
-	if(gputri != nil && gputri(par, clipr, zoff))
-		return;
-	memtrisync(par, clipr, zoff);
 	if(!started){
 		started = 1;
 		nthelp = conf.nmach-1;
@@ -2533,15 +2533,14 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 			kproc("drawtri", thelper, &thelp[i]);
 	}
 	n = Dy(clipr)/Minband;
-	if(nthelp == 0 || n < 2 || Dx(clipr)*Dy(clipr) < Minarea){
-		_memtridraw(par, clipr, zoff);
-		return;
-	}
+	if(nthelp == 0 || n < 2 || Dx(clipr)*Dy(clipr) < Minarea)
+		return 0;
 	if(n > 4*(nthelp+1))
 		n = 4*(nthelp+1);
 	j = &tjob;
 	lock(j);
 	j->par = par;
+	j->video = video;
 	j->r = clipr;
 	j->zoff = zoff;
 	j->h = (Dy(clipr)+n-1)/n;
@@ -2559,6 +2558,29 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	while(!tidle(nil))
 		sleep(&j->done, tidle, nil);
 	poperror();
+	return 1;
+}
+
+/* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
+int (*gputri)(Memtriparam*, Rectangle, Point);
+
+void
+memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	if(gputri != nil && gputri(par, clipr, zoff))
+		return;
+	memtrisync(par, clipr, zoff);
+	if(!inbands(par, nil, clipr, zoff))
+		_memtridraw(par, clipr, zoff);
+}
+
+void
+memycbcrdraw(Memycbcrparam *par, Rectangle clipr)
+{
+	memycbcrsync(par, clipr);
+	/* the others go through memimagedraw, for one process at a time */
+	if(!_memycbcrdirect(par) || !inbands(nil, par, clipr, ZP))
+		_memycbcrdraw(par, clipr);
 }
 
 void
@@ -3273,6 +3295,28 @@ drawmesg(Client *client, void *av, int n)
 				}
 			drawflush();
 			tframe = 0;
+			continue;
+
+		/* video: 'V' dstid[4] R[4*4] yid[4] uid[4] vid[4] SR[4*4] flags[4] */
+		case 'V':
+			printmesg(fmt="LRLLLRL", a, 0);
+			m = drawunpack(a, n, "_lRlllRl", &dstid, &r, &ni, &ci, &j, &clipr, &mode);
+			dst = drawimage(client, dstid);
+			i = drawimage(client, ni);
+			src = drawimage(client, ci);
+			mask = drawimage(client, j);
+			nobuf(dst, nil);
+			if(!memycbcrok(i, src, mask))
+				error("bad video planes");
+			if((mode&~Yflagmask) != 0)
+				error("bad video flags");
+			op = drawclientop(client);
+			if(r.min.x >= r.max.x || r.min.y >= r.max.y)
+				continue;
+			if(clipr.min.x >= clipr.max.x || clipr.min.y >= clipr.max.y)
+				error("bad video source");
+			memlycbcr(dst, r, i, src, mask, clipr, mode, op);
+			dstflush(dstid, dst, r);
 			continue;
 
 		/* apply affine transform: 'w' dstid[4] P[2*4] R[4*4] srcid[4] P[2*4] mskid[4] P[2*4] M[3*3*4] flags[1] */

@@ -17,6 +17,7 @@ OFILES=\
 	ltorear.$O\
 	tri.$O\
 	unload.$O\
+	ycbcr.$O\
 
 HFILES=\
 	/sys/include/memlayer.h\
