@@ -1614,28 +1614,51 @@ barsize(Point xy, Point dm, Point d)
 	return Rect(xy.x, xy.y, xy.x+d.x*h/Dy(deskr)+1, xy.y+d.y*h/Dy(deskr)+1);
 }
 
+/*
+ * w at r at once, at another size: the screen held till its program
+ * has drawn, so the frame, the picture and the shadow come together
+ */
+static int
+dragsize(Window *w, Rectangle r)
+{
+	Image *i;
+
+	i = liveimage(w, r);
+	if(i == nil)
+		return 0;
+	comphold(1);
+	flushimage(display, 1);
+	wsendctlmesg(w, Reshaped, r, i);
+	waitdrawn(w, i);
+	comphold(0);
+	flushimage(display, 1);
+	return 1;
+}
+
 Image*
 drag(Window *w)
 {
-	Point p, op, d, dm, om;
-	Rectangle r;
+	Point p, d, dm;
+	Rectangle r, or, start;
 	Pace pace;
 	vlong t0;
-	int live, moved, to, onbar;
+	int live, moved, sized, to, onbar, home, m;
 
 	menuing = TRUE;
 	riosetcursor(&boxcursor);
-	om = mouse->xy;
-	dm = subpt(om, w->screenr.min);
-	d = subpt(w->screenr.max, w->screenr.min);
-	op = subpt(om, dm);
+	start = w->screenr;
+	home = m = w->mon;
+	dm = subpt(mouse->xy, start.min);
+	d = subpt(start.max, start.min);
+	or = start;
 	live = golive();
-	moved = 0;
+	moved = 0;	/* its image is not where screenr has it */
+	sized = 0;	/* it took another monitor's size on the way */
 	onbar = 0;
 	memset(&pace, 0, sizeof pace);
 	if(!live)
-		drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
-	while(mouse->buttons==4){
+		drawborder(or, sizecol);
+	while(mouse->buttons==4 && !w->deleted){
 		/* on the bar: a drop on a desktop there sends it there */
 		bardrag(w, mouse->xy);
 		if(barunder(mouse->xy)){
@@ -1649,51 +1672,61 @@ drag(Window *w)
 			if(live)
 				drawborder(ZR, nil);
 			else
-				drawborder(Rect(op.x, op.y, op.x+d.x, op.y+d.y), sizecol);
+				drawborder(or, sizecol);
 		}
-		p = subpt(mouse->xy, dm);
-		if(p.y < deskr.min.y)
-			p.y = deskr.min.y;
-		if(!eqpt(p, op)){
-			if(live){
+		/* over to a monitor of another dpi: its size there, in the hand */
+		m = mondrag(start, home, m, dm, mouse->xy, &r);
+		if(!eqrect(r, or)){
+			if(live && (Dx(r) != Dx(or) || Dy(r) != Dy(or))){
+				monkeep(w, r, m);
+				if(dragsize(w, r)){
+					sized = 1;
+					moved = 0;
+				}else
+					live = 0;
+				memset(&pace, 0, sizeof pace);
+			}else if(live){
 				/* the window itself, its corners and shadow with it */
 				t0 = nsec();
-				originwindow(w->i, w->i->r.min, p);
+				originwindow(w->i, w->i->r.min, r.min);
 				flushimage(display, 1);
 				moved = 1;
 				if(!paced(&pace, t0))
 					live = 0;
-			}else
-				drawborder(Rect(p.x, p.y, p.x+d.x, p.y+d.y), sizecol);
-			op = p;
+			}
+			if(!live)
+				drawborder(r, sizecol);
+			or = r;
 		}
 		latestmouse();
 	}
-	r = Rect(op.x, op.y, op.x+d.x, op.y+d.y);
+	r = or;
 	drawborder(r, nil);
-	to = mouse->buttons == 0 ? bardrag(w, mouse->xy) : -1;
+	to = mouse->buttons == 0 && !w->deleted ? bardrag(w, mouse->xy) : -1;
 	bardrag(nil, ZP);
 	p = mouse->xy;
 	riosetcursor(inborder(r, p) ? corners[whichcorner(r, p)] : nil);
 	menuing = FALSE;
-	if(to >= 0){
-		/* to that desktop as it was */
-		if(moved)
-			originwindow(w->i, w->i->r.min, w->screenr.min);
-		deskdrop(w, to);
-		flushimage(display, 1);
-		return nil;
-	}
-	if(mouse->buttons!=0 || onbar || !goodrect(r) || eqrect(r, w->screenr)){
-		if(moved)
-			originwindow(w->i, w->i->r.min, w->screenr.min);
+	if(to >= 0 || mouse->buttons!=0 || onbar || w->deleted || !goodrect(r)
+	|| !sized && eqrect(r, w->screenr)){
+		/* as it was; to that desktop so */
+		if(!w->deleted){
+			if(sized){
+				monkeep(w, start, home);
+				dragsize(w, start);
+			}else if(moved)
+				originwindow(w->i, w->i->r.min, w->screenr.min);
+			if(to >= 0)
+				deskdrop(w, to);
+		}
 		flushimage(display, 1);
 		while(mouse->buttons)
 			readmouse(mousectl);
 		return nil;
 	}
+	monkeep(w, r, m);
 	/* the picture moved with it, not an image not yet drawn */
-	return liveimage(w, monsize(w, r));
+	return liveimage(w, r);
 }
 
 /*

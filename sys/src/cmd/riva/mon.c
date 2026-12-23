@@ -233,6 +233,8 @@ wmonfix(Window *w)
 	if(nmon < 2 || w->deleted || Dx(r) <= 0 || w->fullscreen)
 		return;
 	m = monat(Pt((r.min.x+r.max.x)/2, (r.min.y+r.max.y)/2));
+	if(eqrect(r, w->keepr) && w->keepmon < nmon)
+		m = w->keepmon;
 	if(m == w->mon)
 		return;
 	o = &mon[w->mon];
@@ -317,6 +319,55 @@ monsize(Window *w, Rectangle r)
 	if(r.min.y < n->mdeskr.min.y)
 		r = rectaddpt(r, Pt(0, n->mdeskr.min.y-r.min.y));
 	return midin(r, n->r, 1);
+}
+
+/*
+ * a window that was r on monitor home, held at dm in it and dragged,
+ * sized for monitor m till now: the monitor to size it for with the
+ * pointer at xy, and in *rp its place, the same point of it under
+ * the pointer, but not under the bar.  It is for the monitor its
+ * middle would be on at the size it began with, so where it changes
+ * does not hang on the size it has; one of another dpi only once that
+ * is Edge pixels over, so it does not go to and fro at the edge.
+ * One a drag left sized for home with its middle not there stays so
+ * till it is moved that much further off
+ */
+int
+mondrag(Rectangle r, int home, int m, Point dm, Point xy, Rectangle *rp)
+{
+	Rectangle s, k;
+	int t, dx, dy;
+
+	dx = dy = Edge;
+	if(m == home){
+		k = midin(r, mon[home].r, 1);
+		dx += abs(k.min.x-r.min.x);
+		dy += abs(k.min.y-r.min.y);
+	}
+	s = rectaddpt(r, subpt(subpt(xy, dm), r.min));
+	t = monat(divpt(addpt(s.min, s.max), 2));
+	if(t != m){
+		k = midin(s, mon[m].r, 1);
+		if(mon[t].sdpi == mon[m].sdpi
+		|| abs(k.min.x-s.min.x) > dx || abs(k.min.y-s.min.y) > dy)
+			m = t;
+	}
+	s = monscale(r, &mon[home], &mon[m]);
+	if(Dx(r) > 0 && Dy(r) > 0)
+		dm = Pt(dm.x*Dx(s)/Dx(r), dm.y*Dy(s)/Dy(r));
+	s = rectaddpt(s, subpt(subpt(xy, dm), s.min));
+	if(s.min.y < mon[m].mdeskr.min.y)
+		s = rectaddpt(s, Pt(0, mon[m].mdeskr.min.y-s.min.y));
+	*rp = s;
+	return m;
+}
+
+/* w, dragged to r, is sized for monitor m: it stays m's there, wherever its middle is */
+void
+monkeep(Window *w, Rectangle r, int m)
+{
+	w->keepr = r;
+	w->keepmon = m;
 }
 
 /*

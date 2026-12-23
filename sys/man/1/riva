@@ -260,9 +260,12 @@ A window is on the monitor its middle is on; moved onto another,
 it joins the desktop shown there.
 Where the monitors' dpi are known, the bar, its text, the mark and
 the windows' text measure the same on each as on the first, and a
-window moved to a monitor of another dpi is scaled about its middle
-to keep its size, once, when it is let go; one whose middle is less
-than 9 pixels over the edge is put back.
+window moved to a monitor of another dpi is scaled to keep its size:
+dragged, as soon as its middle is 9 pixels over the edge, about the
+point it is held at, and back if it is dragged back; moved by its
+.I wctl
+file, about its middle, one whose middle is less than 9 pixels over
+the edge being put back.
 A window over two monitors is drawn for the one its middle is on.
 .B Samesize off
 in
