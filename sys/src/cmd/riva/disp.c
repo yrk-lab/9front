@@ -667,7 +667,7 @@ dispanel(void)
 {
 	Dpanel p;
 	Disp pd, od;
-	Channel *k;
+	Channel *kc;
 	Alt alts[3];
 	char sel[64], buf[64], *s;
 	int i, k, w, x, rh, ih, hit, lit, kb, pick, but, chip;
@@ -779,14 +779,14 @@ Show:
 	lit = -1;
 	pick = -1;
 	paneldraw(&p, lit);
-	k = chancreate(sizeof(char*), 16);
-	kbdgrab = k;
+	kc = chancreate(sizeof(char*), 16);
+	kbdgrab = kc;
 	while(mouse->buttons)
 		readmouse(mousectl);
 	alts[0].c = mousectl->c;
 	alts[0].v = &mousectl->Mouse;
 	alts[0].op = CHANRCV;
-	alts[1].c = k;
+	alts[1].c = kc;
 	alts[1].v = &s;
 	alts[1].op = CHANRCV;
 	alts[2].op = CHANEND;
@@ -842,9 +842,9 @@ Show:
 		}
 	}
 	kbdgrab = nil;
-	while(nbrecv(k, &s) > 0)
+	while(nbrecv(kc, &s) > 0)
 		free(s);
-	chanfree(k);
+	chanfree(kc);
 	while(mouse->buttons)
 		readmouse(mousectl);
 	freeimage(p.off);
