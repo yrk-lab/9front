@@ -965,6 +965,15 @@ main(int argc, char** argv)
 
 			vgactlw("drawinit", "");
 
+			/* planes load left off until there is a picture */
+			if(!vga->vesa)
+			for(ctlr = vga->link; ctlr; ctlr = ctlr->link){
+				if(ctlr->show == 0)
+					continue;
+				trace("%s->show\n", ctlr->name);
+				(*ctlr->show)(vga, ctlr);
+			}
+
 			if(vga->hwgc == 0 || cflag)
 				vgactlw("hwgc", "soft");
 			else
