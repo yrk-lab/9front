@@ -259,12 +259,13 @@ enum
 	Zbuf	= Zless|Zwrite,
 };
 
-/* yuvdraw flags: Tsmooth, and bits triangles mode does not use */
+/* yuvdraw flags: Tsmooth's bit, and bits triangles mode does not use */
 enum
 {
 	Ybt709	= 1<<8,	/* the matrix is BT.709's, not BT.601's */
 	Yfull	= 1<<9,	/* samples are 0 to 255, not 16 to 235 and 240 */
-	Yflagmask	= Tsmooth|Ybt709|Yfull,
+	Ysmooth	= Tsmooth,	/* bilinear sampling */
+	Yflagmask	= Ysmooth|Ybt709|Yfull,
 };
 
 typedef void	(*Reffn)(Image*, Rectangle, void*);

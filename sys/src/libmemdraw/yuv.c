@@ -168,7 +168,7 @@ direct(Memyuvparam *par, Rectangle clipr)
 
 	d = par->dst;
 	n = Dx(clipr);
-	smooth = par->flags & Tsmooth;
+	smooth = par->flags & Ysmooth;
 	m = matrices;
 	if(par->flags & Ybt709)
 		m += 1;

@@ -1008,7 +1008,7 @@ for the matrix of BT.709 (high definition) and not of BT.601;
 if samples use all of 0 to 255, as in JPEG, and not 16 to 235
 (240 for chroma);
 and
-.BR Tsmooth ,
+.BR Ysmooth ,
 to scale bilinearly and not take the nearest sample.
 .IP
 The picture is opaque.
