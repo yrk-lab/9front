@@ -302,11 +302,30 @@ chanwait(Ep *ep, Ctlr *ctlr, Hostchan *hc, int mask)
 	}
 }
 
+/*
+ * Disable a channel that is still enabled. It takes a few µs, but one
+ * that never stops must not hold up the interrupt handler, and with it
+ * the machine.
+ */
+static int
+chanstop(Hostchan *hc)
+{
+	int i;
+
+	hc->hcchar |= Chen | Chdis;
+	for(i = 0; hc->hcchar & Chen; i++){
+		if(i >= 1000)
+			return 0;
+		microdelay(1);
+	}
+	return 1;
+}
+
 static int
 chanintr(Ctlr *ctlr, int n)
 {
 	Hostchan *hc;
-	int i;
+	int i, stopped;
 
 	hc = &ctlr->regs->hchan[n];
 	if((hc->hcint & hc->hcintmsk) == 0)
@@ -326,10 +345,10 @@ chanintr(Ctlr *ctlr, int n)
 		return 0;
 	if(hc->hcchar & Chen){
 		iprint("hcchar %8.8ux hcint %8.8ux", hc->hcchar, hc->hcint);
-		hc->hcchar |= Chen | Chdis;
-		while(hc->hcchar&Chen)
-			;
+		stopped = chanstop(hc);
 		iprint(" %8.8ux\n", hc->hcint);
+		if(!stopped)
+			return 0;	/* the waiter's to give up on */
 	}
 	hc->hcint = i;
 	if(ctlr->regs->hfnum & 1)
@@ -423,9 +442,8 @@ chanio(Ep *ep, Hostchan *hc, int dir, int pid, void *a, int len)
 		if(hc->hcchar&Chen){
 			dprint("ep%d.%d before chanio hcchar=%8.8ux\n",
 				ep->dev->nb, ep->nb, hc->hcchar);
-			hc->hcchar |= Chen | Chdis;
-			while(hc->hcchar&Chen)
-				;
+			if(!chanstop(hc))
+				error("channel won't halt");
 			hc->hcint = Chhltd;
 		}
 		if((i = hc->hcint) != 0){
