@@ -296,6 +296,9 @@ enum {
 	NPIPE = 4,
 };
 
+static int igfxcuron;	/* between curenable and curdisable */
+static u32int igfxcurctl[NPIPE];	/* each pipe's CURCTL with the cursor on */
+
 static u32int*
 igfxcurregs(VGAscr* scr, int pipe)
 {
@@ -339,19 +342,69 @@ igfxcurregs(VGAscr* scr, int pipe)
 	return (u32int*)((uchar*)scr->mmio + (0x70080 + o));
 }
 
+/*
+ * The part of the screen pipe i shows: one pipe each on its own part
+ * of a wide screen (aux/vga's extend), or both on all of it (one, or
+ * a mirror).  The plane starts DSPxLINOFF bytes into the screen,
+ * DSPxSTRIDE bytes a row (gen4 on; gen3 keeps an address there).
+ */
+static Rectangle
+igfxpiperect(VGAscr *scr, int i)
+{
+	u32int o, src, off, stride;
+	Rectangle r;
+
+	o = i == 3 ? 0xf000 : i*0x1000;
+	src = scr->mmio[(0x6001c | o)/4];
+	r.min = ZP;
+	r.max = Pt((src>>16 & 0xFFF) + 1, (src & 0xFFF) + 1);
+	switch(scr->pci->did){
+	case 0x2582:	/* 915G */
+	case 0x2592:	/* 915GM */
+	case 0x2772:	/* 945G */
+	case 0x27a2:	/* 945GM */
+	case 0x27ae:	/* 945GME */
+		return r;
+	}
+	off = scr->mmio[(0x70184 | o)/4];
+	stride = scr->mmio[(0x70188 | o)/4];
+	if(stride == 0)
+		return r;
+	return rectaddpt(r, Pt(off%stride / 4, off/stride));
+}
+
 static int
 igfxcurmove(VGAscr* scr, Point p)
 {
-	int i, x, y;
+	int i, x, y, on;
+	Rectangle pr;
 	u32int *r;
 
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
-			x = p.x + scr->offset.x;
+			pr = igfxpiperect(scr, i);
+			/*
+			 * on a pipe that shows another part of the screen,
+			 * the cursor plane goes off: the hardware is not
+			 * to scan it out entirely off its picture
+			 */
+			on = rectXrect(Rpt(addpt(p, scr->offset), addpt(p, addpt(scr->offset, Pt(64, 64)))), pr);
+			if(!on){
+				if(r[CURCTL] & 7){
+					r[CURCTL] &= ~(1<<5 | 7);
+					r[CURBASE] = scr->storage;	/* arm */
+				}
+				continue;
+			}
+			x = p.x - pr.min.x + scr->offset.x;
 			if(x < 0) x = -x | 0x8000;
-			y = p.y + scr->offset.y;
+			y = p.y - pr.min.y + scr->offset.y;
 			if(y < 0) y = -y | 0x8000;
 			r[CURPOS] = (y << 16) | x;
+			if((r[CURCTL] & 7) == 0 && igfxcuron && igfxcurctl[i] != 0){
+				r[CURCTL] = igfxcurctl[i];
+				r[CURBASE] = scr->storage;	/* arm */
+			}
 		}
 	}
 	return 0;
@@ -365,14 +418,16 @@ igfxcurenable(VGAscr* scr)
 
 	igfxenable(scr);
 	igfxcurload(scr, &cursor);
-	igfxcurmove(scr, ZP);
 
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
 			r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
 			r[CURBASE] = scr->storage;
+			igfxcurctl[i] = r[CURCTL];
 		}
 	}
+	igfxcuron = 1;
+	igfxcurmove(scr, ZP);
 }
 
 static void
@@ -381,6 +436,7 @@ igfxcurdisable(VGAscr* scr)
 	u32int *r;
 	int i;
 
+	igfxcuron = 0;
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
 			r[CURCTL] &= ~(1<<5 | 7);

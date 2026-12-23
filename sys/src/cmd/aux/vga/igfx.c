@@ -1645,8 +1645,9 @@ mirrormode(Vga *vga, int port, Mode *m, int scale)
 static void
 init(Vga* vga, Ctlr* ctlr)
 {
-	int x, port, port2, bpc;
-	char *val, *mirror;
+	int x, x2, port, port2, bpc;
+	ulong stride;
+	char *val, *mirror, *extend;
 	Igfx *igfx;
 	Mode *m, *m2;
 
@@ -1726,7 +1727,9 @@ init(Vga* vga, Ctlr* ctlr)
 		mirror = nil;
 	}
 
-	if(mirror != nil
+	extend = dbattr(m->attr, "extend");
+
+	if((mirror != nil || extend != nil)
 	&& (igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB)){
 		for(x=0; x<2; x++){
 			igfx->dpllsel[0].v &= ~(0xF<<(x*4));
@@ -1750,6 +1753,34 @@ init(Vga* vga, Ctlr* ctlr)
 		trace("%s: mirror on display #%d, %d Hz dot clock\n", ctlr->name, port2+1, m2->frequency);
 		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
 		setpipe(igfx, vga, x, port2, m2, m, bpc);
+	}
+
+	/*
+	 * extend: one screen, the first monitor's picture on its left,
+	 * the second's to its right, each pipe scanning its own part of
+	 * it in its monitor's own mode: the planes share the stride, the
+	 * second starts that many bytes into the rows
+	 */
+	else if(extend != nil){
+		port2 = atoi(extend)-1;
+		if(igfx->type == TypeHSW || x > 1 || !canmirror(igfx, port2))
+			error("%s: display #%d can't extend the screen\n", ctlr->name, port2+1);
+		if(port2 == port)
+			error("%s: display #%d extends itself\n", ctlr->name, port+1);
+		m2 = mirrormode(vga, port2, m, 1);
+		x2 = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
+		setpipe(igfx, vga, x2, port2, m2, m2, bpc);
+
+		stride = ((m->x + m2->x) * (m->z/8) + 63) & ~63;
+		igfx->pipe[x].dsp->stride.v = stride;
+		igfx->pipe[x2].dsp->stride.v = stride;
+		igfx->pipe[x2].dsp->linoff.v = m->x * (m->z/8);
+		vga->virtx = stride / (m->z/8);
+		vga->virty = m->y > m2->y ? m->y : m2->y;
+		vga->extendx = m->x + m2->x;
+		trace("%s: extend: display #%d %dx%d at 0,0 on pipe %c, #%d %dx%d at %d,0 on pipe %c, screen %ludx%lud\n",
+			ctlr->name, port+1, m->x, m->y, 'a'+x, port2+1, m2->x, m2->y, m->x, 'a'+x2,
+			vga->virtx, vga->virty);
 	}
 
 	ctlr->flag |= Finit;

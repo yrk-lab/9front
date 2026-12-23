@@ -582,8 +582,14 @@ main(int argc, char** argv)
 
 	/* vesa reads the selector itself */
 	if(!vga->vesa && (sel = cutdisplay(&psize)) != nil){
-		/* #a+b: b mirrors a */
-		if((p = strchr(sel, '+')) != nil){
+		/* a:b: b extends the screen to a's right */
+		if((p = strchr(sel, ':')) != nil){
+			*p++ = 0;
+			if((vga->extend = finddisplay(vga, p)) == 0)
+				error("main: no display %s\n", p);
+		}
+		/* a+b: b mirrors a */
+		else if((p = strchr(sel, '+')) != nil){
 			*p++ = 0;
 			if((vga->mirror = finddisplay(vga, p)) == 0)
 				error("main: no display %s\n", p);
@@ -625,6 +631,8 @@ main(int argc, char** argv)
 			vga->mode->attr = mkattr(vga->mode->attr, "display", "%d", vga->display);
 		if(vga->mirror != 0)
 			vga->mode->attr = mkattr(vga->mode->attr, "mirror", "%d", vga->mirror);
+		if(vga->extend != 0)
+			vga->mode->attr = mkattr(vga->mode->attr, "extend", "%d", vga->extend);
 
 		/*
 		 * because vga programs shb/ehb (Crt02, Crt03) the same as
@@ -792,7 +800,13 @@ main(int argc, char** argv)
 			else
 				vgactlw("hwgc", vga->hwgc->name);
 
-			if(vga->virtx != vga->mode->x || vga->virty != vga->mode->y){
+			/* an extended screen is the monitors side by side, past it the stride's padding */
+			if(vga->extend != 0){
+				if(vga->extendx != 0 && vga->extendx != vga->virtx){
+					sprint(buf, "%ludx%lud", vga->extendx, vga->virty);
+					vgactlw("actualsize", buf);
+				}
+			}else if(vga->virtx != vga->mode->x || vga->virty != vga->mode->y){
 				sprint(buf, "%dx%d", vga->mode->x, vga->mode->y);
 				vgactlw("actualsize", buf);
 			}
