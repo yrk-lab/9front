@@ -2333,6 +2333,28 @@ vbupdate(Vb *vb)
 		vblast(vb, t - (t-vb->time)%vb->period);
 }
 
+/*
+ * what is drawn but not shown is composed, and the GPU sent to work,
+ * while a client waits for the blank: its flush in it is then left with
+ * the copy to the monitor alone
+ */
+static void
+vbready(void)
+{
+	if(!sdraw.softscreen)
+		return;
+	dlock();
+	if(waserror()){
+		dunlock();
+		nexterror();
+	}
+	compflush();
+	if(gpuflush != nil)
+		gpuflush();
+	dunlock();
+	poperror();
+}
+
 /* the monitor cl's window is on; the main one if it has none */
 static Vb*
 clientvb(Client *cl)
@@ -2602,6 +2624,7 @@ drawread(Chan *c, void *a, long n, vlong off)
 
 	cl = drawclient(c);
 	if(QID(c->qid) == Qvblank){
+		vbready();
 		vblank(clientvb(cl), &msc, &ust);
 		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud held %d\n",
 			msc, ust, cl->nflush, sdraw.softscreen);
