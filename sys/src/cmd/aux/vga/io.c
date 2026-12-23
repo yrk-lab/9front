@@ -13,9 +13,14 @@ static int iolfd = -1;
 static int biosfd = -1;
 static int msrfd = -1;
 
+/*
+ * room for all vgactl says: the kernel adds lines as drivers grow
+ * (display lines per monitor, gpu counters), and too small a buffer
+ * cut a line short or ran out of attributes
+ */
 enum {
-	Nctlchar	= 256,
-	Nattr		= 16,
+	Nctlchar	= 8192,
+	Nattr		= 128,
 };
 
 static int ctlfd = -1;
