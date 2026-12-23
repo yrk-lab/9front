@@ -1052,8 +1052,13 @@ uartio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x01:
 		if((p->lcr & 1<<7) != 0)
 			p->dlh = val;
-		else
+		else{
+			/* turned on with nothing to send, it interrupts at once */
+			if((val & ~p->ier & UARTTXIRQ) != 0 && (p->lsr & 1<<5) != 0)
+				p->irq |= UARTTXIRQ;
 			p->ier = val & 15;
+			uartkick(p);
+		}
 		return 0;
 	case 0x02: p->fcr = val; return 0;
 	case 0x03: p->lcr = val; return 0;
@@ -1071,9 +1076,9 @@ uartio(int isin, u16int port, u32int val, int sz, void *)
 	case 0x12:
 		rc = 0;
 		uartkick(p);
-		if((p->irq & UARTRXIRQ) != 0)
+		if((p->irq & p->ier & UARTRXIRQ) != 0)
 			return rc | 4;
-		else if((p->irq & UARTTXIRQ) != 0){
+		else if((p->irq & p->ier & UARTTXIRQ) != 0){
 			p->irq &= ~UARTTXIRQ;
 			uartkick(p);
 			return rc | 2;
