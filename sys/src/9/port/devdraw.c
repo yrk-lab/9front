@@ -2083,13 +2083,6 @@ enum {
 	Nlook	= 80,
 };
 
-typedef struct Look Look;
-struct Look
-{
-	int	left;
-	vlong	time;
-};
-
 static struct {
 	QLock;
 	uvlong	msc;		/* blanks so far */
@@ -2097,10 +2090,7 @@ static struct {
 	vlong	period;
 	vlong	line;		/* a line's time, 0 for the timer */
 	vlong	seen;		/* last look at the line */
-
-	Look	look[Nlook];	/* for measuring */
-	int	nlook;
-	Rendez	r;
+	Lock	look;		/* keeps a process from sched while it measures */
 } vb;
 
 /* the lines left, and the time that was so */
@@ -2122,8 +2112,6 @@ struct Nap
 	Timer;
 	Rendez	r;
 	int	done;
-	int	left;		/* when it ended, however late the process runs */
-	vlong	time;
 };
 
 static void
@@ -2132,7 +2120,6 @@ napwake(Ureg*, Timer *t)
 	Nap *n;
 
 	n = t->ta;
-	n->left = vbleft(&n->time);
 	n->done = 1;
 	wakeup(&n->r);
 }
@@ -2145,21 +2132,23 @@ napdone(void *a)
 
 /* tsleep counts in ms, too coarse to wake within the blank */
 static void
-nap(Nap *n, vlong ns)
+nap(vlong ns)
 {
-	memset(n, 0, sizeof *n);
-	n->tmode = Trelative;
-	n->tns = ns;
-	n->tf = napwake;
-	n->ta = n;
-	timeradd(n);
+	Nap n;
+
+	memset(&n, 0, sizeof n);
+	n.tmode = Trelative;
+	n.tns = ns;
+	n.tf = napwake;
+	n.ta = &n;
+	timeradd(&n);
 	if(waserror()){
-		timerdel(n);
+		timerdel(&n);
 		nexterror();
 	}
-	sleep(&n->r, napdone, n);
+	sleep(&n.r, napdone, &n);
 	poperror();
-	timerdel(n);
+	timerdel(&n);
 }
 
 /* the last blank was at t */
@@ -2174,90 +2163,67 @@ vblast(vlong t)
 	vb.time = t;
 }
 
-static void
-looktick(Ureg*, Timer*)
-{
-	Look *k;
-
-	if(vb.nlook < Nlook){
-		k = &vb.look[vb.nlook];
-		k->left = vbleft(&k->time);
-		if(++vb.nlook == Nlook)
-			wakeup(&vb.r);
-	}
-}
-
-static int
-lookdone(void*)
-{
-	return vb.nlook == Nlook;
-}
-
 /*
  * Measures the times of a line and a frame, from a look every ms. The
  * looks of one frame are a run of falling numbers: its first and last
- * give a line's time, and the last where the frame ends.
+ * give a line's time, and the last where the frame ends. It takes two
+ * or three frames, spent waiting in place: the looks must not be a
+ * frame apart, which they could be if other processes ran.
  */
 static int
 vbmeasure(void)
 {
-	Timer t;
-	Look *k, *first, *last;
-	int n;
-	vlong end[2], line, period;
-
-	vb.nlook = 0;
-	memset(&t, 0, sizeof t);
-	t.tmode = Tperiodic;
-	t.tns = Msec;
-	t.tf = looktick;
-	timeradd(&t);
-	if(waserror()){
-		timerdel(&t);
-		nexterror();
-	}
-	sleep(&vb.r, lookdone, nil);
-	poperror();
-	timerdel(&t);
+	int i, n, left, left0, last;
+	vlong t, t0, tlast, end[2], line;
 
 	n = 0;
 	line = 0;
-	first = last = nil;
-	for(k=vb.look; k<vb.look+Nlook && n<2; k++){
-		if(k->left < 0)
-			return 0;
-		if(last != nil && (k->left == 0 || k->left >= last->left)){
-			if(last - first >= 2){
-				line = (last->time - first->time)/(first->left - last->left);
-				end[n++] = last->time + last->left*line;
+	left0 = last = 0;
+	t0 = tlast = 0;
+	lock(&vb.look);
+	for(i=0; i<Nlook && n<2; i++){
+		left = vbleft(&t);
+		if(left < 0)
+			break;
+		if(last != 0 && (left == 0 || left >= last)){
+			if(tlast - t0 >= 2*Msec){
+				line = (tlast - t0)/(left0 - last);
+				end[n++] = tlast + last*line;
 			}else
 				n = 0;
-			first = last = nil;
+			last = 0;
 		}
-		if(k->left > 0){
-			if(first == nil)
-				first = k;
-			last = k;
+		if(left > 0){
+			if(last == 0){
+				left0 = left;
+				t0 = t;
+			}
+			last = left;
+			tlast = t;
 		}
+		microdelay(1000);
 	}
+	unlock(&vb.look);
 	if(n < 2)
 		return 0;
-	period = end[1] - end[0];
-	if(period < Second/250 || period > Second/28)
+	t = end[1] - end[0];
+	if(t < Second/250 || t > Second/28)
 		return 0;
 	vb.line = line;
-	vb.period = period;
-	vb.seen = last != nil ? last->time : end[1];
+	vb.period = t;
+	vb.seen = end[1];
 	vblast(end[1]);
 	return 1;
 }
 
-/* brings vb up to date, by a look at the line at time t */
+/* brings vb up to date, by a look at the line */
 static void
-vbupdate(int left, vlong t)
+vbupdate(void)
 {
-	vlong n, off;
+	int left;
+	vlong t, n, off;
 
+	left = vbleft(&t);
 	if(left > 0 && vb.line != 0 && t-vb.seen < Second){
 		off = t + left*vb.line - vb.time;
 		n = (off + vb.period/2)/vb.period;
@@ -2288,7 +2254,6 @@ vbupdate(int left, vlong t)
 static void
 vblank(uvlong *msc, vlong *ust)
 {
-	Nap n;
 	uvlong last;
 	vlong t, now, ns;
 
@@ -2297,8 +2262,7 @@ vblank(uvlong *msc, vlong *ust)
 		qunlock(&vb);
 		nexterror();
 	}
-	n.left = vbleft(&n.time);
-	vbupdate(n.left, n.time);
+	vbupdate();
 	last = vb.msc;
 	while(vb.msc == last){
 		vbleft(&now);
@@ -2312,10 +2276,10 @@ vblank(uvlong *msc, vlong *ust)
 			qlock(&vb);
 			nexterror();
 		}
-		nap(&n, t);
+		nap(t);
 		poperror();
 		qlock(&vb);
-		vbupdate(n.left, n.time);
+		vbupdate();
 	}
 	*msc = vb.msc;
 	todget(&ns, nil, nil, &now);
