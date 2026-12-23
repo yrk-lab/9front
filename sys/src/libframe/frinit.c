@@ -30,7 +30,8 @@ frinit(Frame *f, Rectangle r, Font *ft, Image *b, Image *cols[NCOL])
 		f->cols[HTEXT] = f->display->theme[DText];
 	}
 	frsetrects(f, r, b);
-	if(f->tick==nil && f->cols[BACK]!=nil)
+	/* a new font (a move to a display of another dpi) needs a new tick */
+	if(f->cols[BACK]!=nil && (f->tick==nil || Dy(f->tick->r)!=ft->height))
 		frinittick(f);
 }
 
