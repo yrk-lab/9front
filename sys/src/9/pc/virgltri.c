@@ -1,7 +1,8 @@
 /*
- * Triangles ('T') through virgl, and copies between the images it
- * keeps on the host (protocol §8.2): memsync brings back what memdraw
- * touches. Only src the GPU's sampler can read (§5.3) goes this way.
+ * Triangles ('T') and video ('V') through virgl, and copies between
+ * the images it keeps on the host (protocol §8.2): memsync brings back
+ * what memdraw touches. Only src the GPU's sampler can read (§5.3) goes
+ * this way.
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -74,7 +75,7 @@ struct Pt2
 static struct {
 	int	init;	/* 1 ready, -1 failed */
 	int	handle;
-	int	vs, fs, fskill, fsflat, curfs, ve, rs;
+	int	vs, fs, fskill, fsflat, fsyuv[2], curfs, ve, rs;
 	int	blend[16][2];
 	int	dsa[2][8][2];
 	int	samp[2][2];
@@ -84,6 +85,7 @@ static struct {
 	vlong	bytes;
 	ulong	tick;
 	int	busy;	/* drawing: the flush hook keeps out */
+	int	taps, tapw, tapview;	/* virglyuv's, and how wide */
 	u32int	*cmd;
 	int	ncmd;
 	int	over;
@@ -203,6 +205,110 @@ static char fstext[] =
 	" 14: FLR TEMP[3], TEMP[3]\n"
 	" 15: MUL OUT[0], TEMP[3], IMM[1].xxxx\n"
 	" 16: END\n";
+
+/*
+ * 'V': memyuv's arithmetic in its fixed point, so the pixels are
+ * memdraw's. IN[0].xy is the pixel in the part drawn. Its columns' and
+ * rows' samples (Memyuvtap) are texels of SAMP[0], floats that hold
+ * integers: rows 0 and 1 are the columns' luma and chroma, 2 and 3 the
+ * rows'. CONST[0], CONST[1] are the matrix, for samples of 7 bits of
+ * fraction (smooth) or none.
+ */
+#define	Yhead \
+	"FRAG\n" \
+	"DCL IN[0], GENERIC[0], LINEAR\n" \
+	"DCL OUT[0], COLOR\n" \
+	"DCL SAMP[0]\n" \
+	"DCL SAMP[1]\n" \
+	"DCL SAMP[2]\n" \
+	"DCL SAMP[3]\n" \
+	"DCL SVIEW[0], 2D, FLOAT\n" \
+	"DCL SVIEW[1], 2D, FLOAT\n" \
+	"DCL SVIEW[2], 2D, FLOAT\n" \
+	"DCL SVIEW[3], 2D, FLOAT\n" \
+	"DCL CONST[0..1]\n" \
+	"DCL TEMP[0..9]\n" \
+	"IMM[0] FLT32 { 255.0, 0.5, 0.0039215688593685627, 1.0 }\n" \
+	"IMM[1] INT32 { 0, 1, 2, 3 }\n" \
+	"IMM[2] INT32 { 4096, 12, 4, 13 }\n" \
+	"IMM[3] INT32 { 8, 7, 0, 255 }\n" \
+	"FLR TEMP[0].xy, IN[0].xyyy\n" \
+	"F2I TEMP[0].xy, TEMP[0].xyyy\n" \
+	Ytap("TEMP[1]", "xxxx", "xxxx") \
+	Ytap("TEMP[2]", "xxxx", "yyyy") \
+	Ytap("TEMP[3]", "yyyy", "zzzz") \
+	Ytap("TEMP[4]", "yyyy", "wwww")
+#define	Ytap(o, c, row) \
+	"MOV TEMP[9], IMM[1].xxxx\n" \
+	"MOV TEMP[9].x, TEMP[0]." c "\n" \
+	"MOV TEMP[9].y, IMM[1]." row "\n" \
+	"TXF " o ", TEMP[9], SAMP[0], 2D\n" \
+	"F2I " o ", " o "\n"
+/* TEMP[8].o is the sample (h.x, v.y) of a plane, h and v of TEMP[1..4] */
+#define	Ypx(o, s, h, v) \
+	"MOV TEMP[9], IMM[1].xxxx\n" \
+	"MOV TEMP[9].x, " h "\n" \
+	"MOV TEMP[9].y, " v "\n" \
+	"TXF TEMP[9], TEMP[9], " s ", 2D\n" \
+	"MOV TEMP[8]." o ", TEMP[9].xxxx\n"
+#define	Yint \
+	"MAD TEMP[8], TEMP[8], IMM[0].xxxx, IMM[0].yyyy\n" \
+	"F2I TEMP[8], TEMP[8]\n"
+/* TEMP[5].o between four samples: along the two rows (stretch), then between them */
+#define	Ybi(o, s, h, v) \
+	Ypx("x", s, h ".xxxx", v ".xxxx") \
+	Ypx("y", s, h ".xxxx", v ".yyyy") \
+	Ypx("z", s, h ".yyyy", v ".xxxx") \
+	Ypx("w", s, h ".yyyy", v ".yyyy") \
+	Yint \
+	"INEG TEMP[9].xy, TEMP[8].xyyy\n" \
+	"UADD TEMP[9].xy, TEMP[8].zwww, TEMP[9].xyyy\n" \
+	"UMUL TEMP[9].xy, TEMP[9].xyyy, " h ".zzzz\n" \
+	"UMAD TEMP[9].xy, TEMP[8].xyyy, IMM[2].xxxx, TEMP[9].xyyy\n" \
+	"UADD TEMP[9].xy, TEMP[9].xyyy, IMM[3].xxxx\n" \
+	"ISHR TEMP[9].xy, TEMP[9].xyyy, IMM[2].zzzz\n" \
+	"INEG TEMP[8].x, " v ".zzzz\n" \
+	"UADD TEMP[8].x, IMM[2].xxxx, TEMP[8].xxxx\n" \
+	"UMAD TEMP[8].x, TEMP[9].xxxx, TEMP[8].xxxx, IMM[2].xxxx\n" \
+	"UMAD TEMP[8].x, TEMP[9].yyyy, " v ".zzzz, TEMP[8].xxxx\n" \
+	"ISHR TEMP[5]." o ", TEMP[8].xxxx, IMM[2].wwww\n"
+/*
+ * y, u, v to RGB. CONST[0]: what to add to y*CONST[0].y, that factor,
+ * -128 and the shift; CONST[1]: rv, gu, gv, bu.
+ */
+#define	Yend \
+	"UADD TEMP[5].yz, TEMP[5].yyzz, CONST[0].zzzz\n" \
+	"UMAD TEMP[6].x, TEMP[5].xxxx, CONST[0].yyyy, CONST[0].xxxx\n" \
+	"UMUL TEMP[7].x, TEMP[5].zzzz, CONST[1].xxxx\n" \
+	"UMUL TEMP[7].y, TEMP[5].yyyy, CONST[1].yyyy\n" \
+	"UMAD TEMP[7].y, TEMP[5].zzzz, CONST[1].zzzz, TEMP[7].yyyy\n" \
+	"UMUL TEMP[7].z, TEMP[5].yyyy, CONST[1].wwww\n" \
+	"UADD TEMP[7].xyz, TEMP[7].xyzz, TEMP[6].xxxx\n" \
+	"ISHR TEMP[7].xyz, TEMP[7].xyzz, CONST[0].wwww\n" \
+	"IMAX TEMP[7].xyz, TEMP[7].xyzz, IMM[3].zzzz\n" \
+	"IMIN TEMP[7].xyz, TEMP[7].xyzz, IMM[3].wwww\n" \
+	"I2F TEMP[7].xyz, TEMP[7].xyzz\n" \
+	"MUL TEMP[7].xyz, TEMP[7].xyzz, IMM[0].zzzz\n" \
+	"MOV TEMP[7].w, IMM[0].wwww\n" \
+	"MOV OUT[0], TEMP[7]\n" \
+	"END\n"
+
+static char fsyuvtext[] =
+	Yhead
+	Ypx("x", "SAMP[1]", "TEMP[1].xxxx", "TEMP[3].xxxx")
+	Ypx("y", "SAMP[2]", "TEMP[2].xxxx", "TEMP[4].xxxx")
+	Ypx("z", "SAMP[3]", "TEMP[2].xxxx", "TEMP[4].xxxx")
+	"MOV TEMP[8].w, IMM[1].xxxx\n"
+	Yint
+	"MOV TEMP[5], TEMP[8]\n"
+	Yend;
+
+static char fsyuvsmoothtext[] =
+	Yhead
+	Ybi("x", "SAMP[1]", "TEMP[1]", "TEMP[3]")
+	Ybi("y", "SAMP[2]", "TEMP[2]", "TEMP[4]")
+	Ybi("z", "SAMP[3]", "TEMP[2]", "TEMP[4]")
+	Yend;
 
 static u32int
 fu(float f)
@@ -475,6 +581,8 @@ vginit(void)
 	vg.fs = mkshader(VSfragment, fstext);
 	vg.fskill = mkshader(VSfragment, fskilltext);
 	vg.fsflat = mkshader(VSfragment, fsflattext);
+	vg.fsyuv[0] = mkshader(VSfragment, fsyuvtext);
+	vg.fsyuv[1] = mkshader(VSfragment, fsyuvsmoothtext);
 	vg.curfs = vg.fs;
 	vg.ve = mkvelems();
 	vg.rs = mkrasterizer();
@@ -780,6 +888,22 @@ surface(Vimg *v)
 }
 
 static int
+mkview(int res, int fmt, int noalpha)
+{
+	int h;
+
+	h = ++vg.handle;
+	cmd0(VCcreate, VOsview, 6);
+	cmd(h);
+	cmd(res);
+	cmd(fmt);
+	cmd(0);
+	cmd(0);
+	cmd(0 | 1<<3 | 2<<6 | (noalpha ? 5 : 3)<<9);
+	return h;
+}
+
+static int
 view(Vimg *v, int noalpha)
 {
 	if(v->view && v->viewna != noalpha){
@@ -787,17 +911,43 @@ view(Vimg *v, int noalpha)
 		v->view = 0;
 	}
 	if(v->view == 0){
-		v->view = ++vg.handle;
+		v->view = mkview(v->res, v->fmt, noalpha);
 		v->viewna = noalpha;
-		cmd0(VCcreate, VOsview, 6);
-		cmd(v->view);
-		cmd(v->res);
-		cmd(v->fmt);
-		cmd(0);
-		cmd(0);
-		cmd(0 | 1<<3 | 2<<6 | (noalpha ? 5 : 3)<<9);
 	}
 	return v->view;
+}
+
+static void
+usefs(int fs)
+{
+	if(fs == vg.curfs)
+		return;
+	cmd0(VCbindshader, 0, 2);
+	cmd(fs);
+	cmd(VSfragment);
+	vg.curfs = fs;
+}
+
+/* draw in surf, with zsurf's depths or 0, by m's viewport and clipped to r */
+static void
+target(int surf, int zsurf, Map *m, Rectangle r)
+{
+	cmd0(VCframebuffer, 0, 3);
+	cmd(1);
+	cmd(zsurf);
+	cmd(surf);
+	cmd0(VCviewport, 0, 7);
+	cmd(0);
+	cmd(fu(m->v/2));
+	cmd(fu(m->v/2));
+	cmd(fu(1.0));
+	cmd(fu(m->vx + m->v/2));
+	cmd(fu(m->vy + m->v/2));
+	cmd(fu(0.0));
+	cmd0(VCscissor, 0, 3);
+	cmd(0);
+	cmd(r.min.x | r.min.y<<16);
+	cmd(r.max.x | r.max.y<<16);
 }
 
 static void
@@ -1290,12 +1440,7 @@ pflush(void)
 		vg.blend[S][pb.alpha] = mkblend(S, pb.alpha);
 	if(vg.dsa[0][0][0] == 0)
 		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
-	if(vg.curfs != vg.fsflat){
-		cmd0(VCbindshader, 0, 2);
-		cmd(vg.fsflat);
-		cmd(VSfragment);
-		vg.curfs = vg.fsflat;
-	}
+	usefs(vg.fsflat);
 	cmd0(VCframebuffer, 0, 3);
 	cmd(1);
 	cmd(0);
@@ -1446,6 +1591,14 @@ hooks(void)
 	vgflushhook = flushhook;
 }
 
+static int
+vgready(void)
+{
+	if(vg.init == 0 && (vg.init = vginit()) > 0)
+		hooks();
+	return vg.init > 0;
+}
+
 /*
  * par's triangles into par->dst, clipped to r; the depth of dst
  * pixel p is at p+zoff in par->zbuf. Returns 0 to leave it to memdraw.
@@ -1458,16 +1611,14 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	Map m;
 	Point org;
 	float *g;
-	int i, n, k, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, surf;
+	int i, n, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, surf;
 
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
 	if((src->flags|dst->flags)&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
 		return 0;
-	if(vg.init == 0 && (vg.init = vginit()) > 0)
-		hooks();
-	if(vg.init < 0)
+	if(!vgready())
 		return 0;
 	pflush();
 	if((cf = colorfmt(dst->chan, &alpha)) == 0 || (sf = colorfmt(src->chan, &salpha)) == 0)
@@ -1568,29 +1719,8 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		vg.samp[m.repl][smooth] = mksampler(m.repl, smooth);
 	view(st, !salpha);
 
-	k = p->op == SoverD ? vg.fskill : vg.fs;
-	if(k != vg.curfs){
-		cmd0(VCbindshader, 0, 2);
-		cmd(k);
-		cmd(VSfragment);
-		vg.curfs = k;
-	}
-	cmd0(VCframebuffer, 0, 3);
-	cmd(1);
-	cmd(zt != nil ? zt->surf : 0);
-	cmd(surf);
-	cmd0(VCviewport, 0, 7);
-	cmd(0);
-	cmd(fu(m.v/2));
-	cmd(fu(m.v/2));
-	cmd(fu(1.0));
-	cmd(fu(m.vx + m.v/2));
-	cmd(fu(m.vy + m.v/2));
-	cmd(fu(0.0));
-	cmd0(VCscissor, 0, 3);
-	cmd(0);
-	cmd((r.min.x-org.x) | (r.min.y-org.y)<<16);
-	cmd((r.max.x-org.x) | (r.max.y-org.y)<<16);
+	usefs(p->op == SoverD ? vg.fskill : vg.fs);
+	target(surf, zt != nil ? zt->surf : 0, &m, rectsubpt(r, org));
 	bind(VOblend, vg.blend[p->op&15][alpha]);
 	bind(VOdsa, vg.dsa[zt != nil][zfunc][zw]);
 	cmd0(VCsamplerviews, 0, 3);
@@ -1621,4 +1751,176 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		gpudrew(zt, rectaddpt(r, zoff));
 	unuse();
 	return 1;
+}
+
+/* the columns' and rows' samples of r, in vg.taps */
+static int
+loadtaps(Memyuvparam *p, Rectangle r)
+{
+	Memyuvtap *t;
+	float *b, *q;
+	int i, j, n, w;
+
+	w = Dx(r) > Dy(r) ? Dx(r) : Dy(r);
+	if(w > vg.tapw){
+		if(vg.taps > 0){
+			destroy(VOsview, vg.tapview);
+			submit();
+			vgfreeres(vg.taps);
+			vg.tapw = 0;
+		}
+		vg.taps = vgnewres(VT2d, VFr32g32b32a32, VBsampler, w, 4, 4*sizeof(float));
+		if(vg.taps <= 0)
+			return -1;
+		vg.tapw = w;
+		vg.tapview = mkview(vg.taps, VFr32g32b32a32, 0);
+	}
+	t = malloc(2*w*sizeof t[0]);
+	if(t == nil)
+		return -1;
+	b = (float*)vgmem(vg.taps);
+	for(i=0; i<2; i++){
+		n = i == 0 ? Dx(r) : Dy(r);
+		_memyuvtaps(p, i, i == 0 ? r.min.x : r.min.y, n, t, t+w);
+		for(j=0; j<2*w; j++){
+			if(j%w >= n)
+				continue;
+			q = b + 4*((2*i + j/w)*vg.tapw + j%w);
+			q[0] = t[j].i;
+			q[1] = t[j].j;
+			q[2] = t[j].f;
+		}
+	}
+	free(t);
+	return vgput(vg.taps, 0, 0, w, 4);
+}
+
+static Vimg*
+plane(Memimage *m)
+{
+	Vimg *v;
+
+	v = getimg(m, VFr8, VBsampler, 1);
+	if(v == nil || gpuuse(v) < 0)
+		return nil;
+	view(v, 0);
+	return v;
+}
+
+/*
+ * par's picture into par->dst, clipped to r: two triangles that cover
+ * it. Returns 0 to leave it to memdraw.
+ */
+int
+virglyuv(Memyuvparam *p, Rectangle r)
+{
+	Memimage *dst;
+	Memyuvmatrix *mat;
+	Vimg *ct, *pl[3];
+	Map m;
+	Point org, c;
+	double col[4];
+	int i, cf, alpha, smooth, s, surf;
+
+	dst = p->dst;
+	if(!vgready())
+		return 0;
+	pflush();
+	if((cf = colorfmt(dst->chan, &alpha)) == 0)
+		return 0;
+	if(Dx(r)*Dy(r) < 64*64 && (dst->data->hw == nil || empty(meet(r, ((Vimg*)dst->data->hw)->gpu))))
+		return 0;	/* memdraw is as fast */
+	if(Dx(dst->r) > Vmax || Dy(dst->r) > Vmax || Dx(p->y->r) > Vmax || Dy(p->y->r) > Vmax)
+		return 0;
+
+	vg.busy = 1;
+	ct = getimg(dst, cf, VBrender|VBsampler, 4);
+	if(ct == nil)
+		goto no;
+	pl[0] = plane(p->y);
+	pl[1] = plane(p->u);
+	pl[2] = plane(p->v);
+	if(pl[0] == nil || pl[1] == nil || pl[2] == nil || loadtaps(p, r) < 0)
+		goto no;
+	/* r is overwritten: what the CPU changed there need not be sent */
+	if(rectinrect(ct->cpu, r))
+		ct->cpu = ZR;
+	if(gpuuse(ct) < 0)
+		goto no;
+	org = ct->r.min;
+	surf = surface(ct);
+	if(ct->screen){	/* see hostcopy */
+		org = r.min;
+		surf = getscratch(cf, Dx(r), Dy(r));
+		if(surf < 0)
+			goto no;
+	}
+
+	memset(&m, 0, sizeof m);
+	m.v = Vmax;
+	m.vx = (r.min.x + r.max.x)/2 - org.x - m.v/2;
+	m.vy = (r.min.y + r.max.y)/2 - org.y - m.v/2;
+	memset(col, 0, sizeof col);
+	for(i=0; i<6; i++){
+		/* the corners 0 1 2, 1 3 2 */
+		c.x = i == 1 || i == 3 || i == 4 ? r.max.x : r.min.x;
+		c.y = i == 2 || i == 4 || i == 5 ? r.max.y : r.min.y;
+		col[0] = c.x - r.min.x;
+		col[1] = c.y - r.min.y;
+		emit(&m, vg.gv + i*Vfloats, 16*(c.x-org.x), 16*(c.y-org.y), 0, col, 1, 0, 0, 0, 0);
+	}
+
+	smooth = (p->flags&Ysmooth) != 0;
+	target(surf, 0, &m, rectsubpt(r, org));
+	if(vg.blend[S][alpha] == 0)
+		vg.blend[S][alpha] = mkblend(S, alpha);
+	if(vg.dsa[0][0][0] == 0)
+		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
+	if(vg.samp[0][0] == 0)
+		vg.samp[0][0] = mksampler(0, 0);
+	bind(VOblend, vg.blend[S][alpha]);
+	bind(VOdsa, vg.dsa[0][0][0]);
+	usefs(vg.fsyuv[smooth]);
+	cmd0(VCsamplerviews, 0, 2+4);
+	cmd(VSfragment);
+	cmd(0);
+	cmd(vg.tapview);
+	for(i=0; i<3; i++)
+		cmd(pl[i]->view);
+	cmd0(VCsamplerstates, 0, 2+4);
+	cmd(VSfragment);
+	cmd(0);
+	for(i=0; i<4; i++)
+		cmd(vg.samp[0][0]);
+	mat = _memyuvmatrix(p->flags);
+	s = smooth ? 7 : 0;
+	cmd0(VCconstbuf, 0, 2+8);
+	cmd(VSfragment);
+	cmd(0);
+	cmd((1<<(Yuvcbits-1+s)) - (mat->y0<<s)*mat->y);
+	cmd(mat->y);
+	cmd(-(128<<s));
+	cmd(Yuvcbits+s);
+	cmd(mat->rv);
+	cmd(mat->gu);
+	cmd(mat->gv);
+	cmd(mat->bu);
+	vdraw(vg.gv, 6);
+	/* the planes may go before the next draw binds others */
+	cmd0(VCsamplerviews, 0, 2+4);
+	cmd(VSfragment);
+	cmd(0);
+	for(i=0; i<4; i++)
+		cmd(0);
+	if(surf != ct->surf)
+		hostcopy(ct->res, ct->screen, subpt(r.min, ct->r.min), scratch.res, 0, rectsubpt(r, org), cf);
+	if(submit() < 0)
+		goto no;
+	gpudrew(ct, r);
+	unuse();
+	return 1;
+no:
+	submit();
+	unuse();
+	return 0;
 }

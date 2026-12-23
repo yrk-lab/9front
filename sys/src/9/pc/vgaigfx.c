@@ -428,12 +428,24 @@ bltsync(Memimage *i, Rectangle, int)
 		memsyncall = 0;
 }
 
-/* vgactl's gpubusy: the blitter's time */
+/*
+ * vgactl's gpubusy: the blitter's time. Its reader has no lock, so it
+ * leaves the accounting to those who draw.
+ */
 static uvlong
 igfxbltbusy(void)
 {
-	igfxbltpending();
-	return bq.busy*Tsns;
+	uvlong b;
+	u32int *s;
+	int k;
+
+	b = bq.busy;
+	for(k = 0; k < Nbq; k++){
+		s = bq.ts + 4*k;
+		if(bq.pend[k] && s[2] != ~0 && s[0] != ~0 && s[1] != ~0)
+			b += s[1] - s[0];
+	}
+	return b*Tsns;
 }
 
 /* a flush, with fence writes bypassed around it; then the timestamp to ga */
