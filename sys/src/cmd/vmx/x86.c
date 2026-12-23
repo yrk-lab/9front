@@ -1001,7 +1001,7 @@ alu(int op, vlong a, int asz, vlong b, int bsz, uvlong *flags)
 		p = c;
 		if(0x69966996 << (p ^ p >> 4) < 0) flout |= PF;
 		break;
-	case OAND: c = a & b; goto logic;
+	case OAND: case OTEST: c = a & b; goto logic;
 	case OOR: c = a | b; goto logic;
 	case OXOR: c = a ^ b; goto logic;
 	default:
@@ -1150,13 +1150,13 @@ x86step0(void)
 	case OSTOS: case OLODS: case OMOVS:
 		if((step.flags & (INSREPNE|INSLOCK)) != 0) {giveup(); return 0;}
 		return opcstring();
-	case OADD: case OADC: case OSUB: case OSBB: case OCMP: case OAND: case OOR: case OXOR:
+	case OADD: case OADC: case OSUB: case OSBB: case OCMP: case OAND: case OOR: case OXOR: case OTEST:
 		if((step.flags & (INSREP|INSREPNE)) != 0) {giveup(); return 0;}
 		if(opread(&step.op[0], &val) < 0) return 0;
 		if(opread(&step.op[1], &valb) < 0) return 0;
 		rflags = rget(RFLAGS);
 		val = alu((u8int)step.inf, val, step.op[0].sz, valb, step.op[1].sz, &rflags);
-		if((u8int)step.inf != OCMP && opwrite(&step.op[0], val) < 0) return 0;
+		if((u8int)step.inf != OCMP && (u8int)step.inf != OTEST && opwrite(&step.op[0], val) < 0) return 0;
 		rset(RFLAGS, rflags);
 		return 1;
 	case OPUSH: case OPOP:
