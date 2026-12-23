@@ -57,7 +57,7 @@ struct Matrix
 	int	bu;
 };
 
-/* by Ybt709|Yfull, in units of 1/8192 */
+/* by Yfull and Ybt709, in units of 1/8192 */
 static Matrix matrices[] = {
 	{16,	9539,	13075,	-3209,	-6660,	16525},
 	{16,	9539,	14686,	-1747,	-4366,	17305},
@@ -69,7 +69,7 @@ static Matrix matrices[] = {
 
 /* whether the planes make a picture: 4:2:0, 4:2:2 or 4:4:4 */
 int
-memycbcrok(Memimage *y, Memimage *u, Memimage *v)
+memyuvok(Memimage *y, Memimage *u, Memimage *v)
 {
 	int w, h;
 
@@ -141,9 +141,9 @@ rows(Plane *p, Tap *t, int n, int **a, int **b)
 	*b = p->row[1];
 }
 
-/* whether _memycbcrdraw can write the pixels itself */
+/* whether _memyuvdraw can write the pixels itself */
 int
-_memycbcrdirect(Memycbcrparam *par)
+_memyuvdirect(Memyuvparam *par)
 {
 	Memimage *d;
 
@@ -152,9 +152,9 @@ _memycbcrdirect(Memycbcrparam *par)
 		&& d->nbits[CRed] == 8 && d->nbits[CGreen] == 8 && d->nbits[CBlue] == 8;
 }
 
-/* the part clipr of the picture, in a dst that _memycbcrdirect takes */
+/* the part clipr of the picture, in a dst that _memyuvdirect takes */
 static void
-direct(Memycbcrparam *par, Rectangle clipr)
+direct(Memyuvparam *par, Rectangle clipr)
 {
 	Memimage *d, *im[3];
 	Plane pl[3], *p;
@@ -168,8 +168,12 @@ direct(Memycbcrparam *par, Rectangle clipr)
 
 	d = par->dst;
 	n = Dx(clipr);
-	smooth = par->flags & Ysmooth;
-	m = &matrices[par->flags & (Ybt709|Yfull)];
+	smooth = par->flags & Tsmooth;
+	m = matrices;
+	if(par->flags & Ybt709)
+		m += 1;
+	if(par->flags & Yfull)
+		m += 2;
 	rs = d->shift[CRed];
 	gs = d->shift[CGreen];
 	bs = d->shift[CBlue];
@@ -271,14 +275,14 @@ direct(Memycbcrparam *par, Rectangle clipr)
  * one, and any op that reads it, gets the picture through memimagedraw.
  */
 void
-_memycbcrdraw(Memycbcrparam *par, Rectangle clipr)
+_memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
-	Memycbcrparam sp;
+	Memyuvparam sp;
 	Memimage *s;
 	Rectangle r;
 	int dy;
 
-	if(_memycbcrdirect(par)){
+	if(_memyuvdirect(par)){
 		direct(par, clipr);
 		return;
 	}
@@ -304,9 +308,9 @@ _memycbcrdraw(Memycbcrparam *par, Rectangle clipr)
 	freememimage(s);
 }
 
-/* bring the CPU's copies up to date before _memycbcrdraw (memsync) */
+/* bring the CPU's copies up to date before _memyuvdraw (memsync) */
 void
-memycbcrsync(Memycbcrparam *par, Rectangle clipr)
+memyuvsync(Memyuvparam *par, Rectangle clipr)
 {
 	static Memdrawparam avoid;
 
@@ -322,13 +326,13 @@ memycbcrsync(Memycbcrparam *par, Rectangle clipr)
 }
 
 void
-memycbcr(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rectangle sr, int flags, int op)
+memyuv(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rectangle sr, int flags, int op)
 {
-	Memycbcrparam par;
+	Memyuvparam par;
 	Rectangle clipr;
 
 	clipr = r;
-	if(!memycbcrok(y, u, v))
+	if(!memyuvok(y, u, v))
 		return;
 	if(sr.min.x >= sr.max.x || sr.min.y >= sr.max.y)
 		return;
@@ -342,5 +346,5 @@ memycbcr(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rect
 	par.sr = sr;
 	par.flags = flags;
 	par.op = op;
-	memycbcrdraw(&par, clipr);
+	memyuvdraw(&par, clipr);
 }

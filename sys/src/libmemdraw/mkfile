@@ -29,8 +29,8 @@ OFILES=\
 	write.$O\
 	warp.$O\
 	wide.$O\
-	ycbcr.$O\
-	ycbcrdraw.$O\
+	yuv.$O\
+	yuvdraw.$O\
 
 </sys/src/cmd/mksyslib
 

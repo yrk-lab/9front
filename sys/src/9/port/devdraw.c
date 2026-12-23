@@ -2395,7 +2395,7 @@ printmesg(char *fmt, uchar *a, int plsprnt)
  * Triangles ('T') and video ('V') in bands of rows shared out among
  * kprocs, one for each processor but this one. Bands touch disjoint
  * pixels of dst and the depth buffer, so the result is that of one
- * _memtridraw or _memycbcrdraw. The caller holds drawlock, so there
+ * _memtridraw or _memyuvdraw. The caller holds drawlock, so there
  * is one job at a time.
  *
  * The caller draws bands until none is left unclaimed, and then waits
@@ -2421,7 +2421,7 @@ struct Tjob
 {
 	Lock;
 	Memtriparam	*par;
-	Memycbcrparam	*video;	/* the job instead, if not nil */
+	Memyuvparam	*video;	/* the job instead, if not nil */
 	Rectangle	r;
 	Point	zoff;
 	int	h;	/* rows per band */
@@ -2465,7 +2465,7 @@ tbands(int helper)
 			r.max.y = r.min.y + j->h;
 		unlock(j);
 		if(j->video != nil)
-			_memycbcrdraw(j->video, r);
+			_memyuvdraw(j->video, r);
 		else
 			_memtridraw(j->par, r, j->zoff);
 		if(helper){
@@ -2518,7 +2518,7 @@ thelper(void *a)
 
 /* par or, if not nil, video, clipped to clipr; 0 if too small to split */
 static int
-inbands(Memtriparam *par, Memycbcrparam *video, Rectangle clipr, Point zoff)
+inbands(Memtriparam *par, Memyuvparam *video, Rectangle clipr, Point zoff)
 {
 	static int started;
 	Tjob *j;
@@ -2575,12 +2575,12 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 }
 
 void
-memycbcrdraw(Memycbcrparam *par, Rectangle clipr)
+memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
-	memycbcrsync(par, clipr);
+	memyuvsync(par, clipr);
 	/* the others go through memimagedraw, for one process at a time */
-	if(!_memycbcrdirect(par) || !inbands(nil, par, clipr, ZP))
-		_memycbcrdraw(par, clipr);
+	if(!_memyuvdirect(par) || !inbands(nil, par, clipr, ZP))
+		_memyuvdraw(par, clipr);
 }
 
 void
@@ -3306,7 +3306,7 @@ drawmesg(Client *client, void *av, int n)
 			src = drawimage(client, ci);
 			mask = drawimage(client, j);
 			nobuf(dst, nil);
-			if(!memycbcrok(i, src, mask))
+			if(!memyuvok(i, src, mask))
 				error("bad video planes");
 			if((mode&~Yflagmask) != 0)
 				error("bad video flags");
@@ -3315,7 +3315,7 @@ drawmesg(Client *client, void *av, int n)
 				continue;
 			if(clipr.min.x >= clipr.max.x || clipr.min.y >= clipr.max.y)
 				error("bad video source");
-			memlycbcr(dst, r, i, src, mask, clipr, mode, op);
+			memlyuv(dst, r, i, src, mask, clipr, mode, op);
 			dstflush(dstid, dst, r);
 			continue;
 

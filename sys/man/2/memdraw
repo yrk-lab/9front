@@ -27,8 +27,8 @@ memimageline,
 memlogo,
 memimagedraw,
 memaffinewarp,
-memycbcr,
-memycbcrok,
+memyuv,
+memyuvok,
 allocmemimagekernel,
 memimagecorrelate,
 drawclip,
@@ -147,9 +147,9 @@ void	memimagedraw(Memimage *dst, Rectangle r, Memimage *src,
 void	memaffinewarp(Memimage *dst, Point dp, Rectangle r,
 	   Memimage *src, Point sp, Memimage *mask, Point mp,
 	   Warp *w, int smooth, Drawop op)
-void	memycbcr(Memimage *dst, Rectangle r, Memimage *y, Memimage *u,
+void	memyuv(Memimage *dst, Rectangle r, Memimage *y, Memimage *u,
 	   Memimage *v, Rectangle sr, int flags, int op)
-int	memycbcrok(Memimage *y, Memimage *u, Memimage *v)
+int	memyuvok(Memimage *y, Memimage *u, Memimage *v)
 Memimage*	allocmemimagekernel(double *k, int dx, int dy,
 	   double denom)
 int	memimagecorrelate(Memimage *dst, Rectangle r, Memimage *src,
@@ -501,13 +501,13 @@ is the area being drawn.
 computes depth and color exactly; perspective texture coordinates
 are exact at most 16 pixels apart and within \(14 texel between.
 .PP
-.I Memycbcr
+.I Memyuv
 is
-.IR ycbcrdrawop ,
+.IR yuvdrawop ,
 and is within 1 of exact in each channel.
-.I Memycbcrok
+.I Memyuvok
 returns 1 if the three images make a picture for it, and 0 if not;
-.I memycbcr
+.I memyuv
 then draws nothing.
 .PP
 .I Memlogo

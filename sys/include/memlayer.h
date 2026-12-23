@@ -49,5 +49,5 @@ void			memlexpose(Memimage*, Rectangle);
 void			_memlsetclear(Memscreen*);
 int			memlorigin(Memimage*, Point, Point);
 void			memlnorefresh(Memimage*, Rectangle, void*);
-void			memlycbcr(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
+void			memlyuv(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
 void			memltriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);

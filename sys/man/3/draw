@@ -952,7 +952,7 @@ of it, in 16.16 fixed point, scaled to the rectangle
 of
 .IR dstid ,
 as
-.I ycbcrdraw
+.I yuvdraw
 does (see
 .IR draw (2)).
 Images that do not make a picture,

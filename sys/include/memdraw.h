@@ -8,7 +8,7 @@ typedef struct	Memlayer Memlayer;
 typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
 typedef struct	Memtriparam	Memtriparam;
-typedef struct	Memycbcrparam	Memycbcrparam;
+typedef struct	Memyuvparam	Memyuvparam;
 
 #pragma incomplete Memlayer
 
@@ -182,7 +182,7 @@ extern int	hwtriangles(Memtriparam*);
 /*
  * Video ('V')
  */
-struct Memycbcrparam
+struct Memyuvparam
 {
 	Memimage	*dst;
 	Memimage	*y;
@@ -194,12 +194,12 @@ struct Memycbcrparam
 	int	op;
 };
 
-extern void	memycbcr(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
-extern int	memycbcrok(Memimage*, Memimage*, Memimage*);
-extern void	memycbcrdraw(Memycbcrparam*, Rectangle);
-extern void	_memycbcrdraw(Memycbcrparam*, Rectangle);
-extern int	_memycbcrdirect(Memycbcrparam*);
-extern void	memycbcrsync(Memycbcrparam*, Rectangle);
+extern void	memyuv(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
+extern int	memyuvok(Memimage*, Memimage*, Memimage*);
+extern void	memyuvdraw(Memyuvparam*, Rectangle);
+extern void	_memyuvdraw(Memyuvparam*, Rectangle);
+extern int	_memyuvdirect(Memyuvparam*);
+extern void	memyuvsync(Memyuvparam*, Rectangle);
 
 /*
  * Pixels a back end keeps elsewhere (a GPU): memdraw calls memsync

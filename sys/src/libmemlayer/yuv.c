@@ -10,20 +10,20 @@
  * store. The planes are never layers.
  */
 
-typedef struct Lycbcr Lycbcr;
-struct Lycbcr
+typedef struct Lyuv Lyuv;
+struct Lyuv
 {
-	Memycbcrparam	par;	/* in the layer's coordinates */
+	Memyuvparam	par;	/* in the layer's coordinates */
 	Memlayer	*dl;
 };
 
-static void	lycbcr(Memimage*, Rectangle, Memycbcrparam*);
+static void	lyuv(Memimage*, Rectangle, Memyuvparam*);
 
 static void
-lycbcrop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insave)
+lyuvop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insave)
 {
-	Lycbcr *d;
-	Memycbcrparam par;
+	Lyuv *d;
+	Memyuvparam par;
 	Rectangle r;
 
 	d = etc;
@@ -36,42 +36,42 @@ lycbcrop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insav
 	par.dst = img;
 	if(insave){
 		/* the backing store is in the layer's coordinates */
-		memycbcrdraw(&par, rectsubpt(r, d->dl->delta));
+		memyuvdraw(&par, rectsubpt(r, d->dl->delta));
 		return;
 	}
 	par.r = rectaddpt(par.r, d->dl->delta);
-	lycbcr(img, r, &par);
+	lyuv(img, r, &par);
 }
 
 /* the part clipr of the picture into dst, a layer or not */
 static void
-lycbcr(Memimage *dst, Rectangle clipr, Memycbcrparam *par)
+lyuv(Memimage *dst, Rectangle clipr, Memyuvparam *par)
 {
-	Lycbcr d;
+	Lyuv d;
 
 	if(!rectclip(&clipr, dst->r) || !rectclip(&clipr, dst->clipr))
 		return;
 	par->dst = dst;
 	if(dst->layer == nil){
-		memycbcrdraw(par, clipr);
+		memyuvdraw(par, clipr);
 		return;
 	}
 	d.par = *par;
 	d.dl = dst->layer;
 	clipr = rectaddpt(clipr, d.dl->delta);
-	_memlayerop(lycbcrop, dst, clipr, clipr, &d);
+	_memlayerop(lyuvop, dst, clipr, clipr, &d);
 }
 
 void
-memlycbcr(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rectangle sr, int flags, int op)
+memlyuv(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rectangle sr, int flags, int op)
 {
-	Memycbcrparam par;
+	Memyuvparam par;
 
 	if(dst->layer == nil){
-		memycbcr(dst, r, y, u, v, sr, flags, op);
+		memyuv(dst, r, y, u, v, sr, flags, op);
 		return;
 	}
-	if(!memycbcrok(y, u, v))
+	if(!memyuvok(y, u, v))
 		return;
 	if(sr.min.x >= sr.max.x || sr.min.y >= sr.max.y)
 		return;
@@ -83,5 +83,5 @@ memlycbcr(Memimage *dst, Rectangle r, Memimage *y, Memimage *u, Memimage *v, Rec
 	par.sr = sr;
 	par.flags = flags;
 	par.op = op;
-	lycbcr(dst, r, &par);
+	lyuv(dst, r, &par);
 }

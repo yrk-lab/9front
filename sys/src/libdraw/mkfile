@@ -70,7 +70,7 @@ OFILES=\
 	writesubfont.$O\
 	warp.$O\
 	mkwarp.$O\
-	ycbcrdraw.$O\
+	yuvdraw.$O\
 
 HFILES=\
 	/sys/include/draw.h\

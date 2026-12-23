@@ -259,13 +259,12 @@ enum
 	Zbuf	= Zless|Zwrite,
 };
 
-/* ycbcrdraw flags */
+/* yuvdraw flags: Tsmooth, and bits triangles mode does not use */
 enum
 {
-	Ybt709	= 1<<0,	/* the matrix is BT.709's, not BT.601's */
-	Yfull	= 1<<1,	/* samples are 0 to 255, not 16 to 235 and 240 */
-	Ysmooth	= 1<<2,	/* bilinear sampling */
-	Yflagmask	= 7,
+	Ybt709	= 1<<8,	/* the matrix is BT.709's, not BT.601's */
+	Yfull	= 1<<9,	/* samples are 0 to 255, not 16 to 235 and 240 */
+	Yflagmask	= Tsmooth|Ybt709|Yfull,
 };
 
 typedef void	(*Reffn)(Image*, Rectangle, void*);
@@ -552,8 +551,8 @@ extern void	fillpoly(Image*, Point*, int, int, Image*, Point);
 extern void	fillpolyop(Image*, Point*, int, int, Image*, Point, Drawop);
 extern int	triangles(Image*, Image*, Image*, Point, Vertex*, int, ulong);
 extern int	trianglesop(Image*, Image*, Image*, Point, Vertex*, int, ulong, Drawop);
-extern void	ycbcrdraw(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int);
-extern void	ycbcrdrawop(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int, Drawop);
+extern void	yuvdraw(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int);
+extern void	yuvdrawop(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int, Drawop);
 extern Point	string(Image*, Point, Image*, Point, Font*, char*);
 extern Point	stringop(Image*, Point, Image*, Point, Font*, char*, Drawop);
 extern Point	stringn(Image*, Point, Image*, Point, Font*, char*, int);
