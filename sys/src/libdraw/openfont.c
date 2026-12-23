@@ -2,6 +2,8 @@
 #include <libc.h>
 #include <draw.h>
 
+extern void	_freefont(Font*);
+
 static char*
 readfile(char *name)
 {
@@ -31,54 +33,165 @@ readfile(char *name)
 	return p;
 }
 
-/* a size in pixels at DefaultDPI, for the screen's dpi; as plan9port, only up */
+/*
+ * a size in pixels at DefaultDPI, for dpi: for the screen's scaled as
+ * plan9port does, only up, and then as dpi is to the screen's, so it
+ * measures the same on each of its monitors
+ */
+int
+scaledpi(Display *d, int n, int dpi)
+{
+	int base, up;
+	vlong v;
+
+	if(d == nil || d->basedpi <= 0 || dpi <= 0)
+		return n;
+	base = d->basedpi;
+	up = base > DefaultDPI? base : DefaultDPI;
+	if(up == DefaultDPI && dpi == base)
+		return n;
+	v = (vlong)DefaultDPI*base;
+	v = ((vlong)n*up*dpi + v/2) / v;
+	if(v == 0 && n > 0)
+		return 1;
+	return v;
+}
+
 int
 scalesize(Display *d, int n)
 {
-	if(d == nil || d->dpi <= DefaultDPI)
+	if(d == nil)
 		return n;
-	return (n*d->dpi + DefaultDPI/2) / DefaultDPI;
+	return scaledpi(d, n, d->dpi);
 }
 
 /*
- * the name to open for the screen's dpi, as plan9port takes it:
- * of a pair a,b the second at twice DefaultDPI or more, and a
- * fontsrv name's size, /mnt/font/name/13a/font, scaled
+ * the name to open for a dpi, as plan9port takes it: of a pair a,b
+ * the second at twice DefaultDPI or more, and a fontsrv name's size,
+ * /mnt/font/name/13a/font, scaled
  */
 static char*
-dpiname(Display *d, char *name)
+dpiname(Display *d, char *name, int dpi)
 {
 	char *p, *q;
-	int n;
+	int n, m;
 
 	if((p = strchr(name, ',')) != nil){
-		if(d != nil && d->dpi >= 2*DefaultDPI)
+		if(dpi >= 2*DefaultDPI)
 			return strdup(p+1);
 		return smprint("%.*s", (int)(p-name), name);
 	}
 	if(strncmp(name, "/mnt/font/", 10) != 0 || (p = strchr(name+10, '/')) == nil)
 		return strdup(name);
 	n = strtol(p+1, &q, 10);
-	if(n <= 0 || q == p+1 || scalesize(d, n) == n)
+	if(n <= 0 || q == p+1 || (m = scaledpi(d, n, dpi)) == n)
 		return strdup(name);
-	return smprint("%.*s%d%s", (int)(p+1-name), name, scalesize(d, n), q);
+	return smprint("%.*s%d%s", (int)(p+1-name), name, m, q);
 }
+
+static Font*
+readfont(Display *d, char *s)
+{
+	Font *f;
+	char *buf;
+
+	if((buf = readfile(s)) == nil){
+		werrstr("openfont: %r");
+		return nil;
+	}
+	f = buildfont(d, buf, s);
+	free(buf);
+	return f;
+}
+
+/* name at the size for dpi, and that size kept; 0: name as it is */
+Font*
+openfontdpi(Display *d, char *name, int dpi)
+{
+	Font *f;
+	char *s;
+
+	if((s = dpiname(d, name, dpi)) == nil)
+		return nil;
+	f = readfont(d, s);
+	free(s);
+	return f;
+}
+
+/* the fonts that follow the window's dpi, by the names they were asked for */
+typedef struct Follow Follow;
+struct Follow
+{
+	Font	*f;
+	char	*name;
+	Follow	*next;
+};
+static Follow	*follow;
+static QLock	followlk;
 
 Font*
 openfont(Display *d, char *name)
 {
-	Font *fnt;
-	char *buf, *s;
+	Font *f;
+	Follow *w;
 
-	if((s = dpiname(d, name)) == nil)
-		return nil;
-	if((buf = readfile(s)) == nil){
-		werrstr("openfont: %r");
-		free(s);
-		return nil;
+	f = openfontdpi(d, name, d != nil? d->dpi : 0);
+	if(f == nil || d == nil)
+		return f;
+	if(strchr(name, ',') == nil && strncmp(name, "/mnt/font/", 10) != 0)
+		return f;	/* the same at any dpi */
+	w = malloc(sizeof *w);
+	if(w == nil || (w->name = strdup(name)) == nil){
+		free(w);
+		return f;	/* it stays at this size */
 	}
-	fnt = buildfont(d, buf, s);
-	free(buf);
-	free(s);
-	return fnt;
+	w->f = f;
+	qlock(&followlk);
+	w->next = follow;
+	follow = w;
+	qunlock(&followlk);
+	return f;
+}
+
+/* f is going */
+void
+_unfollowfont(Font *f)
+{
+	Follow *w, **l;
+
+	qlock(&followlk);
+	for(l=&follow; (w = *l) != nil; l=&w->next)
+		if(w->f == f){
+			*l = w->next;
+			free(w->name);
+			free(w);
+			break;
+		}
+	qunlock(&followlk);
+}
+
+/*
+ * d's dpi changed: each font that follows it opened again in place at
+ * its new size; one that can't be stays as it was
+ */
+void
+_refonts(Display *d)
+{
+	Follow *w;
+	Font *f, t;
+	char *s;
+
+	qlock(&followlk);
+	for(w=follow; w!=nil; w=w->next){
+		if(w->f->display != d || (s = dpiname(d, w->name, d->dpi)) == nil)
+			continue;
+		if(strcmp(s, w->f->name) != 0 && (f = readfont(d, s)) != nil){
+			t = *w->f;
+			*w->f = *f;
+			*f = t;
+			_freefont(f);
+		}
+		free(s);
+	}
+	qunlock(&followlk);
 }
