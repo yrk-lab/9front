@@ -34,6 +34,7 @@
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);	/* screen.c */
 extern void (*gpuflush)(void);		/* devdraw.c */
+extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern char* (*gpustat)(char*, char*);	/* devbootcons.c */
 extern int (*gpuctl)(char*, char*);
 
@@ -116,9 +117,10 @@ static struct {
 	uchar	*rows;		/* the rows it draws on, for the caches */
 	ulong	nrows;
 	int	hwaccel;
-	int	hwdraw;		/* 'd' too, vgactl's hwdraw */
+	int	hwdraw;		/* 'd' and 'V' too, vgactl's hwdraw */
 	ulong	ndrawn, nrefused;	/* calls */
 	ulong	ndraws;		/* of them, 'd's */
+	ulong	nyuvs;		/* and 'V's */
 	int	longest;	/* shader, in instructions */
 	char	*nogo;	/* the last refusal */
 } v3d = {
@@ -877,6 +879,164 @@ mkmaskshader(Qinst *q0, int grey1)
 }
 
 /*
+ * The shader for 'V', which takes memyuv's steps in memyuv's fixed
+ * point, so that the pixels are the same. The CPU works out where the
+ * samples are (_memyuvtaps) and leaves two tables, for columns and for
+ * rows: two words for each, luma's and chroma's, the texel in the low
+ * 16 bits and the weight of the next one in the high. No varyings.
+ *
+ * Uniforms, in the order they are read: the tables' bus addresses for
+ * column 0 and row 0; 0xFFFF, 255, 4096; bytes a row and first byte of
+ * the Y, U and V planes; and the matrix, as v3dyuv has it. File A: 4-7
+ * the pixel's words from the tables. File B: 10-12 the constants, 20-27
+ * weights, 16-18 the samples Y, U, V, with 7 bits of fraction.
+ */
+
+/* ask TMU tmu for the texels of a plane; their bits' offsets into ra a, a+1 */
+static Qinst*
+qyuvask(Qinst *q, int tmu, int xw, int yw, int a, int smooth)
+{
+	int d;
+
+	d = tmu ? Wtmu1s : Wtmu0s;
+	MOV(Fb+13, Unif);			/* bytes a row */
+	ADD(Opand, Wr1, yw, Fb+10);
+	ADD(Opand, Wr2, xw, Fb+10);
+	MUL(Opmul24, Wr1, 1, Fb+13);
+	ADD(Opadd, Wr2, 2, Unif);
+	ADD(Opadd, Wr1, 1, 2);
+	ADD(Opshl, Fa+a, 1, Imm+3);	/* a shift uses the low 5 bits */
+	ADD(Opand, d, 1, Imm+28);	/* the word: & -4 */
+	if(smooth){
+		ADD(Opadd, Wr2, 1, Imm+1);
+		ADD(Opshl, Fa+a+1, 2, Imm+3);
+		ADD(Opand, d, 2, Imm+28);
+		ADD(Opadd, Wr1, 1, Fb+13);
+		ADD(Opadd, Wr2, 2, Fb+13);
+		ADD(Opand, d, 1, Imm+28);
+		ADD(Opand, d, 2, Imm+28);
+	}
+	return q;
+}
+
+/* the sample of what qyuvask asked for, into rb d; weights fx, gx, fy, gy from rb w */
+static Qinst*
+qyuvget(Qinst *q, int tmu, int a, int w, int d, int smooth)
+{
+	int sig;
+
+	sig = tmu ? Sigloadtmu1 : Sigloadtmu0;
+	*q++ = qnop(sig);
+	ADD(Opshr, Wr0, 4, Fa+a);
+	ADD(Opand, Wr0, 0, Fb+11);
+	if(!smooth){
+		ADD(Opshl, Fb+d, 0, Imm+Im7);
+		return q;
+	}
+	MUL(Opmul24, Wr1, 0, Fb+w+1);
+	*q++ = qnop(sig);
+	ADD(Opshr, Wr0, 4, Fa+a+1);
+	ADD(Opand, Wr0, 0, Fb+11);
+	MUL(Opmul24, Wr0, 0, Fb+w);
+	ADD(Opadd, Wr1, 1, 0);
+	ADD(Opadd, Wr1, 1, Imm+Im8);
+	ADD(Opshr, Wr1, 1, Imm+Im4);		/* the upper row, 8.8 */
+	*q++ = qnop(sig);
+	ADD(Opshr, Wr0, 4, Fa+a);
+	ADD(Opand, Wr0, 0, Fb+11);
+	MUL(Opmul24, Wr2, 0, Fb+w+1);
+	*q++ = qnop(sig);
+	ADD(Opshr, Wr0, 4, Fa+a+1);
+	ADD(Opand, Wr0, 0, Fb+11);
+	MUL(Opmul24, Wr0, 0, Fb+w);
+	ADD(Opadd, Wr2, 2, 0);
+	ADD(Opadd, Wr2, 2, Imm+Im8);
+	ADD(Opshr, Wr2, 2, Imm+Im4);		/* the lower */
+	MUL(Opmul24, Wr1, 1, Fb+w+3);
+	MUL(Opmul24, Wr2, 2, Fb+w+2);
+	ADD(Opadd, Wr1, 1, 2);
+	ADD(Opadd, Wr1, 1, Fb+12);
+	ADD(Opshr, Fb+d, 1, Imm+13);
+	return q;
+}
+
+/* a channel in r0, 20 bits of fraction, clamped and put at bit sh of r2 */
+static Qinst*
+qyuvput(Qinst *q, int sh)
+{
+	ADD(Opmax, Wr0, 0, Imm+0);
+	ADD(Opshr, Wr0, 0, Imm+Im20);
+	ADD(Opmin, Wr0, 0, Fb+11);
+	if(sh)
+		ADD(Opshl, Wr0, 0, Imm+sh);
+	ADD(Opor, Wr2, 2, 0);
+	return q;
+}
+
+static int
+mkyuvshader(Qinst *q0, int smooth)
+{
+	Qinst *q;
+	int i;
+
+	q = q0;
+	ADD(Opshl, Wr0, Fa+Rxy, Imm+3);
+	MOV(Wr1, Fb+Rxy);
+	ADD(Opshl, Wr1, 1, Imm+3);
+	ADD(Opadd, Wr0, 0, Unif);
+	ADD(Opadd, Wr1, 1, Unif);
+	MOV(Wtmu0s, 0);
+	ADD(Opadd, Wtmu0s, 0, Imm+4);
+	MOV(Wtmu0s, 1);
+	ADD(Opadd, Wtmu0s, 1, Imm+4);
+	MOV(Fb+10, Unif);
+	MOV(Fb+11, Unif);
+	MOV(Fb+12, Unif);
+	for(i = 0; i < 4; i++){		/* x of luma, chroma; y of them */
+		*q++ = qnop(Sigloadtmu0);
+		MOV(Fa+4+i, 4);
+		if(smooth){
+			/* weights: luma's fx gx fy gy from rb20, chroma's from 24 */
+			ADD(Opshr, Wr0, 4, Imm+Im16);
+			MOV(Fb+20+4*(i&1)+(i&2), 0);
+			ADD(Opsub, Fb+21+4*(i&1)+(i&2), Fb+12, 0);
+		}
+	}
+	*q++ = qnop(Signone);		/* ra7's gap */
+	/* no more than 4 reads wait in a TMU */
+	q = qyuvask(q, 0, Fa+4, Fa+6, 8, smooth);
+	q = qyuvask(q, 1, Fa+5, Fa+7, 10, smooth);
+	q = qyuvget(q, 0, 8, 20, 16, smooth);
+	q = qyuvask(q, 0, Fa+5, Fa+7, 12, smooth);
+	q = qyuvget(q, 1, 10, 24, 17, smooth);
+	q = qyuvget(q, 0, 12, 24, 18, smooth);
+
+	MUL(Opmul24, Wr3, Fb+16, Unif);
+	MOV(Wr2, Unif);				/* alpha */
+	MUL(Opmul24, Wr0, Fb+18, Unif);
+	ADD(Opadd, Wr0, 0, 3);
+	ADD(Opsub, Wr0, 0, Unif);
+	q = qyuvput(q, 16);
+	MUL(Opmul24, Wr0, Fb+17, Unif);
+	MUL(Opmul24, Wr1, Fb+18, Unif);
+	ADD(Opsub, Wr0, 3, 0);
+	ADD(Opsub, Wr0, 0, 1);
+	ADD(Opadd, Wr0, 0, Unif);
+	q = qyuvput(q, 8);
+	MUL(Opmul24, Wr0, Fb+17, Unif);
+	ADD(Opadd, Wr0, 0, 3);
+	ADD(Opsub, Wr0, 0, Unif);
+	q = qyuvput(q, 0);
+	*q++ = qnop(Sigsbwait);
+	MOV(Wtlbcolour, 2);
+	*q++ = qnop(Sigsbdone);
+	*q++ = qnop(Sigend);
+	*q++ = qnop(Signone);
+	*q++ = qnop(Signone);
+	return q - q0;
+}
+
+/*
  * The depth copy: the frame's pixels in LT order, 4×4 micro-tiles
  * of 64 bytes in raster order, a row of them across the frame.
  */
@@ -1603,7 +1763,7 @@ run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
 	cachedwbse(bcl, bend - bcl);
 	cachedwbse(rcl, p - rcl);
 	cachedwbse(s + Sshader, nshader*sizeof(Qinst));
-	cachedwbse(s + Sunif, 64);
+	cachedwbse(s + Sunif, 128);
 	cachedwbse(s + Snv, 16);
 	cachedwbse(s + Sverts, c->v - (s + Sverts));
 	R(L2CACTL) = 1<<2;
@@ -1623,6 +1783,17 @@ run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
 	v3d.t0 = fastticks2us(fastticks(nil));
 	v3d.slot = (v3d.slot + 1) % Nslot;
 	memsyncall = 1;
+}
+
+/* the rows of c's frame at fb that a call on dr loads and stores */
+static void
+v3drows(Call *c, uchar *fb, Rectangle dr)
+{
+	v3d.rows = fb + (ulong)(dr.min.y/Tile*Tile)*c->fw*4;
+	v3d.nrows = (ulong)((dr.max.y + Tile-1)/Tile*Tile
+		- dr.min.y/Tile*Tile)*c->fw*4;
+	if(v3d.rows + v3d.nrows > fb + (ulong)c->fw*c->fh*4)
+		v3d.nrows = fb + (ulong)c->fw*c->fh*4 - v3d.rows;
 }
 
 /* the discard rule (§4): what memdraw would drop under SoverD */
@@ -1873,11 +2044,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	/* the rows the GPU loads and stores, out of the caches */
-	v3d.rows = fb + (ulong)(dr.min.y/Tile*Tile)*c.fw*4;
-	v3d.nrows = (ulong)((dr.max.y + Tile-1)/Tile*Tile
-		- dr.min.y/Tile*Tile)*c.fw*4;
-	if(v3d.rows + v3d.nrows > fb + (ulong)c.fw*c.fh*4)
-		v3d.nrows = fb + (ulong)c.fw*c.fh*4 - v3d.rows;
+	v3drows(&c, fb, dr);
 
 	/* in pieces of what a slot's vertices hold */
 	started = 0;
@@ -2164,11 +2331,7 @@ dqflush(void)
 
 	/* the rows the GPU loads and stores, out of the caches */
 	fb = byteaddr(dst, c.o);
-	v3d.rows = fb + (ulong)(dr.min.y/Tile*Tile)*c.fw*4;
-	v3d.nrows = (ulong)((dr.max.y + Tile-1)/Tile*Tile
-		- dr.min.y/Tile*Tile)*c.fw*4;
-	if(v3d.rows + v3d.nrows > fb + (ulong)c.fw*c.fh*4)
-		v3d.nrows = fb + (ulong)c.fw*c.fh*4 - v3d.rows;
+	v3drows(&c, fb, dr);
 	cachedwbinvse(v3d.rows, v3d.nrows);
 	/* the mask as it is in RAM */
 	cachedwbse(byteaddr(mask, mask->r.min), Dy(mask->r)*mask->width*4);
@@ -2239,24 +2402,152 @@ v3ddraw(Memdrawparam *par)
 	return 1;
 }
 
+/* t's n samples as the shader's table, every other word from w */
+static void
+yuvtable(u32int *w, Memyuvtap *t, int n)
+{
+	int i;
+
+	for(i = 0; i < n; i++)
+		w[2*i] = t[i].i | (t[i].j != t[i].i ? t[i].f : 0)<<16;
+	/* pixels beside the picture, which the GPU works out in fours */
+	w[-2] = w[0];
+	w[2*n] = w[2*(n-1)];
+}
+
+/*
+ * 'V': one rectangle, shaded by mkyuvshader. 1 if the GPU draws the
+ * part clipr of the picture; memdraw's pixels, exactly.
+ */
+static int
+v3dyuv(Memyuvparam *par, Rectangle clipr)
+{
+	Memimage *im[3];
+	Memyuvmatrix *m;
+	Memyuvtap *t;
+	Call c;
+	Rectangle dr;
+	uchar *s, *p, *v, *fb;
+	u32int *tab;
+	ulong fbb;
+	int i, k, nx, ny, ns, smooth, black, x0, y0;
+	static Qinst q[Maxshader];
+
+	if(!v3d.hwdraw || !v3don() || up == nil || !islo())
+		return 0;
+	nx = Dx(clipr);
+	ny = Dy(clipr);
+	if(nx*ny < Mindraw)
+		return 0;
+	if(dq.n != 0)
+		dqflush();	/* queued draws come first */
+	memset(&c, 0, sizeof c);
+	if((fbb = dqframe(par->dst, &c)) == 0)
+		return nogo("video");
+	im[0] = par->y;
+	im[1] = par->u;
+	im[2] = par->v;
+	for(i = 0; i < 3; i++)
+		if(Dx(im[i]->r) > 0xFFFF || Dy(im[i]->r) > 0xFFFF
+		|| im[i]->data->hw != nil || !inram(byteaddr(im[i], im[i]->r.min),
+				(ulong)Dy(im[i]->r)*im[i]->width*4))
+			return nogo("video planes");
+	dr = rectsubpt(clipr, c.o);
+	if(!rectinrect(dr, Rect(0, 0, c.fw, c.fh)))
+		return nogo("video");
+	t = malloc(2*(nx > ny ? nx : ny)*sizeof *t);
+	if(t == nil)
+		return 0;
+	if(gpuidle() < 0){
+		free(t);
+		return nogo("hung");
+	}
+
+	s = v3d.mem + v3d.slot*Slotsize;
+	smooth = (par->flags & Ysmooth) != 0;
+	ns = mkyuvshader(q, smooth);
+	if(ns > Maxshader)
+		panic("v3d: a shader of %d instructions", ns);
+	if(ns > v3d.longest)
+		v3d.longest = ns;
+	memmove(s + Sshader, q, ns*sizeof(Qinst));
+
+	/* the tables, a column or row more on each side */
+	tab = (u32int*)(s + Sverts + BY2PG);
+	_memyuvtaps(par, 0, clipr.min.x, nx, t, t+nx);
+	yuvtable(tab+2, t, nx);
+	yuvtable(tab+3, t+nx, nx);
+	x0 = 2*(dr.min.x - 1);
+	_memyuvtaps(par, 1, clipr.min.y, ny, t, t+ny);
+	yuvtable(tab + 2*(nx+2) + 2, t, ny);
+	yuvtable(tab + 2*(nx+2) + 3, t+ny, ny);
+	y0 = 2*(dr.min.y - 1);
+	free(t);
+	cachedwbse(tab, 2*(nx+2 + ny+2)*sizeof *tab);
+
+	/* the matrix, for samples from 0 with 7 bits of fraction, rounded */
+	m = _memyuvmatrix(par->flags);
+	black = (m->y0<<7)*m->y - (1<<(Yuvcbits+7-1));
+	p = s + Sunif;
+	p = put32(p, bus(tab) - 4*x0);
+	p = put32(p, bus(tab + 2*(nx+2)) - 4*y0);
+	p = put32(p, 0xFFFF);
+	p = put32(p, 255);
+	p = put32(p, 1<<Yuvwbits);
+	for(i = 0; i < 3; i++){
+		v = byteaddr(im[i], im[i]->r.min);
+		p = put32(p, im[i]->width*4);
+		p = put32(p, bus(v));
+		/* the plane as it is in RAM */
+		cachedwbse(v, Dy(im[i]->r)*im[i]->width*4);
+	}
+	p = put32(p, m->y);
+	p = put32(p, 0xFF000000);
+	p = put32(p, m->rv);
+	p = put32(p, black + (m->rv<<14));
+	p = put32(p, -m->gu);
+	p = put32(p, -m->gv);
+	p = put32(p, (-m->gu - m->gv<<14) - black);
+	p = put32(p, m->bu);
+	put32(p, black + (m->bu<<14));
+
+	p = s + Sverts;
+	for(k = 0; k < 6; k++){
+		p = put16(p, (dr.min.x + corner[k].x*nx) << 4);
+		p = put16(p, (dr.min.y + corner[k].y*ny) << 4);
+		p = put32(p, 0x3F000000);	/* z 0.5 */
+		p = put32(p, 0x3F800000);	/* 1/w 1.0 */
+	}
+	c.v = p;
+	c.nv = 6;
+
+	fb = byteaddr(par->dst, c.o);
+	v3drows(&c, fb, dr);
+	cachedwbinvse(v3d.rows, v3d.nrows);
+	run(&c, dr, fbb, nil, 0, ns);
+	v3d.ndrawn++;
+	v3d.nyuvs++;
+	return 1;
+}
+
 /* the engine's lines of #v/vgactl, as on a PC */
 static char*
 v3dstat(char *p, char *e)
 {
 	return seprint(p, e, "hwaccel %s\nhwdraw %s\n"
 		"gpubusy render %llud blit 0\n"
-		"v3d drawn %lud ('d' %lud) refused %lud (the last: %s)\n"
+		"v3d drawn %lud ('d' %lud, 'V' %lud) refused %lud (the last: %s)\n"
 		"v3d longest shader %d\n"
 		"v3d clock %lud of %lud Hz, core %lud of %lud\n",
 		v3d.hwaccel ? "on" : "off",
 		v3d.hwdraw ? "on" : "off", v3d.busyns,
-		v3d.ndrawn, v3d.ndraws, v3d.nrefused,
+		v3d.ndrawn, v3d.ndraws, v3d.nyuvs, v3d.nrefused,
 		v3d.nogo != nil ? v3d.nogo : "none", v3d.longest,
 		getclkrate(ClkV3d), getclkmax(ClkV3d),
 		getclkrate(ClkV3d-1), getclkmax(ClkV3d-1));
 }
 
-/* hwaccel: the GPU at all; hwdraw: 'd' on it as well as 'T' */
+/* hwaccel: the GPU at all; hwdraw: 'd' and 'V' on it as well as 'T' */
 static int
 v3dctl(char *what, char *arg)
 {
@@ -2318,5 +2609,6 @@ v3dlink(void)
 	gpuctl = v3dctl;
 	gputri = v3dgo;
 	gpudraw = v3ddraw;
+	gpuyuv = v3dyuv;
 	gpuflush = dqscreen;
 }

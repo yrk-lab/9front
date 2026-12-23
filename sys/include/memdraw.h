@@ -9,6 +9,8 @@ typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
 typedef struct	Memtriparam	Memtriparam;
 typedef struct	Memyuvparam	Memyuvparam;
+typedef struct	Memyuvtap	Memyuvtap;
+typedef struct	Memyuvmatrix	Memyuvmatrix;
 
 #pragma incomplete Memlayer
 
@@ -194,6 +196,33 @@ struct Memyuvparam
 	int	op;
 };
 
+/* for back ends: where a sample comes from on one axis, i and j, f of j */
+struct Memyuvtap
+{
+	int	i;
+	int	j;
+	int	f;	/* Yuvwbits of fraction */
+};
+
+/* y - y0 to RGB, u and v less 128, Yuvcbits of fraction */
+struct Memyuvmatrix
+{
+	int	y0;
+	int	y;
+	int	rv;
+	int	gu;
+	int	gv;
+	int	bu;
+};
+
+enum
+{
+	Yuvwbits	= 12,
+	Yuvcbits	= 13,
+};
+
+extern void	_memyuvtaps(Memyuvparam*, int, int, int, Memyuvtap*, Memyuvtap*);
+extern Memyuvmatrix*	_memyuvmatrix(int);
 extern void	memyuv(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
 extern int	memyuvok(Memimage*, Memimage*, Memimage*);
 extern void	memyuvdraw(Memyuvparam*, Rectangle);
