@@ -1534,7 +1534,7 @@ itemclick(Mouse *m)
  *		next
  *	load	add temp, drop mem	a graph, by stats(1)'s name
  *	theme	dark, light, toggle
- *	displays	mirror, extend, only, panel
+ *	displays	mirror, extend [left|right|above|below], only, panel
  */
 char *baritems[] = {
 	[Bbattery]	"battery",
@@ -1621,9 +1621,9 @@ itemwrite(int i, char *s)
 	default:
 		return "read only";
 	case Bdisplays:
-		if(nf != 1)
+		if(nf != 1 && nf != 2)
 			return "bad displays control";
-		return dispwrite(f[0]);
+		return dispwrite(f[0], nf > 1? f[1] : nil);
 	case Bclock:
 		if(nf != 1 || strcmp(f[0], "long") != 0 && strcmp(f[0], "short") != 0)
 			return "bad clock control";
