@@ -13,7 +13,7 @@ affinewarp1(Image *dst, Point *dp, Rectangle *r, Image *src, Point *sp,
 	if(msk == nil)
 		msk = dst->display->opaque;
 
-	flags = w->flags << 1 | smooth&1;
+	flags = w->flags << 1 | (smooth != 0);
 	_lockdisplay(dst->display);
 	if(drawcmd(dst->display, "OblPRlPlPMb", op,
 	    'w', dst->id, dp, r, src->id, sp, msk->id, mp, w, flags) < 0){

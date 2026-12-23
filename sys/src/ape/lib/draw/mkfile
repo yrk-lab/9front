@@ -56,6 +56,7 @@ OFILES=\
 	subfontname.$O\
 	theme.$O\
 	triangles.$O\
+	yuvdraw.$O\
 	unloadimage.$O\
 	window.$O\
 	writecolmap.$O\

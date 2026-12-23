@@ -4,7 +4,7 @@ Image, draw, drawop, gendraw, gendrawop, drawreplxy, drawrepl,
 replclipr, line, poly, fillpoly, triangles, trianglesop, bezier, bezspline, fillbezier,
 fillbezspline, ellipse, fillellipse, arc, fillarc, icossin, icossin2,
 border, mkwarp, affinewarp, affinewarpop, genaffinewarp,
-genaffinewarpop, string, stringn, runestring, runestringn, stringbg,
+genaffinewarpop, yuvdraw, yuvdrawop, string, stringn, runestring, runestringn, stringbg,
 stringnbg, runestringbg, runestringnbg, _string, ARROW, drawsetdebug
 \- graphics functions
 .de PB
@@ -191,6 +191,12 @@ void	genaffinewarp(Image *dst, Point dp, Rectangle r, Image *src,
 		Point sp, Image *mask, Point mp, Warp *w, int smooth)
 void	genaffinewarpop(Image *dst, Point dp, Rectangle r, Image *src,
 		Point sp, Image *mask, Point mp, Warp *w, int smooth, Drawop op)
+.PB
+void	yuvdraw(Image *dst, Rectangle r, Image *y, Image *u, Image *v,
+		Rectangle sr, int flags)
+.PB
+void	yuvdrawop(Image *dst, Rectangle r, Image *y, Image *u, Image *v,
+		Rectangle sr, int flags, Drawop op)
 .br
 .PB
 Point	string(Image *dst, Point p, Image *src, Point sp,
@@ -961,6 +967,67 @@ Both
 and
 .I mp
 are currently ignored.
+.TP
+\f5yuvdraw(\f2dst\fP, \f2r\fP, \f2y\fP, \f2u\fP, \f2v\fP, \f2sr\fP, \f2flags\fP)
+.I Yuvdraw
+converts a YUV (strictly, YCbCr) picture, as video has, to RGB,
+scales it, and draws it in the
+rectangle
+.I r
+of
+.IR dst .
+The picture is three
+.B GREY8
+images:
+.I y
+is its luma, and
+.I u
+and
+.I v
+its chroma, Cb and Cr.
+These two have the same size, which on each axis is that of
+.I y
+or half of it, rounded up; it tells the layout: 4:2:0, 4:2:2 or 4:4:4.
+.IP
+The part
+.I sr
+of the picture, in the coordinates of
+.IR y ,
+fills
+.IR r .
+.I Sr
+is in 16.16 fixed point, so the whole picture is
+.BR y->r
+with each coordinate shifted left by 16.
+What it takes from outside the picture is the nearest edge's color.
+.I Flags
+is a combination of
+.BR Ybt709 ,
+for the matrix of BT.709 (high definition) and not of BT.601;
+.BR Yfull ,
+if samples use all of 0 to 255, as in JPEG, and not 16 to 235
+(240 for chroma);
+and
+.BR Ysmooth ,
+to scale bilinearly and not take the nearest sample.
+.IP
+The picture is opaque.
+The
+.B clipr
+and
+.B repl
+of the three images are ignored, and none may be a window.
+The draw device refuses other images, flags or an empty
+.I sr
+by failing the next flush.
+If
+.I r
+is empty nothing is drawn; a client can find out whether the device
+has
+.I yuvdraw
+by flushing, calling it with an empty
+.I r
+and flushing again.
 .TP
 .BI string( dst\fP,\fP\ p\fP,\fP\ src\fP,\fP\ sp\fP,\fP\ font\fP,\fP\ s )
 .I String
