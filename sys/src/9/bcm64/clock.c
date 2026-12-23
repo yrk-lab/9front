@@ -191,6 +191,13 @@ timerset(uvlong next)
 	else{
 		tn = (Systimers*)SYSTIMERS;
 		tn->c3 = tn->clo + period;
+		/*
+		 * It interrupts when clo becomes c3, so a c3 in the past is
+		 * 71 minutes away: an FIQ, which splhi lets in, may have
+		 * taken longer than period between the read and the write.
+		 */
+		while((long)(tn->c3 - tn->clo) <= 0 && (tn->cs & 1<<3) == 0)
+			tn->c3 = tn->clo + MinPeriod;
 	}
 }
 
