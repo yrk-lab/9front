@@ -394,23 +394,36 @@ mixcol(ulong a, ulong b, int k, int n)
  * riva's first frames on the bare console: the kernel's boot screen
  * again, the logo on the dark desk where the kernel drew it, held a
  * moment, then the desk and the logo fading in place to the theme's
- * colours, then the logo gliding to the backdrop's mark
+ * colours, then the logo gliding to the backdrop's mark; on every
+ * monitor at once, each with its own logo and mark
  */
 enum { Bootdesk = 0x58585CFF, Bootlogo = 0xE8E8E6FF, Hold = 700, Steps = 16, Step = 25, Fades = 8 };
 
+/* monitor m's logo in the glide, nil if it is too big, as for the backdrop and the kernel */
+static Image*
+glidelogo(int m)
+{
+	Image *l;
+
+	l = monlogo(m);
+	if(m > 0 && l != nil && (Dy(l->r) > Dy(mon[m].r)/2 || Dx(l->r) > Dx(mon[m].r)/2))
+		return nil;
+	return l;
+}
+
 /*
- * the logo's place in frame k of Steps of the glide: from the boot
- * screen's (k = 0) to the backdrop's mark (k = Steps), easing out
+ * logo l's place on monitor m in frame k of Steps of the glide: from
+ * the boot screen's (k = 0) to the backdrop's mark (k = Steps), easing
+ * out
  */
 static Rectangle
-glidespot(int k)
+glidespot(Image *l, int m, int k)
 {
 	Rectangle s, r;
 	Point p0, p1;
 
-	/* on the first monitor, as the boot screen */
-	s = mon[0].r;
-	r = rectsubpt(logo->r, logo->r.min);
+	s = mon[m].r;
+	r = rectsubpt(l->r, l->r.min);
 	p0 = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
 	p0 = subpt(p0, divpt(r.max, 2));
 	p1 = subpt(s.max, r.max);
@@ -420,32 +433,73 @@ glidespot(int k)
 	return rectaddpt(r, p0);
 }
 
+/* what of r no monitor from m on shows, in c */
+static void
+fillgaps(Image *i, Rectangle r, int m, Image *c)
+{
+	Rectangle s;
+
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		return;
+	if(m >= nmon){
+		draw(i, r, c, nil, ZP);
+		return;
+	}
+	s = r;
+	if(!rectclip(&s, mon[m].r)){
+		fillgaps(i, r, m+1, c);
+		return;
+	}
+	fillgaps(i, Rect(r.min.x, r.min.y, r.max.x, s.min.y), m+1, c);
+	fillgaps(i, Rect(r.min.x, s.max.y, r.max.x, r.max.y), m+1, c);
+	fillgaps(i, Rect(r.min.x, s.min.y, s.min.x, s.max.y), m+1, c);
+	fillgaps(i, Rect(s.max.x, s.min.y, r.max.x, s.max.y), m+1, c);
+}
+
 /*
- * all of i: the logo at r on the desk, in colours k of Fades from the
- * boot screen's (0) to the theme's (Fades); the logo in one piece, not
- * to blink on a bare screen
+ * all of i: each monitor's logo at its r on the desk, in colours k of
+ * Fades from the boot screen's (0) to the theme's (Fades); the logo in
+ * one piece, not to blink on a bare screen
  */
 static int
-glidedesk(Image *i, Rectangle r, int k)
+glidedesk(Image *i, Rectangle *r, int k)
 {
-	Image *desk, *col, *t;
-	int rc;
+	Image *desk, *col, *t, *l;
+	Rectangle clipr;
+	int m, rc;
 
 	rc = -1;
 	desk = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootdesk, rolecol(DDesk), k, Fades));
 	col = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, mixcol(Bootlogo, rolecol(DDeskmark), k, Fades));
-	t = allocimage(display, r, screen->chan, 0, DNofill);
-	if(desk != nil && col != nil && t != nil){
-		draw(t, r, desk, nil, ZP);
-		draw(t, r, col, logo, logo->r.min);
-		draw(i, r, t, nil, r.min);
-		border(i, r, -(Dx(screen->r)+Dy(screen->r)), desk, ZP);
-		flushimage(display, 1);
+	if(desk != nil && col != nil){
 		rc = 0;
+		clipr = i->clipr;
+		for(m=0; m<nmon; m++){
+			if(nmon > 1)
+				replclipr(i, 0, mon[m].r);
+			if((l = glidelogo(m)) == nil){
+				draw(i, mon[m].r, desk, nil, ZP);
+				continue;
+			}
+			t = allocimage(display, r[m], screen->chan, 0, DNofill);
+			if(t == nil){
+				rc = -1;
+				break;
+			}
+			draw(t, r[m], desk, nil, ZP);
+			draw(t, r[m], col, l, l->r.min);
+			draw(i, r[m], t, nil, r[m].min);
+			border(i, r[m], -(Dx(screen->r)+Dy(screen->r)), desk, ZP);
+			freeimage(t);
+		}
+		if(nmon > 1){
+			replclipr(i, 0, clipr);
+			fillgaps(i, i->r, 0, desk);
+		}
+		flushimage(display, 1);
 	}
 	freeimage(desk);
 	freeimage(col);
-	freeimage(t);
 	return rc;
 }
 
@@ -477,7 +531,6 @@ glidemove(Image *i, Rectangle o, Rectangle r)
 			o.min.y = r.max.y;
 	}
 	draw(i, o, role[DDesk], nil, ZP);
-	flushimage(display, 1);
 }
 
 /* frames 1 to n of what step draws, by the clock, Step ms apart */
@@ -505,7 +558,7 @@ clocked(int n, int (*step)(Image*, int, void*), Image *i, void *a)
 typedef struct Glide Glide;
 struct Glide {
 	int	from, to;
-	Rectangle	r;
+	Rectangle	r[Maxmon];
 };
 
 static int
@@ -522,11 +575,18 @@ movestep(Image *i, int k, void *a)
 {
 	Glide *g;
 	Rectangle o;
+	Image *l;
+	int m;
 
 	g = a;
-	o = g->r;
-	g->r = glidespot(g->from < g->to? g->from+k : g->from-k);
-	glidemove(i, o, g->r);
+	for(m=0; m<nmon; m++){
+		if((l = glidelogo(m)) == nil)
+			continue;
+		o = g->r[m];
+		g->r[m] = glidespot(l, m, g->from < g->to? g->from+k : g->from-k);
+		glidemove(i, o, g->r[m]);
+	}
+	flushimage(display, 1);
 	return 0;
 }
 
@@ -541,10 +601,14 @@ static void
 glide(Image *i, int from, int to, int hold)
 {
 	Glide g;
+	Image *l;
+	int m;
 
 	g.from = from;
 	g.to = to;
-	g.r = glidespot(from);
+	for(m=0; m<nmon; m++)
+		if((l = glidelogo(m)) != nil)
+			g.r[m] = glidespot(l, m, from);
 	if(glidedesk(i, g.r, from == 0? 0 : Fades) < 0)
 		return;
 	sleep(hold);
