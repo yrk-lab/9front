@@ -13,13 +13,16 @@
 /*
  * The displays item, on the bar with two displays connected: an
  * icon for how they are used, and a panel to choose Mirror, Extend
- * or This screen only.  What is connected and lit comes from
+ * or This screen only, and for Extend the side the other display
+ * is on: left, right (the default), above or below.  What is
+ * connected and lit comes from
  * aux/vga -D, run in a proc at start, when the panel opens and after
  * a resize, never polled; the panel shows what was last read and
  * never waits for it.  A lit built-in panel counts as connected
  * though its EDID read fails, as it does while another aux/vga
  * reads DDC, and a -D that reads nothing changes nothing.  Two displays lit is
- * extend if vgactl has two display lines then, else a mirror.  A
+ * extend if vgactl has two display lines then, else a mirror; where
+ * the second line's part lies from the first's is the side.  A
  * choice is aux/vga -l, run in a proc of its own; the new screen
  * comes as a resize.
  */
@@ -31,6 +34,13 @@ enum
 	Mextend,
 	Monly,
 	Nmode,
+
+	/* Extend's sides, as aux/vga's @side; the panel shows them in this order */
+	Sleft	= 0,
+	Sright,
+	Sabove,
+	Sbelow,
+	Nside,
 };
 
 typedef struct Disp Disp;
@@ -56,12 +66,15 @@ static int	ndisp;
 static int	dpanel = -1;	/* the built-in panel's, else the first connected */
 static int	dother = -1;	/* the other connected */
 static int	ndline;		/* vgactl's display lines */
+static int	dside = Sright;	/* the second's side of the first, extended */
 static char	disperr[128];	/* the last choice's error */
 static Channel	*dispc;	/* chan(Dreq*) */
 static Rectangle	dispr;
 
 static char	*modename[Nmode] = { "Mirror", "Extend", "This screen only" };
 static char	*modeword[Nmode] = { "mirror", "extend", "only" };
+static char	*sidename[Nside] = { "Left", "Right", "Above", "Below" };
+static char	*sideword[Nside] = { "left", "right", "above", "below" };
 
 /* aux/vga with args; its output, stdout and stderr, in out; 0 if it went well */
 static int
@@ -123,7 +136,8 @@ dispscan(void)
 	char *argv[] = { "vga", "-D", nil };
 	char *l, *e, *f[8], *x;
 	Disp d[Ndisp];
-	int n, i, nf, p, o, o2;
+	Rectangle dr[2];
+	int n, i, nf, p, o, o2, side;
 
 	n = 0;
 	runvga(argv, buf, sizeof buf);
@@ -165,12 +179,30 @@ dispscan(void)
 			o = i;
 	}
 	o2 = 0;
+	side = Sright;
 	if(readfile("/dev/vgactl", buf, sizeof buf) != nil || readfile("#v/vgactl", buf, sizeof buf) != nil)
 		for(l=buf; (l = strstr(l, "display ")) != nil; l++)
-			if(l == buf || l[-1] == '\n')
+			if(l == buf || l[-1] == '\n' || l[-1] == 0){
+				/* display minx miny maxx maxy [dpi] */
+				if(o2 < 2 && (e = strchr(l, '\n')) != nil){
+					*e = 0;
+					if(tokenize(l, f, nelem(f)) >= 5)
+						dr[o2] = Rect(atoi(f[1]), atoi(f[2]), atoi(f[3]), atoi(f[4]));
+					l = e;
+				}
 				o2++;
+			}
+	if(o2 > 1){
+		if(dr[1].max.x <= dr[0].min.x)
+			side = Sleft;
+		else if(dr[1].max.y <= dr[0].min.y)
+			side = Sabove;
+		else if(dr[1].min.y >= dr[0].max.y)
+			side = Sbelow;
+	}
 	lock(&displk);
 	ndline = o2;
+	dside = side;
 	memmove(disp, d, n*sizeof d[0]);
 	ndisp = n;
 	dpanel = p;
@@ -299,25 +331,40 @@ max3d(void)
 	return lim;
 }
 
-/* Extend's width, too wide for the chip: why, else nil */
+/* Extend's screen at side s: its size, 0 if a mode is unknown */
+static Point
+extsize(int s)
+{
+	Disp *p, *o;
+
+	p = &disp[dpanel];
+	o = &disp[dother];
+	if(p->dx == 0 || o->dx == 0)
+		return ZP;
+	if(s == Sabove || s == Sbelow)
+		return Pt(p->dx > o->dx? p->dx : o->dx, p->dy+o->dy);
+	return Pt(p->dx+o->dx, p->dy > o->dy? p->dy : o->dy);
+}
+
+/* Extend's width at side s, too wide for the chip: why, else nil */
 static char*
-toowide(char *buf, int n)
+toowide(int s, char *buf, int n)
 {
 	int w, lim;
 
 	lim = max3d();
 	if(lim == 0 || dpanel < 0 || dother < 0)
 		return nil;
-	w = disp[dpanel].dx + disp[dother].dx;
-	if(disp[dpanel].dx == 0 || disp[dother].dx == 0 || w <= lim)
+	w = extsize(s).x;
+	if(w <= lim)
 		return nil;
 	snprint(buf, n, "%d px wide: over this chip's %d px", w, lim);
 	return buf;
 }
 
-/* the selector for mode m */
+/* the selector for mode m, Extend at side s */
 static char*
-dispsel(int m, char *buf, int n)
+dispsel(int m, int s, char *buf, int n)
 {
 	char *p, *e;
 
@@ -328,7 +375,10 @@ dispsel(int m, char *buf, int n)
 		snprint(buf, n, "auto,%s+%s", p, e);
 		break;
 	case Mextend:
-		snprint(buf, n, "auto,%s,%s", p, e);
+		if(s == Sright)
+			snprint(buf, n, "auto,%s,%s", p, e);
+		else
+			snprint(buf, n, "auto,%s,%s@%s", p, e, sideword[s]);
 		break;
 	default:
 		snprint(buf, n, "auto,%s", p);
@@ -340,8 +390,10 @@ dispsel(int m, char *buf, int n)
 /*
  * the icon's coverage for mode m, ih high: on a 25 by 17 grid, one
  * display shape, 16 by 10 with corners of 2, on a stand, a stem
- * 1.5 by 2 and a foot 1.5 high; Extend's two are 11.5 by 7.2.  A
- * mirror's back display is cut 1.5 clear of the front one.
+ * 1.5 by 2 and a foot 1.5 high; Extend's two are 11.5 by 7.2 side
+ * by side, or 12 by 6.5 one on the other, the top one with no stand,
+ * the other's drawn larger.  A mirror's back display is cut 1.5
+ * clear of the front one.
  */
 static double
 display1(double x, double y, double sx, double sy, double w, double h)
@@ -358,16 +410,25 @@ display1(double x, double y, double sx, double sy, double w, double h)
 	return d;
 }
 
-static Image*
-dispmask(int ih, int m)
+/* the screen part alone, no stand */
+static double
+screen1(double x, double y, double sx, double sy, double w, double h)
 {
-	static struct { int h, m; Image *i; } cache[6];
+	return boxdist(x, y, sx+w/2, sy+h/2, w/2, h/2, 2);
+}
+
+static Image*
+dispmask(int ih, int m, int side)
+{
+	static struct { int h, m; Image *i; } cache[8];
 	static int next;
 	Image *im;
 	uchar *buf;
 	double s, x, y, a, b;
 	int i, w, px, py;
 
+	if(m == Mextend)
+		m = Nmode+side;
 	for(i=0; i<nelem(cache); i++)
 		if(cache[i].i != nil && cache[i].h == ih && cache[i].m == m)
 			return cache[i].i;
@@ -386,9 +447,17 @@ dispmask(int ih, int m)
 				if(b > a)
 					a = b;
 				break;
-			case Mextend:
+			case Nmode+Sleft:
+			case Nmode+Sright:
 				a = cover(display1(x, y, 0, 3.4, 11.5, 7.2)*s);
 				b = cover(display1(x, y, 13.5, 3.4, 11.5, 7.2)*s);
+				if(b > a)
+					a = b;
+				break;
+			case Nmode+Sabove:
+			case Nmode+Sbelow:
+				a = cover(screen1(x, y, 6.5, 0, 12, 6.5)*s);
+				b = cover(display1(x, y, 6.5, 7.5, 12, 6.5)*s);
 				if(b > a)
 					a = b;
 				break;
@@ -418,7 +487,7 @@ dispdraw(Image *b, int x)
 {
 	Image *m;
 	Rectangle r;
-	int md;
+	int md, sd;
 
 	lock(&displk);
 	if(dpanel < 0 || dother < 0){
@@ -427,8 +496,9 @@ dispdraw(Image *b, int x)
 		return x;
 	}
 	md = dispmode();
+	sd = dside;
 	unlock(&displk);
-	if((m = dispmask(17*Dy(bar->r)/29, md)) == nil)
+	if((m = dispmask(17*Dy(bar->r)/29, md, sd)) == nil)
 		return x;
 	r = rectaddpt(m->r, Pt(x-4-Dx(m->r), bar->r.min.y+(Dy(bar->r)-Dy(m->r))/2));
 	draw(b, r, role[DTextdim], m, ZP);
@@ -460,6 +530,11 @@ struct Dpanel
 	char	why[Nmode][64];
 	int	gone[Nmode];	/* greyed */
 	int	cur;
+	int	cside;		/* the side now, extended */
+	int	side;		/* Extend's side chosen in the panel */
+	Rectangle	chip[Nside];	/* Extend's sides, in its row */
+	char	swhy[Nside][64];	/* Extend's second line for each */
+	int	sgone[Nside];
 	char	hdr[40];
 	char	foot[128];
 	int	alert;
@@ -470,7 +545,7 @@ panelrow(Dpanel *p, int i, int lit)
 {
 	Image *m, *c;
 	Rectangle r;
-	int ih, x, y;
+	int ih, x, y, k;
 
 	r = p->row[i];
 	draw(p->c, r, role[DBackalt], nil, ZP);
@@ -487,14 +562,24 @@ panelrow(Dpanel *p, int i, int lit)
 	c = p->gone[i]? p->off : role[DText];
 	ih = 2*font->height;
 	x = r.min.x+10;
-	if((m = dispmask(ih, i)) != nil){
+	if((m = dispmask(ih, i, p->side)) != nil){
 		draw(p->c, rectaddpt(m->r, Pt(x, r.min.y+(Dy(r)-ih)/2)), c, m, ZP);
 		x += Dx(m->r);
 	}
 	x += 14;
 	y = r.min.y+(Dy(r)-2*font->height)/2;
 	string(p->c, Pt(x, y), c, ZP, font, modename[i]);
-	string(p->c, Pt(x, y+font->height), role[DTextdim], ZP, font, p->why[i]);
+	string(p->c, Pt(x, y+font->height), role[DTextdim], ZP, font, i == Mextend? p->swhy[p->side] : p->why[i]);
+	if(i != Mextend || p->gone[i])
+		return;
+	for(k=0; k<Nside; k++){
+		if(k == p->side){
+			roundfill(p->c, p->chip[k], 4, role[DFocus], ZP);
+			roundfill(p->c, insetrect(p->chip[k], 1), 3, role[DBackalt], ZP);
+		}
+		c = p->sgone[k]? p->off : k == p->side? role[DText] : role[DTextdim];
+		string(p->c, Pt(p->chip[k].min.x+6, p->chip[k].min.y+2), c, ZP, font, sidename[k]);
+	}
 }
 
 static void
@@ -530,6 +615,34 @@ rowat(Dpanel *p, Point pt)
 	return -1;
 }
 
+/* Extend's side at pt, else -1 */
+static int
+chipat(Dpanel *p, Point pt)
+{
+	int k;
+
+	if(p->gone[Mextend])
+		return -1;
+	for(k=0; k<Nside; k++)
+		if(ptinrect(pt, p->chip[k]))
+			return k;
+	return -1;
+}
+
+/* the next side from s that can be chosen, by d */
+static int
+nextside(Dpanel *p, int s, int d)
+{
+	int k;
+
+	for(k=0; k<Nside; k++){
+		s = (s+d+Nside) % Nside;
+		if(!p->sgone[s])
+			return s;
+	}
+	return s;
+}
+
 /* the next row from i that can be chosen, by d */
 static int
 nextrow(Dpanel *p, int i, int d)
@@ -554,24 +667,28 @@ dispanel(void)
 {
 	Dpanel p;
 	Disp pd, od;
-	Channel *k;
+	Channel *kc;
 	Alt alts[3];
 	char sel[64], buf[64], *s;
-	int i, w, x, rh, ih, hit, lit, kb, pick, but;
+	int i, k, w, x, rh, ih, hit, lit, kb, pick, but, chip;
 	Rune ch;
 	Rectangle r;
+	Point sz;
 
 	/* what was last read: aux/vga -D again in the background */
 	dispreq(nil, nil);
 	memset(&p, 0, sizeof p);
 	lock(&displk);
 	p.cur = dispmode();
+	p.cside = p.side = p.cur == Mextend? dside : Sright;
 	if(dpanel < 0 || dother < 0){
 		snprint(p.hdr, sizeof p.hdr, "%s", dpanel >= 0? disp[dpanel].name : "");
 		for(i=0; i<Nmode; i++){
 			p.gone[i] = i != Monly;
 			snprint(p.why[i], 64, "no other display connected");
 		}
+		for(k=0; k<Nside; k++)
+			snprint(p.swhy[k], 64, "no other display connected");
 		snprint(p.why[Monly], 64, "%s", dpanel >= 0? "the only one" : "aux/vga -D names none");
 		snprint(p.foot, sizeof p.foot, "%s", disperr[0]? disperr : "plug a display in to choose");
 		p.alert = disperr[0] != 0;
@@ -585,23 +702,30 @@ dispanel(void)
 		snprint(p.why[Mmirror], 64, "both show %d×%d", pd.dx, pd.dy);
 	else
 		snprint(p.why[Mmirror], 64, "both show the same");
-	if(toowide(buf, sizeof buf) != nil){
-		snprint(p.why[Mextend], 64, "%s", buf);
-		p.gone[Mextend] = p.cur != Mextend;
-	}else if(od.dx == 0 && p.cur != Mextend){
-		snprint(p.why[Mextend], 64, "%s: no mode from its EDID", od.name);
-		p.gone[Mextend] = 1;
-	}else if(pd.dx > 0 && od.dx > 0)
-		snprint(p.why[Mextend], 64, "%s to the right: %d×%d", od.name,
-			pd.dx+od.dx, pd.dy > od.dy? pd.dy : od.dy);
-	else
-		snprint(p.why[Mextend], 64, "%s to the right", od.name);
+	/* each side greyed if too wide, all if the other's mode is unknown */
+	for(k=0; k<Nside; k++){
+		sz = extsize(k);
+		if(toowide(k, buf, sizeof buf) != nil){
+			snprint(p.swhy[k], 64, "%s", buf);
+			p.sgone[k] = p.cur != Mextend || k != p.cside;
+		}else if(od.dx == 0 && p.cur != Mextend){
+			snprint(p.swhy[k], 64, "%s: no mode from its EDID", od.name);
+			p.sgone[k] = 1;
+		}else if(sz.x > 0)
+			snprint(p.swhy[k], 64, "%s %s%s: %d×%d", od.name, k < Sabove? "to the " : "",
+				sideword[k], sz.x, sz.y);
+		else
+			snprint(p.swhy[k], 64, "%s %s%s", od.name, k < Sabove? "to the " : "", sideword[k]);
+	}
+	if(p.sgone[p.side])
+		p.side = nextside(&p, p.side, 1);
+	p.gone[Mextend] = p.sgone[p.side];
 	snprint(p.why[Monly], 64, "%s alone; %s off", pd.name, od.name);
 	if(disperr[0]){
 		snprint(p.foot, sizeof p.foot, "%s", disperr);
 		p.alert = 1;
 	}else
-		snprint(p.foot, sizeof p.foot, "aux/vga -l %s", dispsel(p.cur, sel, sizeof sel));
+		snprint(p.foot, sizeof p.foot, "aux/vga -l %s", dispsel(p.cur, p.cside, sel, sizeof sel));
 	unlock(&displk);
 
 Show:
@@ -612,6 +736,15 @@ Show:
 		if(stringwidth(font, p.why[i]) > w-ih*25/17-14)
 			w = stringwidth(font, p.why[i])+ih*25/17+14;
 	}
+	for(k=0; k<Nside; k++)
+		if(stringwidth(font, p.swhy[k]) > w-ih*25/17-14)
+			w = stringwidth(font, p.swhy[k])+ih*25/17+14;
+	/* Extend's name and its sides, on its first line */
+	x = stringwidth(font, modename[Mextend])+16;
+	for(k=0; k<Nside; k++)
+		x += stringwidth(font, sidename[k])+12+4;
+	if(x > w-ih*25/17-14)
+		w = x+ih*25/17+14;
 	if(stringwidth(font, p.foot) > w)
 		w = stringwidth(font, p.foot);
 	w += 32;
@@ -628,6 +761,14 @@ Show:
 	for(i=0; i<Nmode; i++)
 		p.row[i] = Rect(r.min.x+8, r.min.y+10+font->height+8+1+6+i*(rh+4),
 			r.max.x-8, r.min.y+10+font->height+8+1+6+i*(rh+4)+rh);
+	/* right to left from the row's end, on the line of its name */
+	x = p.row[Mextend].max.x-8;
+	for(k=Nside-1; k>=0; k--){
+		i = stringwidth(font, sidename[k])+12;
+		p.chip[k] = Rect(x-i, p.row[Mextend].min.y+(Dy(p.row[Mextend])-2*font->height)/2-2, x, 0);
+		p.chip[k].max.y = p.chip[k].min.y+font->height+4;
+		x -= i+4;
+	}
 	p.c = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(p.c == nil)
 		return;
@@ -638,14 +779,14 @@ Show:
 	lit = -1;
 	pick = -1;
 	paneldraw(&p, lit);
-	k = chancreate(sizeof(char*), 16);
-	kbdgrab = k;
+	kc = chancreate(sizeof(char*), 16);
+	kbdgrab = kc;
 	while(mouse->buttons)
 		readmouse(mousectl);
 	alts[0].c = mousectl->c;
 	alts[0].v = &mousectl->Mouse;
 	alts[0].op = CHANRCV;
-	alts[1].c = k;
+	alts[1].c = kc;
 	alts[1].v = &s;
 	alts[1].op = CHANRCV;
 	alts[2].op = CHANEND;
@@ -665,6 +806,8 @@ Show:
 				kb = nextrow(&p, kb, 1);
 			else if(ch == Kup)
 				kb = nextrow(&p, kb, -1);
+			else if((ch == Kleft || ch == Kright) && kb == Mextend && !p.gone[Mextend])
+				p.side = nextside(&p, p.side, ch == Kright? 1 : -1);
 			else
 				continue;
 			lit = kb;
@@ -682,8 +825,16 @@ Show:
 			if(!ptinrect(mouse->xy, p.r))
 				break;
 			but = hit;
+			chip = chipat(&p, mouse->xy);
 			while(mouse->buttons)
 				readmouse(mousectl);
+			if(chip >= 0 && chipat(&p, mouse->xy) == chip){
+				if(p.sgone[chip])
+					continue;
+				p.side = chip;
+				pick = Mextend;
+				break;
+			}
 			if(but >= 0 && rowat(&p, mouse->xy) == but){
 				pick = but;
 				break;
@@ -691,57 +842,62 @@ Show:
 		}
 	}
 	kbdgrab = nil;
-	while(nbrecv(k, &s) > 0)
+	while(nbrecv(kc, &s) > 0)
 		free(s);
-	chanfree(k);
+	chanfree(kc);
 	while(mouse->buttons)
 		readmouse(mousectl);
 	freeimage(p.off);
 	freeimage(p.c);
 	flushimage(display, 1);
-	if(pick >= 0 && pick != p.cur && !p.gone[pick])
-		dispset(pick);
+	if(pick < 0 || p.gone[pick])
+		return;
+	if(pick != p.cur || pick == Mextend && p.side != p.cside)
+		dispset(pick, p.side);
 }
 
-/* mode m, chosen: aux/vga -l in its proc; 0 if it can't be */
+/* mode m, Extend at side s, chosen: aux/vga -l in its proc; 0 if it can't be */
 int
-dispset(int m)
+dispset(int m, int s)
 {
 	char sel[64], buf[64];
 
 	lock(&displk);
-	if(m < 0 || m >= Nmode || dpanel < 0 || dother < 0
-	|| m == Mextend && toowide(buf, sizeof buf) != nil){
+	if(m < 0 || m >= Nmode || s < 0 || s >= Nside || dpanel < 0 || dother < 0
+	|| m == Mextend && toowide(s, buf, sizeof buf) != nil){
 		unlock(&displk);
 		return 0;
 	}
-	dispsel(m, sel, sizeof sel);
+	dispsel(m, s, sel, sizeof sel);
 	unlock(&displk);
 	dispreq(sel, nil);
 	return 1;
 }
 
-/* the item's file: the mode and the two connectors; or none */
+/* the item's file: the mode and the two connectors, extended the side; or none */
 char*
 dispread(void)
 {
 	char *s;
+	int m;
 
 	lock(&displk);
+	m = dispmode();
 	if(dpanel < 0 || dother < 0)
 		s = smprint("none\n");
 	else
-		s = smprint("%s %s %s%s%s\n", modeword[dispmode()], disp[dpanel].name, disp[dother].name,
+		s = smprint("%s %s %s%s%s%s%s\n", modeword[m], disp[dpanel].name, disp[dother].name,
+			m == Mextend? " " : "", m == Mextend? sideword[dside] : "",
 			disperr[0]? "\nerror " : "", disperr);
 	unlock(&displk);
 	return s;
 }
 
-/* mirror, extend, only or panel */
+/* mirror, extend [side], only or panel */
 char*
-dispwrite(char *s)
+dispwrite(char *s, char *side)
 {
-	int m;
+	int m, k;
 
 	if(strcmp(s, "panel") == 0){
 		nbsendul(cmdc, Cdisplays);
@@ -750,9 +906,17 @@ dispwrite(char *s)
 	for(m=0; m<Nmode; m++)
 		if(strcmp(s, modeword[m]) == 0)
 			break;
+	k = Sright;
+	if(side != nil){
+		for(k=0; k<Nside; k++)
+			if(strcmp(side, sideword[k]) == 0)
+				break;
+		if(m != Mextend || k == Nside)
+			return "bad displays control";
+	}
 	if(m == Nmode)
 		return "bad displays control";
-	if(!dispset(m))
+	if(!dispset(m, k))
 		return "can't do that here";
 	return nil;
 }
