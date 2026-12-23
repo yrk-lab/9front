@@ -280,7 +280,6 @@ struct Vmx {
 	Ureg ureg; /* pc, sp and flags too, while the guest is stopped */
 	Lock ureglock; /* ureg while the guest is stopped, starting it, irq */
 	uvlong tscoffset;
-	int tscfixed; /* tscoffset was set through the registers: leave it alone */
 	u32int procbctls;
 	uintptr cr2;
 	uintptr xcr0;
@@ -305,8 +304,6 @@ struct Vmx {
 	int quit; /* cmdquit is on its way, it is for kvmx */
 	u32int defprocbctls;
 	u32int slice; /* for the preemption timer, or 0 */
-	int useend;
-	u64int end, adj;
 
 	Rendez waitwait;
 	Rendez cmdwait;
@@ -519,8 +516,8 @@ tscread(Vmx *vmx)
 }
 
 /*
- * Normally the guest's TSC stands still while the guest is stopped.
- * Setting the offset makes it follow the host's instead, at that distance.
+ * The guest's TSC follows the host's at this distance, also while the
+ * guest is stopped: the timers it is measured against go on too.
  */
 static void
 tscwrite(Vmx *vmx, uvlong v)
@@ -528,7 +525,6 @@ tscwrite(Vmx *vmx, uvlong v)
 	if((vmx->procbctls & PROCB_TSCOFFSET) == 0)
 		return;
 	vmx->tscoffset = v;
-	vmx->tscfixed = 1;
 	vmcswrite(VMCS_TSC_OFFSET, v);
 }
 
@@ -1174,6 +1170,7 @@ vmcsinit(Vmx *vmx)
 
 	if(vmx->procbctls & PROCB_TSCOFFSET){
 		cycles(&vmx->tscoffset);
+		vmx->tscoffset = -vmx->tscoffset;	/* start at 0 */
 		vmcswrite(VMCS_TSC_OFFSET, vmx->tscoffset);
 	}
 
@@ -1842,7 +1839,6 @@ vmxenter(Vmx *vmx)
 {
 	int rc, x;
 	u32int procbctls;
-	u64int start;
 	vlong v;
 
 	procbctls = vmx->defprocbctls;
@@ -1906,18 +1902,7 @@ vmxenter(Vmx *vmx)
 		putxcr0(vmx->xcr0);
 	if(vmx->cr2 != getcr2())
 		putcr2(vmx->cr2);
-	cycles(&start);
-	if(vmx->useend && !vmx->tscfixed){
-		vmx->tscoffset -= vmx->end - start + vmx->adj;
-		vmcswrite(VMCS_TSC_OFFSET, vmx->tscoffset);
-	}
-	if(vmx->adj == 0){
-		cycles(&vmx->adj);
-		vmx->adj -= start;
-	}
 	rc = vmlaunch(&vmx->ureg, vmx->launched);
-	cycles(&vmx->end);
-	vmx->useend = vmx->procbctls & PROCB_TSCOFFSET;
 	vmx->cr2 = getcr2();
 	if(vmx->xcr0 != m->xcr0)
 		putxcr0(m->xcr0);
