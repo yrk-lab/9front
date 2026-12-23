@@ -337,7 +337,6 @@ static int	waitseq(u32int);
 enum {
 	Maxq	= 2048,
 	Mindraw	= 64*64,	/* pixels: below, one draw is left to memdraw */
-	Minq	= 0,		/* pixels: below, the queue is */
 	Slack	= 64*1024,	/* pixels between draws that may be flushed for nothing */
 };
 
@@ -882,6 +881,12 @@ waitseq(u32int s)
 
 	if(ig.init < 0)
 		return -1;
+	/* memdraw asks before every draw: no slow register reads then */
+	if((int)(ig.hws[Seqno] - s) >= 0){
+		if(ig.running)
+			idleseen();
+		return 0;
+	}
 	mark(&t0);
 	h0 = ig.mmio[Rhead];
 	a0 = ig.mmio[Acthd];
@@ -2448,7 +2453,7 @@ dqflush(void)
 	if(n == 0)
 		return;
 	dq.n = 0;	/* a memsync from here on does not come back */
-	if(dq.area < Minq || ig.init <= 0){
+	if(ig.init <= 0){
 		dqmemdraw(0, n);
 		return;
 	}
