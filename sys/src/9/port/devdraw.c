@@ -23,6 +23,7 @@ enum
 	Qctl,
 	Qdata,
 	Qrefresh,
+	Qvblank,
 };
 
 /*
@@ -77,6 +78,7 @@ struct Client
 	int		refreshme;
 	int		infoid;
 	int		op;
+	ulong		nflush;		/* 'v's so far */
 };
 
 struct Refresh
@@ -302,6 +304,10 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case 3:
 		q.path = path|Qrefresh;
 		devdir(c, q, "refresh", 0, eve, 0400, dp);
+		break;
+	case 4:
+		q.path = path|Qvblank;
+		devdir(c, q, "vblank", 0, eve, 0400, dp);
 		break;
 	default:
 		return -1;
@@ -1949,6 +1955,7 @@ drawopen(Chan *c, int omode)
 	case Qcolormap:
 	case Qdata:
 	case Qrefresh:
+	case Qvblank:
 		cl = drawclient(c);
 		incref(&cl->r);
 		break;
@@ -2014,6 +2021,185 @@ drawclose(Chan *c)
 
 int	drawdpi;	/* the screen's, set by its driver; 0 if not known */
 
+/*
+ * The vertical blank, for /dev/draw/n/vblank. scanline, set by the
+ * screen's driver, returns how many lines ago the main display's last
+ * blank began, and in *total the lines of a frame, blank included; -1
+ * if it does not know, and then a 60 Hz timer stands in. The rest is
+ * done here: the time of a line is measured, a blank's time is that of
+ * its first line, and blanks are counted by the time between them, so
+ * nothing runs while nobody reads. Times are uptimes, which don't jump.
+ */
+int	(*scanline)(int *total);
+
+enum {
+	Second	= 1000000000,
+	Msec	= 1000000,
+};
+
+static struct {
+	QLock;
+	uvlong	msc;		/* blanks so far */
+	vlong	time;		/* of the last */
+	vlong	period;
+	int	total;		/* a frame's lines, 0 for the timer */
+} vb;
+
+typedef struct Nap Nap;
+struct Nap
+{
+	Timer;
+	Rendez	r;
+	int	done;
+};
+
+static void
+napwake(Ureg*, Timer *t)
+{
+	Nap *n;
+
+	n = t->ta;
+	n->done = 1;
+	wakeup(&n->r);
+}
+
+static int
+napdone(void *a)
+{
+	return ((Nap*)a)->done;
+}
+
+/* tsleep counts in ms, too coarse to wake within the blank */
+static void
+nap(vlong ns)
+{
+	Nap n;
+
+	memset(&n, 0, sizeof n);
+	n.tmode = Trelative;
+	n.tns = ns;
+	n.tf = napwake;
+	n.ta = &n;
+	timeradd(&n);
+	if(waserror()){
+		timerdel(&n);
+		nexterror();
+	}
+	sleep(&n.r, napdone, &n);
+	poperror();
+	timerdel(&n);
+}
+
+/* the line, and the time it was read at */
+static int
+vbline(int *total, vlong *time)
+{
+	int l, s;
+
+	*total = 0;
+	s = splhi();
+	l = scanline != nil ? scanline(total) : -1;
+	todget(nil, nil, nil, time);
+	splx(s);
+	if(l >= *total)
+		return -1;
+	return l;
+}
+
+/* the period, from two lines less than a frame apart; 0 if that fails */
+static vlong
+vbmeasure(void)
+{
+	int i, l0, l1, total, total1;
+	vlong t0, t1, period;
+
+	for(i=0; i<5; i++){
+		l0 = vbline(&total, &t0);
+		if(l0 < 0)
+			return 0;
+		nap(3*Msec);
+		l1 = vbline(&total1, &t1);
+		if(l1 < 0 || total1 != total)
+			return 0;
+		if(t1-t0 > 4*Msec)
+			continue;
+		l1 -= l0;
+		if(l1 < 0)
+			l1 += total;
+		if(l1 == 0)
+			return 0;
+		period = (t1-t0)*total/l1;
+		if(period >= Second/250 && period <= Second/20)
+			return period;
+	}
+	return 0;
+}
+
+/* brings vb up to date; returns the time now */
+static vlong
+vbupdate(void)
+{
+	int l, total;
+	vlong t, now, n;
+
+	l = vbline(&total, &now);
+	if(l >= 0 && (total != vb.total || now-vb.time > Second)){
+		/* first read, a new mode, or a while ago */
+		vb.period = vbmeasure();
+		vb.total = vb.period != 0 ? total : 0;
+		l = vbline(&total, &now);
+	}
+	if(l < 0 || vb.total == 0 || total != vb.total){
+		vb.total = 0;
+		vb.period = Second/60;
+		t = now - now%vb.period;
+	}else
+		t = now - l*vb.period/total;
+	n = (t - vb.time + vb.period/2)/vb.period;
+	if(n > 0){
+		if(vb.total != 0 && t-vb.time < Second)
+			vb.period += ((t-vb.time)/n - vb.period)/4;
+		vb.msc += n;
+		vb.time = t;
+	}
+	return now;
+}
+
+/* waits for the next blank */
+static void
+vblank(uvlong *msc, vlong *ust)
+{
+	uvlong last;
+	vlong t, now, ns;
+
+	eqlock(&vb);
+	if(waserror()){
+		qunlock(&vb);
+		nexterror();
+	}
+	now = vbupdate();
+	last = vb.msc;
+	while(vb.msc == last){
+		t = vb.time + vb.period - now;
+		if(t < Msec/20)
+			t = Msec/20;
+		qunlock(&vb);
+		if(waserror()){
+			qlock(&vb);
+			nexterror();
+		}
+		nap(t);
+		poperror();
+		qlock(&vb);
+		now = vbupdate();
+	}
+	*msc = vb.msc;
+	todget(&ns, nil, nil, &now);
+	*ust = ns - (now - vb.time);
+	qunlock(&vb);
+	poperror();
+}
+
 long
 drawread(Chan *c, void *a, long n, vlong off)
 {
@@ -2025,7 +2211,9 @@ drawread(Chan *c, void *a, long n, vlong off)
 	DImage *di;
 	Memimage *i;
 	ulong offset = off;
-	char buf[16];
+	uvlong msc;
+	vlong ust;
+	char buf[80];
 
 	if(c->qid.type & QTDIR)
 		return devdirread(c, a, n, 0, 0, drawgen);
@@ -2033,6 +2221,11 @@ drawread(Chan *c, void *a, long n, vlong off)
 		return readstr(off, a, n, screenname);
 
 	cl = drawclient(c);
+	if(QID(c->qid) == Qvblank){
+		vblank(&msc, &ust);
+		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud\n", msc, ust, cl->nflush);
+		return readstr(0, a, n, buf);
+	}
 	dlock();
 	if(waserror()){
 		dunlock();
@@ -3294,6 +3487,7 @@ drawmesg(Client *client, void *av, int n)
 					cp->holdl = nil;
 				}
 			drawflush();
+			client->nflush++;
 			tframe = 0;
 			continue;
 

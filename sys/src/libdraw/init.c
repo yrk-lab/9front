@@ -337,6 +337,7 @@ initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 	disp->fd = datafd;
 	disp->ctlfd = ctlfd;
 	disp->reffd = reffd;
+	disp->vblankfd = -1;
 	disp->bufp = disp->buf;
 	disp->error = error;
 	disp->windir = t;
@@ -407,6 +408,8 @@ _closedisplay(Display *disp, int isshutdown)
 	close(disp->ctlfd);
 	/* should cause refresh slave to shut down */
 	close(disp->reffd);
+	if(disp->vblankfd >= 0)
+		close(disp->vblankfd);
 	free(disp);
 }
 

@@ -11,6 +11,7 @@ draw \- screen graphics
 .BI /dev/draw/ n /data
 .BI /dev/draw/ n /colormap
 .BI /dev/draw/ n /refresh
+.BI /dev/draw/ n /vblank
 
 .ft L
 #include <u.h>
@@ -70,8 +71,9 @@ to access the
 .BR ctl ,
 .BR data ,
 .BR colormap ,
+.BR refresh ,
 and
-.B refresh
+.B vblank
 files associated with the connection.
 .PP
 Via the 
@@ -1073,6 +1075,36 @@ The message has five decimal integers formatted as in the
 .B ctl
 message: the image id of the window and the coordinates of the rectangle
 that should be refreshed.
+.PP
+The
+.B vblank
+file is read-only.
+A read waits until the next vertical blank of the main display begins
+and returns a line such as
+.IP
+.EX
+msc 123456 ust 9876543210 shown 4711
+.EE
+.PP
+.B Msc
+counts the blanks,
+.B ust
+is the time the blank began, as
+.IR nsec (2)
+gives it,
+and
+.B shown
+is how many
+.B v
+messages of this client had been drawn on the screen.
+The line is made of pairs of a name and a value; a reader should skip
+names it does not know.
+Where the display's driver cannot tell when the blank is,
+a 60 Hz timer takes its place.
+See
+.I waitvblank
+in
+.IR graphics (2).
 .SH SOURCE
 .B /sys/src/9/port/devdraw.c
 .br

@@ -15,6 +15,7 @@ typedef struct	RGB RGB;
 typedef struct	Screen Screen;
 typedef struct	Subfont Subfont;
 typedef struct	Warp Warp;
+typedef struct	Vblank Vblank;
 typedef struct	Vertex Vertex;
 
 #pragma incomplete Mouse
@@ -308,6 +309,14 @@ struct Display
 	Image		*screenimage;
 	Image		*theme[Nthemerole];
 	int		dpi;	/* the screen's, DefaultDPI if not known */
+	int		vblankfd;	/* -1 before the first waitvblank */
+};
+
+struct Vblank
+{
+	uvlong		msc;	/* blanks so far */
+	vlong		ust;	/* nsec(2) when this one began */
+	ulong		shown;	/* this connection's visible flushes */
 };
 
 struct Image
@@ -447,6 +456,7 @@ extern void	closedisplay(Display*);
 extern void	drawerror(Display*, char*);
 extern int	_flushimage(Display*);
 extern int	flushimage(Display*, int);
+extern int	waitvblank(Display*, Vblank*);
 extern int	freeimage(Image*);
 extern int	_freeimage1(Image*);
 extern int	geninitdraw(char*, void(*)(Display*, char*), char*, char*, char*, int);
