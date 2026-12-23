@@ -2603,7 +2603,8 @@ drawread(Chan *c, void *a, long n, vlong off)
 	cl = drawclient(c);
 	if(QID(c->qid) == Qvblank){
 		vblank(clientvb(cl), &msc, &ust);
-		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud\n", msc, ust, cl->nflush);
+		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud held %d\n",
+			msc, ust, cl->nflush, sdraw.softscreen);
 		return readstr(0, a, n, buf);
 	}
 	if(QID(c->qid) == Qvideo){
