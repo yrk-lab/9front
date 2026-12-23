@@ -712,7 +712,7 @@ vbeconf(void)
 			ms = mode[i];
 		}
 	}
-	if(ms >= 0)
+	if(ms >= 0 && area != w*h)	/* not over the very size asked for */
 		md = ms;
 	memset(b, 0, 256);
 	if(md < 0 || vbe(0x4F01, 0, md) != 0x4F){

@@ -67,9 +67,9 @@ are left to
 .IR vga (8):
 the BIOS shows this mode on those it picks.
 The mode is the largest VESA BIOS mode of that depth with a
-linear framebuffer that fits in the size and is of the EDID's shape,
-within 1%, else the largest of any shape that fits, passed on to the
-kernel as
+linear framebuffer that fits in the size: the size itself if there
+is one, else the largest of the EDID's shape, within 1%, else the
+largest of any shape, passed on to the kernel as
 .B *bootscreen=
 and its size as
 .BI *bootvbe= W x H\fR;
