@@ -735,7 +735,11 @@ igfxplaneorg(VGAscr* scr, int pipe)
 	o = pipe*0x1000;
 	stride = scr->mmio[(0x70188 | o)/4];
 	switch(scr->pci->did){
-	case 0x2592:	/* GM915: DSPxBASE */
+	case 0x2582:	/* 915 and 945: DSPxADDR alone */
+	case 0x2592:
+	case 0x2772:
+	case 0x27a2:
+	case 0x27ae:
 		off = scr->mmio[(0x70184 | o)/4];
 		break;
 	case 0x2a42:	/* gen4 and later linear: DSPxSURF + DSPxLINOFF */
