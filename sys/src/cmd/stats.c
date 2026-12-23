@@ -556,7 +556,7 @@ update1(Graph *g, uvlong v, uvlong vmax)
 		redraw(g, vmax);
 		return;
 	}
-	/* the middle one to the left; the columns in the corners drawn again, cut */
+	/* the middle one to the left; the corners' columns, cut, and the fading ones drawn again */
 	wellshift(g);
 	for(x=g->r.min.x-1; (x = wellnext(g, x)) < g->r.max.x; ){
 		k = g->r.max.x - x;

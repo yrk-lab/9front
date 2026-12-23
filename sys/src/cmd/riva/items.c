@@ -773,11 +773,40 @@ hintcols(int ht)
 	fadeht = ht;
 }
 
+/* a row n long, a quarter at its left up to all at 2/5 of it: the oldest samples fade, as stats' */
+static Image*
+agemask(int n)
+{
+	static Image *m;
+	static int mlen;
+	uchar *buf;
+	int i, k;
+
+	if(m != nil && mlen == n)
+		return m;
+	freeimage(m);
+	m = nil;
+	if(n <= 0)
+		return nil;
+	m = allocimage(display, Rect(0, 0, n, 1), GREY8, 1, DWhite);
+	if(m == nil)
+		return nil;
+	buf = emalloc(n);
+	k = 2*n/5;
+	for(i=0; i<n; i++)
+		buf[i] = i < k? 0xFF*(k+3*i)/(4*k) : 0xFF;
+	loadimage(m, m->r, buf, n);
+	free(buf);
+	mlen = n;
+	return m;
+}
+
 static void
 drawgraph(Image *b, Graph *g, Rectangle r, int col)
 {
 	static Image *faint;
 	static int faintof = -1;
+	Image *age;
 	char name[16], *e;
 	uvlong max, v;
 	int i, h, n, x, ph, y0, y1;
@@ -805,6 +834,7 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 	n = Dx(r);
 	if(n > Nhist)
 		n = Nhist;
+	age = agemask(n);
 	ph = -1;
 	for(i=0; i<n; i++){
 		v = g->v[Nhist-n+i];
@@ -824,9 +854,9 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 		if(y1 > r.max.y)
 			y1 = r.max.y;
 		if(fade[col] != nil && y1 < r.max.y)
-			draw(b, Rect(x, y1, x+1, r.max.y), fade[col], nil, Pt(0, y1-r.min.y));
+			gendraw(b, Rect(x, y1, x+1, r.max.y), fade[col], Pt(0, y1-r.min.y), age, Pt(i, 0));
 		if(y0 < y1)
-			draw(b, Rect(x, y0, x+1, y1), hint[col] != nil? hint[col] : role[DTextdim], nil, ZP);
+			gendraw(b, Rect(x, y0, x+1, y1), hint[col] != nil? hint[col] : role[DTextdim], ZP, age, Pt(i, 0));
 		ph = h;
 	}
 }
