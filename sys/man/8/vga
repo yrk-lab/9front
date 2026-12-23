@@ -245,6 +245,23 @@ lines in
 .IR vga (3))
 give each monitor's part; the area below the shorter one is not shown.
 .PP
+.IB E @ side
+puts
+.I E
+elsewhere:
+.B @right
+(the default),
+.BR @left ,
+.B @above
+or
+.BR @below .
+Above or below, the screen is as wide as the wider monitor and both
+are centred across it, e.g.
+.B auto,lvds,C24F390@above
+for a laptop under its monitor; the mouse crosses at the panel's top edge.
+The screen is narrower that way, which keeps it within the
+3D engine's width on the 945 (2048 pixels).
+.PP
 On an extended screen a touch panel's input lands on its own
 monitor's part:
 .I vga

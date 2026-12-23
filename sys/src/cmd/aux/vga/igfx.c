@@ -1445,10 +1445,29 @@ initport(Igfx *igfx, Mode *m, int port, int *bpcp)
  * the plane scans src from byte off of the framebuffer, the panel
  * fitter scales it to m if they differ
  */
+/*
+ * The 915 and 945 address a display plane by DSPxADDR (0x70184)
+ * alone; gen4 on split it into DSPxSURF and DSPxLINOFF.
+ */
+static int
+planeaddr(Igfx *igfx)
+{
+	switch(igfx->pci->did){
+	case 0x2582:	/* 915G */
+	case 0x2592:	/* 915GM */
+	case 0x2772:	/* 945G */
+	case 0x27a2:	/* 945GM */
+	case 0x27ae:	/* 945GME */
+		return 1;
+	}
+	return 0;
+}
+
 static void
-setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, Mode *src, int bpc, ulong off)
+setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, Mode *src, int bpc, int ox, int oy)
 {
 	Pipe *p;
+	ulong off;
 	int w;
 
 	p = &igfx->pipe[x];
@@ -1469,13 +1488,21 @@ setpipe(Igfx *igfx, Vga *vga, int x, int port, Mode *m, Mode *src, int bpc, ulon
 	/* virtual width in pixels */
 	vga->virtx = p->dsp->stride.v / (src->z / 8);
 
+	/* where in the screen the plane starts: an extended screen's part */
+	off = oy * p->dsp->stride.v + ox * (src->z / 8);
+
 	/* plane position and size */
 	p->dsp->pos.v = 0;
 	p->dsp->size.v = (src->y - 1)<<16 | (src->x - 1);	/* sic */
 
-	/* surface 4K aligned, the rest of off linear */
-	p->dsp->surf.v = off & ~4095;
-	p->dsp->linoff.v = off & 4095;
+	/* surface 4K aligned, the rest of off linear; before gen4 one address */
+	if(planeaddr(igfx)){
+		p->dsp->surf.v = 0;
+		p->dsp->linoff.v = off;
+	}else{
+		p->dsp->surf.v = off & ~4095;
+		p->dsp->linoff.v = off & 4095;
+	}
 	p->dsp->tileoff.v = 0;
 	p->dsp->leftsurf.v = 0;
 
@@ -1780,7 +1807,7 @@ init(Vga* vga, Ctlr* ctlr)
 	}
 
 	x = initport(igfx, m, port, &bpc);
-	setpipe(igfx, vga, x, port, m, m, bpc, 0);
+	setpipe(igfx, vga, x, port, m, m, bpc, vga->orgx[0], vga->orgy[0]);
 
 	/* mirror: a second port shows the same picture from the other pipe */
 	if(mirror != nil){
@@ -1793,19 +1820,19 @@ init(Vga* vga, Ctlr* ctlr)
 			igfx->type == TypeILK || igfx->type == TypeSNB || igfx->type == TypeIVB);
 		trace("%s: mirror on display #%d, %d Hz dot clock\n", ctlr->name, port2+1, m2->frequency);
 		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
-		setpipe(igfx, vga, x, port2, m2, m, bpc, 0);
+		setpipe(igfx, vga, x, port2, m2, m, bpc, 0, 0);
 	}
 
-	/* extend: a second port shows the screen right of the first, from the other pipe */
+	/* extend: a second port shows another part of the screen, from the other pipe */
 	if(extend != nil){
 		port2 = atoi(extend)-1;
 		if(igfx->type == TypeHSW || x > 1)
 			error("%s: extend not supported\n", ctlr->name);
 		m2 = vga->extmode;
-		trace("%s: extend on display #%d, %dx%d at %d,0, %d Hz dot clock\n", ctlr->name,
-			port2+1, m2->x, m2->y, m->x, m2->frequency);
+		trace("%s: extend on display #%d, %dx%d at %d,%d, %d Hz dot clock\n", ctlr->name,
+			port2+1, m2->x, m2->y, vga->orgx[1], vga->orgy[1], m2->frequency);
 		x = movepipe(igfx, port2, initport(igfx, m2, port2, &bpc), 1-x);
-		setpipe(igfx, vga, x, port2, m2, m2, bpc, m->x * (m->z/8));
+		setpipe(igfx, vga, x, port2, m2, m2, bpc, vga->orgx[1], vga->orgy[1]);
 	}
 
 	/* -iv: whether load would keep the mode, and the register in the way */

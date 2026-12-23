@@ -231,11 +231,21 @@ typedef struct Vga {
 	int	display;		/* chosen connector + 1, 0 = the driver's choice */
 	int	mirror;			/* connector + 1 showing the same picture, 0 = none */
 	int	automirror;		/* mirror chosen by vgasize=auto: skip it if the driver can't */
-	int	extend;			/* connector + 1 showing the screen's right part, 0 = none */
-	Mode*	extmode;		/* its mode: the screen is both modes side by side */
+	int	extend;			/* connector + 1 showing another part of the screen, 0 = none */
+	Mode*	extmode;		/* its mode: the screen holds both modes */
+	int	extside;		/* where it sits by the first: Ext* below */
+	int	orgx[2];		/* top left corner of the first display's part */
+	int	orgy[2];		/* and of the extending one's ([1]) */
 
 	void*	private;
 } Vga;
+
+enum {					/* Vga.extside */
+	ExtRight	= 0,
+	ExtLeft,
+	ExtAbove,
+	ExtBelow,
+};
 
 /* 3dfx.c */
 extern Ctlr tdfx;
