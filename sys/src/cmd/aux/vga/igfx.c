@@ -1927,10 +1927,33 @@ loadplanes(Igfx *igfx, Pipe *p)
 	loadreg(igfx, p->cur->base);	/* arm */
 }
 
+/*
+ * after drawinit: the planes load left off, now that the kernel has
+ * drawn the screen where they look
+ */
+static void
+show(Vga* vga, Ctlr*)
+{
+	Igfx *igfx;
+	Pipe *p;
+	int x;
+
+	igfx = vga->private;
+	for(x = 0; x < igfx->npipe; x++){
+		p = &igfx->pipe[x];
+		if((p->conf.v & 1<<31) == 0)
+			continue;
+		loadreg(igfx, p->dsp->cntr);
+		loadreg(igfx, p->dsp->linoff);	/* arm, on Gen3 */
+		loadreg(igfx, p->dsp->surf);	/* arm */
+	}
+}
+
 static void
 enablepipe(Igfx *igfx, int x)
 {
 	int i;
+	u32int cntr;
 	Pipe *p;
 
 	p = &igfx->pipe[x];
@@ -1977,9 +2000,17 @@ enablepipe(Igfx *igfx, int x)
 	/* enable cpu pipe */
 	loadtrans(igfx, p);
 
+	/*
+	 * the plane is set up but stays off, black, until show: the
+	 * framebuffer holds the last mode's picture and whatever the
+	 * memory had, noise in this mode, until the kernel draws there
+	 */
+	cntr = p->dsp->cntr.v;
+	p->dsp->cntr.v &= ~(1<<31);
 	loadplanes(igfx, p);
+	p->dsp->cntr.v = cntr;
 
-	/* enable planes */
+	/* let planes be enabled */
 	if(igfx->type == TypeG45) {
 		p->conf.v &= ~(3<<18);
 		loadreg(igfx, p->conf);
@@ -3834,6 +3865,7 @@ Ctlr igfx = {
 	init,			/* init */
 	load,			/* load */
 	dump,			/* dump */
+	.show = show,
 };
 
 Ctlr igfxhwgc = {
