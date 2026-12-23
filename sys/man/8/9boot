@@ -67,8 +67,12 @@ are left to
 .IR vga (8):
 the BIOS shows this mode on those it picks.
 The mode is the largest VESA BIOS mode of that depth with a
-linear framebuffer that fits in the size, passed on to the kernel as
-.BR *bootscreen= ;
+linear framebuffer that fits in the size and is of the EDID's shape,
+within 1%, else the largest of any shape that fits, passed on to the
+kernel as
+.B *bootscreen=
+and its size as
+.BI *bootvbe= W x H\fR;
 .IR vga (8)
 later sets the mode again with the card's own driver.
 When the mode is not of the panel's shape, from

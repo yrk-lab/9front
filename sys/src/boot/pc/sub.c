@@ -610,8 +610,8 @@ vbeconf(void)
 	uchar *b, *m;
 	ushort mode[128];
 	char buf[64], abuf[32], chan[16], *s, *c, *a, *from;
-	ulong w, h, d, x, y, fb, bpl, area, pw, ph, big;
-	int i, n, k, t, md, dt, sz[3], pos[3];
+	ulong w, h, d, x, y, fb, bpl, area, sarea, pw, ph, big;
+	int i, n, k, t, md, ms, dt, sz[3], pos[3];
 
 	b = (uchar*)BIOSXCHG;
 	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
@@ -681,9 +681,13 @@ vbeconf(void)
 		if(mode[n] == 0xFFFF)
 			break;
 	}
-	/* the mode of the size, or the largest that fits in it */
-	md = -1;
-	area = 0;
+	/*
+	 * the mode of the size, or the largest that fits in it: of the
+	 * panel's shape (within 1%) if any is, as a mode of another
+	 * shape shows in bars where the panel does not stretch it
+	 */
+	md = ms = -1;
+	area = sarea = 0;
 	big = pw == 0;	/* no edid: the panel's shape from the list */
 	for(i=0; i<n; i++){
 		memset(b, 0, 256);
@@ -697,11 +701,19 @@ vbeconf(void)
 		}
 		if((b[0] & 0x91) != 0x91 || b[27] != 6 || b[25] != d)	/* and linear; direct colour */
 			continue;
-		if(x <= w && y <= h && x*y > area){
+		if(x > w || y > h)
+			continue;
+		if(x*y > area){
 			area = x*y;
 			md = mode[i];
 		}
+		if(!big && x*y > sarea && x*ph+x*ph/100 >= y*pw && y*pw+y*pw/100 >= x*ph){
+			sarea = x*y;
+			ms = mode[i];
+		}
 	}
+	if(ms >= 0)
+		md = ms;
 	memset(b, 0, 256);
 	if(md < 0 || vbe(0x4F01, 0, md) != 0x4F){
 		vbewhy("no mode to fit", w, h, d, nil);
@@ -754,6 +766,12 @@ vbeconf(void)
 	memmove(confend, chan, n = strlen(chan));
 	confend += n;
 	addconfx(" 0x", 8, fb);
+	*confend++ = '\n';
+	/* the mode set, as vga(8) changes *bootscreen */
+	memmove(confend, "*bootvbe=", 9);
+	confend = decfmt(confend+9, w);
+	*confend++ = 'x';
+	confend = decfmt(confend, h);
 	*confend++ = '\n';
 	/* a mode not of the panel's shape, which stretches it: the shape for the boot screen */
 	if(pw != 0 && ph != 0 && pw*h != ph*w){
