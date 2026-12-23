@@ -180,13 +180,15 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
 	int scrolling, lit;
-	Rectangle r, menur, sc, textr, scrollr;
+	Rectangle r, menur, sc, textr, scrollr, mr;
 	Image *b, *save;
 	Point pt;
 	char *item;
 
 	sc = screen->clipr;
 	replclipr(screen, 0, screen->r);
+	/* the menu stays on the monitor the pointer is on */
+	mr = nmon > 0? mon[monat(mc->xy)].r : screen->r;
 	maxwid = 0;
 	for(nitem = 0;
 	    item = menu->item? menu->item[nitem] : (*menu->gen)(nitem);
@@ -200,7 +202,7 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	group = grp;
 	if(group >= nitem)
 		group = 0;
-	screenitem = (Dy(screen->r)-2*Vmargin-10)/itemht();
+	screenitem = (Dy(mr)-2*Vmargin-10)/itemht();
 	sw = 0;
 	if(nitem>Maxunscroll || nitem>screenitem){
 		scrolling = 1;
@@ -228,14 +230,14 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	r = rectsubpt(r, Pt(sw+wid/2, Vmargin+lasti*itemht()+(gap >= 0 && lasti >= gap? Sep : 0)+itemht()/2));
 	r = rectaddpt(r, mc->xy);
 	pt = ZP;
-	if(r.max.x>screen->r.max.x)
-		pt.x = screen->r.max.x-r.max.x;
-	if(r.max.y>screen->r.max.y)
-		pt.y = screen->r.max.y-r.max.y;
-	if(r.min.x<screen->r.min.x)
-		pt.x = screen->r.min.x-r.min.x;
-	if(r.min.y<screen->r.min.y)
-		pt.y = screen->r.min.y-r.min.y;
+	if(r.max.x>mr.max.x)
+		pt.x = mr.max.x-r.max.x;
+	if(r.max.y>mr.max.y)
+		pt.y = mr.max.y-r.max.y;
+	if(r.min.x<mr.min.x)
+		pt.x = mr.min.x-r.min.x;
+	if(r.min.y<mr.min.y)
+		pt.y = mr.min.y-r.min.y;
 	menur = rectaddpt(r, pt);
 	textr = Rect(menur.min.x+Edge+sw, menur.min.y+Vmargin, menur.max.x-Edge, menur.max.y-Vmargin);
 	if(scrolling)
