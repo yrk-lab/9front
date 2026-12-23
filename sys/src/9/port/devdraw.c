@@ -451,6 +451,9 @@ struct Comp
 	Comp		*next;
 };
 
+extern	Rectangle	mousedisp[4];	/* the monitors' parts of the screen: devmouse.c */
+extern	int	nmousedisp;
+
 static	Comp	*comps;
 static	void	addflush(Rectangle);
 static	void	compfree(Comp*);
@@ -789,6 +792,35 @@ drawshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
 			shadowin(dst, a[i], R, s, rc);
 }
 
+/*
+ * on a screen extended over several monitors a window's shadow
+ * stays on those the window is on
+ */
+static void
+dispshadow(Memimage *dst, Rectangle clip, Rectangle R, Memimage *s, int rc)
+{
+	Rectangle r;
+	int i, j, n;
+
+	n = nmousedisp;
+	if(n > nelem(mousedisp))
+		n = nelem(mousedisp);
+	/* one over another would get the shadow twice */
+	for(i=0; i<n; i++)
+		for(j=0; j<i; j++)
+			if(rectXrect(mousedisp[i], mousedisp[j]))
+				n = 0;
+	if(n == 0){
+		drawshadow(dst, clip, R, s, rc);
+		return;
+	}
+	for(i=0; i<n; i++){
+		r = clip;
+		if(rectXrect(R, mousedisp[i]) && rectclip(&r, mousedisp[i]))
+			drawshadow(dst, r, R, s, rc);
+	}
+}
+
 /* the radius of l's corners, 0 if square */
 static int
 roundof(Comp *c, Memimage *l)
@@ -932,7 +964,7 @@ compose1(Comp *c, Memimage *dst, Rectangle r, Memimage *skip, int nobar)
 		if(c->shadow[how-Shadow] != nil)
 			sh = c->shadow[how-Shadow]->image;
 		if(sh != nil)
-			drawshadow(dst, r, l->layer->screenr, sh, m!=nil? Dx(m->r)/2 : 0);
+			dispshadow(dst, r, l->layer->screenr, sh, m!=nil? Dx(m->r)/2 : 0);
 		drawlayer(dst, r, l, m, edgeof(c, l));
 	}
 }

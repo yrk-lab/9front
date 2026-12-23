@@ -479,6 +479,9 @@ smaller) and its middle
 .RI ( n −2 k
 pixels) is repeated along the edges; the device allocates nothing
 to draw it.
+On a screen extended over several monitors (see
+.IR vga (3))
+a window's shadow falls only on those the window is on.
 The first is for windows marked 1, the second for windows marked 2.
 .I Barshadowid
 is the shadow of a bar along the top of the screen, for windows
