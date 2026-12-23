@@ -439,6 +439,9 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		}
 		scr->ndisp = (cb->nf-1)/n;
 		setmousedisp(scr);
+		qlock(&drawlock);
+		vgabootdpi(scr);	/* the boot screen's logo on each */
+		qunlock(&drawlock);
 		return;
 
 	case CMactualsize:
@@ -562,6 +565,9 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			break;
 		if(samesize != z){
 			samesize = z;
+			qlock(&drawlock);
+			vgabootdpi(scr);
+			qunlock(&drawlock);
 			mouseresize();	/* the window system lays out again */
 		}
 		return;
