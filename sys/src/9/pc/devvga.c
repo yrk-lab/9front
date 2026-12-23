@@ -102,7 +102,6 @@ enum {
 	CMdpi,
 	CMdisplay,
 	CMsamesize,
-	CMwatchdog,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -124,13 +123,11 @@ static Cmdtab vgactlmsg[] = {
 	CMdpi,		"dpi",		2,
 	CMdisplay,	"display",	0,
 	CMsamesize,	"samesize",	2,
-	CMwatchdog,	"watchdogtest",	2,
 };
 
 /* the mouse keeps to the monitors' parts of an extended screen (devmouse.c) */
 extern Rectangle mousedisp[4];
 extern int nmousedisp;
-extern void watchdogtest(int);
 extern int dispdpi[4];	/* devdraw.c */
 
 static void
@@ -184,9 +181,6 @@ vgashutdown(void)
 static Chan*
 vgaattach(char* spec)
 {
-	extern void watchdogstart(void);
-
-	watchdogstart();
 	if(*spec && strcmp(spec, "0"))
 		error(Enodev);
 	return devattach('v', spec);
@@ -557,10 +551,6 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		drawdpi = z;	/* programs see it at their next getwindow */
 		vgabootdpi(scr);
 		qunlock(&drawlock);
-		return;
-
-	case CMwatchdog:
-		watchdogtest(atoi(cb->f[1]));
 		return;
 
 	case CMsamesize:
