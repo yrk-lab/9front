@@ -18,7 +18,8 @@
  * kernel carries one (/lib/riva/logo as the boot file rivalogo), and
  * under it the console as a strip of its last four lines, from the
  * left of a centred box, each older one fainter.  On a screen extended
- * over several monitors both go on the first one, the rest left dark.
+ * over several monitors the logo goes on each, at its dpi, and the
+ * console on the first one.
  * "bootcons toggle" on vgactl, which kbdfs -b writes on Esc, shows
  * the console in full instead: its last 24 lines, ending where the
  * strip does, in the text colour on the window background, with the
@@ -47,9 +48,12 @@ static int	full;
 static int	big;	/* a kernel dump: the whole screen */
 static int	fresh = Nline;	/* lines since a window system went: the strip shows none older */
 static int	legend;
-static Memimage	*logo;
+static Memimage	*logos[nelem(((VGAscr*)0)->disp)];	/* each monitor's; one is the first's */
+#define	logo	logos[0]
 static int	logogen;	/* counts the logos made */
 static Memimage	*small;	/* the logo made smaller for the full console */
+static Rectangle	drawnon[nelem(logos)];	/* the monitors when drawboot last drew */
+static int	ndrawnon;
 static Memimage	*col[Nstrip+3];	/* strip lines newest first, desk, back, text */
 static int	stripmix[Nstrip] = { 60, 45, 30, 17 };	/* percent of text over desk */
 Lock vgascreenlock;
@@ -107,9 +111,16 @@ mkcolors(Memimage *screen)
 	return 0;
 }
 
+/* the monitors with a logo: those the screen is extended over, or one */
+static int
+nboot(VGAscr *scr)
+{
+	return scr->ndisp > 1? scr->ndisp : 1;
+}
+
 /*
- * the part of the screen the logo and the console go on: all of it,
- * or on a screen extended over several monitors the first one's
+ * the part of the screen the console and the first logo go on: all of
+ * it, or on a screen extended over several monitors the first one's
  */
 static Rectangle
 bootr(VGAscr *scr)
@@ -149,39 +160,74 @@ xdpi(VGAscr *scr, int dy)
 	return dy*h*x / (w*y);
 }
 
+/* the part of the screen monitor i shows */
+static Rectangle
+dispr(VGAscr *scr, int i)
+{
+	Rectangle d;
+
+	if(i == 0)
+		return bootr(scr);
+	d = scr->disp[i];
+	if(!rectclip(&d, scr->gscreen->clipr))
+		return Rect(0, 0, 0, 0);
+	return d;
+}
+
 /*
- * the logo from its outlines, at the screen's dpi, once the boot
+ * the dpi monitor i's logo is made at: the screen's, or for those
+ * after the first, as that monitor's own is to the first's, if both
+ * are known (devdraw's imagedpi, and riva's sdpi, are the same)
+ */
+static int
+logodpi(VGAscr *scr, int i)
+{
+	int d0;
+
+	if(drawdpi <= 0)
+		return Logodpi;
+	d0 = scr->dispdpi[0];
+	if(i == 0 || !samesize || d0 <= 0 || scr->dispdpi[i] <= 0)
+		return drawdpi;
+	return (drawdpi*scr->dispdpi[i] + d0/2) / d0;
+}
+
+/*
+ * each monitor's logo from its outlines, at its dpi, once the boot
  * files are there; again when the mode changes the pixels' shape
  */
 static void
 loadlogo(VGAscr *scr)
 {
-	static int logodx;
+	static int logodx[nelem(logos)];
 	uchar *p;
 	ulong n;
-	int dy, dx;
+	int i, dy, dx;
 
-	dy = drawdpi > 0? drawdpi : Logodpi;
-	dx = xdpi(scr, dy);
-	if(logo != nil && dx == logodx)
-		return;
-	if((p = bootfile("rivalogo", &n)) == nil)
-		return;
-	freememimage(logo);
-	logo = memlogo((char*)p, n, dx, dy);
-	logodx = dx;
-	logogen++;
+	for(i=0; i<nboot(scr); i++){
+		dy = logodpi(scr, i);
+		dx = i == 0? xdpi(scr, dy) : dy;
+		if(logos[i] != nil && dx == logodx[i])
+			continue;
+		if((p = bootfile("rivalogo", &n)) == nil)
+			return;
+		freememimage(logos[i]);
+		logos[i] = memlogo((char*)p, n, dx, dy);
+		logodx[i] = dx;
+		logogen++;
+	}
 }
 
+/* where logo l goes on the monitor that shows s */
 static Rectangle
-logor(Rectangle s)
+logor(Rectangle s, Memimage *l)
 {
 	Point c;
 
-	if(logo == nil)
+	if(l == nil)
 		return Rect(s.min.x, s.min.y, s.max.x, s.min.y+Margin);
 	c = Pt((s.min.x+s.max.x)/2, s.min.y + Dy(s)*467/1000);
-	return rectaddpt(rectsubpt(logo->r, logo->r.min), subpt(c, divpt(subpt(logo->r.max, logo->r.min), 2)));
+	return rectaddpt(rectsubpt(l->r, l->r.min), subpt(c, divpt(subpt(l->r.max, l->r.min), 2)));
 }
 
 /*
@@ -254,7 +300,7 @@ fitlogo(VGAscr *scr)
 }
 
 /*
- * the logo to draw, nil for none, and where: over the strip as
+ * the first logo to draw, nil for none, and where: over the strip as
  * logor has it; over the full console there too if it is clear of
  * it, else moved up as little as will do, or made smaller and
  * centred in the room
@@ -265,7 +311,7 @@ logoat(VGAscr *scr, Rectangle *rp)
 	Rectangle s, r, room;
 
 	s = bootr(scr);
-	r = logor(s);
+	r = logor(s, logo);
 	*rp = r;
 	if(logo == nil || !full)
 		return logo;
@@ -342,11 +388,22 @@ drawboot(VGAscr *scr)
 {
 	Rectangle s, r;
 	Memimage *l;
+	int i;
 
 	s = scr->gscreen->clipr;
 	memimagedraw(scr->gscreen, s, col[full || big? Nstrip+1 : Nstrip], ZP, nil, ZP, S);
 	if(!big && (l = logoat(scr, &r)) != nil)
 		memimagedraw(scr->gscreen, r, col[Nstrip+2], ZP, l, l->r.min, SoverD);
+	/* the other monitors', where there is room, as riva has it */
+	for(i=1; !big && i<nboot(scr); i++){
+		s = dispr(scr, i);
+		l = logos[i];
+		if(l == nil || Dx(l->r) > Dx(s)/2 || Dy(l->r) > Dy(s)/2)
+			continue;
+		memimagedraw(scr->gscreen, logor(s, l), col[Nstrip+2], ZP, l, l->r.min, SoverD);
+	}
+	ndrawnon = scr->ndisp;
+	memmove(drawnon, scr->disp, sizeof drawnon);
 	drawcons(scr, 0);
 }
 
@@ -541,9 +598,10 @@ vgabootlogo(void)
 }
 
 /*
- * called with drawlock held, from vgactl: the screen's dpi is known
- * now, or another; the logo again at it, as riva draws it, on the
- * screen too unless a window system has that
+ * called with drawlock held, from vgactl: the screen's dpi or its
+ * monitors are known now, or others; the logos again at it, on each,
+ * as riva draws them, on the screen too unless a window system has
+ * that
  */
 void
 vgabootdpi(VGAscr *scr)
@@ -555,7 +613,10 @@ vgabootdpi(VGAscr *scr)
 	gen = logogen;
 	loadlogo(scr);
 	fitlogo(scr);
-	if(gen == logogen || drawscreenused())
+	if(gen == logogen && (nboot(scr) == 1 && ndrawnon <= 1
+	|| scr->ndisp == ndrawnon && memcmp(drawnon, scr->disp, ndrawnon*sizeof(Rectangle)) == 0))
+		return;
+	if(drawscreenused())
 		return;
 	lock(&vgascreenlock);
 	drawboot(scr);

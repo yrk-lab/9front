@@ -49,6 +49,10 @@ as its boot file
 centred, and under it the last four lines of the console, from the
 left of a centred box two thirds of the screen wide, each older one
 fainter.
+On a screen extended over several monitors (see
+.B display
+below) the logo is on each of them, at its dpi, and the console on the
+first.
 .B "bootcons toggle
 shows the console in full, every line that fits under the logo on
 a darker background, and back;
