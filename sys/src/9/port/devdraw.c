@@ -1475,6 +1475,27 @@ drawfreedscreen(DScreen *this)
 	free(this);
 }
 
+/*
+ * take a window off its screen's front to rear list without the
+ * graphics of memldelete: memlfree leaves it there, and a composed
+ * screen can outlive it and walk the list again
+ */
+static void
+layerunlink(Memimage *i)
+{
+	Memlayer *l;
+
+	l = i->layer;
+	if(l->front != nil)
+		l->front->layer->rear = l->rear;
+	else
+		l->screen->frontmost = l->rear;
+	if(l->rear != nil)
+		l->rear->layer->front = l->front;
+	else
+		l->screen->rearmost = l->front;
+}
+
 void
 drawfreedimage(DImage *dimage)
 {
@@ -1513,8 +1534,10 @@ drawfreedimage(DImage *dimage)
 		l->layer->refreshptr = nil;
 		if(drawgoodname(dimage))
 			memldelete(l);
-		else
+		else{
+			layerunlink(l);
 			memlfree(l);
+		}
 		drawfreedscreen(ds);
 	}else
 		freememimage(dimage->image);
