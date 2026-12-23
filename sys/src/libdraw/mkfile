@@ -64,6 +64,7 @@ OFILES=\
 	theme.$O\
 	scrollbar.$O\
 	unloadimage.$O\
+	vblank.$O\
 	window.$O\
 	writecolmap.$O\
 	writeimage.$O\

@@ -23,6 +23,7 @@ enum
 	Qctl,
 	Qdata,
 	Qrefresh,
+	Qvblank,
 };
 
 /*
@@ -77,6 +78,7 @@ struct Client
 	int		refreshme;
 	int		infoid;
 	int		op;
+	ulong		nflush;		/* 'v's so far */
 };
 
 struct Refresh
@@ -302,6 +304,10 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case 3:
 		q.path = path|Qrefresh;
 		devdir(c, q, "refresh", 0, eve, 0400, dp);
+		break;
+	case 4:
+		q.path = path|Qvblank;
+		devdir(c, q, "vblank", 0, eve, 0400, dp);
 		break;
 	default:
 		return -1;
@@ -1949,6 +1955,7 @@ drawopen(Chan *c, int omode)
 	case Qcolormap:
 	case Qdata:
 	case Qrefresh:
+	case Qvblank:
 		cl = drawclient(c);
 		incref(&cl->r);
 		break;
@@ -2059,6 +2066,264 @@ imagedpi(Memimage *i)
 	return (drawdpi*dispdpi[m] + dispdpi[0]/2) / dispdpi[0];
 }
 
+/*
+ * The vertical blank, for /dev/draw/n/vblank. blankleft, set by the
+ * screen's driver, returns in how many lines the main display's next
+ * blank begins; 0 if it can't tell at this moment, -1 if it can't at
+ * all, and then a 60 Hz timer stands in. The rest is done here: the
+ * times of a line and of a frame are measured, and corrected from one
+ * look at the line in each frame waited for, a while before its end.
+ * Nothing runs while nobody reads. Times are uptimes, which don't jump.
+ */
+int	(*blankleft)(void);
+
+enum {
+	Second	= 1000000000,
+	Msec	= 1000000,
+	Nlook	= 80,
+};
+
+typedef struct Look Look;
+struct Look
+{
+	int	left;
+	vlong	time;
+};
+
+static struct {
+	QLock;
+	uvlong	msc;		/* blanks so far */
+	vlong	time;		/* of the last */
+	vlong	period;
+	vlong	line;		/* a line's time, 0 for the timer */
+	vlong	seen;		/* last look at the line */
+
+	Look	look[Nlook];	/* for measuring */
+	int	nlook;
+	Rendez	r;
+} vb;
+
+/* the lines left, and the time that was so */
+static int
+vbleft(vlong *time)
+{
+	int l, s;
+
+	s = splhi();
+	l = blankleft != nil ? blankleft() : -1;
+	todget(nil, nil, nil, time);
+	splx(s);
+	return l;
+}
+
+typedef struct Nap Nap;
+struct Nap
+{
+	Timer;
+	Rendez	r;
+	int	done;
+	int	left;		/* when it ended, however late the process runs */
+	vlong	time;
+};
+
+static void
+napwake(Ureg*, Timer *t)
+{
+	Nap *n;
+
+	n = t->ta;
+	n->left = vbleft(&n->time);
+	n->done = 1;
+	wakeup(&n->r);
+}
+
+static int
+napdone(void *a)
+{
+	return ((Nap*)a)->done;
+}
+
+/* tsleep counts in ms, too coarse to wake within the blank */
+static void
+nap(Nap *n, vlong ns)
+{
+	memset(n, 0, sizeof *n);
+	n->tmode = Trelative;
+	n->tns = ns;
+	n->tf = napwake;
+	n->ta = n;
+	timeradd(n);
+	if(waserror()){
+		timerdel(n);
+		nexterror();
+	}
+	sleep(&n->r, napdone, n);
+	poperror();
+	timerdel(n);
+}
+
+/* the last blank was at t */
+static void
+vblast(vlong t)
+{
+	vlong n;
+
+	n = (t - vb.time + vb.period/2)/vb.period;
+	if(n > 0)
+		vb.msc += n;
+	vb.time = t;
+}
+
+static void
+looktick(Ureg*, Timer*)
+{
+	Look *k;
+
+	if(vb.nlook < Nlook){
+		k = &vb.look[vb.nlook];
+		k->left = vbleft(&k->time);
+		if(++vb.nlook == Nlook)
+			wakeup(&vb.r);
+	}
+}
+
+static int
+lookdone(void*)
+{
+	return vb.nlook == Nlook;
+}
+
+/*
+ * Measures the times of a line and a frame, from a look every ms. The
+ * looks of one frame are a run of falling numbers: its first and last
+ * give a line's time, and the last where the frame ends.
+ */
+static int
+vbmeasure(void)
+{
+	Timer t;
+	Look *k, *first, *last;
+	int n;
+	vlong end[2], line, period;
+
+	vb.nlook = 0;
+	memset(&t, 0, sizeof t);
+	t.tmode = Tperiodic;
+	t.tns = Msec;
+	t.tf = looktick;
+	timeradd(&t);
+	if(waserror()){
+		timerdel(&t);
+		nexterror();
+	}
+	sleep(&vb.r, lookdone, nil);
+	poperror();
+	timerdel(&t);
+
+	n = 0;
+	line = 0;
+	first = last = nil;
+	for(k=vb.look; k<vb.look+Nlook && n<2; k++){
+		if(k->left < 0)
+			return 0;
+		if(last != nil && (k->left == 0 || k->left >= last->left)){
+			if(last - first >= 2){
+				line = (last->time - first->time)/(first->left - last->left);
+				end[n++] = last->time + last->left*line;
+			}else
+				n = 0;
+			first = last = nil;
+		}
+		if(k->left > 0){
+			if(first == nil)
+				first = k;
+			last = k;
+		}
+	}
+	if(n < 2)
+		return 0;
+	period = end[1] - end[0];
+	if(period < Second/250 || period > Second/28)
+		return 0;
+	vb.line = line;
+	vb.period = period;
+	vb.seen = last != nil ? last->time : end[1];
+	vblast(end[1]);
+	return 1;
+}
+
+/* brings vb up to date, by a look at the line at time t */
+static void
+vbupdate(int left, vlong t)
+{
+	vlong n, off;
+
+	if(left > 0 && vb.line != 0 && t-vb.seen < Second){
+		off = t + left*vb.line - vb.time;
+		n = (off + vb.period/2)/vb.period;
+		off -= n*vb.period;
+		if(off < vb.period/50 && off > -vb.period/50){
+			vb.time += off/2;
+			if(n > 0)
+				vb.period += off/n/4;
+			vb.seen = t;
+		}else
+			vb.line = 0;	/* another mode */
+	}
+	if(left < 0)
+		vb.line = 0;
+	else if(vb.line == 0 || t-vb.seen >= Second){
+		vb.line = 0;
+		vbmeasure();
+	}
+	vbleft(&t);
+	if(vb.line == 0){
+		vb.period = Second/60;
+		vblast(t - t%vb.period);
+	}else if(t-vb.time >= vb.period)
+		vblast(t - (t-vb.time)%vb.period);
+}
+
+/* waits for the next blank */
+static void
+vblank(uvlong *msc, vlong *ust)
+{
+	Nap n;
+	uvlong last;
+	vlong t, now, ns;
+
+	eqlock(&vb);
+	if(waserror()){
+		qunlock(&vb);
+		nexterror();
+	}
+	n.left = vbleft(&n.time);
+	vbupdate(n.left, n.time);
+	last = vb.msc;
+	while(vb.msc == last){
+		vbleft(&now);
+		t = vb.time + vb.period - now;
+		if(vb.line != 0 && t > vb.period/4 + Msec/2)
+			t -= vb.period/4;
+		if(t < Msec/50)
+			t = Msec/50;
+		qunlock(&vb);
+		if(waserror()){
+			qlock(&vb);
+			nexterror();
+		}
+		nap(&n, t);
+		poperror();
+		qlock(&vb);
+		vbupdate(n.left, n.time);
+	}
+	*msc = vb.msc;
+	todget(&ns, nil, nil, &now);
+	*ust = ns - (now - vb.time);
+	qunlock(&vb);
+	poperror();
+}
+
 long
 drawread(Chan *c, void *a, long n, vlong off)
 {
@@ -2070,7 +2335,9 @@ drawread(Chan *c, void *a, long n, vlong off)
 	DImage *di;
 	Memimage *i;
 	ulong offset = off;
-	char buf[16];
+	uvlong msc;
+	vlong ust;
+	char buf[80];
 
 	if(c->qid.type & QTDIR)
 		return devdirread(c, a, n, 0, 0, drawgen);
@@ -2078,6 +2345,11 @@ drawread(Chan *c, void *a, long n, vlong off)
 		return readstr(off, a, n, screenname);
 
 	cl = drawclient(c);
+	if(QID(c->qid) == Qvblank){
+		vblank(&msc, &ust);
+		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud\n", msc, ust, cl->nflush);
+		return readstr(0, a, n, buf);
+	}
 	dlock();
 	if(waserror()){
 		dunlock();
@@ -3339,6 +3611,7 @@ drawmesg(Client *client, void *av, int n)
 					cp->holdl = nil;
 				}
 			drawflush();
+			client->nflush++;
 			tframe = 0;
 			continue;
 

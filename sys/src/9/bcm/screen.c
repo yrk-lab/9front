@@ -140,6 +140,48 @@ screensize(void)
 	return 0;
 }
 
+/*
+ * For devdraw's vblank file. The firmware sets up the display; the
+ * video scaler (HVS), which composes its lines, says which one it is
+ * at. It starts a picture as the blank begins, and runs ahead of the
+ * display by the lines its buffer holds, so only while the buffer is
+ * full does its line tell the display's.
+ */
+enum {
+	Hvsregs	= 0x400000,
+	Hvsctl	= 0x40/4,	/* of the first of 3 channels: on, width, height */
+	Hvsstat	= 0x48/4,	/* mode, frame count, line */
+	Hvsbase	= 0x4C/4,	/* its buffer: last pixel, first pixel */
+	Hvschan	= 0x10/4,
+	Nhvs	= 3,
+
+	Hvson	= 1<<31,
+	Hvsrun	= 2,
+};
+
+static int
+hvsblankleft(void)
+{
+	u32int *r, ctl, stat, buf;
+	int i, l, w, ahead;
+
+	for(i=0; i<Nhvs; i++){
+		r = (u32int*)(soc.virtio + Hvsregs) + i*Hvschan;
+		ctl = r[Hvsctl];
+		w = ctl>>12 & 0xFFF;
+		if((ctl & Hvson) == 0 || w == 0)
+			continue;
+		stat = r[Hvsstat];
+		buf = r[Hvsbase];
+		ahead = ((buf>>16) - (buf & 0xFFFF) + 1) / w;
+		l = stat & 0xFFF;
+		if(stat>>30 != Hvsrun || l <= ahead+1)
+			return 0;
+		return (ctl & 0xFFF) + ahead - l;
+	}
+	return -1;
+}
+
 void
 screeninit(void)
 {
@@ -189,6 +231,8 @@ screeninit(void)
 	myscreenputs(kmesg.buf, kmesg.n);
 	screenputs = myscreenputs;
 	drawscreengone = screengone;
+	if(soc.physio != 0xFC000000)	/* the Pi 4's differs */
+		blankleft = hvsblankleft;
 	swcursorinit();
 }
 
