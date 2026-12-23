@@ -32,5 +32,7 @@ waitvblank(Display *d, Vblank *v)
 			v->ust = strtoll(f[i+1], nil, 10);
 		else if(strcmp(f[i], "shown") == 0)
 			v->shown = strtoul(f[i+1], nil, 10);
+		else if(strcmp(f[i], "held") == 0)
+			v->held = atoi(f[i+1]);
 	return 0;
 }

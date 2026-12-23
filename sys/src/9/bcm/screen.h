@@ -30,7 +30,7 @@ extern void	bootcons(char*);
 extern QLock	drawlock;
 extern int	drawdpi;
 extern void	(*drawscreengone)(void);
-extern int	(*blankleft)(void);
+extern int	(*blankleft)(Point);
 
 #define ishwimage(i)	1		/* for ../port/devdraw.c */
 
