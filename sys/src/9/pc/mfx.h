@@ -13,7 +13,8 @@ struct Mfxaddr
 	int	pitch;	/* of the surfaces: bytes, a multiple of 128 */
 	int	uvrow;	/* the row where chroma begins, a multiple of 32 */
 };
-#define	Mfxmvsize(mbh)	(128*64*(mbh))
+/* 64 bytes a macroblock, 128 to a row, in groups of 4 rows, whole ones: it writes past fewer */
+#define	Mfxmvsize(mbh)	(128*64*((mbh)+3 & ~3))
 #define	Mfxrow(mbw)	(64*4*(mbw))
 
 int	mfxavc(u32int *b, int max, Avcpic*, Avcslice*, Mfxaddr*);
