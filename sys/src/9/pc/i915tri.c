@@ -37,6 +37,7 @@
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
+extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern int hwaccel;
 extern void (*gpuflush)(void);
 extern int gpu2d;
@@ -92,6 +93,7 @@ enum {
 	Maxvw	= 8,		/* dwords a vertex in the batch, the most */
 	Maxv	= ((Slotsz - 1024)/(Maxvw*4))/3*3,
 	Maxglyph	= (Slotsz - 1024)/(6*6*4),	/* packq */
+	Yuvtab	= Slotsz/2,	/* a 'V''s table, in its slot */
 	Maxside	= 2048,		/* a surface's width or height */
 	Maxpitch	= 8192,	/* bytes */
 	/*
@@ -157,6 +159,7 @@ enum {
 	S3dmap	= CMD3D | 0x1d<<24 | 0x00<<16,
 	S3dsampler	= CMD3D | 0x1d<<24 | 0x01<<16,
 	S3dprogram	= CMD3D | 0x1d<<24 | 0x05<<16,
+	S3dconst	= CMD3D | 0x1d<<24 | 0x06<<16,
 	S3dprim	= CMD3D | 0x1f<<24,	/* 3DPRIMITIVE, inline */
 	Primtrilist	= 0<<18,
 
@@ -189,10 +192,12 @@ enum {
 	Mtabgr8888	= 1<<3,
 	Mtxrgb8888	= 2<<3,
 	Mtxbgr8888	= 3<<3,
+	Mtgr1616	= 0xB<<3,
 	/* the sampler state */
 	Filternearest	= 0,
 	Filterlinear	= 1,
 	Texwrap	= 0,
+	Texclampedge	= 2,
 	Texclampborder	= 4,
 	Ss3normalized	= 1<<5,
 };
@@ -201,18 +206,24 @@ enum {
 enum {
 	Rr	= 0,		/* temporary */
 	Rt	= 1,		/* interpolated: 0-7 texture coordinates, 8 diffuse */
+	Rc	= 2,		/* constant */
 	Rs	= 3,		/* sampler */
 	Roc	= 4,		/* the output colour */
 
 	Tdiffuse	= 8,
 
+	Aadd	= 0x01<<24,
 	Amov	= 0x02<<24,
 	Amul	= 0x03<<24,
+	Amad	= 0x04<<24,
+	Asat	= 1<<22,	/* the result clamped to [0, 1] */
 	Ttexld	= 0x15<<24,
 	Ttexldp	= 0x16<<24,
 	Ddcl	= 0x19<<24,
 
 	Chall	= 0xF<<10,	/* the channels x y z w, as a write or declaration mask */
+	Chx	= 0x1<<10,
+	Chy	= 0x2<<10,
 	Chxy	= 0x3<<10,
 	Chxyzw	= 0xF<<10,
 };
@@ -2148,6 +2159,12 @@ struct Call
 	Zcopy	*z;
 	Gmap	*gm[4];
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
+	int	yuv;	/* a 'V', of these maps: y, u, v and the table */
+	struct {
+		ulong	ga;
+		int	w, h, pitch;
+	} s[4];
+	float	k[4][4];	/* its constants: what R G B take of y, u, v and 1 */
 };
 
 /* an instruction of the pixel shader: three dwords */
@@ -2166,7 +2183,105 @@ enum {
 	Swid	= SW(0, 1, 2, 3),
 	Swrgba	= SW(3, 0, 1, 2),	/* RGBA32 read as ARGB8888 */
 	Swgrey	= SW(0, 0, 0, 0),
+	Swy	= SW(1, 1, 1, 1),
 };
+
+/* the colour so far, r4, plus sample s's value times constant k */
+static u32int*
+pmad(u32int *b, int op, int s, int k)
+{
+	return pins(b, op | Rr<<19 | 4<<14 | Chall | Rr<<7 | s<<2,
+		Swgrey<<16 | Rc<<13 | k<<8 | 0<<4 | 1<<0,
+		2<<28 | 3<<24 | (op == Amad ? Rr<<21 | 4<<16 | Swid : 0));
+}
+
+/*
+ * The program for a 'V'. Smooth, t0 is the place in the luma plane
+ * and t1 in the chroma planes. Nearest, a place between two texels
+ * must take the one memdraw does, which is finer than t0 is, so t0
+ * and t1 are the pixel's column and row in a table of the texels
+ * memdraw's code picks: x the luma's, y the chroma's.
+ *
+ *	texld r0, t0, s3	nearest only: the column's texel
+ *	texld r1, t1, s3	the row's
+ *	mov r2.x, r0.y
+ *	mov r2.y, r1.y
+ *	mov r0.y, r1.x
+ *	texld r4, r0, s0	y (or at t0)
+ *	texld r5, r2, s1	u (or at t1)
+ *	texld r6, r2, s2	v
+ *	mul r4, r4.x, c0
+ *	mad r4, r5.x, c1, r4
+ *	mad r4, r6.x, c2, r4
+ *	add_sat oC, r4, c3
+ */
+static int
+mkyuvprogram(u32int *b, Call *c)
+{
+	u32int *k, y, uv;
+	int i, n;
+
+	k = b+1;
+	for(i = 0; i < 2; i++)
+		k = pins(k, Ddcl | Rt<<19 | i<<14 | Chxy, 0, 0);
+	n = c->smooth ? 3 : 4;
+	for(i = 0; i < n; i++)
+		k = pins(k, Ddcl | 0<<22 | Rs<<19 | i<<14, 0, 0);
+	y = Rt<<24 | 0<<17;
+	uv = Rt<<24 | 1<<17;
+	if(!c->smooth){
+		k = pins(k, Ttexld | Rr<<19 | 0<<14 | 3, y, 0);
+		k = pins(k, Ttexld | Rr<<19 | 1<<14 | 3, uv, 0);
+		k = pins(k, Amov | Rr<<19 | 2<<14 | Chx | Rr<<7 | 0<<2, Swy<<16, 0);
+		k = pins(k, Amov | Rr<<19 | 2<<14 | Chy | Rr<<7 | 1<<2, Swy<<16, 0);
+		k = pins(k, Amov | Rr<<19 | 0<<14 | Chy | Rr<<7 | 1<<2, Swgrey<<16, 0);
+		y = Rr<<24 | 0<<17;
+		uv = Rr<<24 | 2<<17;
+	}
+	k = pins(k, Ttexld | Rr<<19 | 4<<14 | 0, y, 0);
+	k = pins(k, Ttexld | Rr<<19 | 5<<14 | 1, uv, 0);
+	k = pins(k, Ttexld | Rr<<19 | 6<<14 | 2, uv, 0);
+	k = pmad(k, Amul, 4, 0);
+	k = pmad(k, Amad, 5, 1);
+	k = pmad(k, Amad, 6, 2);
+	k = pins(k, Aadd | Asat | Roc<<19 | 0<<14 | Chall | Rr<<7 | 4<<2,
+		Swid<<16 | Rc<<13 | 3<<8 | 0<<4 | 1<<0,
+		2<<28 | 3<<24);
+	n = k - (b+1);
+	b[0] = S3dprogram | (n - 1);
+	return 1 + n;
+}
+
+/* a 'V''s maps, samplers, constants and program */
+static int
+mkyuvstate(u32int *b, Call *c)
+{
+	int i, j, k, n;
+
+	n = c->smooth ? 3 : 4;
+	i = 0;
+	b[i++] = S3dmap | 3*n;
+	b[i++] = (1<<n) - 1;
+	for(j = 0; j < n; j++){
+		b[i++] = c->s[j].ga;
+		b[i++] = (c->s[j].h-1)<<21 | (c->s[j].w-1)<<10
+			| (j < 3 ? Mapsurf8 | Mtl8 : Mapsurf32 | Mtgr1616);
+		b[i++] = (c->s[j].pitch/4 - 1)<<21;
+	}
+	b[i++] = S3dsampler | 3*n;
+	b[i++] = (1<<n) - 1;
+	for(j = 0; j < n; j++){
+		b[i++] = 0<<20 | c->smooth<<17 | c->smooth<<14;
+		b[i++] = Texclampedge<<12 | Texclampedge<<9 | Ss3normalized | j<<1;
+		b[i++] = 0;
+	}
+	b[i++] = S3dconst | 4*4;
+	b[i++] = 0xF;
+	for(j = 0; j < 4; j++)
+		for(k = 0; k < 4; k++)
+			b[i++] = fu(c->k[j][k]);
+	return i + mkyuvprogram(b+i, c);
+}
 
 /*
  * The program (Mesa's i915_reg.h): A0 opcode, destination type and
@@ -2212,6 +2327,8 @@ vwidth(Call *c)
 {
 	if(!c->m.tex)
 		return 4;		/* x y z, colour */
+	if(c->yuv)
+		return 8;		/* and two u v */
 	return c->proj ? 8 : 6;		/* and u v, or u·q v·q 0 q */
 }
 
@@ -2254,6 +2371,10 @@ pack(u32int *b, Call *c, float *g, int n)
 		}else{
 			*p++ = fu(g[8]);
 			*p++ = fu(g[9]);
+			if(c->yuv){
+				*p++ = fu(g[10]);
+				*p++ = fu(g[11]);
+			}
 		}
 	}
 	k = p - b;
@@ -2347,6 +2468,8 @@ mkbatch(Call *c, float *g, int n)
 	b[i++] = vw<<24 | vw<<16;		/* S1: vertex width and pitch, dwords */
 	if(!c->m.tex)
 		b[i++] = ~0;			/* S2: no texture coordinates */
+	else if(c->yuv)
+		b[i++] = ~0xFF;			/* sets 0 and 1: 2D */
 	else
 		b[i++] = ~0xF | (c->proj ? 2 : 0);	/* set 0: 4D or 2D */
 	b[i++] = 0;				/* S3: no wrap-shortest, perspective on */
@@ -2377,7 +2500,9 @@ mkbatch(Call *c, float *g, int n)
 		s6 |= S6alphatest | Cmpgreater<<28 | 0<<20;
 	b[i++] = s6;
 
-	if(c->m.tex){
+	if(c->yuv)
+		i += mkyuvstate(b+i, c);
+	else if(c->m.tex){
 		b[i++] = S3dmap | 3;
 		b[i++] = 1;
 		b[i++] = c->texga;
@@ -2392,7 +2517,8 @@ mkbatch(Call *c, float *g, int n)
 			| Ss3normalized | 0<<1;
 		b[i++] = 0;			/* border colour: transparent black (§5.3) */
 	}
-	i += mkprogram(b+i, c);
+	if(!c->yuv)
+		i += mkprogram(b+i, c);
 
 	b[i] = S3dprim | Primtrilist;
 	if(c->e != nil)
@@ -2853,7 +2979,202 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	return 1;
 }
 
+/* where on one axis of a plane of n texels a corner lies: dst's d, in 0 to 1 */
+static double
+yuvplace(int d, int rmin, int rmax, int smin, int smax, int org, int ln, int n)
+{
+	double p;
+
+	p = (smin + ((double)smax - smin)*(d - rmin)/((double)rmax - rmin))*(1.0/65536) - org;
+	if(n != ln)
+		p *= 0.5;
+	return p/n;
+}
+
+/* the table's texel for one column or row: the middles of the planes' */
+static u32int
+yuvtexel(Memyuvtap *luma, Memyuvtap *chroma, int ln, int cn)
+{
+	return (u32int)((luma->i + 0.5)*65535/ln + 0.5)
+		| (u32int)((chroma->i + 0.5)*65535/cn + 0.5)<<16;
+}
+
+/*
+ * gpuyuv: the part r of a video picture, as two triangles shaded by
+ * mkyuvprogram.
+ */
+static int
+i915yuv(Memyuvparam *par, Rectangle r)
+{
+	static Call c;
+	Memimage *dst, *im[3];
+	Memyuvmatrix *m;
+	Memyuvtap *t;
+	Hw *hd, *h[3];
+	Rectangle sr, *y;
+	Point p;
+	float g[6*Vfloats], *v;
+	u32int *tab;
+	ulong ga, dga;
+	uintptr a;
+	int i, k, nx, ny, w, dpitch;
+
+	ig.call++;
+	if(dq.n != 0)
+		dqflush();
+	dst = par->dst;
+	nx = Dx(r);
+	ny = Dy(r);
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+		return 0;
+	memset(&c, 0, sizeof c);
+	c.yuv = 1;
+	c.m.tex = 1;
+	c.op = S;
+	c.smooth = (par->flags & Ysmooth) != 0;
+	c.m.o = dst->r.min;
+	c.rtw = Dx(dst->r);
+	c.rth = Dy(dst->r);
+	c.rtpitch = dst->width*sizeof(ulong);
+	a = (uintptr)byteaddr(dst, dst->r.min);
+	c.xo = (a & (Rtalign-1))/4;
+	if(c.rtw + c.xo > Maxside || c.rth > Maxside || c.rtpitch > Maxpitch)
+		return 0;
+	c.dr = rectsubpt(r, c.m.o);
+
+	im[0] = par->y;
+	im[1] = par->u;
+	im[2] = par->v;
+	for(i = 0; i < 3; i++){
+		w = Dx(im[i]->r);
+		k = Dy(im[i]->r);
+		c.s[i].pitch = im[i]->width*sizeof(ulong);
+		if(w > Maxside || k > Maxside || c.s[i].pitch > Maxpitch
+		|| (h[i] = gethw(im[i]->data)) == nil)
+			return 0;
+		ga = gaddr(&h[i]->tex, byteaddr(im[i], im[i]->r.min), (ulong)(k-1)*c.s[i].pitch + w);
+		if(ga == ~0 || (ga & (Texalign-1)) != 0)
+			return 0;
+		c.s[i].ga = ga;
+		c.s[i].w = w;
+		c.s[i].h = k;
+	}
+	if((hd = gethw(dst->data)) == nil)
+		return 0;
+	c.rtga = gaddr(&hd->rt, (uchar*)(a - c.xo*4), (ulong)(c.rth-1)*c.rtpitch + (c.xo + c.rtw)*4);
+	if(c.rtga == ~0)
+		return 0;
+
+	/* rows the engine can't draw on (Rtpitch): on others, copied after */
+	dga = 0;
+	dpitch = c.rtpitch;
+	sr = rectaddpt(c.dr, Pt(c.xo, 0));
+	if(dpitch & (Rtpitch-1)){
+		dga = c.rtga;
+		c.rtpitch = ((c.xo + c.rtw)*4 + Rtalign-1) & ~(Rtalign-1);
+		if(c.rtpitch > Maxpitch || (c.rtga = stagemap((ulong)c.rtpitch*c.rth)) == ~0)
+			return 0;
+	}
+
+	/* the matrix, for samples of 0 to 1 */
+	m = _memyuvmatrix(par->flags);
+	for(i = 0; i < 3; i++)
+		c.k[0][i] = m->y*(1.0/(1<<Yuvcbits));
+	c.k[1][1] = m->gu*(1.0/(1<<Yuvcbits));
+	c.k[1][2] = m->bu*(1.0/(1<<Yuvcbits));
+	c.k[2][0] = m->rv*(1.0/(1<<Yuvcbits));
+	c.k[2][1] = m->gv*(1.0/(1<<Yuvcbits));
+	for(i = 0; i < 3; i++)
+		c.k[3][i] = -(c.k[0][i]*m->y0 + (c.k[1][i] + c.k[2][i])*128)/255;
+	c.k[3][3] = 1;
+
+	if(waitseq(ig.slotseq[ig.slot]) < 0)
+		return 0;
+	w = nx > ny ? nx : ny;		/* the table's */
+	if(!c.smooth){
+		if((t = malloc(2*w*sizeof *t)) == nil)
+			return 0;
+		c.s[3].ga = Batch + Yuvtab;
+		c.s[3].w = w;
+		c.s[3].h = 2;
+		c.s[3].pitch = w*4;
+		tab = gpage(c.s[3].ga);
+		_memyuvtaps(par, 0, r.min.x, nx, t, t+nx);
+		for(i = 0; i < nx; i++)
+			tab[i] = yuvtexel(&t[i], &t[nx+i], c.s[0].w, c.s[1].w);
+		_memyuvtaps(par, 1, r.min.y, ny, t, t+ny);
+		for(i = 0; i < ny; i++)
+			tab[w+i] = yuvtexel(&t[i], &t[ny+i], c.s[0].h, c.s[1].h);
+		free(t);
+	}
+
+	y = &par->y->r;
+	memset(g, 0, sizeof g);
+	for(i = 0; i < 6; i++){
+		k = "\0\1\2\2\1\3"[i];
+		p.x = k & 1 ? r.max.x : r.min.x;
+		p.y = k & 2 ? r.max.y : r.min.y;
+		v = g + i*Vfloats;
+		v[0] = p.x - c.m.o.x;
+		v[1] = p.y - c.m.o.y;
+		v[3] = 1;
+		if(c.smooth)
+			for(k = 0; k < 2; k++){
+				v[8+2*k] = yuvplace(p.x, par->r.min.x, par->r.max.x,
+					par->sr.min.x, par->sr.max.x, y->min.x, c.s[0].w, c.s[k].w);
+				v[9+2*k] = yuvplace(p.y, par->r.min.y, par->r.max.y,
+					par->sr.min.y, par->sr.max.y, y->min.y, c.s[0].h, c.s[k].h);
+			}
+		else{
+			v[8] = (double)(p.x - r.min.x)/w;
+			v[9] = 0.25;
+			v[10] = (double)(p.y - r.min.y)/w;
+			v[11] = 0.75;
+		}
+	}
+
+	if(hd->rt != nil)
+		gpuuses(hd, dst, r);
+	for(i = 0; i < 3; i++)
+		if(h[i]->tex != nil)
+			gpuuses(h[i], im[i], im[i]->r);
+	mkbatch(&c, g, 6);
+	k = run();
+	if(k >= 0 && dga != 0 && bltcopy(dga, dpitch, c.rtga, c.rtpitch, sr) == 0)
+		k = -1;
+	if(dga != 0 && ig.stagem != nil)
+		ig.stagem->seq = ig.seq;
+	if(hd->rt != nil)
+		hd->rt->seq = ig.seq;
+	hd->seq = ig.seq;
+	for(i = 0; i < 3; i++){
+		if(h[i]->tex != nil)
+			h[i]->tex->seq = ig.seq;
+		h[i]->seq = ig.seq;
+	}
+	if(k < 0)
+		return 0;
+	if(hd->rt != nil)
+		gpudrew(hd, dst, r);
+	hd->disc = 0;
+	if(ishwimage(dst))
+		ig.scrseq = ig.seq;
+	return 1;
+}
+
 static int (*othertri)(Memtriparam*, Rectangle, Point);
+static int (*otheryuv)(Memyuvparam*, Rectangle);
+
+/* gpuyuv: another GPU's, if this one is not here */
+static int
+i915yuvgo(Memyuvparam *par, Rectangle r)
+{
+	if(!may2d())
+		return 0;
+	if(on())
+		return i915yuv(par, r);
+	return otheryuv != nil ? otheryuv(par, r) : 0;
+}
 
 /* gpudraw until the first 'd' worth starting the engine for */
 static int
@@ -2900,4 +3221,6 @@ i915trilink(void)
 	gputri = i915go;
 	otherdraw = gpudraw;
 	gpudraw = i915first;
+	otheryuv = gpuyuv;
+	gpuyuv = i915yuvgo;
 }
