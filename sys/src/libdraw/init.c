@@ -2,6 +2,8 @@
 #include <libc.h>
 #include <draw.h>
 
+extern void	_refonts(Display*);
+
 Display	*display;
 Font	*font;
 Image	*screen;
@@ -109,23 +111,44 @@ initdraw(void(*error)(Display*, char*), char *fontname, char *label)
 	return geninitdraw(dev, error, fontname, label, dev, Refnone);
 }
 
-/* the screen's dpi again from the draw device, as the 13th field of ctl */
-static void
-readdpi(Display *d)
+/* image id's dpi from the draw device, as the 13th field of ctl; 0 if not known */
+static int
+askdpi(Display *d, int id)
 {
 	char info[13*12+1];
-	uchar id[4];
+	uchar b[4];
 	int n;
 
-	memset(id, 0, sizeof id);	/* the screen image's */
-	if(write(d->ctlfd, id, sizeof id) != sizeof id)
-		return;
+	BPLONG(b, id);
+	if(write(d->ctlfd, b, sizeof b) != sizeof b)
+		return 0;
 	n = read(d->ctlfd, info, sizeof info-1);
 	if(n < 13*12-1)
-		return;
+		return 0;
 	info[n] = '\0';
-	if(atoi(info+12*12) > 0)
-		d->dpi = atoi(info+12*12);
+	return atoi(info+12*12);
+}
+
+/*
+ * the screen's dpi again, and that of the monitor the window, i, is
+ * on: the fonts follow it.  Kept while the window is off the screen.
+ */
+static void
+readdpi(Display *d, Image *i)
+{
+	int base, dpi;
+
+	base = askdpi(d, 0);
+	if(base <= 0)
+		return;
+	dpi = base;
+	if(i != nil && i != d->image && (dpi = askdpi(d, i->id)) <= 0)
+		dpi = d->basedpi == base? d->dpi : base;
+	if(base == d->basedpi && dpi == d->dpi)
+		return;
+	d->basedpi = base;
+	d->dpi = dpi;
+	_refonts(d);
 }
 
 /*
@@ -175,7 +198,7 @@ retry:
 	&& strcmp(buf, last) == 0 && eqrect((*scrp)->image->r, image->r)){
 		freeimage(image);
 		themeload(d);
-		readdpi(d);
+		readdpi(d, (*scrp)->image);
 		return 1;
 	}
 	lastwin = nil;
@@ -223,7 +246,7 @@ retry:
 	d->screenimage = *winp;
 	strcpy(last, buf);
 	lastwin = *winp;
-	readdpi(d);
+	readdpi(d, image);
 	return 1;
 }
 
@@ -333,6 +356,7 @@ initdisplay(char *dev, char *win, void(*error)(Display*, char*))
 	disp->dpi = DefaultDPI;
 	if(n >= NINFO+11 && atoi(info+12*12) > 0)	/* a 13th field: the screen's dpi */
 		disp->dpi = atoi(info+12*12);
+	disp->basedpi = disp->dpi;
 	disp->dirno = atoi(info+0*12);
 	disp->fd = datafd;
 	disp->ctlfd = ctlfd;

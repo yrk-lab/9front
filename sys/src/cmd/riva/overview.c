@@ -98,19 +98,27 @@ overviewback(Image *b, int k)
 static Font*
 labelfont(void)
 {
-	static Font *f;
-	static int tried;
+	static Font *fs[Maxmon];
+	static char *of[Maxmon];	/* the name of the one it is the bold of */
+	Font *f;
 	char *s, *p;
+	int m;
 
-	if(tried)
+	m = curmonn();
+	f = fs[m];
+	if(of[m] != nil && font->name != nil && strcmp(of[m], font->name) == 0)
 		return f != nil? f : font;
-	tried = 1;
+	freefont(f);
+	f = nil;
+	free(of[m]);
+	of[m] = estrdup(font->name != nil? font->name : "");
 	if(font->name != nil && (p = strstr(font->name, "/GoRegular/")) != nil){
 		s = smprint("%.*s/GoBold/%s", (int)(p-font->name), font->name, p+11);
 		if(s != nil)
-			f = openfont(display, s);
+			f = openfontdpi(display, s, 0);	/* the size it has */
 		free(s);
 	}
+	fs[m] = f;
 	return f != nil? f : font;
 }
 

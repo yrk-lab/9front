@@ -504,6 +504,8 @@ vgascreenwin(VGAscr* scr)
 		full = 1;
 	if((p = getconf("*dpi")) != nil)
 		drawdpi = atoi(p);
+	if((p = getconf("*samesize")) != nil && strcmp(p, "off") == 0)
+		samesize = 0;
 	loadlogo(scr);
 	fitlogo(scr);
 	lock(&vgascreenlock);

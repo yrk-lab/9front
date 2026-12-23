@@ -930,6 +930,13 @@ resized(void)
 	if(getwindow(display, Refnone) < 0)
 		error("failed to re-attach window");
 	freescrtemps();
+	if(view == screen && monsame()){
+		/* at most the monitors' dpi, or samesize */
+		moninit();
+		barinit();
+		themeto(theme);
+		return;
+	}
 	view = screen;
 	for(i=0; i<nmon; i++){
 		freeimage(mon[i].mbar);
@@ -1686,7 +1693,7 @@ drag(Window *w)
 		return nil;
 	}
 	/* the picture moved with it, not an image not yet drawn */
-	return liveimage(w, r);
+	return liveimage(w, monsize(w, r));
 }
 
 /*
@@ -1769,6 +1776,12 @@ bandsize(Window *w)
 		 * the next size once the screen has waited for the last:
 		 * until the program flushed, or Liveheld ms at most
 		 */
+		if(live && pending && held == 0 && mondiffers(w, or)){
+			/* over to a monitor of another dpi: its fonts once, when let go */
+			live = 0;
+			pending = 0;
+			drawborder(or, sizecol);
+		}
 		if(live && pending && held == 0 && nsec()/1000000-last >= Liveevery){
 			t0 = nsec();
 			/*

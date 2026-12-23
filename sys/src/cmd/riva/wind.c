@@ -327,7 +327,7 @@ enum
 
 /* the font for "hold": the bold of riva's Go font at about size pt */
 static Font*
-holdfont(int pt)
+holdfont(Font *font, int pt)
 {
 	static Font *f;
 	static int fpt;
@@ -346,7 +346,7 @@ holdfont(int pt)
 		return nil;
 	if(f != nil)
 		freefont(f);
-	f = openfont(display, s);
+	f = openfontdpi(display, s, 0);
 	fpt = pt;
 	free(s);
 	return f;
@@ -372,20 +372,20 @@ holdback(Window *w)
 		return w->holdback;
 	freeimage(w->holdback);
 	w->holdback = nil;
-	if(font->name == nil || (n = strstr(font->name, "/GoRegular/")) == nil)
+	if(w->font->name == nil || (n = strstr(w->font->name, "/GoRegular/")) == nil)
 		return nil;
 	base = strtol(n+11, &e, 10);
 	if(base <= 0)
 		return nil;
 	pt = base*Holdsize/2;
 	/* no wider than 3/4 of the text, no taller than half of it */
-	k = stringwidth(font, "hold")*Holdsize/2;
+	k = stringwidth(w->font, "hold")*Holdsize/2;
 	if(k > Dx(w->Frame.r)*3/4)
 		pt = pt*Dx(w->Frame.r)*3/4/k;
-	k = base*Dy(w->Frame.r)/(2*font->height);
+	k = base*Dy(w->Frame.r)/(2*w->font->height);
 	if(k < pt)
 		pt = k;
-	if(pt < 2*base || (f = holdfont(pt)) == nil)
+	if(pt < 2*base || (f = holdfont(w->font, pt)) == nil)
 		return nil;
 	b = allocimage(display, r, screen->chan, 0, rolecol(DBack));
 	c = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1,
@@ -459,6 +459,8 @@ wresize(Window *w, Image *i)
 	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
 	r.min.x += Scrollwid+Scrollgap;
+	if(w->mon >= 0 && w->mon < nmon)
+		w->font = mon[w->mon].mfont;
 	frclear(w, FALSE);
 	frinit(w, r, w->font, w->i, cols);
 	wsetcols(w, w == input);
@@ -1390,8 +1392,8 @@ wmk(Image *i, Mousectl *mc, Channel *ck, Channel *cctl, int scrolling)
 	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
 	r.min.x += Scrollwid+Scrollgap;
-	frinit(w, r, font, i, cols);
-	w->maxtab = maxtab*stringwidth(font, "0");
+	frinit(w, r, mon[monat(divpt(addpt(i->r.min, i->r.max), 2))].mfont, i, cols);
+	w->maxtab = maxtab*stringwidth(w->font, "0");
 	w->topped = ++topped;
 	w->id = ++id;
 	w->notefd = -1;

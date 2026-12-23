@@ -423,6 +423,10 @@ struct Mon
 {
 	Rectangle	r;		/* its part of the screen */
 	int	dpi;		/* its dpi from vgactl; 0: not known (the screen's) */
+	int	sdpi;		/* the dpi it is drawn for: display->dpi, or as dpi is to the first's */
+	Font	*mfont;		/* the font at that dpi */
+	int	mbarheight;	/* the status bar's, from the font */
+	int	mchipht;	/* its items', the font's and 4, even */
 	Rectangle	mdeskr;	/* r less the status bar: where windows go */
 	Image	*mbar;		/* the status bar, a window kept on top */
 	Rectangle	mtilesr;		/* the tiles on the bar */
@@ -441,6 +445,8 @@ int	nmon;
 Mon	*curmon;
 #define	deskr	(curmon->mdeskr)
 #define	bar	(curmon->mbar)
+#define	barheight	(curmon->mbarheight)
+#define	chipht	(curmon->mchipht)
 #define	tilesr	(curmon->mtilesr)
 #define	ndesk	(curmon->mndesk)
 #define	curdesk	(curmon->mcurdesk)
@@ -493,13 +499,11 @@ QLock	all;			/* BUG */
 Filsys	*filsys;
 Window	*hidden[100];
 int		nhidden;
-int		barheight;	/* the status bar's, from the font */
 int		nobar;		/* the bar away, as over a fullscreen window */
 int		overviewing;	/* the overview up */
 int		barheld;	/* the bar not drawn: the theme changing */
 int		quiet;		/* nothing drawn on riva's own timers: wsys/ctl quiet */
 int		clockshort;	/* the bar's clock the time only */
-int		chipht;	/* its items', the font's and 4, even */
 int		nsnarf;
 Rune*	snarf;
 int		scrolling;

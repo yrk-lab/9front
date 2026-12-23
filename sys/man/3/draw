@@ -59,9 +59,13 @@ of the clipping rectangle.
 The channel format string is described in
 .IR image (6),
 and the other fields are decimal numbers.
-A reader with room for 13 strings gets a thirteenth, the screen's
-resolution in dots per inch, or 0 if it is not known (see
+A reader with room for 13 strings gets a thirteenth, the resolution
+in dots per inch to draw the image for, or 0 if it is not known: the
+screen's, or for a window on a screen extended over several monitors
+that of the monitor its middle is on (see
 .B dpi
+and
+.B samesize
 in
 .IR vga (3)).
 .PP
