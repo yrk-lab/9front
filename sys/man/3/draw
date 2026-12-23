@@ -1085,15 +1085,15 @@ that should be refreshed.
 The
 .B vblank
 file is read-only.
-A read waits until the next vertical blank of the main display begins
-and returns a line such as
+A read waits until the next vertical blank begins of the monitor that
+the client's window is on, by its middle, and returns a line such as
 .IP
 .EX
 msc 123456 ust 9876543210 shown 4711
 .EE
 .PP
 .B Msc
-counts the blanks,
+counts the monitor's blanks, each monitor's on its own,
 .B ust
 is the time the blank began, as
 .IR nsec (2)
