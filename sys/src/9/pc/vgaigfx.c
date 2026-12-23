@@ -145,6 +145,8 @@ igfxhotplug(VGAscr *scr)
 	r[Pmiir] = ~0;
 	r[Deiir] = ~0;
 	r[Deimr] = ~hpdpch;
+	/* the interrupt is an msi, a memory write: needs bus mastering */
+	pcisetbme(p);
 	intrenable(p->intl, igfxintr, scr, p->tbdf, "igfx");
 	vgahotplug = 1;
 	r[Deier] = Master | hpdpch;
