@@ -20,7 +20,7 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 
 uvlong (*gpubusy)(void);
 extern int gpu2d;
-extern ulong gpu2ddraws, gpu2dcalls;
+extern ulong gpu2ddraws, gpu2dcalls, gpuyuvs;
 uvlong (*blitbusy)(void);
 
 enum {
@@ -266,6 +266,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		if(gpu2dcalls != 0)
 			p = seprint(p, e, "gpudraw 'd' %lud calls %lud\n",
 				gpu2ddraws, gpu2dcalls);
+		if(gpuyuvs != 0)
+			p = seprint(p, e, "gpuyuv 'V' %lud\n", gpuyuvs);
 		if(gpubusy != nil || blitbusy != nil)
 			p = seprint(p, e, "gpubusy render %llud blit %llud\n",
 				gpubusy != nil ? gpubusy() : 0,
