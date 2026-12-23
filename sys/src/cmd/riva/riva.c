@@ -27,6 +27,7 @@ void	backdropdrag(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
+static int	viewid;	/* view's id when last laid out */
 Channel	*exitchan;	/* chan(int) */
 Channel	*winclosechan; /* chan(Window*); */
 Channel	*kbdchan;	/* chan(char*); */
@@ -251,6 +252,7 @@ threadmain(int argc, char *argv[])
 	winclosechan = chancreate(sizeof(Window*), 0);
 
 	view = screen;
+	viewid = view->id;
 	viewr = view->r;
 	mousectl = initmouse(nil, screen);
 	if(mousectl == nil)
@@ -930,7 +932,8 @@ resized(void)
 	if(getwindow(display, Refnone) < 0)
 		error("failed to re-attach window");
 	freescrtemps();
-	if(view == screen && monsame()){
+	/* attached to a new screen, it is the same Image but another id */
+	if(view->id == viewid && monsame()){
 		/* at most the monitors' dpi, or samesize */
 		moninit();
 		barinit();
@@ -938,6 +941,7 @@ resized(void)
 		return;
 	}
 	view = screen;
+	viewid = view->id;
 	for(i=0; i<nmon; i++){
 		freeimage(mon[i].mbar);
 		mon[i].mbar = nil;
