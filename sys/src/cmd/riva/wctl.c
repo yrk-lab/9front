@@ -406,6 +406,8 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 	switch(cmd){
 	case Move:
 		r = Rect(r.min.x, r.min.y, r.min.x+Dx(w->screenr), r.min.y+Dy(w->screenr));
+		if(Dx(w->screenr) > 0)
+			r = monsize(w, r);
 		r = rectonscreen(r);
 		/* fall through */
 	case Resize:

@@ -1078,6 +1078,7 @@ themeto(int th)
 	Window *v[Maxwin];
 	Image *im;
 	Timer *tm;
+	Rectangle r;
 	int i, n, t;
 
 	/*
@@ -1096,11 +1097,15 @@ themeto(int th)
 			v[n++] = window[i];
 	qsort(v, n, sizeof v[0], wtopcmp);
 	for(i=0; i<n; i++){
-		im = allocwindow(wscreen, v[i]->screenr, Refbackup, DNofill);
+		r = v[i]->screenr;
+		/* the bar may have grown */
+		if(!v[i]->fullscreen && r.min.y < mon[v[i]->mon].mdeskr.min.y)
+			r = rectaddpt(r, Pt(0, mon[v[i]->mon].mdeskr.min.y-r.min.y));
+		im = allocwindow(wscreen, r, Refbackup, DNofill);
 		if(im == nil)
 			continue;
 		incref(v[i]);
-		wsendctlmesg(v[i], Reshaped, v[i]->screenr, im);
+		wsendctlmesg(v[i], Reshaped, r, im);
 		wclose(v[i]);
 	}
 	/* until each window has taken its message, and a little more */
