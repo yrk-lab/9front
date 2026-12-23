@@ -523,6 +523,15 @@ runcmd(int c)
 	case Cdisplays:
 		dispanel();
 		break;
+	case Cvolshow:
+		volshowcmd();
+		break;
+	case Cvolhide:
+		volhide();
+		break;
+	case Cvolpanel:
+		volpanel();
+		break;
 	case Credraw:
 		themeto(theme);
 		break;

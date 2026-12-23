@@ -141,6 +141,11 @@ after halting the file systems.
 .I shortcuts
 enables LCD brightness and audio volume adjustment via keyboard
 shortcuts.
+Under
+.IR riva (1)
+the volume keys go to its
+.BR /dev/wsys/bar/volume/ctl ,
+which keeps the level and the mute and shows a change.
 .PP
 The program uses Rio's
 .I kbdtap
