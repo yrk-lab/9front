@@ -41,7 +41,7 @@ int mkvioblk(char *);
 int mkideblk(char *);
 int mkidecd(char *);
 u32int idebmio(int, u16int, u32int, int, void *);
-char* rcflush(int);
+void rcforget(void);
 void i8042kick(void *);
 #define GET8(p,n) (*((u8int*)(p)+(n)))
 #define GET16(p,n) (*(u16int*)((u8int*)(p)+(n)))
@@ -73,5 +73,14 @@ uvlong apicbase(int, uvlong);
 void intrupdate(void);
 void picoutput(int, int);
 int apicack(int);
+uvlong apicmsr(int, int, uvlong);
+uvlong apicfreq(void);
+void apicassist(u32int *);
+void apicmsg(int);
+int hypervautoeoi(int);
+void hypervadvance(void);
+void hypervinit(void);
+int hypervcpuid(u32int, u32int *);
+int hypervmsr(int, u32int, uvlong *);
 void ioapicirq(int, int);
 void vmreset(void);

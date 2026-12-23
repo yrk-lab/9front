@@ -31,6 +31,46 @@ skipinstr(ExitInfo *ei)
 	rset(RPC, rget(RPC) + ei->ilen);
 }
 
+/*
+ * Address size and segment of a string I/O instruction, from its prefixes.
+ * The exit's instruction information should have them, but inside another
+ * virtual machine it can be 0, whatever VMX_BASIC says.
+ */
+static int
+stringinfo(ExitInfo *ei, int *aszp, int *segp)
+{
+	uvlong v;
+	u32int perm;
+	int i, asz, asz67, seg;
+
+	perm = rget("csperm");
+	if((rget("cr0real") & 1) == 0 || (rget(RFLAGS) & 1<<17) != 0)
+		asz = 0, asz67 = 1;
+	else if((perm & 1<<13) != 0)
+		asz = 2, asz67 = 1;
+	else if((perm & 1<<14) != 0)
+		asz = 1, asz67 = 0;
+	else
+		asz = 0, asz67 = 1;
+	seg = SEGDS;
+	for(i = 0; i < ei->ilen - 1; i++){
+		if(x86access(SEGCS, rget(RPC) + i, 2 << asz, &v, 1, ACCX, nil) < 0)
+			return -1;
+		switch((u8int)v){
+		case 0x26: seg = SEGES; break;
+		case 0x2e: seg = SEGCS; break;
+		case 0x36: seg = SEGSS; break;
+		case 0x3e: seg = SEGDS; break;
+		case 0x64: seg = SEGFS; break;
+		case 0x65: seg = SEGGS; break;
+		case 0x67: asz = asz67; break;
+		}
+	}
+	*aszp = 2 << asz;
+	*segp = seg;
+	return 0;
+}
+
 static void
 iohandler(ExitInfo *ei)
 {
@@ -40,7 +80,6 @@ iohandler(ExitInfo *ei)
 	u32int val;
 	uvlong vval;
 	uintptr cx;
-	static int seglook[8] = {SEGES, SEGCS, SEGSS, SEGDS, SEGFS, SEGGS};
 	TLB tlb;
 	
 	port = ei->qual >> 16 & 0xffff;
@@ -55,13 +94,10 @@ iohandler(ExitInfo *ei)
 		skipinstr(ei);
 		return;
 	}
+	if(stringinfo(ei, &asz, &seg) < 0)
+		return;
 	if((rget("flags") & 0x400) != 0) inc = -len;
 	else inc = len;
-	switch(ei->iinfo >> 7 & 7){
-	case 0: asz = 2; break;
-	default: asz = 4; break;
-	case 2: asz = 8; break;
-	}
 	if((ei->qual & 1<<5) != 0)
 		cx = rgetsz(RCX, asz);
 	else
@@ -69,8 +105,6 @@ iohandler(ExitInfo *ei)
 	addr = isin ? rget(RDI) : rget(RSI);
 	if(isin)
 		seg = SEGES;
-	else
-		seg = seglook[ei->iinfo >> 15 & 7];
 	memset(&tlb, 0, sizeof(TLB));
 	for(; cx > 0; cx--){
 		if(isin){
@@ -191,14 +225,19 @@ static int xsavesz[] = {
 static void
 cpuid(ExitInfo *ei)
 {
-	u32int ax, bx, cx, dx;
+	u32int ax, bx, cx, dx, hv[4];
 	CPUID cp;
 
 	ax = rget(RAX);
 	cx = rget(RCX);
 	bx = dx = 0;
 	cp = getcpuid(ax, cx);
-	switch(ax){
+	if(hypervcpuid(ax, hv)){
+		ax = hv[0];
+		bx = hv[1];
+		cx = hv[2];
+		dx = hv[3];
+	}else switch(ax){
 	case 0x00: /* highest register & GenuineIntel */
 		ax = MIN(cpuidmax, 0x18);
 		bx = cp.bx;
@@ -355,6 +394,8 @@ rdwrmsr(ExitInfo *ei)
 		if(rd) val = msr.miscen;
 		break;
 	default:
+		if(hypervmsr(rd, cx, &val))
+			break;
 		if(rd){
 			vmdebug("read from unknown MSR %#ux ignored", cx);
 			val = 0;
@@ -516,6 +557,8 @@ processexit(char *msg)
 	strcpy(msgc, msg);
 	nf = tokenize(msgc, f, nelem(f));
 	if(nf < 2) sysfatal("invalid wait message: %s", msg);
+	if(*f[0] != '*')
+		rcforget();
 	memset(&ei, 0, sizeof(ei));
 	ei.raw = msg;
 	ei.name = f[0];

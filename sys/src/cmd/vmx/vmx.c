@@ -8,8 +8,8 @@
 char *segname;
 int segrclose;
 Region *mmap;
-int ctlfd, regsfd, mapfd, waitfd;
-Channel *waitch, *sleepch, *notifch;
+int ctlfd, regsfd, regsrawfd, mapfd, waitfd;
+Channel *sleepch, *notifch;
 enum { MSEC = 1000*1000, MinSleep = MSEC, SleeperPoll = 2000*MSEC } ;
 int getexit, state, debug;
 typedef struct VmxNotif VmxNotif;
@@ -82,6 +82,8 @@ modregion(Region *r)
 			vmerror("updating memory map: %r");
 }
 
+static void rcinit(void);
+
 static void
 vmxsetup(void)
 {
@@ -102,6 +104,11 @@ vmxsetup(void)
 	snprint(buf, sizeof(buf), "#X/%s/regs", name);
 	regsfd = open(buf, ORDWR);
 	if(regsfd < 0) sysfatal("open: %r");
+
+	snprint(buf, sizeof(buf), "#X/%s/regsraw", name);
+	regsrawfd = open(buf, ORDWR);
+	if(regsrawfd < 0) sysfatal("open: %r");
+	rcinit();
 	
 	snprint(buf, sizeof(buf), "#X/%s/map", name);
 	mapfd = open(buf, OWRITE|OTRUNC);
@@ -112,75 +119,99 @@ vmxsetup(void)
 	if(waitfd < 0) sysfatal("open: %r");
 }
 
-enum { RCENT = 256 };
+/*
+ * A cache of the guest's registers while it is stopped.  Register i is at
+ * offset 8*i in regsraw; the names come from regs, once.  Exits mostly
+ * need only the first rcngpr, pc to r15, and reading and writing those
+ * is cheap; the others are left alone until one of them is asked for.
+ */
+enum { RCENT = 128 };
 static char *rcname[RCENT];
 static uvlong rcval[RCENT];
-static uvlong rcvalid[(RCENT+63)/64], rcdirty[(RCENT+63)/64];
+static uchar rcvalid[RCENT], rcdirty[RCENT];
+static int rcn, rcngpr;
+
+static void
+rcinit(void)
+{
+	static char buf[4096];
+	char *p, *q;
+	int rc;
+
+	rc = pread(regsfd, buf, sizeof(buf) - 1, 0);
+	if(rc < 0) sysfatal("rcinit: pread: %r");
+	buf[rc] = 0;
+	for(p = buf; q = strchr(p, '\n'), q != nil; p = q + 1){
+		*q = 0;
+		if(rcn >= RCENT) sysfatal("rcinit: too many registers");
+		rcname[rcn] = p;
+		p = strchr(p, ' ');
+		if(p == nil) sysfatal("rcinit: bad register list");
+		*p = 0;
+		if(rcngpr == 0 && strcmp(rcname[rcn], "gdtrbase") == 0)
+			rcngpr = rcn;
+		rcn++;
+	}
+}
 
 static int
 rclookup(char *n)
 {
 	int i;
-	
-	for(i = 0; i < RCENT; i++)
-		if(rcname[i] != nil && strcmp(n, rcname[i]) == 0)
+
+	for(i = 0; i < rcn; i++)
+		if(rcname[i][0] == n[0] && strcmp(n, rcname[i]) == 0)
 			return i;
-	return -1;
+	sysfatal("unknown register %s", n);
 }
 
-char *
-rcflush(int togo)
+/* write back the changed registers from i up to n, in as few writes as the valid ones allow */
+static void
+rcwrite(int i, int n)
 {
-	int i, j;
-	static char buf[4096];
-	char *p, *e;
-	uvlong v;
-	
-	p = buf;
-	e = buf + sizeof(buf);
-	*p = 0;
-	for(i = 0; i < (RCENT+63)/64; i++){
-		if(v = rcdirty[i], v != 0){
-			for(j = 0; j < 64; j++)
-				if((v>>j & 1) != 0)
-					p = seprint(p, e, "%s%c%#ullx%c", rcname[i*64+j], togo?'=':' ', rcval[i*64+j], togo?';':'\n');
-			rcdirty[i] = 0;
-		}
-		rcvalid[i] = 0;
+	int j, e;
+
+	for(; i < n; i = e){
+		e = i + 1;
+		if(!rcdirty[i])
+			continue;
+		for(j = e; j < n && rcvalid[j]; j++)
+			if(rcdirty[j])
+				e = j + 1;
+		if(pwrite(regsrawfd, rcval + i, (e - i) * 8, i * 8) != (e - i) * 8)
+			sysfatal("rcwrite: %s: %r", rcname[i]);
+		memset(rcdirty + i, 0, e - i);
 	}
-	if(!togo && p != buf && write(regsfd, buf, p - buf) < p - buf)
-		sysfatal("rcflush: write: %r");
-	return p != buf ? buf : nil;
 }
 
 static void
-rcload(void)
+rcload(int i)
 {
-	static char buf[4096];
-	char *p, *q, *f[2];
-	int nf;
-	int i, rc;
+	uvlong buf[RCENT];
+	int n;
 
-	rcflush(0);
-	rc = pread(regsfd, buf, sizeof(buf) - 1, 0);
-	if(rc < 0) sysfatal("rcload: pread: %r");
-	buf[rc] = 0;
-	p = buf;
-	for(i = 0; i < nelem(rcname); i++){
-		q = strchr(p, '\n');
-		if(q == nil) break;
-		*q = 0;
-		nf = tokenize(p, f, nelem(f));
-		p = q + 1;
-		if(nf < 2) break;
-		rcname[i] = f[0];
-		rcval[i] = strtoull(f[1], nil, 0);
-		rcvalid[i>>6] |= 1ULL<<(i&63);
+	if(i < rcngpr)
+		n = rcngpr;
+	else{
+		/* some registers depend on others */
+		rcwrite(rcngpr, rcn);
+		memset(rcvalid + rcngpr, 0, rcn - rcngpr);
+		n = rcn;
 	}
-	for(; i < nelem(rcname); i++){
-		rcname[i] = nil;
-		rcvalid[i>>6] &= ~(1ULL<<(i&63));
-	}
+	if(pread(regsrawfd, buf, n * 8, 0) != n * 8)
+		sysfatal("rcload: pread: %r");
+	for(i = 0; i < n; i++)
+		if(!rcvalid[i]){
+			rcval[i] = buf[i];
+			rcvalid[i] = 1;
+		}
+}
+
+/* the guest ran: only what is still to be written holds */
+void
+rcforget(void)
+{
+	memmove(rcvalid, rcdirty, rcn);
 }
 
 uvlong
@@ -189,11 +220,8 @@ rget(char *reg)
 	int i;
 
 	i = rclookup(reg);
-	if(i < 0 || (rcvalid[i>>6]>>i&1) == 0){
-		rcload();
-		i = rclookup(reg);
-		if(i < 0) sysfatal("unknown register %s", reg);
-	}
+	if(!rcvalid[i])
+		rcload(i);
 	return rcval[i];
 }
 
@@ -203,21 +231,12 @@ rpoke(char *reg, uvlong val, int clean)
 	int i;
 
 	i = rclookup(reg);
-	if(i >= 0){
-		if((rcvalid[i>>6]>>(i&63)&1) != 0 && rcval[i] == val) return;
-		goto goti;
-	}
-	for(i = 0; i < nelem(rcname); i++)
-		if(rcname[i] == nil){
-			rcname[i] = reg;
-			break;
-		}
-	assert(i < nelem(rcname));
-goti:
+	if(rcvalid[i] && rcval[i] == val)
+		return;
 	rcval[i] = val;
-	rcvalid[i>>6] |= 1ULL<<(i&63);
+	rcvalid[i] = 1;
 	if(!clean)
-		rcdirty[i>>6] |= 1ULL<<(i&63);
+		rcdirty[i] = 1;
 }
 
 uvlong
@@ -394,22 +413,37 @@ postexc(char *name, vlong code)
 void
 launch(void)
 {
-	char *s;
-
-	s = rcflush(1);
-	if(ctl("go %s", s == nil ? "" : s) < 0)
-		sysfatal("go %s: %r", s == nil ? "" : s);
+	rcwrite(0, rcn);
+	rcforget();
+	if(write(ctlfd, "go", 2) < 0)
+		sysfatal("go: %r");
 	getexit++;
 }
 
+/*
+ * The guest runs in exitproc, while it reads wait, and exitproc handles the
+ * exits.  The main proc does timers and notifications.  Whoever touches
+ * the machine holds machlock.
+ */
+static QLock machlock;
+static int mainid, exitid;
+
 static void
-waitproc(void *)
+relaunch(void)
+{
+	if(getexit == 0 && state == VMRUNNING)
+		launch();
+}
+
+static void
+exitproc(void *)
 {
 	static char buf[512];
 	char *p;
 	int rc;
 
-	threadsetname("waitexit");
+	exitid = threadid();
+	threadsetname("exit");
 	for(;;){
 		rc = read(waitfd, buf, sizeof(buf) - 1);
 		if(rc < 0)
@@ -417,7 +451,11 @@ waitproc(void *)
 		buf[rc] = 0;
 		p = strchr(buf, '\n');
 		if(p != nil) *p = 0;
-		sendp(waitch, strdup(buf));
+		qlock(&machlock);
+		getexit--;
+		processexit(buf);
+		relaunch();
+		qunlock(&machlock);
 	}
 }
 
@@ -457,54 +495,51 @@ sleeperproc(void *)
 static void
 runloop(void)
 {
-	char *waitmsg;
 	ulong ul;
 	VmxNotif notif;
 
 	lock(&timerlock);
-	proccreate(waitproc, nil, 4096);
+	qlock(&machlock);
+	proccreate(exitproc, nil, mainstacksize);
 	proccreate(sleeperproc, nil, 4096);
 	launch();
+	qunlock(&machlock);
 	for(;;){
 		enum {
-			WAIT,
 			SLEEP,
 			NOTIF,
 		};
 		Alt a[] = {
-			[WAIT] {waitch, &waitmsg, CHANRCV},
 			[SLEEP] {sleepch, &ul, CHANRCV},
 			[NOTIF] {notifch, &notif, CHANRCV},
 			{nil, nil, CHANEND}
 		};
 		switch(alt(a)){
-		case WAIT:
-			getexit--;
-			processexit(waitmsg);
-			free(waitmsg);
-			break;
 		case SLEEP:
+			qlock(&machlock);
 			pitadvance();
 			rtcadvance();
 			apicadvance();
+			hypervadvance();
 			break;
 		case NOTIF:
+			qlock(&machlock);
 			notif.f(notif.arg);
 			break;
+		default:
+			continue;
 		}
-		if(getexit == 0 && state == VMRUNNING)
-			launch();
+		relaunch();
+		qunlock(&machlock);
 	}
 }
-
-static int mainid;
 
 void
 sendnotif(void (*f)(void *), void *arg)
 {
 	VmxNotif notif = {f, arg};
 	
-	if(threadid() == mainid)
+	if(threadid() == mainid || threadid() == exitid)
 		f(arg);
 	else
 		send(notifch, &notif);
@@ -579,7 +614,7 @@ usage(void)
 	blanks = strdup(argv0);
 	for(p = blanks; *p != 0; p++)
 		*p = ' ';
-	fprint(2, "usage: %s [ -M mem ] [ -c com1rd[,com1wr] ] [ -C com2rd[,com2r] ] [ -n nic ]\n", argv0);
+	fprint(2, "usage: %s [ -H ] [ -M mem ] [ -c com1rd[,com1wr] ] [ -C com2rd[,com2r] ] [ -n nic ]\n", argv0);
 	fprint(2, "       %s [ -d blockfile ] [ -m module ] [ -v|-w vga ] [ -9 srv ] kernel [ args ... ]\n", blanks);
 	fprint(2, "       %s [ -d blockfile ] [ -v|-w vga ] [ -f name=file ] -b bios\n", blanks);
 	threadexitsall("usage");
@@ -615,7 +650,6 @@ threadmain(int argc, char **argv)
 	quotefmtinstall();
 	mainid = threadid();
 	cpuidinit();
-	waitch = chancreate(sizeof(char *), 32);
 	sleepch = chancreate(sizeof(ulong), 32);
 	notifch = chancreate(sizeof(VmxNotif), 16);
 
@@ -679,6 +713,9 @@ threadmain(int argc, char **argv)
 		if(srvname != nil) usage();
 		srvname = EARGF(usage());
 		break;
+	case 'H':
+		hyperv = 1;
+		break;
 	case L'ι':
 		setiodebug(EARGF(usage()));
 		break;
@@ -711,6 +748,7 @@ threadmain(int argc, char **argv)
 		biosregions();
 	apicinit();
 	vmxsetup();
+	hypervinit();
 	mksegment(segname);
 	if(biosfile != nil)
 		loadbios();
