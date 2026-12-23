@@ -1,6 +1,6 @@
 .TH GRAPHICS 2
 .SH NAME
-Display, Point, Rectangle, Cursor, initdraw, geninitdraw, newwindow, drawerror, initdisplay, closedisplay, getdefont, getwindow, gengetwindow, flushimage, lockdisplay, unlockdisplay, openfont, scalesize, buildfont, freefont, Pfmt, Rfmt, strtochan, chantostr, chantodepth \- interactive graphics
+Display, Point, Rectangle, Cursor, initdraw, geninitdraw, newwindow, drawerror, initdisplay, closedisplay, getdefont, getwindow, gengetwindow, flushimage, lockdisplay, unlockdisplay, openfont, openfontdpi, scalesize, scaledpi, buildfont, freefont, Pfmt, Rfmt, strtochan, chantostr, chantodepth \- interactive graphics
 .SH SYNOPSIS
 .nf
 .ft L
@@ -70,6 +70,12 @@ Font*	openfont(Display *d, char *name)
 int	scalesize(Display *d, int n)
 .PP
 .B
+int	scaledpi(Display *d, int n, int dpi)
+.PP
+.B
+Font*	openfontdpi(Display *d, char *name, int dpi)
+.PP
+.B
 Font*	buildfont(Display *d, char *desc, char *name)
 .PP
 .B
@@ -128,20 +134,39 @@ struct Display
 	Subfont	*defaultsubfont;
 	...
 	int	dpi;
+	int	basedpi;
 };
 .EE
 .PP
-.B Dpi
+.B Basedpi
 is the screen's resolution in dots per inch as the draw device
 gives it, or
 .B DefaultDPI
-(133) when it gives none.
+(133) when it gives none, and
+.B dpi
+that for the window: the same, but on a screen extended over several
+monitors as the dpi of the monitor its middle is on is to the first's
+(see
+.B samesize
+in
+.IR vga (3)).
+.I Getwindow
+reads both again.
 .I Scalesize
 scales a size in pixels meant for
 .B DefaultDPI
-to the display's dpi; on a screen of
+to the window's dpi: to
+.BR basedpi ,
+unchanged if that is
 .B DefaultDPI
-or less it is unchanged.
+or less, and then by
+.B dpi
+over
+.BR basedpi ,
+so what is 13 pixels on a first monitor of 112 dpi is 11 on a second
+of 94, and measures the same.
+.I Scaledpi
+does it for another dpi than the window's.
 .PP
 A
 .B Point
@@ -238,7 +263,7 @@ to draw characters from the font.
 .I Openfont
 does the same, but reads the description
 from the named file.
-It follows the display's dpi as
+It follows the window's dpi as
 .I scalesize
 does: a name such as
 .B /mnt/font/GoRegular/13a/font
@@ -250,6 +275,19 @@ and is opened at the scaled size, and of a pair of names separated
 by a comma the second is opened at twice
 .B DefaultDPI
 or more, the first otherwise.
+When
+.I getwindow
+finds another dpi, it opens such a font again at its new size, in
+the same
+.BR Font ,
+so a program that lays out from
+.B font->height
+and
+.I stringwidth
+on each resize follows the monitor it is on.
+.I Openfontdpi
+opens a font for the given dpi and leaves it at that; with 0 the
+name is taken as it is.
 .I Freefont
 frees a font.
 The convention for naming font files is:

@@ -493,6 +493,11 @@ void eresized(int new){
 		fprint(2, "getwindow: %r\n");
 		exits("getwindow");
 	}
+	if(new){
+		/* the fonts follow the monitor's dpi */
+		chrwidth=stringwidth(font, "0");
+		pltabsize(chrwidth, 8*chrwidth);
+	}
 	paintmarks();
 	r=screen->r;
 	plpack(root, r);

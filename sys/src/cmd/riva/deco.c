@@ -224,9 +224,11 @@ wborder(Window *w)
 /*
  * the backdrop, under all windows: the desk's colour with the mark,
  * Glenda and the word Plan 9 (/lib/riva/logo, their outlines, drawn
- * at the screen's dpi), in the desk mark's colour at the bottom right
+ * at each monitor's dpi), in the desk mark's colour at the bottom right
  */
-static Image	*logo;
+static Image	*logos[Maxmon];
+static int	logodpi[Maxmon];	/* those after the first: what each was drawn at */
+#define	logo	logos[0]
 
 enum { Logomax = 64*1024, Logodpi = 125 };
 
@@ -284,8 +286,9 @@ logody(void)
 	return Logodpi;
 }
 
+/* at the screen's dpi for the first monitor, m's as it is to that */
 static Image*
-readlogo(char *file)
+readlogo(char *file, int m0)
 {
 	Memimage *m;
 	Image *i;
@@ -304,7 +307,12 @@ readlogo(char *file)
 		return nil;
 	memimageinit();
 	dy = logody();
-	m = memlogo(s, n, bootxdpi(dy), dy);
+	if(m0 == 0)
+		m = memlogo(s, n, bootxdpi(dy), dy);
+	else{
+		dy = (dy*mon[m0].sdpi + mon[0].sdpi/2) / mon[0].sdpi;
+		m = memlogo(s, n, dy, dy);
+	}
 	free(s);
 	if(m == nil)
 		return nil;
@@ -318,14 +326,29 @@ readlogo(char *file)
 	return i;
 }
 
+/* monitor m's logo: the first's unless their dpi differ */
+static Image*
+monlogo(int m)
+{
+	if(m == 0 || mon[m].sdpi == mon[0].sdpi)
+		return logo;
+	if(logos[m] == nil || logodpi[m] != mon[m].sdpi){
+		freeimage(logos[m]);
+		logos[m] = readlogo("/lib/riva/logo", m);
+		logodpi[m] = mon[m].sdpi;
+	}
+	return logos[m];
+}
+
 void
 backdrop(void)
 {
 	Rectangle r;
+	Image *l;
 	int i;
 
 	if(logo == nil)
-		logo = readlogo("/lib/riva/logo");
+		logo = readlogo("/lib/riva/logo", 0);
 	if(logo == nil || Dy(logo->r) > Dy(screen->r)/2 || Dx(logo->r) > Dx(screen->r)/2){
 		background = role[DDesk];
 		return;
@@ -342,11 +365,12 @@ backdrop(void)
 	draw(background, background->r, role[DDesk], nil, ZP);
 	/* at each monitor's bottom right */
 	for(i=0; i<nmon; i++){
-		if(Dy(logo->r) > Dy(mon[i].r)/2 || Dx(logo->r) > Dx(mon[i].r)/2)
+		l = monlogo(i);
+		if(l == nil || Dy(l->r) > Dy(mon[i].r)/2 || Dx(l->r) > Dx(mon[i].r)/2)
 			continue;
-		r = rectaddpt(logo->r, subpt(mon[i].r.max, logo->r.max));
-		r = rectaddpt(r, Pt(-Dy(logo->r)*19/100, -Dy(logo->r)*11/100));
-		draw(background, r, role[DDeskmark], logo, logo->r.min);
+		r = rectaddpt(l->r, subpt(mon[i].r.max, l->r.max));
+		r = rectaddpt(r, Pt(-Dy(l->r)*19/100, -Dy(l->r)*11/100));
+		draw(background, r, role[DDeskmark], l, l->r.min);
 	}
 }
 
@@ -1112,12 +1136,12 @@ barinit(void)
 	Mon *c;
 	int i;
 
-	chipht = font->height+4;
-	chipht += chipht&1;
-	barheight = chipht+4;
 	c = curmon;
 	for(i=0; i<nmon; i++){
-		curmon = &mon[i];
+		setmon(i);
+		chipht = font->height+4;
+		chipht += chipht&1;
+		barheight = chipht+4;
 		deskr = curmon->r;
 		if(!nobar)
 			deskr.min.y += barheight;
@@ -1127,7 +1151,7 @@ barinit(void)
 			error("can't allocate status bar");
 		compmark(bar, Kbar);
 	}
-	curmon = c;
+	setmon(c-mon);
 	if(barc == nil){
 		dimmask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x666666FF);
 		edgemask = allocimage(display, Rect(0,0,1,1), GREY8, 1, 0x8C8C8CFF);
@@ -1137,10 +1161,10 @@ barinit(void)
 		iteminit();
 	}
 	for(i=0; i<nmon; i++){
-		curmon = &mon[i];
+		setmon(i);
 		barland();
 	}
-	curmon = c;
+	setmon(c-mon);
 	drawbars();
 }
 
@@ -1155,10 +1179,10 @@ drawbars(void)
 	for(i=0; i<nmon; i++){
 		if(&mon[i] == c)
 			continue;
-		curmon = &mon[i];
+		setmon(i);
 		drawbar();
 	}
-	curmon = c;
+	setmon(c-mon);
 	drawbar();
 }
 
@@ -1214,10 +1238,10 @@ bartop(void)
 
 	c = curmon;
 	for(i=0; i<nmon; i++){
-		curmon = &mon[i];
+		setmon(i);
 		bartop1();
 	}
-	curmon = c;
+	setmon(c-mon);
 }
 
 /*
@@ -1422,13 +1446,13 @@ barshow(int on)
 	nobar = !on;
 	c = curmon;
 	for(i=0; i<nmon; i++){
-		curmon = &mon[i];
+		setmon(i);
 		deskr = curmon->r;
 		if(!nobar)
 			deskr.min.y += barheight;
 		barland();
 	}
-	curmon = c;
+	setmon(c-mon);
 	backdrop();
 	draw(view, view->r, background, nil, ZP);
 	bartop();

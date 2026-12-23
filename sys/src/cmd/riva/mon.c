@@ -18,13 +18,18 @@
  * riva in a window, the whole screen is one monitor.
  */
 
-/* the monitors' parts of the screen and dpi from vgactl; 0 if none */
+/*
+ * the monitors' parts of the screen and dpi from vgactl; 0 if none.
+ * *same is set if sizes go by each one's dpi: samesize on, and the
+ * screen's dpi known
+ */
 static int
-readmons(Rectangle *r, int *dpi, int max)
+readmons(Rectangle *r, int *dpi, int max, int *same)
 {
 	char buf[2048], *l, *e, *f[6];
-	int fd, n, k;
+	int fd, n, k, known, on;
 
+	*same = 0;
 	fd = open("/dev/vgactl", OREAD);
 	if(fd < 0)
 		fd = open("#v/vgactl", OREAD);
@@ -36,12 +41,17 @@ readmons(Rectangle *r, int *dpi, int max)
 		return 0;
 	buf[n] = 0;
 	k = 0;
-	for(l=buf; l!=nil && *l!=0 && k<max; l=e){
+	known = on = 0;
+	for(l=buf; l!=nil && *l!=0; l=e){
 		if((e = strchr(l, '\n')) != nil)
 			*e++ = 0;
 		/* display minx miny maxx maxy [dpi] */
 		n = tokenize(l, f, nelem(f));
-		if(n < 5 || n > 6 || strcmp(f[0], "display") != 0)
+		if(n == 2 && strcmp(f[0], "dpi") == 0)
+			known = atoi(f[1]) > 0;
+		if(n == 2 && strcmp(f[0], "samesize") == 0)
+			on = strcmp(f[1], "on") == 0;
+		if(k >= max || n < 5 || n > 6 || strcmp(f[0], "display") != 0)
 			continue;
 		r[k] = Rect(atoi(f[1]), atoi(f[2]), atoi(f[3]), atoi(f[4]));
 		dpi[k] = n == 6 ? atoi(f[5]) : 0;
@@ -51,7 +61,48 @@ readmons(Rectangle *r, int *dpi, int max)
 			return 0;
 		k++;
 	}
+	*same = known && on;
 	return k;
+}
+
+/*
+ * riva's font for a dpi: libdraw's own at the display's, else one
+ * opened for it and kept, as windows may have it still
+ */
+static Font*
+monfont(int dpi)
+{
+	typedef struct Dfont Dfont;
+	struct Dfont
+	{
+		int	dpi;
+		int	basedpi;
+		Font	*f;
+		Dfont	*next;
+	};
+	static Dfont *dfonts;
+	Dfont *d;
+	char *s;
+
+	if(dpi == display->dpi)
+		return display->defaultfont;
+	for(d=dfonts; d!=nil; d=d->next)
+		if(d->dpi == dpi && d->basedpi == display->basedpi)
+			return d->f;
+	if((s = getenv("font")) == nil)
+		return display->defaultfont;
+	d = emalloc(sizeof *d);
+	d->dpi = dpi;
+	d->basedpi = display->basedpi;
+	d->f = openfontdpi(display, s, dpi);
+	free(s);
+	if(d->f == nil){
+		free(d);
+		return display->defaultfont;
+	}
+	d->next = dfonts;
+	dfonts = d;
+	return d->f;
 }
 
 /*
@@ -63,9 +114,9 @@ void
 moninit(void)
 {
 	Rectangle r[Maxmon];
-	int dpi[Maxmon], i, n, cur;
+	int dpi[Maxmon], i, n, cur, same;
 
-	n = readmons(r, dpi, Maxmon);
+	n = readmons(r, dpi, Maxmon, &same);
 	if(n == 0){
 		n = 1;
 		r[0] = screen->r;
@@ -80,13 +131,38 @@ moninit(void)
 		mon[i].r = r[i];
 		mon[i].dpi = dpi[i];
 		mon[i].mdeskr = r[i];
+		/* as devdraw tells the windows there */
+		mon[i].sdpi = display->dpi;
+		if(same && dpi[0] > 0 && dpi[i] > 0)
+			mon[i].sdpi = (display->dpi*dpi[i] + dpi[0]/2) / dpi[0];
+		mon[i].mfont = monfont(mon[i].sdpi);
 	}
 	for(i=n; i<nmon; i++){
 		freeimage(mon[i].mbar);
 		memset(&mon[i], 0, sizeof mon[i]);
 	}
 	nmon = n;
-	curmon = &mon[cur < n ? cur : 0];
+	setmon(cur < n ? cur : 0);
+}
+
+/* the monitors are where they were */
+int
+monsame(void)
+{
+	Rectangle r[Maxmon];
+	int dpi[Maxmon], i, n, same;
+
+	n = readmons(r, dpi, Maxmon, &same);
+	if(n == 0){
+		n = 1;
+		r[0] = screen->r;
+	}
+	if(n != nmon)
+		return 0;
+	for(i=0; i<n; i++)
+		if(!eqrect(r[i], mon[i].r))
+			return 0;
+	return 1;
 }
 
 /* the monitor p is on, else the nearest */
@@ -119,13 +195,14 @@ monat(Point p)
 	return b;
 }
 
-/* monitor m the one worked on */
+/* monitor m the one worked on, its font the font */
 void
 setmon(int m)
 {
 	if(m < 0 || m >= nmon)
 		m = 0;
 	curmon = &mon[m];
+	font = curmon->mfont;
 }
 
 int
@@ -166,14 +243,96 @@ wmonfix(Window *w)
 	barchanged();
 }
 
-/* r moved from monitor o to n, where it was on o, kept inside n's desktop */
+/* r on monitor o at the size it measures the same at on n, about its middle */
+static Rectangle
+monscale(Rectangle r, Mon *o, Mon *n)
+{
+	Rectangle s;
+	int dx, dy;
+
+	if(o->sdpi == n->sdpi || o->sdpi <= 0)
+		return r;
+	dx = (Dx(r)*n->sdpi + o->sdpi/2) / o->sdpi;
+	dy = (Dy(r)*n->sdpi + o->sdpi/2) / o->sdpi;
+	if(dx > Dx(n->mdeskr))
+		dx = Dx(n->mdeskr);
+	if(dy > Dy(n->mdeskr))
+		dy = Dy(n->mdeskr);
+	s.min.x = r.min.x + (Dx(r)-dx)/2;
+	s.min.y = r.min.y + (Dy(r)-dy)/2;
+	s.max.x = s.min.x + dx;
+	s.max.y = s.min.y + dy;
+	return goodrect(s)? s : r;
+}
+
+enum { Edge = 8 };	/* a window's middle this little over the edge is not over it */
+
+/* r moved, by as little as it takes, for its middle to be n pixels inside m */
+static Rectangle
+midin(Rectangle r, Rectangle m, int n)
+{
+	Point p, q;
+
+	m = insetrect(m, n);
+	p = divpt(addpt(r.min, r.max), 2);
+	q = p;
+	if(q.x < m.min.x)
+		q.x = m.min.x;
+	if(q.x >= m.max.x)
+		q.x = m.max.x-1;
+	if(q.y < m.min.y)
+		q.y = m.min.y;
+	if(q.y >= m.max.y)
+		q.y = m.max.y-1;
+	return rectaddpt(r, subpt(q, p));
+}
+
+/* with its middle at r's, w is drawn for another dpi than it is now */
+int
+mondiffers(Window *w, Rectangle r)
+{
+	if(w->mon < 0 || w->mon >= nmon)
+		return 0;
+	return mon[monat(divpt(addpt(r.min, r.max), 2))].sdpi != mon[w->mon].sdpi;
+}
+
+/*
+ * w moved to r: if its middle is on another monitor of another dpi,
+ * the size it measures the same at there, not under the bar; if only
+ * just, back on its own, so it does not go to and fro at the edge
+ */
+Rectangle
+monsize(Window *w, Rectangle r)
+{
+	Rectangle s;
+	Mon *n;
+
+	if(!mondiffers(w, r))
+		return r;
+	s = midin(r, mon[w->mon].r, 1);
+	if(abs(s.min.x-r.min.x) <= Edge && abs(s.min.y-r.min.y) <= Edge)
+		return s;
+	n = &mon[monat(divpt(addpt(r.min, r.max), 2))];
+	r = monscale(r, &mon[w->mon], n);
+	if(r.min.y < n->mdeskr.min.y)
+		r = rectaddpt(r, Pt(0, n->mdeskr.min.y-r.min.y));
+	return midin(r, n->r, 1);
+}
+
+/*
+ * r moved from monitor o to n, where it was on o and measuring the
+ * same, kept inside n's desktop
+ */
 static Rectangle
 monput(Rectangle r, Mon *o, Mon *n)
 {
 	Rectangle d;
+	Point p;
 
 	d = n->mdeskr;
-	r = rectaddpt(rectsubpt(r, o->r.min), n->r.min);
+	p = subpt(r.min, o->r.min);
+	r = monscale(r, o, n);
+	r = rectaddpt(rectsubpt(r, r.min), addpt(n->r.min, p));
 	if(Dx(r) > Dx(d))
 		r.max.x = r.min.x + Dx(d);
 	if(Dy(r) > Dy(d))

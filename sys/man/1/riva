@@ -258,6 +258,18 @@ same place; a space dragged to another monitor moves there, its
 window still fullscreen, after the desktop shown.
 A window is on the monitor its middle is on; moved onto another,
 it joins the desktop shown there.
+Where the monitors' dpi are known, the bar, its text, the mark and
+the windows' text measure the same on each as on the first, and a
+window moved to a monitor of another dpi is scaled about its middle
+to keep its size, once, when it is let go; one whose middle is less
+than 9 pixels over the edge is put back.
+A window over two monitors is drawn for the one its middle is on.
+.B Samesize off
+in
+.I vgactl
+(see
+.IR vga (3))
+turns this off: every monitor then has the same sizes in pixels.
 When a monitor goes, its windows come to the first one's desktop
 shown; when the screen changes, the windows keep their place on
 their monitor.
@@ -340,7 +352,7 @@ Their outlines are the text file
 .BR /lib/riva/logo ,
 which
 .I riva
-and the kernel's boot screen draw at the screen's dpi with
+and the kernel's boot screen draw at the monitor's dpi with
 .I memlogo
 (see
 .IR memdraw (2)).

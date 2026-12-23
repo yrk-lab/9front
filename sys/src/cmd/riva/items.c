@@ -492,16 +492,19 @@ wifilevel(int rssi)
 static Image*
 lockmask(int h)
 {
-	static Image *m;
-	static int mh;
+	static Image *ms[Maxmon];
+	static int mhs[Maxmon];
+	Image *m;
 	uchar *buf;
 	double s, px, py, qx, qy, cx, cy, r, l;
-	int w, x, y, i, j, n;
+	int w, x, y, i, j, n, k;
 
-	if(m != nil && mh == h)
+	k = curmonn();
+	m = ms[k];
+	if(m != nil && mhs[k] == h)
 		return m;
 	freeimage(m);
-	mh = h;
+	mhs[k] = h;
 	s = h/12.0;
 	w = 9*s + 0.5;
 	buf = emalloc(w*h);
@@ -539,6 +542,7 @@ lockmask(int h)
 	if(m != nil)
 		loadimage(m, m->r, buf, w*h);
 	free(buf);
+	ms[k] = m;
 	return m;
 }
 
@@ -918,8 +922,15 @@ cover(double d)
 static Image*
 batmask(int h, int pc, int state, Image **bolt)
 {
-	static int mh = -1, mpc, mstate;
-	static Image *m, *mb;
+	typedef struct Bat Bat;
+	struct Bat
+	{
+		int	h, pc, state;
+		Image	*m, *bolt;
+	};
+	static Bat bats[Maxmon];
+	Bat *t;
+	Image *m, *mb;
 	static double pbolt[] = {
 		1.6, -7,  -3.2, 0.8,  -0.2, 0.8,  -1.6, 7,  3.2, -0.8,  0.2, -0.8,
 	};
@@ -927,16 +938,17 @@ batmask(int h, int pc, int state, Image **bolt)
 	uchar *buf, *bbuf;
 	int i, w, x, y;
 
-	if(m != nil && mh == h && mpc == pc && mstate == state){
-		*bolt = mb;
-		return m;
+	t = &bats[curmonn()];
+	if(t->m != nil && t->h == h && t->pc == pc && t->state == state){
+		*bolt = t->bolt;
+		return t->m;
 	}
-	freeimage(m);
-	freeimage(mb);
-	m = mb = nil;
-	mh = h;
-	mpc = pc;
-	mstate = state;
+	freeimage(t->m);
+	freeimage(t->bolt);
+	mb = nil;
+	t->h = h;
+	t->pc = pc;
+	t->state = state;
 	s = h/29.0;
 	k = s*14/12;
 	w = 28*s + 1;
@@ -1018,6 +1030,8 @@ batmask(int h, int pc, int state, Image **bolt)
 	}
 	free(buf);
 	free(bbuf);
+	t->m = m;
+	t->bolt = mb;
 	*bolt = mb;
 	return m;
 }

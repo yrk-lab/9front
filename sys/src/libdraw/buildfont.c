@@ -2,6 +2,10 @@
 #include <libc.h>
 #include <draw.h>
 
+extern void	_unfollowfont(Font*);
+
+void	_freefont(Font*);
+
 static char*
 skip(char *s)
 {
@@ -73,7 +77,7 @@ buildfont(Display *d, char *buf, char *name)
 		if(*s==0 || min>Runemax || max>Runemax || min>max){
 			werrstr("illegal subfont range");
     Err3:
-			freefont(fnt);
+			_freefont(fnt);
 			return 0;
 		}
 		t = s;
@@ -110,6 +114,15 @@ buildfont(Display *d, char *buf, char *name)
 
 void
 freefont(Font *f)
+{
+	if(f == nil)
+		return;
+	_unfollowfont(f);
+	_freefont(f);
+}
+
+void
+_freefont(Font *f)
 {
 	int i;
 	Cachefont *c;

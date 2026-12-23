@@ -2013,6 +2013,51 @@ drawclose(Chan *c)
 }
 
 int	drawdpi;	/* the screen's, set by its driver; 0 if not known */
+int	dispdpi[4];	/* that of each of mousedisp; 0 if not known */
+int	samesize = 1;	/* sizes the same on every monitor, by its dpi */
+
+/*
+ * the dpi for what is drawn on i: on a screen extended over several
+ * monitors that of the one i's middle is on, or the nearest, to the
+ * screen's as that monitor's own is to the first's; 0, not known, for
+ * an image not on the screen
+ */
+static int
+imagedpi(Memimage *i)
+{
+	Point p;
+	Rectangle r;
+	int j, m, d, md;
+
+	if(!samesize || i == screenimage || nmousedisp < 2 || drawdpi <= 0 || dispdpi[0] <= 0)
+		return drawdpi;
+	p = divpt(addpt(i->r.min, i->r.max), 2);
+	for(; i->layer != nil; i = i->layer->screen->image)
+		p = addpt(p, i->layer->delta);
+	if(i != screenimage)
+		return 0;
+	m = 0;
+	md = -1;
+	for(j=0; j<nmousedisp && j<nelem(mousedisp); j++){
+		r = mousedisp[j];
+		d = 0;
+		if(p.x < r.min.x)
+			d += r.min.x - p.x;
+		else if(p.x >= r.max.x)
+			d += p.x - r.max.x + 1;
+		if(p.y < r.min.y)
+			d += r.min.y - p.y;
+		else if(p.y >= r.max.y)
+			d += p.y - r.max.y + 1;
+		if(md < 0 || d < md){
+			m = j;
+			md = d;
+		}
+	}
+	if(dispdpi[m] <= 0)
+		return drawdpi;
+	return (drawdpi*dispdpi[m] + dispdpi[0]/2) / dispdpi[0];
+}
 
 long
 drawread(Chan *c, void *a, long n, vlong off)
@@ -2059,9 +2104,9 @@ drawread(Chan *c, void *a, long n, vlong off)
 			i->r.min.x, i->r.min.y, i->r.max.x, i->r.max.y,
 			i->clipr.min.x, i->clipr.min.y, i->clipr.max.x, i->clipr.max.y);
 		((char*)a)[m++] = ' ';
-		/* the screen's dpi, 0 if not known, for a reader with room for 13 fields */
+		/* the image's dpi, 0 if not known, for a reader with room for 13 fields */
 		if(n >= 13*12)
-			m += sprint((char*)a+m, "%11d ", drawdpi);
+			m += sprint((char*)a+m, "%11d ", imagedpi(i));
 		n = m;
 		cl->infoid = -1;
 		break;

@@ -315,7 +315,8 @@ struct Display
 	Image		*windows;
 	Image		*screenimage;
 	Image		*theme[Nthemerole];
-	int		dpi;	/* the screen's, DefaultDPI if not known */
+	int		dpi;	/* the window's monitor's, DefaultDPI if not known */
+	int		basedpi;	/* the screen's: its first monitor's */
 };
 
 struct Image
@@ -479,6 +480,7 @@ enum
 	DefaultDPI	= 133,	/* as plan9port: sizes are given at this dpi */
 };
 extern int	scalesize(Display*, int);
+extern int	scaledpi(Display*, int, int);
 
 /* how a tick or scroll bar is drawn */
 enum
@@ -605,6 +607,7 @@ extern void	affinewarp(Image*, Rectangle, Image*, Point, Warp, int);
  * Font management
  */
 extern Font*	openfont(Display*, char*);
+extern Font*	openfontdpi(Display*, char*, int);
 extern Font*	buildfont(Display*, char*, char*);
 extern void	freefont(Font*);
 extern Font*	mkfont(Subfont*, Rune);
