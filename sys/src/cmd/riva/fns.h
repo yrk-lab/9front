@@ -90,6 +90,8 @@ int	onmon(Window*);
 void	wmonfix(Window*);
 Rectangle	monsize(Window*, Rectangle);
 int	mondiffers(Window*, Rectangle);
+int	mondrag(Rectangle, int, int, Point, Point, Rectangle*);
+void	monkeep(Window*, Rectangle, int);
 Rectangle	monmap(Rectangle, Rectangle, Rectangle);
 char*	wsysctlread(void);
 char*	wsysctlwrite(char*);

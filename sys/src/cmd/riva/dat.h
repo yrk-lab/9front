@@ -189,6 +189,8 @@ struct Window
 	char			*label;
 	char			*dir;
 	int			mon;		/* the monitor it is on */
+	Rectangle		keepr;		/* a drag left it here, */
+	int			keepmon;	/* sized for this monitor */
 	int			home;		/* + 1: the monitor it was moved off, unplugged; 0 none */
 	Rectangle		homer;		/* its place there, from the monitor's corner, normal size */
 	int			homedesk;	/* its desktop there, counting desktops, not spaces */
