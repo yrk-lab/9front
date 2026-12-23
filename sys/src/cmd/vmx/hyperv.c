@@ -56,7 +56,7 @@ enum {
 };
 
 static uvlong osid, hypercall, reftsc, assist;
-static uvlong tscbase, tscscale;
+static uvlong tscscale;
 
 static uvlong scontrol, siefp, simp;
 static uvlong sint[NSINT];
@@ -127,9 +127,6 @@ hypervinit(void)
 	for(i = 0; i < NSINT; i++)
 		sint[i] = SMASK;
 	scontrol = ENABLE;	/* Windows takes it for granted */
-	/* the guest's TSC has to go on while we handle an exit */
-	cycles(&tscbase);
-	rset("tscoffset", -tscbase);
 }
 
 int

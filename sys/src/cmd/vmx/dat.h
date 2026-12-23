@@ -13,6 +13,7 @@ enum {
 extern int state;
 extern int debug;
 extern int hyperv;
+extern uvlong tscbase;
 
 enum {
 	BY2PG = 4096
