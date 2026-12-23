@@ -213,7 +213,7 @@ igfxhotplug(VGAscr *scr)
 	r[Deier] = Master | hpdpch;
 }
 
-static int igfxscanline(int*);
+static int igfxblankleft(void);
 
 static void
 igfxenable(VGAscr* scr)
@@ -238,7 +238,7 @@ igfxenable(VGAscr* scr)
 		scr->storage = igfxcuralloc(p, scr->mmio, scr->apsize);
 	}
 	igfxhotplug(scr);
-	scanline = igfxscanline;
+	blankleft = igfxblankleft;
 	scr->softscreen = 1;
 }
 
@@ -795,7 +795,7 @@ igfxcurmove(VGAscr* scr, Point p)
  * the screen from its origin; the first, of a mirror's two.
  */
 static int
-igfxscanline(int *total)
+igfxblankleft(void)
 {
 	VGAscr *scr;
 	u32int *r;
@@ -808,11 +808,10 @@ igfxscanline(int *total)
 		r = (u32int*)scr->mmio + i*0x1000/4;
 		if((r[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), ZP))
 			continue;
-		*total = (r[0x6000C/4]>>16 & 0x1FFF) + 1;
-		l = r[0x70000/4] & 0x1FFF;		/* PIPExDSL, 0 is the picture's first */
-		l -= (r[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
-		if(l < 0)
-			l += *total;
+		l = (r[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
+		l -= r[0x70000/4] & 0x1FFF;		/* PIPExDSL, 0 is the picture's first */
+		if(l <= 0)
+			l += (r[0x6000C/4]>>16 & 0x1FFF) + 1;	/* VTOTAL_x */
 		return l;
 	}
 	return -1;

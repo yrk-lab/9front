@@ -2022,19 +2022,27 @@ drawclose(Chan *c)
 int	drawdpi;	/* the screen's, set by its driver; 0 if not known */
 
 /*
- * The vertical blank, for /dev/draw/n/vblank. scanline, set by the
- * screen's driver, returns how many lines ago the main display's last
- * blank began, and in *total the lines of a frame, blank included; -1
- * if it does not know, and then a 60 Hz timer stands in. The rest is
- * done here: the time of a line is measured, a blank's time is that of
- * its first line, and blanks are counted by the time between them, so
- * nothing runs while nobody reads. Times are uptimes, which don't jump.
+ * The vertical blank, for /dev/draw/n/vblank. blankleft, set by the
+ * screen's driver, returns in how many lines the main display's next
+ * blank begins; 0 if it can't tell at this moment, -1 if it can't at
+ * all, and then a 60 Hz timer stands in. The rest is done here: the
+ * times of a line and of a frame are measured, and corrected from one
+ * look at the line in each frame waited for, a while before its end.
+ * Nothing runs while nobody reads. Times are uptimes, which don't jump.
  */
-int	(*scanline)(int *total);
+int	(*blankleft)(void);
 
 enum {
 	Second	= 1000000000,
 	Msec	= 1000000,
+	Nlook	= 80,
+};
+
+typedef struct Look Look;
+struct Look
+{
+	int	left;
+	vlong	time;
 };
 
 static struct {
@@ -2042,22 +2050,24 @@ static struct {
 	uvlong	msc;		/* blanks so far */
 	vlong	time;		/* of the last */
 	vlong	period;
-	int	total;		/* a frame's lines, 0 for the timer */
+	vlong	line;		/* a line's time, 0 for the timer */
+	vlong	seen;		/* last look at the line */
+
+	Look	look[Nlook];	/* for measuring */
+	int	nlook;
+	Rendez	r;
 } vb;
 
-/* the line, and the time it was read at */
+/* the lines left, and the time that was so */
 static int
-vbline(int *total, vlong *time)
+vbleft(vlong *time)
 {
 	int l, s;
 
-	*total = 0;
 	s = splhi();
-	l = scanline != nil ? scanline(total) : -1;
+	l = blankleft != nil ? blankleft() : -1;
 	todget(nil, nil, nil, time);
 	splx(s);
-	if(l >= *total)
-		return -1;
 	return l;
 }
 
@@ -2067,8 +2077,7 @@ struct Nap
 	Timer;
 	Rendez	r;
 	int	done;
-	int	line;		/* when it ended, however late the process runs */
-	int	total;
+	int	left;		/* when it ended, however late the process runs */
 	vlong	time;
 };
 
@@ -2078,7 +2087,7 @@ napwake(Ureg*, Timer *t)
 	Nap *n;
 
 	n = t->ta;
-	n->line = vbline(&n->total, &n->time);
+	n->left = vbleft(&n->time);
 	n->done = 1;
 	wakeup(&n->r);
 }
@@ -2108,64 +2117,126 @@ nap(Nap *n, vlong ns)
 	timerdel(n);
 }
 
-/* the period, from two lines less than a frame apart; 0 if that fails */
-static vlong
-vbmeasure(void)
+/* the last blank was at t */
+static void
+vblast(vlong t)
 {
-	Nap n;
-	int i, l0, l1, total;
-	vlong t0, dt, period;
+	vlong n;
 
-	for(i=0; i<5; i++){
-		l0 = vbline(&total, &t0);
-		if(l0 < 0)
-			return 0;
-		nap(&n, 3*Msec);
-		if(n.line < 0 || n.total != total)
-			return 0;
-		dt = n.time - t0;
-		if(dt > 4*Msec)
-			continue;
-		l1 = n.line - l0;
-		if(l1 < 0)
-			l1 += total;
-		if(l1 == 0)
-			return 0;
-		period = dt*total/l1;
-		if(period >= Second/250 && period <= Second/20)
-			return period;
-	}
-	return 0;
+	n = (t - vb.time + vb.period/2)/vb.period;
+	if(n > 0)
+		vb.msc += n;
+	vb.time = t;
 }
 
-/* brings vb up to date; returns the time now */
-static vlong
-vbupdate(void)
+static void
+looktick(Ureg*, Timer*)
 {
-	int l, total;
-	vlong t, now, n;
+	Look *k;
 
-	l = vbline(&total, &now);
-	if(l >= 0 && (total != vb.total || now-vb.time > Second)){
-		/* first read, a new mode, or a while ago */
-		vb.period = vbmeasure();
-		vb.total = vb.period != 0 ? total : 0;
-		l = vbline(&total, &now);
+	if(vb.nlook < Nlook){
+		k = &vb.look[vb.nlook];
+		k->left = vbleft(&k->time);
+		if(++vb.nlook == Nlook)
+			wakeup(&vb.r);
 	}
-	if(l < 0 || vb.total == 0 || total != vb.total){
-		vb.total = 0;
+}
+
+static int
+lookdone(void*)
+{
+	return vb.nlook == Nlook;
+}
+
+/*
+ * Measures the times of a line and a frame, from a look every ms. The
+ * looks of one frame are a run of falling numbers: its first and last
+ * give a line's time, and the last where the frame ends.
+ */
+static int
+vbmeasure(void)
+{
+	Timer t;
+	Look *k, *first, *last;
+	int n;
+	vlong end[2], line, period;
+
+	vb.nlook = 0;
+	memset(&t, 0, sizeof t);
+	t.tmode = Tperiodic;
+	t.tns = Msec;
+	t.tf = looktick;
+	timeradd(&t);
+	if(waserror()){
+		timerdel(&t);
+		nexterror();
+	}
+	sleep(&vb.r, lookdone, nil);
+	poperror();
+	timerdel(&t);
+
+	n = 0;
+	line = 0;
+	first = last = nil;
+	for(k=vb.look; k<vb.look+Nlook && n<2; k++){
+		if(k->left < 0)
+			return 0;
+		if(last != nil && (k->left == 0 || k->left >= last->left)){
+			if(last - first >= 2){
+				line = (last->time - first->time)/(first->left - last->left);
+				end[n++] = last->time + last->left*line;
+			}else
+				n = 0;
+			first = last = nil;
+		}
+		if(k->left > 0){
+			if(first == nil)
+				first = k;
+			last = k;
+		}
+	}
+	if(n < 2)
+		return 0;
+	period = end[1] - end[0];
+	if(period < Second/250 || period > Second/28)
+		return 0;
+	vb.line = line;
+	vb.period = period;
+	vb.seen = last != nil ? last->time : end[1];
+	vblast(end[1]);
+	return 1;
+}
+
+/* brings vb up to date, by a look at the line at time t */
+static void
+vbupdate(int left, vlong t)
+{
+	vlong n, off;
+
+	if(left > 0 && vb.line != 0 && t-vb.seen < Second){
+		off = t + left*vb.line - vb.time;
+		n = (off + vb.period/2)/vb.period;
+		off -= n*vb.period;
+		if(off < vb.period/50 && off > -vb.period/50){
+			vb.time += off/2;
+			if(n > 0)
+				vb.period += off/n/4;
+			vb.seen = t;
+		}else
+			vb.line = 0;	/* another mode */
+	}
+	if(left < 0)
+		vb.line = 0;
+	else if(vb.line == 0 || t-vb.seen >= Second){
+		vb.line = 0;
+		vbmeasure();
+	}
+	vbleft(&t);
+	if(vb.line == 0){
 		vb.period = Second/60;
-		t = now - now%vb.period;
-	}else
-		t = now - l*vb.period/total;
-	n = (t - vb.time + vb.period/2)/vb.period;
-	if(n > 0){
-		if(vb.total != 0 && t-vb.time < Second)
-			vb.period += ((t-vb.time)/n - vb.period)/4;
-		vb.msc += n;
-		vb.time = t;
-	}
-	return now;
+		vblast(t - t%vb.period);
+	}else if(t-vb.time >= vb.period)
+		vblast(t - (t-vb.time)%vb.period);
 }
 
 /* waits for the next blank */
@@ -2181,12 +2252,16 @@ vblank(uvlong *msc, vlong *ust)
 		qunlock(&vb);
 		nexterror();
 	}
-	now = vbupdate();
+	n.left = vbleft(&n.time);
+	vbupdate(n.left, n.time);
 	last = vb.msc;
 	while(vb.msc == last){
+		vbleft(&now);
 		t = vb.time + vb.period - now;
-		if(t < Msec/20)
-			t = Msec/20;
+		if(vb.line != 0 && t > vb.period/4 + Msec/2)
+			t -= vb.period/4;
+		if(t < Msec/50)
+			t = Msec/50;
 		qunlock(&vb);
 		if(waserror()){
 			qlock(&vb);
@@ -2195,7 +2270,7 @@ vblank(uvlong *msc, vlong *ust)
 		nap(&n, t);
 		poperror();
 		qlock(&vb);
-		now = vbupdate();
+		vbupdate(n.left, n.time);
 	}
 	*msc = vb.msc;
 	todget(&ns, nil, nil, &now);
