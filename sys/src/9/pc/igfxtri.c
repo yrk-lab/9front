@@ -85,6 +85,7 @@ enum {
 	Fixedend	= Gbase + Nslot*Slotsz,
 	Gmaps	= Gbase + (16<<20),
 	Gmapmin	= 256<<20,	/* the least space for them */
+	Vidsz	= 256<<20,	/* the last of it, the video engine's (igfxvid.c) */
 
 	Ringsz	= 4096,
 	Seqno	= 0x30,		/* the status page's dword the ring stores to */
@@ -204,6 +205,7 @@ static struct {
 	u32int	slotseq[Nslot];	/* the batch last in each */
 	Gmap	*ghead, *gtail;	/* the oldest mapping, the newest */
 	ulong	glo, ghi, gnext;	/* their space, and where the next goes */
+	ulong	vid;	/* the video engine's space; 0 none */
 	float	*gv;	/* vertices of one call, before batching */
 	int	ngv;
 } ig;
@@ -694,6 +696,10 @@ igfxinit(void)
 	if(ig.glo == 0){	/* kept, and the mappings, if 3D starts again */
 		ig.glo = ig.gnext = Gmaps;
 		ig.ghi = (uvlong)ig.ngtt*BY2PG > 0xFFFFF000ULL ? 0xFFFFF000 : ig.ngtt*BY2PG;
+		if(ig.ghi - ig.glo >= Gmapmin+Vidsz){
+			ig.ghi -= Vidsz;
+			ig.vid = ig.ghi;
+		}
 	}
 	ig.mmio[Hwspga] = Hws;
 	USED(ig.mmio[Hwspga]);
@@ -2707,6 +2713,28 @@ igfxon(void)
 		}
 	}
 	return ig.init > 0;
+}
+
+/*
+ * For the video engine, a ring of its own on the same chip: the
+ * registers, awake, and Vidsz bytes of graphics addresses. 0 if they
+ * can't be had. drawlock is held, here and in igfxmap.
+ */
+ulong
+igfxvideo(u32int **mmio, int *swizzle)
+{
+	if(!hwaccel || !igfxon())
+		return 0;
+	*mmio = ig.mmio;
+	*swizzle = ig.swizzle;
+	return ig.vid;
+}
+
+/* map kernel memory at ga, which no batch in flight uses */
+void
+igfxmap(ulong ga, void *p, ulong n)
+{
+	gttwrite(ga, (uintptr)p, (uintptr)p + n);
 }
 
 /* gpudraw until the first 'd' worth starting the engine for */
