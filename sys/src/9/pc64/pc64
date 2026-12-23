@@ -106,6 +106,7 @@ misc
 	archacpi	mp apic squidboy ec hpet
 	archmp		mp apic squidboy
 	mtrr
+	watchdog
 
 	sdaoe
 	sdide		pci sdscsi

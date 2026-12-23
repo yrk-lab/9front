@@ -476,9 +476,26 @@ lapictimerset(uvlong next)
 	lapicw(LapicTICR, period);
 }
 
+/* the performance counter's overflow raises an NMI (watchdog.c) */
+void
+lapicpcint(int on)
+{
+	if(((lapicr(LapicVER)>>16) & 0xFF) >= 4)
+		lapicw(LapicPCINT, on? ApicNMI: ApicIMASK);
+}
+
+void
+lapicnmiall(void)
+{
+	lapicicr(LapicALLEXC|LapicASSERT|ApicNMI);
+}
+
 void
 lapicclock(Ureg *u, void*)
 {
+	extern void watchdogtick(Ureg*);
+
+	watchdogtick(u);
 	/*
 	 * since the MTRR updates need to be synchronized across processors,
 	 * we want to do this within the clock tick.
