@@ -2392,7 +2392,9 @@ videoshow(Client *cl, Vstream *v, uchar *a)
 	Point p;
 	int dx, dy;
 
-	videodev->wait(v);
+	if(a[0] >= v->nsurf)
+		error("bad video frame");
+	videodev->wait(v, a[0]);
 	dlock();
 	if(waserror()){
 		dunlock();
@@ -2404,7 +2406,7 @@ videoshow(Client *cl, Vstream *v, uchar *a)
 	dy = Dy(y->r);
 	cb = videoplane(cl, a+5, (dx+1)/2, (dy+1)/2);
 	cr = videoplane(cl, a+9, (dx+1)/2, (dy+1)/2);
-	if(a[0] >= v->nsurf || (p.x|p.y) & 1
+	if((p.x|p.y) & 1
 	|| p.x+dx > v->mbw*16 || p.y+dy > v->mbh*16)
 		error("bad video frame");
 	memsync(y, y->r, Mover);
@@ -2480,7 +2482,7 @@ videomesg(Client *cl, Vstream *v)
 		break;
 
 	case Vparam:
-		videodev->wait(v);	/* it reads the last frame's data */
+		videodev->wait(v, -1);	/* it reads the last frame's data */
 		videopart(v, Vdata, v->data, v->ndata);
 		return;
 
@@ -2526,7 +2528,7 @@ static void
 videoclose(Vstream *v)
 {
 	if(v->open){
-		videodev->wait(v);
+		videodev->wait(v, -1);
 		dlock();
 		videodev->close(v);
 		dunlock();

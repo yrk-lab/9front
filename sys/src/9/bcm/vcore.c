@@ -58,6 +58,7 @@ enum {
 	TagGettemp	= 0x00030006,
 	TagGetedid	= 0x00030020,
 	TagXhciReset	= 0x00030058,
+	TagVchiqinit	= 0x00048010,
 	TagFballoc	= 0x00040001,
 	TagFbfree	= 0x00048001,
 	TagFbblank	= 0x00040002,
@@ -535,4 +536,19 @@ xhcireset(int devaddr)
 	if(vcreq(TagXhciReset, buf, sizeof(buf), sizeof(buf[0])) == sizeof(buf[0]))
 		return buf[0];
 	return -1;
+}
+
+/*
+ * Give the firmware the memory for messages to and from it (vchiq.c),
+ * at bus address a: 0, or -1
+ */
+int
+vcvchiq(ulong a)
+{
+	u32int buf[1];
+
+	buf[0] = a;
+	if(vcreq(TagVchiqinit, buf, sizeof(buf), sizeof(buf)) != sizeof(buf) || buf[0] != 0)
+		return -1;
+	return 0;
 }

@@ -224,7 +224,7 @@ done(Stream *s)
 }
 
 static void
-vidwait(Video *v)
+vidwait(Video *v, int)
 {
 	Stream *s;
 	uvlong *ts, t0;

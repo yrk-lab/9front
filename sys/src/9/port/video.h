@@ -26,7 +26,8 @@ struct Videodev
 	void	(*close)(Video*);
 	/* called without */
 	char*	(*decode)(Video*, uchar *param, ulong nparam, ulong ndata);	/* starts it */
-	void	(*wait)(Video*);	/* until no frame is being decoded */
+	/* until surf is decoded, or if < 0 until data may be written again */
+	void	(*wait)(Video*, int surf);
 };
 
 extern Videodev	*videodev;
