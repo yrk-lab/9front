@@ -51,7 +51,7 @@ enum {
 	/* bytes in the status page */
 	Seqno	= 0x30*4,	/* the last frame done */
 	Tstamp	= 0x400,	/* when each stream's frame started and ended, 8 bytes each */
-	Tsns	= 80,		/* ns a tick */
+	Tsns	= 640,		/* ns a tick: the ring stores the 80 ns counter without its low 3 bits */
 
 	/* graphics addresses, from vd.ga */
 	Hws	= Ringsz,
@@ -256,7 +256,7 @@ vidwait(Video *v, int)
 		v->bad++;
 	else{
 		ts = (uvlong*)(vd.fixed + Hws + Tstamp + 16*s->i);
-		ns = ((ts[1] - ts[0]) & (1ULL<<36)-1) * Tsns;
+		ns = (uvlong)(u32int)(ts[1] - ts[0]) * Tsns;	/* the low words: right across a wrap */
 		v->busy += ns;
 		qlock(&vd);
 		videodev->busy += ns;
