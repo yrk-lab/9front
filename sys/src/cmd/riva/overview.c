@@ -33,18 +33,40 @@ ring(Image *o, Rectangle r, Image *col)
 	border(o, insetrect(r, -4), 3, col, ZP);
 }
 
+/* src's sr into dr of dst as two smooth triangles */
+static void
+smooth(Image *dst, Rectangle dr, Image *src, Rectangle sr, Drawop op)
+{
+	Vertex v[6];
+	int i, x, y;
+
+	for(i=0; i<6; i++){
+		x = i==1 || i==2 || i==4;
+		y = i==2 || i==4 || i==5;
+		v[i].xy = Pt((x? dr.max.x : dr.min.x)<<4, (y? dr.max.y : dr.min.y)<<4);
+		v[i].uv = Pt((x? Dx(sr) : 0)<<16, (y? Dy(sr) : 0)<<16);
+		v[i].z = 0;
+		v[i].q = 1<<31;
+		v[i].c = 0xFFFFFFFF;
+	}
+	trianglesop(dst, nil, src, sr.min, v, 6, Tsmooth, op);
+}
+
 /*
- * draw src's rectangle sr into dr of dst, scaled: two smooth
- * triangles, or point sampling where the server has no triangles
+ * draw src's rectangle sr into dr of dst, scaled: by smooth
+ * triangles, halving first while more than half is left out (a
+ * smooth sample reads only 4 texels), or by point sampling where
+ * the server has no triangles
  */
 void
 shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 {
 	static Display *probed;
 	static int hastri;
-	Image *t;
-	Vertex v[6];
-	int i, x, y, dx, dy;
+	Image *t, *h;
+	Rectangle r;
+	Vertex v[1];
+	int x, y, dx, dy;
 
 	dx = Dx(dr);
 	dy = Dy(dr);
@@ -57,16 +79,24 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 		hastri = flushimage(display, 0) >= 0;
 	}
 	if(hastri){
-		for(i=0; i<6; i++){
-			x = i==1 || i==2 || i==4;
-			y = i==2 || i==4 || i==5;
-			v[i].xy = Pt((x? dr.max.x : dr.min.x)<<4, (y? dr.max.y : dr.min.y)<<4);
-			v[i].uv = Pt((x? Dx(sr) : 0)<<16, (y? Dy(sr) : 0)<<16);
-			v[i].z = 0;
-			v[i].q = 1<<31;
-			v[i].c = 0xFFFFFFFF;
+		t = nil;
+		while(Dx(sr) > 2*dx || Dy(sr) > 2*dy){
+			r = Rect(0, 0, Dx(sr), Dy(sr));
+			if(r.max.x > 2*dx)
+				r.max.x = (r.max.x+1)/2;
+			if(r.max.y > 2*dy)
+				r.max.y = (r.max.y+1)/2;
+			h = allocimage(display, r, screen->chan, 0, DNofill);
+			if(h == nil)
+				break;
+			smooth(h, r, src, sr, S);
+			freeimage(t);
+			t = h;
+			src = h;
+			sr = r;
 		}
-		triangles(dst, nil, src, sr.min, v, 6, Tsmooth);
+		smooth(dst, dr, src, sr, SoverD);
+		freeimage(t);
 		return;
 	}
 	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), screen->chan, 0, DNofill);
