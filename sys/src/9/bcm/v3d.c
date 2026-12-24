@@ -81,6 +81,10 @@ enum {
 	Texoff		= 16,	/* added to such u, v so they stay positive */
 
 	Mindraw		= 64*64,	/* pixels: smaller 'd's stay on the CPU */
+
+	Hung		= -2,	/* v3d.init: to be reset before the next call */
+	Maxreset	= 3,	/* resets close together, then off */
+	Resetgap	= 60,	/* seconds after which a reset is forgotten */
 };
 
 /* the GPU's copy of a depth buffer, Memdata.hw */
@@ -105,7 +109,9 @@ enum {
 };
 
 static struct {
-	int	init;		/* 1 ready, -1 off */
+	int	init;		/* 1 ready, -1 off, or Hung */
+	int	resets;		/* each within Resetgap of the last */
+	uvlong	lastreset;	/* when the last was, µs */
 	u32int	*reg;
 	uchar	*mem;		/* Nslot slots */
 	int	slot;		/* the slot the next call goes in */
@@ -237,13 +243,13 @@ v3dtick(void)
 }
 
 /*
- * Wait for the call in flight: 0, or -1 if the GPU hung, which
- * turns the driver off.
+ * Wait for the call in flight: 0, or -1 if the GPU hung: then
+ * memdraw draws until v3don has reset it.
  */
 static int
 gpuidle(void)
 {
-	u32int ct0, ct1, ca0, ca1, bfc, rfc, err;
+	u32int ct0, ct1, ca0, ca1, bfc, rfc, err, dbg[5];
 	int i;
 
 	if(!v3d.busy)
@@ -275,12 +281,16 @@ gpuidle(void)
 	bfc = R(BFC);
 	rfc = R(RFC);
 	err = R(ERRSTAT);
+	for(i = 0; i < nelem(dbg); i++)
+		dbg[i] = R(DBGE + 4*i);
 	R(CT0CS) = CTRSTA;
 	R(CT1CS) = CTRSTA;
-	v3d.init = -1;
+	v3d.init = Hung;
 	print("v3d: the 3D engine hung: CT0CS %#ux CT1CS %#ux"
-		" CT0CA %#ux CT1CA %#ux BFC %ud RFC %ud ERRSTAT %#ux;"
-		" off, memdraw draws\n", ct0, ct1, ca0, ca1, bfc, rfc, err);
+		" CT0CA %#ux CT1CA %#ux BFC %ud RFC %ud ERRSTAT %#ux"
+		" debug %#ux %#ux %#ux %#ux %#ux\n",
+		ct0, ct1, ca0, ca1, bfc, rfc, err,
+		dbg[0], dbg[1], dbg[2], dbg[3], dbg[4]);
 	return -1;
 }
 
@@ -2091,6 +2101,53 @@ v3dinit(void)
 	return 1;
 }
 
+/*
+ * Power off, then on: a V3D that hung, now or under a kernel before a
+ * reboot, gets a fresh start, which a control thread's reset is not. 0,
+ * or -1 if the firmware does not answer.
+ */
+static int
+v3dstart(void)
+{
+	v3dpower(0);
+	if(v3dpower(1) < 0)
+		return -1;
+	/*
+	 * From a cold start the firmware may leave its clock off:
+	 * on, at its highest rate.
+	 */
+	setclkrate(ClkV3d, 0);
+	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
+		v3dpower(1);
+		setclkrate(ClkV3d, 0);
+	}
+	return 0;
+}
+
+/*
+ * After a hang: 1 if the engine is back, else -1, off. It stays off
+ * after Maxreset resets, each within Resetgap seconds of the one before.
+ */
+static int
+v3dreset(void)
+{
+	uvlong t;
+
+	t = fastticks2us(fastticks(nil));
+	if(t - v3d.lastreset > Resetgap*1000000ULL)
+		v3d.resets = 0;
+	v3d.lastreset = t;
+	if(++v3d.resets > Maxreset){
+		print("v3d: off, after %d resets\n", Maxreset);
+		return -1;
+	}
+	if(v3dstart() < 0){
+		print("v3d: off, no answer from the firmware\n");
+		return -1;
+	}
+	return v3dinit();
+}
+
 /* the engine, started on first use; 0 if off or not there */
 static int
 v3don(void)
@@ -2104,6 +2161,9 @@ v3don(void)
 			memsynchook = v3dsync;
 			memfreehook = v3dfreed;
 		}
+	}else if(v3d.init == Hung && up != nil && islo()){
+		v3d.init = -1;
+		v3d.init = v3dreset();
 	}
 	return v3d.init > 0;
 }
@@ -2570,24 +2630,10 @@ v3dctl(char *what, char *arg)
 void
 v3dlink(void)
 {
-	/*
-	 * Off, then on: a V3D a kernel before a reboot left hung gets
-	 * a fresh start.
-	 */
-	v3dpower(0);
-	if(v3dpower(1) < 0){
+	v3d.reg = (u32int*)(soc.virtio + V3dregoff);
+	if(v3dstart() < 0){
 		print("v3d: no answer from the firmware to power it on\n");
 		return;
-	}
-	v3d.reg = (u32int*)(soc.virtio + V3dregoff);
-	/*
-	 * From a cold start the firmware may leave its clock off:
-	 * on, at its highest rate.
-	 */
-	setclkrate(ClkV3d, 0);
-	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
-		v3dpower(1);
-		setclkrate(ClkV3d, 0);
 	}
 	if((R(IDENT0) & 0xFFFFFF) != 0x443356){
 		/* start_cd.elf, which gpu_mem=16 loads, has no V3D */

@@ -24,6 +24,7 @@ enum {
 	RFC	= 0x138,	/* rendering frame count; write 1 to clear */
 	BPOA	= 0x308,	/* binner: overflow pool address */
 	BPOS	= 0x30c,	/* binner: overflow pool size */
+	DBGE	= 0xf00,	/* and four FEP registers after it: what is stuck */
 	ERRSTAT	= 0xf20,
 
 	CTRSTA	= 1<<15,	/* CTnCS: reset the thread */
