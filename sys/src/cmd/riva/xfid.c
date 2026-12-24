@@ -371,6 +371,8 @@ xfidclose(Xfid *x)
 	case Qmouse:
 		w->resized = FALSE;
 		w->mouseopen = FALSE;
+		w->mouse.gestures = FALSE;
+		w->mouse.gri = w->mouse.gwi;
 		w->winnameread = FALSE;
 		w->drawsown = FALSE;
 		if(w->i != nil)
@@ -551,6 +553,14 @@ xfidwrite(Xfid *x)
 		break;
 
 	case Qmouse:
+		if(cnt >= 8 && strncmp(x->data, "gestures", 8) == 0){
+			w->mouse.gestures = TRUE;
+			break;
+		}
+		if(cnt >= 10 && strncmp(x->data, "nogestures", 10) == 0){
+			w->mouse.gestures = FALSE;
+			break;
+		}
 		if(w!=input || Dx(w->screenr)<=0)
 			break;
 		if(x->data[0] != 'm'){
@@ -697,7 +707,7 @@ xfidread(Xfid *x)
 	char buf[128], *t;
 	char cbuf[30];
 	Window *w;
-	Mouse ms;
+	Mousemesg ms;
 	Rectangle r;
 	Image *i;
 	Channel *c1, *c2;	/* chan (tuple(char*, int)) */
@@ -843,6 +853,13 @@ xfidread(Xfid *x)
 		}
 
 		recv(mrm.cm, &ms);
+		if(ms.g.phase != 0){
+			fc.data = buf;
+			fc.count = min(sprint(buf, "g%c%10d %11d %11d %11lud ", ms.g.phase,
+				ms.g.n, ms.g.d.x, ms.g.d.y, ms.g.msec), cnt);
+			filsysrespond(x->fs, x, &fc, nil);
+			break;
+		}
 		c = 'm';
 		if(w->resized)
 			c = 'r';

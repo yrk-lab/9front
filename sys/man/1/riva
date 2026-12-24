@@ -143,6 +143,17 @@ If the screen is too slow for that, it goes straight to the marks.
 Text in other windows is dimmed.
 The scroll bar is a narrow thumb outlined like the border.
 .PP
+On a touch screen or pad, two fingers scroll the window they are on,
+which need not be the current one.
+The text of a terminal window follows them by lines and,
+if they are flicked, goes on by itself until a finger lands,
+a button is pressed or a key typed.
+A program using the mouse gets the gestures if it asks for them (see
+.IR mouse (3)),
+otherwise clicks of a wheel.
+Three fingers moved sideways switch desktops, up bring Overview and
+down take it away.
+.PP
 A status bar along the top of the screen shows the overview mark, a
 miniature of each desktop and the current window's label, and,
 from the right, a sun and moon switch, the date and time, the

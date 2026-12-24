@@ -1386,6 +1386,7 @@ wmk(Image *i, Mousectl *mc, Channel *ck, Channel *cctl, int scrolling)
 	w->wctlread =  chancreate(sizeof(Consreadmesg), 0);
 	w->complete = chancreate(sizeof(Completion*), 0);
 	w->gone = chancreate(sizeof(char*), 0);
+	w->gestc = chancreate(sizeof(int), 1);
 	w->scrollr = r;
 	w->scrollr.max.x = r.min.x+Scrollwid;
 	w->scrollr.min.y += Scrollin;
@@ -1588,6 +1589,7 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		chanfree(w->kbdread);
 		chanfree(w->complete);
 		chanfree(w->gone);
+		chanfree(w->gestc);
 		free(w->raw);
 		free(w->r);
 		free(w->dir);
@@ -1596,6 +1598,36 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		break;
 	}
 	return m;
+}
+
+/*
+ * two fingers went w->scrolly pixels up (< 0) or down: the text
+ * goes along, by whole lines, but not off its end
+ */
+void
+wfingers(Window *w)
+{
+	int i, n, h;
+
+	h = w->font->height;
+	n = w->scrolly / h;
+	if(n == 0 || w->i == nil)
+		return;
+	w->scrolly -= n*h;
+	if(n > 0){
+		wsetorigin(w, wbacknl(w, w->org, n), TRUE);
+		return;
+	}
+	for(n = -n; n > 0; n -= i){
+		if(w->org+w->nchars >= w->nr)
+			return;
+		/* no more than what is in view at once */
+		i = min(n, max(w->nlines-1, 1));
+		wsetorigin(w, w->org+frcharofpt(w, Pt(w->Frame.r.min.x, w->Frame.r.min.y + i*h)), TRUE);
+	}
+	n = w->maxlines - w->nlines;
+	if(w->org+w->nchars >= w->nr && n > 0)
+		wsetorigin(w, wbacknl(w, w->org, n), TRUE);
 }
 
 static void
@@ -1631,7 +1663,8 @@ winctl(void *arg)
 	char *s, *t, part[3];
 	Window *w;
 	Mousestate *mp, m;
-	enum { WKbd, WKbdread, WMouse, WMouseread, WCtl, WCwrite, WCread, WWread, WComplete, Wgone, NWALT };
+	Mousemesg mm;
+	enum { WKbd, WKbdread, WMouse, WMouseread, WGest, WCtl, WCwrite, WCread, WWread, WComplete, Wgone, NWALT };
 	Alt alts[NWALT+1];
 	Consreadmesg crm;
 	Mousereadmesg mrm;
@@ -1645,7 +1678,7 @@ winctl(void *arg)
 	w = arg;
 	threadsetname("winctl-id%d", w->id);
 
-	mrm.cm = chancreate(sizeof(Mouse), 0);
+	mrm.cm = chancreate(sizeof(Mousemesg), 0);
 	crm.c1 = chancreate(sizeof(Stringpair), 0);
 	crm.c2 = chancreate(sizeof(Stringpair), 0);
 	cwm.cw = chancreate(sizeof(Stringpair), 0);
@@ -1662,6 +1695,9 @@ winctl(void *arg)
 	alts[WMouseread].c = w->mouseread;
 	alts[WMouseread].v = &mrm;
 	alts[WMouseread].op = CHANSND;
+	alts[WGest].c = w->gestc;
+	alts[WGest].v = nil;
+	alts[WGest].op = CHANRCV;
 	alts[WCtl].c = w->cctl;
 	alts[WCtl].v = &wcm;
 	alts[WCtl].op = CHANRCV;
@@ -1698,7 +1734,8 @@ winctl(void *arg)
 		} else {
 			alts[WKbdread].op = w->kbdopen && (kbdqw != kbdqr || w->keyup) ?
 				CHANSND : CHANNOP;
-			alts[WMouseread].op = w->mouseopen && w->mouse.counter != w->mouse.lastcounter ? 
+			alts[WMouseread].op = w->mouseopen && (w->mouse.counter != w->mouse.lastcounter
+				|| w->mouse.gri != w->mouse.gwi) ?
 				CHANSND : CHANNOP;
 			alts[WCwrite].op = w->scrolling || w->mouseopen || (w->qh <= w->org+w->nchars) ?
 				CHANSND : CHANNOP;
@@ -1778,11 +1815,23 @@ winctl(void *arg)
 			} else
 				wmousectl(w);
 			break;
+		case WGest:
+			if(!w->mouseopen)
+				wfingers(w);
+			break;
 		case WMouseread:
 			/* send a queued event or, if the queue is empty, the current state */
 			/* if the queue has filled, we discard all the events it contained. */
 			/* the intent is to discard frantic clicking by the user during long latencies. */
 			w->mouse.qfull = FALSE;
+			memset(&mm, 0, sizeof mm);
+			/* where the mouse is comes before what is done there */
+			if(w->mouse.wi == w->mouse.ri && w->mouse.counter == w->mouse.lastcounter
+			&& w->mouse.gri != w->mouse.gwi){
+				mm.g = w->mouse.gq[w->mouse.gri++ % nelem(w->mouse.gq)];
+				send(mrm.cm, &mm);
+				continue;
+			}
 			if(w->mouse.wi != w->mouse.ri) {
 				m = w->mouse.queue[w->mouse.ri];
 				if(++w->mouse.ri == nelem(w->mouse.queue))
@@ -1791,7 +1840,8 @@ winctl(void *arg)
 				m = (Mousestate){w->mc.Mouse, w->mouse.counter};
 
 			w->mouse.lastcounter = m.counter;
-			send(mrm.cm, &m.Mouse);
+			mm.Mouse = m.Mouse;
+			send(mrm.cm, &mm);
 			continue;
 		case WCtl:
 			if(wctlmesg(w, wcm.type, wcm.r, wcm.p) == Exited){
