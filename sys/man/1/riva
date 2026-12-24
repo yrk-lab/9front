@@ -192,6 +192,7 @@ Button 1 on a miniature goes to its desktop; button 1 on the
 after them adds one.
 Button 2 on the current desktop's miniature hides all its windows
 but the current one, and again brings back just those.
+Button 3 on a miniature is the button 3 menu, as on the backdrop.
 The keys Super-Left and Super-Right go to the desktop before and
 after, Super-1 to Super-4 to that desktop, Super-N adds one,
 Super-Up is
@@ -312,6 +313,12 @@ that of
 is hollow with corner brackets, its cursor has a corner, and the
 window being resized stays put, without its marks, until the button
 is let go.
+A click instead of a sweep sizes it by what it lands on: on another
+window, to that window's size; on the backdrop, to the whole
+desktop; on a desktop on the bar, to the whole desktop and onto
+that desktop; on a fullscreen space, fullscreen.
+The cursor shows which, before the button is let go: two boxes,
+a box with a band, the box with an arrow, or four corners.
 .PP
 Moving a window,
 by

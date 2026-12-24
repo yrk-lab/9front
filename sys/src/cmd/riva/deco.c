@@ -976,6 +976,8 @@ barclick(Mouse *m)
 				deskgo(d);
 			else if((b & 2) && d == curdesk && input != nil)
 				desksolo(input, !desksoloed(input));
+			else if(b & 4)
+				button3menu();
 			return 1;
 		}
 	if(ptinrect(m->xy, plusr)){
