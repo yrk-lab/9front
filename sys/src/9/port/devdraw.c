@@ -508,6 +508,21 @@ drawscreenused(void)
 	return 0;
 }
 
+/* whether a client other than cl has its screen on the display; with drawlock held */
+static int
+drawscreenother(Client *cl)
+{
+	DScreen *ds;
+
+	if(screenimage == nil)
+		return 0;
+	for(ds=dscreen; ds!=nil; ds=ds->next)
+		if(ds->owner != cl && ds->screen->image->layer == nil
+		&& ds->screen->image->data == screenimage->data)
+			return 1;
+	return 0;
+}
+
 /*
  * the client that made a screen on the display is gone, its window
  * system with it: the windows its programs still hold are put off
@@ -538,6 +553,16 @@ drawwsysgone(Client *cl)
 			n++;
 		while(n-- > 0 && (l = s->rearmost) != nil)
 			memlorigin(l, l->r.min, far);
+		/*
+		 * a program run outside a window system that is still on
+		 * the display: what it covered is that one's to show again
+		 */
+		if(drawscreenother(cl)){
+			for(c=comps; c!=nil; c=c->next)
+				if(c->ds->owner != cl && c->ds->screen->image->data == screenimage->data)
+					compdamage(c, s->image->r);
+			continue;
+		}
 		if(drawscreengone != nil)
 			drawscreengone();
 	}
