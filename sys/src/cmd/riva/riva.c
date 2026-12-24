@@ -23,6 +23,7 @@ void		unhide(int);
 void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
+static void	newwin(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -1173,7 +1174,7 @@ menuwith(int but)
 	case -1:
 		break;
 	case New:
-		new(sweep(nil, nil), FALSE, scrolling, 0, nil, "/bin/rc", nil);
+		newwin();
 		break;
 	case Reshape:
 		resize();
@@ -1414,7 +1415,7 @@ Out:
 }
 
 
-/* what a click at p means to Resize */
+/* what a click at p means to Resize or New */
 enum
 {
 	Pnone,
@@ -1430,7 +1431,7 @@ static int	sizeat(Window*, Point, Rectangle*, int*);
 static int	sweepclick;	/* Resize's sweep ended in a click, */
 static Point	sweepat;	/* there */
 
-/* the cursor for Resize at p, without a band */
+/* the cursor for Resize of w, or New if w is nil, at p, without a band */
 static void
 sizehint(Window *w, Point p)
 {
@@ -1446,13 +1447,16 @@ sizehint(Window *w, Point p)
 	Rectangle r;
 	int d;
 
-	riosetcursor(c[sizeat(w, p, &r, &d)]);
+	int k;
+
+	k = sizeat(w, p, &r, &d);
+	riosetcursor(k == Pnone && w == nil? &newcursor : c[k]);
 }
 
 /*
  * sweep a rectangle with button 3, or, from *start, button 1 (it
  * is down already); a new window's or, if w is not nil, w's new
- * size.  For w, a click that shows no band sets sweepclick
+ * size.  A click with button 3 that shows no band sets sweepclick
  */
 Image*
 sweep(Window *w, Point *start)
@@ -1474,8 +1478,7 @@ sweep(Window *w, Point *start)
 		but = 1;
 	}else{
 		while(mouse->buttons == 0){
-			if(w != nil)
-				sizehint(w, mouse->xy);
+			sizehint(w, mouse->xy);
 			readmouse(mousectl);
 		}
 		p0 = onscreen(mouse->xy);
@@ -1483,22 +1486,22 @@ sweep(Window *w, Point *start)
 	}
 	p = p0;
 	r = Rpt(p0, p0);
-	if(w != nil)
+	if(start == nil)
 		sizehint(w, mouse->xy);
 	while(mouse->buttons == but){
 		if(!eqpt(mouse->xy, p)){
 			p = onscreen(mouse->xy);
 			r = canonrect(Rpt(p0, p));
 			band(r, w != nil);
-			if(w != nil && bandshown(r))
-				riosetcursor(&sizecursor);
-			else if(w != nil)
+			if(bandshown(r))
+				riosetcursor(w != nil? &sizecursor : &newcursor);
+			else if(start == nil)
 				sizehint(w, mouse->xy);
 		}
 		readmouse(mousectl);
 	}
 	bandend();
-	if(w != nil && mouse->buttons == 0 && !bandshown(r)){
+	if(start == nil && mouse->buttons == 0 && !bandshown(r)){
 		sweepclick = 1;
 		sweepat = mouse->xy;
 		goto Rescue;
@@ -2115,9 +2118,10 @@ confirmexit(void)
 }
 
 /*
- * what a click at p means to Resize of w: another window's size,
- * the desktop's, the desktop's on desktop *d on the bar, w's own
- * monitor's only, or fullscreen for a fullscreen space; *r the size
+ * what a click at p means to Resize of w, or New if w is nil:
+ * another window's size, the desktop's, the desktop's on desktop
+ * *d on the bar (w's own monitor's only), or fullscreen for a
+ * fullscreen space or the bar's +; *r the size
  */
 static int
 sizeat(Window *w, Point p, Rectangle *r, int *d)
@@ -2128,18 +2132,20 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 	/* curmon is p's after it */
 	e = deskunder(p);
 	if(e >= 0){
-		if(curmonn() != w->mon)
+		if(w != nil && curmonn() != w->mon)
 			return Pnone;
 		*d = e;
 		*r = deskr;
 		return deskfrom[e] != 0? Pspace : Pdesk;
 	}
-	if(barplus(p))
-		return curmonn() == w->mon? Pplus : Pnone;
+	if(barplus(p)){
+		*r = deskr;
+		return w == nil || curmonn() == w->mon? Pplus : Pnone;
+	}
 	if(barunder(p))
 		return Pnone;
 	v = wpointto(p);
-	if(v == w)
+	if(w != nil && v == w)
 		return w->fullscreen? Prestore : Pnone;
 	if(v != nil){
 		*r = v->screenr;
@@ -2183,6 +2189,37 @@ sizeto(Window *w, Point p)
 	wcurrent(w);
 	wsendctlmesg(w, Reshaped, i->r, i);
 	if(k == Pdesk && d != w->desk){
+		waitdrawn(w, i);
+		deskmove(w, d);
+	}
+}
+
+/*
+ * New: a window swept, or sized by a click as Resize's (a click
+ * on a window being only its size), with a shell
+ */
+static void
+newwin(void)
+{
+	Window *w;
+	Image *i;
+	Rectangle r;
+	int d, k;
+
+	i = sweep(nil, nil);
+	k = Pnone;
+	if(i == nil && sweepclick){
+		k = sizeat(nil, sweepat, &r, &d);
+		if(k == Pnone || k == Prestore)
+			return;
+		i = allocwindow(wscreen, r, Refbackup, DNofill);
+	}
+	w = new(i, FALSE, scrolling, 0, nil, "/bin/rc", nil);
+	if(w == nil)
+		return;
+	if(k == Pspace || k == Pplus)
+		wfullscreen(w);
+	else if(k == Pdesk && d != w->desk){
 		waitdrawn(w, i);
 		deskmove(w, d);
 	}
