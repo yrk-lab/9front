@@ -298,6 +298,8 @@ do with button 3 from button 3, which suits a touchpad or a touch
 screen.
 Another button pressed with the one the menu was opened with
 cancels it.
+A tap of button 1, let go where it went down, picks nothing: the
+menu stays for a tap on an item, and a tap elsewhere puts it away.
 The rubber band of
 .B New
 is faintly filled with its own colour and its cursor has a plus;
