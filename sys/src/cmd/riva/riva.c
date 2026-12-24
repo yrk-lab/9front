@@ -825,7 +825,8 @@ mousethread(void*)
 				xy.y = mouse->xy.y + (winput->i->r.min.y-winput->screenr.min.y);
 
 				/* the up and down scroll buttons are not subject to the usual rules */
-				if((mouse->buttons&(8|16)) && !winput->mouseopen)
+				if((mouse->buttons&(8|16)) && !winput->mouseopen
+				&& !(barunder(mouse->xy) && volat(mouse->xy)))
 					goto Sending;
 
 				inside = ptinrect(mouse->xy, insetrect(winput->screenr, Selborder));

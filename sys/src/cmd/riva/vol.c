@@ -35,6 +35,7 @@ static int	muted;
 static Rectangle	volr;	/* on the bar */
 static Image	*volshown;	/* the level under the item */
 static Channel	*volc;	/* chan(ulong): a show, for voltimer */
+static vlong	voluntil;	/* when it goes, ms: Showms after the last change */
 
 /* /dev/volume's mix or master into vol; 0 if there is none */
 static int
@@ -308,6 +309,7 @@ volshow(void)
 	if(!volok || Dx(volr) == 0)
 		return;
 	volshowdraw();
+	voluntil = nsec()/1000000 + Showms;
 	if(volc != nil)
 		nbsendul(volc, 1);
 }
@@ -324,12 +326,13 @@ volhide(void)
 static void
 voltimer(void*)
 {
+	vlong d;
+
 	threadsetname("voltimer");
 	for(;;){
 		recvul(volc);
-		do
-			sleep(Showms);
-		while(nbrecvul(volc) != 0);
+		while((d = voluntil - nsec()/1000000) > 0)
+			sleep(d);
 		sendul(cmdc, Cvolhide);
 	}
 }
@@ -340,7 +343,7 @@ volinit(void)
 	lock(&vollk);
 	volok = volget();
 	unlock(&vollk);
-	volc = chancreate(sizeof(ulong), 4);
+	volc = chancreate(sizeof(ulong), 1);
 	proccreate(voltimer, nil, STACK);
 }
 
@@ -454,7 +457,9 @@ barlevel(Vpanel *p, int x)
 /*
  * the panel under the item: a click or a drag on the bar sets the
  * level, a click on Mute or Sound mutes or not, the wheel and Left
- * and Right step it, m mutes; a click outside or Escape closes it
+ * and Right step it, m mutes, and the volume keys, which come here
+ * and not to shortcuts, do the same; a click outside or Escape
+ * closes it
  */
 void
 volpanel(void)
@@ -479,8 +484,9 @@ volpanel(void)
 	if(w < 220)
 		w = 220;
 	memset(&p, 0, sizeof p);
-	p.r = volframe(16+w+16, 6+lh+5+sh+6+lh+6+1+8+font->height+10);
-	y = p.r.min.y+6+lh+5;
+	/* the rows 6 below the rule, as the displays panel's */
+	p.r = volframe(16+w+16, 10+lh+1+6+sh+6+lh+6+1+8+font->height+10);
+	y = p.r.min.y+10+lh+1+6;
 	p.sound = Rect(p.r.min.x+8, y, p.r.max.x-8, y+sh);
 	p.lbar = Rect(p.sound.min.x+8+ih*24/29+14, y+6+font->height+3, p.sound.max.x-8, y+6+font->height+11);
 	y += sh+6;
@@ -511,11 +517,11 @@ volpanel(void)
 			free(s);
 			if(ch == Kesc || ch == '\n')
 				break;
-			if(ch == Kleft || ch == Kdown)
+			if(ch == Kleft || ch == Kdown || ch == Kvoldn)
 				volstep(-Step);
-			else if(ch == Kright || ch == Kup)
+			else if(ch == Kright || ch == Kup || ch == Kvolup)
 				volstep(Step);
-			else if(ch == 'm' || ch == 'M')
+			else if(ch == 'm' || ch == 'M' || ch == Kmute)
 				volmute(-1);
 			else
 				continue;
