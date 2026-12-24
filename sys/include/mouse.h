@@ -16,7 +16,7 @@ struct	Mouse
 
 struct	Gesture
 {
-	int	phase;	/* b begin, m move, e end, c cancelled */
+	int	phase;	/* b begin, m move, f move without fingers, e end, c cancelled */
 	int	n;	/* fingers */
 	Point	d;	/* travel since b */
 	ulong	msec;
@@ -51,6 +51,8 @@ extern Mousectl*	initmouse(char*, Image*);
 extern void		moveto(Mousectl*, Point);
 extern int			readmouse(Mousectl*);
 extern void		closemouse(Mousectl*);
+extern void		newgesture(Mousectl*, Gesture*);
+extern int		gesturelines(Gesture*, int*, int);
 extern void		setcursor(Mousectl*, Cursor*);
 extern void		drawgetrect(Rectangle, int);
 extern Rectangle	getrect(int, Mousectl*);

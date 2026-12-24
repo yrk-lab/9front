@@ -1,6 +1,6 @@
 .TH EVENT 2
 .SH NAME
-event, einit, estart, estartfn, etimer, eread, emouse, ekbd, ecanread, ecanmouse, ecankbd, ereadmouse, eatomouse, eresized, egetrect, edrawgetrect, emenuhit, eenter, emoveto, esetcursor, Event, Mouse, Menu \- graphics events
+event, einit, estart, estartfn, etimer, egesture, gesturelines, eread, emouse, ekbd, ecanread, ecanmouse, ecankbd, ereadmouse, eatomouse, eresized, egetrect, edrawgetrect, emenuhit, eenter, emoveto, esetcursor, Event, Mouse, Menu \- graphics events
 .SH SYNOPSIS
 .nf
 .PP
@@ -50,6 +50,12 @@ ulong	estartfn(ulong key, int fd, int n,
 .PP
 .B
 ulong	etimer(ulong key, int n)
+.PP
+.B
+ulong	egesture(ulong key)
+.PP
+.B
+int	gesturelines(Gesture *g, int *y, int h)
 .PP
 .B
 ulong	eread(ulong keys, Event *e)
@@ -232,6 +238,23 @@ starts a repeating timer with a period of
 milliseconds; it returns the timer event key, or zero if it fails.
 Only one timer can be started.
 Extra timer events are not queued and the timer channel has no associated data.
+.PP
+.I Egesture
+asks for touch gestures, among them two fingers scrolling
+(see
+.IR mouse (3)),
+and returns their event key,
+or zero if the mouse file does not give them.
+The event's
+.B v
+points to a
+.BR Gesture ,
+good until the next event, whose fields and use, and
+.IR gesturelines ,
+are as in
+.IR mouse (2);
+moves not yet read are merged into the newest.
+The mouse must have been initialized.
 .PP
 .I Eread
 waits for the next event specified by the mask
