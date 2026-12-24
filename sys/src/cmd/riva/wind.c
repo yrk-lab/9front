@@ -507,8 +507,8 @@ wrefresh(Window *w)
 	wborder(w);
 	r = insetrect(w->i->r, Selborder);
 	draw(w->i, r, w->cols[BACK], nil, r.min);
+	w->ticked = 0;	/* before wfill, which may draw it */
 	wfill(w);
-	w->ticked = 0;
 	w->holdorg = w->org;
 	w->holdn = w->nchars;
 	if(w->p0 > 0)
