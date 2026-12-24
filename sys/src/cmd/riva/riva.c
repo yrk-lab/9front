@@ -1428,9 +1428,41 @@ Out:
 }
 
 
+/* what a click at p means to Resize */
+enum
+{
+	Pnone,
+	Pwin,	/* another window's size */
+	Pback,	/* the desktop's: maximised */
+	Pdesk,	/* that, on desktop *d */
+	Pspace,	/* fullscreen */
+};
+
+static int	sizeat(Window*, Point, Rectangle*, int*);
+static int	sweepclick;	/* Resize's sweep ended in a click, */
+static Point	sweepat;	/* there */
+
+/* the cursor for Resize at p, without a band */
+static void
+sizehint(Window *w, Point p)
+{
+	static Cursor *c[] = {
+	[Pnone]	&sizecursor,
+	[Pwin]	&copycursor,
+	[Pback]	&maxcursor,
+	[Pdesk]	&deskcursor,
+	[Pspace]	&fullszcursor,
+	};
+	Rectangle r;
+	int d;
+
+	riosetcursor(c[sizeat(w, p, &r, &d)]);
+}
+
 /*
  * sweep a rectangle with button 3, or, from *start, button 1 (it
- * is down already); a new window's or, if w is not nil, w's new size
+ * is down already); a new window's or, if w is not nil, w's new
+ * size.  For w, a click that shows no band sets sweepclick
  */
 Image*
 sweep(Window *w, Point *start)
@@ -1441,6 +1473,7 @@ sweep(Window *w, Point *start)
 	int but;
 
 	menuing = TRUE;
+	sweepclick = 0;
 	riosetcursor(w!=nil? &sizecursor : &newcursor);
 	if(w != nil){
 		w->sizing = TRUE;
@@ -1450,22 +1483,36 @@ sweep(Window *w, Point *start)
 		p0 = onscreen(*start);
 		but = 1;
 	}else{
-		while(mouse->buttons == 0)
+		while(mouse->buttons == 0){
+			if(w != nil)
+				sizehint(w, mouse->xy);
 			readmouse(mousectl);
+		}
 		p0 = onscreen(mouse->xy);
 		but = 4;
 	}
 	p = p0;
 	r = Rpt(p0, p0);
+	if(w != nil)
+		sizehint(w, mouse->xy);
 	while(mouse->buttons == but){
 		if(!eqpt(mouse->xy, p)){
 			p = onscreen(mouse->xy);
 			r = canonrect(Rpt(p0, p));
 			band(r, w != nil);
+			if(w != nil && bandshown(r))
+				riosetcursor(&sizecursor);
+			else if(w != nil)
+				sizehint(w, mouse->xy);
 		}
 		readmouse(mousectl);
 	}
 	bandend();
+	if(w != nil && mouse->buttons == 0 && !bandshown(r)){
+		sweepclick = 1;
+		sweepat = mouse->xy;
+		goto Rescue;
+	}
 	if(mouse->buttons != 0 || !goodrect(r))
 		goto Rescue;
 	/* an old window's picture kept till it draws its new size */
@@ -2077,6 +2124,80 @@ confirmexit(void)
 		send(exitchan, nil);
 }
 
+/*
+ * what a click at p means to Resize of w: another window's size,
+ * the desktop's, the desktop's on desktop *d on the bar, w's own
+ * monitor's only, or fullscreen for a fullscreen space; *r the size
+ */
+static int
+sizeat(Window *w, Point p, Rectangle *r, int *d)
+{
+	Window *v;
+	int e;
+
+	/* curmon is p's after it */
+	e = deskunder(p);
+	if(e >= 0){
+		if(curmonn() != w->mon)
+			return Pnone;
+		*d = e;
+		*r = deskr;
+		return deskfrom[e] != 0? Pspace : Pdesk;
+	}
+	if(barunder(p))
+		return Pnone;
+	v = wpointto(p);
+	if(v == w)
+		return Pnone;
+	if(v != nil){
+		*r = v->screenr;
+		return Pwin;
+	}
+	*r = deskr;
+	return Pback;
+}
+
+/* w sized by a click at p, as sizeat says */
+static void
+sizeto(Window *w, Point p)
+{
+	Rectangle r;
+	Image *i;
+	int d, k, sp;
+
+	k = sizeat(w, p, &r, &d);
+	if(k == Pnone)
+		return;
+	if(k == Pspace){
+		if(!w->fullscreen)
+			wfullscreen(w);
+		return;
+	}
+	if(w->fullscreen){
+		/* its space goes: the desktops after it move down one */
+		sp = w->desk;
+		fullout(w);
+		w->fullscreen = 0;
+		if(k == Pdesk && d > sp)
+			d--;
+	}
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
+	if(i == nil)
+		return;
+	wcurrent(w);
+	wsendctlmesg(w, Reshaped, i->r, i);
+	if(k == Pdesk && d != w->desk){
+		waitdrawn(w, i);
+		deskmove(w, d);
+	}
+}
+
+/*
+ * Resize: the window clicked, then its new size swept, or clicked:
+ * on another window, its size; on the backdrop, the desktop's; on
+ * a desktop on the bar, that and on that desktop; on a fullscreen
+ * space, fullscreen
+ */
 void
 resize(void)
 {
@@ -2088,7 +2209,9 @@ resize(void)
 		return;
 	incref(w);
 	i = sweep(w, nil);
-	if(i!=nil){
+	if(i == nil && sweepclick)
+		sizeto(w, sweepat);
+	else if(i!=nil){
 		if(w->fullscreen)
 			fullout(w);
 		w->fullscreen = 0;
