@@ -4,6 +4,7 @@
 typedef struct	Cursor Cursor;
 typedef struct	Event Event;
 typedef struct	Menu Menu;
+typedef struct	Gesture Gesture;
 
 enum
 {
@@ -21,6 +22,14 @@ struct	Mouse
 {
 	int	buttons;	/* bit array: LMR=124 */
 	Point	xy;
+	ulong	msec;
+};
+
+struct	Gesture
+{
+	int	phase;	/* b begin, m move, f move without fingers, e end, c cancelled */
+	int	n;	/* fingers */
+	Point	d;	/* travel since b */
 	ulong	msec;
 };
 
@@ -47,6 +56,8 @@ extern void	 einit(ulong);
 extern ulong	 estart(ulong, int, int);
 extern ulong	 estartfn(ulong, int, int, int (*fn)(int, Event*, uchar*, int));
 extern ulong	 etimer(ulong, int);
+extern ulong	 egesture(ulong);
+extern int	 gesturelines(Gesture*, int*, int);
 extern ulong	 event(Event*);
 extern ulong	 eread(ulong, Event*);
 extern Mouse	 emouse(void);

@@ -32,6 +32,8 @@ char user[] = "kb";
 
 typedef struct Hiddev Hiddev;
 typedef struct Touch Touch;
+typedef struct Fling Fling;
+typedef struct Travel Travel;
 struct Hiddev
 {
 	Dev*	dev;		/* usb device*/
@@ -56,6 +58,36 @@ struct Hiddev
 	Touch	*touch;		/* only for touch screens and pads */
 	int	pad;		/* fingers move the pointer relatively */
 	int	apple;		/* Apple trackpad in multitouch mode */
+	Fling	*fling;		/* scrolling on after the fingers left */
+};
+
+/*
+ * Two fingers flicked: flingproc goes on with their gesture, slower
+ * and slower, till it is as good as still or a finger lands.
+ */
+struct Fling
+{
+	QLock;
+	Rendez	r;
+	int	fd;		/* its own mousein */
+	int	on;
+	int	die;
+	int	pad;
+	vlong	t0;		/* when the fingers left, ns */
+	double	x0;		/* their travel till then */
+	double	y0;
+	double	vx;		/* and speed, a ms */
+	double	vy;
+	double	min;		/* the speed to stop at */
+	vlong	x;		/* the travel last sent */
+	vlong	y;
+};
+
+struct Travel
+{
+	vlong	t;	/* ms */
+	vlong	x;
+	vlong	y;
 };
 
 struct Touch
@@ -71,10 +103,16 @@ struct Touch
 	int	gy;
 	int	gdx;	/* their travel since */
 	int	gdy;
-	int	two;	/* sy, t2 are set */
+	int	two;	/* t2 is set */
 	vlong	t2;	/* when the second finger came, ms */
-	int	sy;	/* two fingers' mean y at the last scroll step */
-	int	scrolled;
+	int	scrolling;	/* two fingers' gesture is going on */
+	int	scrolled;	/* there was one since the first finger came */
+	int	axis;	/* it goes along: 1 x, 2 y, 3 either */
+	int	caught;	/* the first finger stopped a fling: it is no click */
+	vlong	sx;	/* two fingers' mean travel */
+	vlong	sy;
+	Travel	past[8];	/* the last of it, for the speed when they leave */
+	uint	npast;
 	vlong	t0;	/* when the first finger came, ms */
 
 	/* pads, and the screen's ly, on for scrolling */
@@ -477,6 +515,12 @@ hdfatal(Hiddev *f, char *sts)
 		fprint(2, "%s: exiting\n", argv0);
 	if(f->repeatc != nil)
 		sendul(f->repeatc, Diemsg);
+	if(f->fling != nil){
+		qlock(f->fling);
+		f->fling->die = 1;
+		rwakeup(&f->fling->r);
+		qunlock(f->fling);
+	}
 	hdfree(f);
 	threadexits(sts);
 }
@@ -735,7 +779,8 @@ keykey(ushort *a, ushort k, int n)
 enum {
 	Tpress	= 60,		/* ms a lone finger waits before pressing button 1 */
 	Thold	= 400,		/* ms two fingers rest before pressing button 3 */
-	Tstep	= (1<<30)/13,	/* two fingers' travel per scroll step, 5 mm on a 7" panel */
+	Tscroll	= (1<<30)/50,	/* two fingers' travel that makes a gesture */
+	Tspeed	= 60,		/* ms their speed is taken over */
 
 	/* pads */
 	Ttap	= 250,		/* ms a tap may last */
@@ -743,36 +788,203 @@ enum {
 	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
 	Twobble	= (1<<30)/320,	/* a clicked finger's wobble, 0.25 mm */
 	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
-	Padstep	= (1<<30)/16,	/* two fingers' travel per scroll step, 5 mm */
 	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
 };
 
-static void
-gesture(Hiddev *f, Touch *t, int phase)
+static int
+openmousein(Hiddev *f)
 {
-	char buf[64];
-
 	if(f->minfd < 0){
 		f->minfd = open("/dev/mousein", OWRITE);
 		if(f->minfd < 0)
 			hdfatal(f, "open /dev/mousein");
 	}
-	seprint(buf, buf+sizeof(buf), "g%d %c %d %d", t->g, phase, t->gdx, t->gdy);
-	write(f->minfd, buf, strlen(buf));
+	return f->minfd;
+}
+
+static void
+gesture(Hiddev *f, Touch *t, int phase)
+{
+	fprint(openmousein(f), "g%d %c %d %d", t->g, phase, t->gdx, t->gdy);
 }
 
 static void
 mousein(Hiddev *f, int c, int x, int y, int b)
 {
-	char buf[64];
+	fprint(openmousein(f), "%c%11d %11d %11d", c, x, y, b);
+}
 
-	if(f->minfd < 0){
-		f->minfd = open("/dev/mousein", OWRITE);
-		if(f->minfd < 0)
-			hdfatal(f, "open /dev/mousein");
+/*
+ * Two fingers' travel: a pad's in pixels, as far as the pointer
+ * goes slowly moved; a screen's scaled, to stay under the fingers
+ */
+static void
+scrollin(int fd, int pad, int phase, vlong x, vlong y)
+{
+	if(pad)
+		fprint(fd, "G2 %c %lld %lld", phase, x*Padpx / (1LL<<31), y*Padpx / (1LL<<31));
+	else
+		fprint(fd, "g2 %c %lld %lld", phase, x, y);
+}
+
+/* the speed falls to 0.998 of itself each ms */
+#define	Decay	499.5	/* ms: -1/ln(0.998) */
+
+static void
+flingproc(void *a)
+{
+	Fling *g = a;
+	double t, e;
+
+	threadsetname("flingproc");
+	qlock(g);
+	while(!g->die){
+		if(!g->on){
+			rsleep(&g->r);
+			continue;
+		}
+		t = (nsec() - g->t0) / 1000000.0;
+		if(t < 0)	/* the clock was set */
+			t = 10*Decay;
+		e = exp(-t/Decay);
+		g->x = g->x0 + g->vx*Decay*(1-e);
+		g->y = g->y0 + g->vy*Decay*(1-e);
+		if((fabs(g->vx) + fabs(g->vy))*e < g->min){
+			g->on = 0;
+			scrollin(g->fd, g->pad, 'e', g->x, g->y);
+			continue;
+		}
+		scrollin(g->fd, g->pad, 'f', g->x, g->y);
+		qunlock(g);
+		sleep(10);
+		qlock(g);
 	}
-	seprint(buf, buf+sizeof(buf), "%c%11d %11d %11d", c, x, y, b);
-	write(f->minfd, buf, strlen(buf));
+	qunlock(g);
+	close(g->fd);
+	free(g);
+}
+
+/* a finger landed: stop where it is */
+static void
+flingstop(Hiddev *f, Touch *t)
+{
+	Fling *g;
+
+	if((g = f->fling) == nil)
+		return;
+	qlock(g);
+	if(g->on){
+		g->on = 0;
+		scrollin(g->fd, g->pad, 'e', g->x, g->y);
+		t->caught = 1;
+	}
+	qunlock(g);
+}
+
+/*
+ * The two fingers' gesture is over: with e as they left, slowly,
+ * or c for another gesture's sake; or it goes on without them.
+ */
+static void
+scrollend(Hiddev *f, Touch *t, int phase, vlong now)
+{
+	Fling *g;
+	double vx, vy, min;
+	Travel p, last;
+	uint i, n;
+
+	if(!t->scrolling)
+		return;
+	t->scrolling = 0;
+	vx = vy = 0;
+	last = t->past[(t->npast-1) % nelem(t->past)];
+	if(phase == 'e' && now - last.t <= Tspeed/2){
+		n = t->npast < nelem(t->past) ? t->npast : nelem(t->past);
+		for(i = n; i > 1; i--){
+			p = t->past[(t->npast-i) % nelem(t->past)];
+			if(last.t > p.t && last.t - p.t <= Tspeed){
+				vx = (double)(last.x - p.x) / (last.t - p.t);
+				vy = (double)(last.y - p.y) / (last.t - p.t);
+				break;
+			}
+		}
+	}
+	/* a fifth of a pad's or a screen's width a second is a flick */
+	min = (double)(1LL<<31) / 5000;
+	if(fabs(vx) + fabs(vy) >= min){
+		if((g = f->fling) == nil){
+			g = emallocz(sizeof(Fling), 1);
+			g->r.l = g;
+			g->pad = f->pad;
+			g->min = min/10;
+			g->fd = open("/dev/mousein", OWRITE);
+			if(g->fd < 0 || proccreate(flingproc, g, Stack) < 0){
+				close(g->fd);
+				free(g);
+				g = nil;
+			}
+			f->fling = g;
+		}
+		if(g != nil){
+			qlock(g);
+			g->x0 = g->x = t->sx;
+			g->y0 = g->y = t->sy;
+			g->vx = vx;
+			g->vy = vy;
+			g->t0 = nsec();
+			g->on = 1;
+			rwakeup(&g->r);
+			qunlock(g);
+			t->sx = t->sy = 0;
+			return;
+		}
+	}
+	scrollin(openmousein(f), f->pad, phase, t->sx, t->sy);
+	t->sx = t->sy = 0;
+}
+
+/* do two fingers scroll, having gone dx, dy further? */
+static int
+scrolls(Touch *t, vlong dx, vlong dy)
+{
+	if(t->scrolling)
+		return 1;
+	dx += t->sx;
+	dy += t->sy;
+	return dx >= Tscroll || dx <= -Tscroll || dy >= Tscroll || dy <= -Tscroll;
+}
+
+/*
+ * Two fingers went dx, dy further: once they have gone Tscroll
+ * it is a gesture, kept to the axis they began along unless that
+ * was neither.  A program scrolls by it (see mouse(3)).
+ */
+static void
+scroll(Hiddev *f, Touch *t, vlong dx, vlong dy, vlong now)
+{
+	vlong ax, ay;
+	int on;
+
+	on = scrolls(t, dx, dy);
+	if((t->axis & 1) || !t->scrolling)
+		t->sx += dx;
+	if((t->axis & 2) || !t->scrolling)
+		t->sy += dy;
+	if(!on)
+		return;
+	if(!t->scrolling){
+		ax = t->sx < 0 ? -t->sx : t->sx;
+		ay = t->sy < 0 ? -t->sy : t->sy;
+		t->axis = ay > 2*ax ? 2 : ax > 2*ay ? 1 : 3;
+		t->sx = t->sy = 0;
+		t->npast = 0;
+		t->scrolling = t->scrolled = 1;
+		flingstop(f, t);
+		scrollin(openmousein(f), f->pad, 'b', 0, 0);
+	}else if(dx != 0 || dy != 0)
+		scrollin(f->minfd, f->pad, 'm', t->sx, t->sy);
+	t->past[t->npast % nelem(t->past)] = (Travel){now, t->sx, t->sy};
+	t->npast++;
 }
 
 /*
@@ -813,7 +1025,7 @@ fingers3(Hiddev *f, Touch *t, int n, vlong sx, vlong sy)
 /*
  * One finger points and holds button 1 (pressed after Tpress,
  * so a second finger coming just after makes no click).  Two
- * fingers dragged up or down turn the wheel; two fingers tapped
+ * fingers dragged scroll what is under them; two fingers tapped
  * (lifted sooner than Thold, not scrolled) are a button 3 click
  * under the first; two fingers resting for Thold press button 3
  * where the pointer is, then the first
@@ -830,14 +1042,14 @@ touchscreen(Hiddev *f, Hidreport *p)
 {
 	Touch *t;
 	Hidslot *s;
-	int i, n, m, id, on, dy;
-	vlong now, sx, sy, my;
+	int i, n, m, id, on;
+	vlong now, sx, sy, mx, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
 	n = m = on = 0;
-	sx = sy = my = 0;
+	sx = sy = mx = my = 0;
 	s = nil;
 	for(i = 0; i < p->ns; i++){
 		if(p->s[i].usage != 0x0D0022 || (p->s[i].abs & 3) != 3)
@@ -846,9 +1058,11 @@ touchscreen(Hiddev *f, Hidreport *p)
 			s = &p->s[i];
 		id = p->s[i].id & 15;
 		if(t->on & 1<<id){
+			mx += (int)((uint)p->s[i].x - (uint)t->lx[id]);
 			my += (int)((uint)p->s[i].y - (uint)t->ly[id]);
 			m++;
 		}
+		t->lx[id] = p->s[i].x;
 		t->ly[id] = p->s[i].y;
 		on |= 1<<id;
 		sx += (uint)p->s[i].x;
@@ -864,7 +1078,10 @@ touchscreen(Hiddev *f, Hidreport *p)
 			return;
 		if(t->g > 0)
 			gesture(f, t, 'e');
-		if(t->most >= 2){
+		scrollend(f, t, 'e', now);
+		if(t->caught && t->b == 0){
+			/* it only stopped the scrolling */
+		}else if(t->most >= 2){
 			if(t->b != 0)
 				mousein(f, 'a', t->x, t->y, 0);
 			else if(t->most == 2 && t->two && !t->scrolled){
@@ -884,11 +1101,13 @@ touchscreen(Hiddev *f, Hidreport *p)
 	if(!t->down){
 		t->down = 1;
 		t->t0 = now;
+		flingstop(f, t);
 	}
 	if(n > t->most)
 		t->most = n;
 
 	if(t->most >= 3){
+		scrollend(f, t, 'c', now);
 		if(t->b != 0){
 			t->b = 0;
 			mousein(f, 'a', t->x, t->y, 0);
@@ -898,6 +1117,8 @@ touchscreen(Hiddev *f, Hidreport *p)
 	}
 
 	if(t->most == 1){
+		if(t->caught)
+			return;
 		t->x = s->x;
 		t->y = s->y;
 		t->at = 1;
@@ -918,11 +1139,12 @@ touchscreen(Hiddev *f, Hidreport *p)
 		t->b = 0;
 		mousein(f, 'a', t->x, t->y, 0);
 	}
-	if(n < 2)
+	if(n < 2){
+		scrollend(f, t, 'e', now);
 		return;
+	}
 	if(!t->two){
 		t->two = 1;
-		t->sy = 0;
 		t->t2 = now;
 		if(!t->at){
 			/* both came at once: a click goes under the first */
@@ -934,15 +1156,16 @@ touchscreen(Hiddev *f, Hidreport *p)
 	}
 	/*
 	 * the mean travel of the fingers in this report and the last,
-	 * so one coming or going moves nothing; fingers moving up
-	 * scroll down, as the page follows them
+	 * so one coming or going moves nothing
 	 */
-	if(m > 0)
-		t->sy += my/m;
-	for(dy = t->sy; dy >= Tstep || dy <= -Tstep; dy = t->sy){
-		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
-		t->sy -= dy < 0 ? -Tstep : Tstep;
-		t->scrolled = 1;
+	if(m > 0){
+		if(!t->scrolled && scrolls(t, mx/m, my/m)){
+			/* what scrolls is what the fingers are on */
+			t->x = sx/n;
+			t->y = sy/n;
+			mousein(f, 'a', t->x, t->y, 0);
+		}
+		scroll(f, t, mx/m, my/m, now);
 	}
 	if(!t->scrolled && now - t->t2 >= Thold){
 		t->b = 4;
@@ -1005,8 +1228,8 @@ hyst(int *h, int v)
  * One finger points; a tap is button 1, a tap with two fingers
  * button 3, with three button 2.  The pad's own click is button
  * 1, 3 or 2 the same way, by the fingers down when it clicks,
- * and while it is held any finger drags.  Two fingers turn the
- * wheel; three or more make a gesture for the desktop, as on a
+ * and while it is held any finger drags.  Two fingers scroll;
+ * three or more make a gesture for the desktop, as on a
  * touch screen.
  */
 static void
@@ -1016,13 +1239,13 @@ touchpad(Hiddev *f, Hidreport *p)
 	Hidslot *s;
 	int i, n, m, id, on, moved, d, dd, dx, dy, click;
 	int fdx[16], fdy[16];
-	vlong now, sx, sy, my;
+	vlong now, sx, sy, mx, my;
 
 	if((t = f->touch) == nil)
 		t = f->touch = emallocz(sizeof(Touch), 1);
 	now = nsec()/1000000;
 	n = m = on = moved = d = dx = dy = click = 0;
-	sx = sy = my = 0;
+	sx = sy = mx = my = 0;
 	for(i = 0; i < p->ns; i++){
 		s = &p->s[i];
 		if(s->usage != 0x0D0022){
@@ -1037,6 +1260,7 @@ touchpad(Hiddev *f, Hidreport *p)
 			fdx[id] = s->x - t->lx[id];
 			fdy[id] = s->y - t->ly[id];
 			moved |= 1<<id;
+			mx += s->x - t->lx[id];
 			my += s->y - t->ly[id];
 			m++;
 			if(dd > d){
@@ -1065,6 +1289,7 @@ touchpad(Hiddev *f, Hidreport *p)
 		memset(t->acc, 0, sizeof(t->acc));
 		if(t->g > 0)
 			gesture(f, t, 'c');
+		scrollend(f, t, 'c', now);
 		t->g = -1;
 		t->b = n >= 3 ? 2 : n == 2 ? 4 : 1;
 		mousein(f, 'm', 0, 0, t->b);
@@ -1118,7 +1343,8 @@ touchpad(Hiddev *f, Hidreport *p)
 			return;
 		if(t->g > 0)
 			gesture(f, t, 'e');
-		if(t->b == 0 && t->g == 0 && !t->scrolled
+		scrollend(f, t, 'e', now);
+		if(t->b == 0 && t->g == 0 && !t->scrolled && !t->caught
 		&& now - t->t0 < Ttap && t->travel < Tslop){
 			/* a tap */
 			i = t->most >= 3 ? 2 : t->most == 2 ? 4 : 1;
@@ -1131,6 +1357,7 @@ touchpad(Hiddev *f, Hidreport *p)
 	if(!t->down){
 		t->down = 1;
 		t->t0 = now;
+		flingstop(f, t);
 	}
 	if(n > t->most)
 		t->most = n;
@@ -1138,6 +1365,7 @@ touchpad(Hiddev *f, Hidreport *p)
 		t->travel += d;
 
 	if(t->most >= 3){
+		scrollend(f, t, 'c', now);
 		/* a tap is no gesture: wait for some travel */
 		if(t->g == 0 && t->travel < Tslop)
 			return;
@@ -1150,20 +1378,17 @@ touchpad(Hiddev *f, Hidreport *p)
 			padmove(f, t, dx, dy);
 		return;
 	}
-	if(n < 2)
-		return;	/* the pointer stays until all have left */
+	if(n < 2){
+		/* the pointer stays until all have left */
+		scrollend(f, t, 'e', now);
+		return;
+	}
 	/*
 	 * the mean travel of the fingers in this report and the last,
-	 * so one coming or going moves nothing; fingers moving up
-	 * scroll down, as the page follows them
+	 * so one coming or going moves nothing
 	 */
 	if(m > 0)
-		t->sy += my/m;
-	for(dy = t->sy; dy >= Padstep || dy <= -Padstep; dy = t->sy){
-		mousein(f, 'm', 0, 0, dy < 0 ? 16 : 8);
-		t->sy -= dy < 0 ? -Padstep : Padstep;
-		t->scrolled = 1;
-	}
+		scroll(f, t, mx/m, my/m, now);
 }
 
 static void

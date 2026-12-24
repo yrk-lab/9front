@@ -273,6 +273,7 @@ threadmain(int argc, char *argv[])
 
 	timerinit();
 	litinit();
+	gestinit();
 	threadcreate(mousethread, nil, STACK);
 	threadcreate(winclosethread, nil, STACK);
 	filsys = filsysinit(xfidinit());
@@ -574,6 +575,8 @@ keyboardtap(void*)
 				shiftdown = utfrune(s+1, Kshift) != nil;
 				superdown = utfrune(s+1, Kmod4) != nil;
 			}
+			if(*s == 'c')
+				scrollstop();
 			if(kbdgrab != nil){
 				if(nbsendp(kbdgrab, s) != 1)
 					free(s);
@@ -750,7 +753,7 @@ keyboardhide(void)
 void
 mousethread(void*)
 {
-	int sending, inside, scrolling, moving;
+	int sending, inside, scrolling, moving, ev;
 	Window *w, *winput;
 	Image *i;
 	Point xy;
@@ -779,13 +782,16 @@ mousethread(void*)
 	alts[MCmd].c = cmdc;
 	alts[MCmd].v = &cmd;
 	alts[MCmd].op = CHANRCV;
-	alts[MGest].c = mousectl->gestc;
+	alts[MGest].c = gestc;
 	alts[MGest].v = &g;
 	alts[MGest].op = CHANRCV;
 	alts[NALT].op = CHANEND;
 
-	for(;;)
-	    switch(alt(alts)){
+	for(;;){
+	    mousefree = TRUE;
+	    ev = alt(alts);
+	    mousefree = FALSE;
+	    switch(ev){
 		case MReshape:
 			resized();
 			break;
@@ -796,6 +802,8 @@ mousethread(void*)
 			runcmd(cmd);
 			break;
 		case MMouse:
+			if(mouse->buttons)
+				scrollstop();
 			/* the monitor worked on is the mouse's */
 			if(mouse->buttons == 0 && nmon > 1 && monat(mouse->xy) != curmonn()){
 				setmon(monat(mouse->xy));
@@ -909,6 +917,7 @@ mousethread(void*)
 				readmouse(mousectl);
 			goto Again;	/* recalculate mouse position, cursor */
 		}
+	}
 }
 
 int

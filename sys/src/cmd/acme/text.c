@@ -1473,6 +1473,21 @@ textsetorigin(Text *t, uint org, int exact)
 		frdrawsel(t, frptofchar(t, t->p1-1), t->p1-1, t->p1, 1);
 }
 
+/* n lines on, but not off the end, or back if n is less than 0 */
+void
+textfollow(Text *t, int n)
+{
+	int i;
+
+	if(n < 0)
+		textsetorigin(t, textbacknl(t, t->org, -n), TRUE);
+	for(; n > 0 && t->org+t->nchars < t->file->nc; n -= i){
+		/* no more than what is in view at once */
+		i = min(n, max(t->nlines-1, 1));
+		textsetorigin(t, t->org+frcharofpt(t, Pt(t->r.min.x, t->r.min.y+i*t->font->height)), TRUE);
+	}
+}
+
 void
 textreset(Text *t)
 {

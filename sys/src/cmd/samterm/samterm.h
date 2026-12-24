@@ -55,6 +55,7 @@ enum Resource
 	RMouse,
 	RPlumb,
 	RResize,
+	RGest,
 	NRes,
 };
 
@@ -76,6 +77,7 @@ extern char	hostlock;
 extern char	hasunlocked;
 extern long	snarflen;
 extern Mousectl* mousectl;
+extern Gesture	gest;
 extern Keyboardctl* keyboardctl;
 extern Mouse*	mousep;
 extern long	modified;
@@ -102,6 +104,7 @@ void	outcmd(void);
 void	rinit(Rasp*);
 void	startnewfile(int, Text*);
 void	mouseunblock(void);
+void	gestunblock(void);
 void	kbdblock(void);
 void	hoststart(void);
 int	plumbstart(void);
@@ -121,6 +124,7 @@ int	xmenuhit(int, Menu*);
 void	buttons(int);
 int	getr(Rectangle*);
 void	extendsel(Flayer*);
+void	follow(Gesture*);
 void	current(Flayer*);
 void	duplicate(Flayer*, Rectangle, Font*, int);
 void	startfile(Text*);

@@ -513,6 +513,23 @@ coldragwin(Column *c, Window *w, int but)
     	winmousebut(w);
 }
 
+void
+colgesture(Column *c, Point p, Gesture *g)
+{
+	Window *w;
+	int i;
+
+	for(i=0; i<c->nw; i++){
+		w = c->w[i];
+		if(ptinrect(p, w->page.all)){
+			winlock(w, 'M');
+			pagegesture(&w->page, p, g);
+			winunlock(w);
+			return;
+		}
+	}
+}
+
 Text*
 colwhich(Column *c, Point p, Rune r, int key)
 {
