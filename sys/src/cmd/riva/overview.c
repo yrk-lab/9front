@@ -33,17 +33,42 @@ ring(Image *o, Rectangle r, Image *col)
 	border(o, insetrect(r, -4), 3, col, ZP);
 }
 
-/* draw src's rectangle sr into dr of dst, scaled by point sampling */
+/*
+ * draw src's rectangle sr into dr of dst, scaled: two smooth
+ * triangles, or point sampling where the server has no triangles
+ */
 void
 shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 {
+	static Display *probed;
+	static int hastri;
 	Image *t;
-	int x, y, dx, dy;
+	Vertex v[6];
+	int i, x, y, dx, dy;
 
 	dx = Dx(dr);
 	dy = Dy(dr);
 	if(dx <= 0 || dy <= 0)
 		return;
+	if(probed != display){
+		probed = display;
+		flushimage(display, 0);
+		triangles(dst, nil, src, ZP, v, 0, 0);
+		hastri = flushimage(display, 0) >= 0;
+	}
+	if(hastri){
+		for(i=0; i<6; i++){
+			x = i==1 || i==2 || i==4;
+			y = i==2 || i==4 || i==5;
+			v[i].xy = Pt((x? dr.max.x : dr.min.x)<<4, (y? dr.max.y : dr.min.y)<<4);
+			v[i].uv = Pt((x? Dx(sr) : 0)<<16, (y? Dy(sr) : 0)<<16);
+			v[i].z = 0;
+			v[i].q = 1<<31;
+			v[i].c = 0xFFFFFFFF;
+		}
+		triangles(dst, nil, src, sr.min, v, 6, Tsmooth);
+		return;
+	}
 	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), screen->chan, 0, DNofill);
 	if(t == nil)
 		return;
