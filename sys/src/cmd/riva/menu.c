@@ -182,7 +182,7 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	int scrolling, lit, tapped;
 	Rectangle r, menur, sc, textr, scrollr, mr;
 	Image *b, *save;
-	Point pt, p0;
+	Point pt, p0, p1;
 	char *item;
 
 	sc = screen->clipr;
@@ -254,6 +254,7 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	contour(b, menur, Menurad, role[DBackalt]);
 	save = allocimage(display, menurect(textr, 0), screen->chan, 0, -1);
 	r = menurect(textr, lasti);
+	p1 = mc->xy;
 	if(pt.x || pt.y)
 		moveto(mc, divpt(addpt(r.min, r.max), 2));
 	menupaint(b, menu, textr, off, nitemdrawn);
@@ -299,10 +300,12 @@ Again:
 	/*
 	 * button 1 let go where it went down: a tap, which picks
 	 * nothing; the menu stays for a tap on an item, a tap
-	 * elsewhere or another button putting it away
+	 * elsewhere or another button putting it away.  A touch screen
+	 * lets go where the finger is (p1), not where moveto() put it
 	 */
 	if(but == 1 && !tapped && mc->buttons == 0
-	&& abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3){
+	&& (abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
+	|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
 		tapped = 1;
 		do
 			readmouse(mc);
@@ -311,8 +314,6 @@ Again:
 			if(lasti >= 0)
 				paintitem(b, menu, textr, off, lasti, 0, nil, save);
 			lasti = menusel(textr, mc->xy);
-			if(lasti < 0)
-				lasti = 0;
 			goto Again;
 		}
 		lasti = -1;
