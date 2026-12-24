@@ -111,7 +111,9 @@ that are managed by user-level software.
 Each event should consist of
 the letter
 .B m
-(for relative delta coordinates)
+(for relative delta coordinates),
+.B M
+(the same, but not accelerated, for devices whose driver does that itself)
 or
 .B A
 (for absolute screen coordinates)
