@@ -59,7 +59,8 @@ to the
 file asks for touch gestures too, until
 .B nogestures
 is written or the file is closed.
-A gesture is several fingers moving together on a touch screen;
+A gesture is several fingers moving together on a touch screen or pad;
+two are for scrolling what is under the pointer;
 it is read as 49 bytes: the letter
 .BR g ,
 its phase
@@ -67,8 +68,10 @@ its phase
 when it begins,
 .B m
 as it moves,
+.B f
+as it goes on, slower and slower, after two fingers were flicked,
 .B e
-when the fingers leave,
+when the fingers leave or it comes to rest,
 .B c
 when it is cancelled because the number of fingers changed),
 then the number of fingers in 10 characters and a blank,
@@ -80,6 +83,14 @@ in pixels, and
 .IR msec ,
 each 11 characters wide followed by a blank.
 The pointer does not move during a gesture.
+A read gives only the newest of the
+.B m
+or
+.B f
+messages waiting.
+A reader that has not asked gets a click of buttons 4 or 5, as of a
+wheel, for each 28 pixels two fingers go up or down, and none for
+.BR f .
 .PP
 Writes to the
 .B mousein
@@ -130,9 +141,12 @@ scaled as for
 .BR a ,
 and an optional
 .IR msec ;
-it is dropped unless the
-.B mouse
-file's reader asked for gestures.
+.B G
+is the same with
+.I dx
+and
+.I dy
+in pixels, as a pad gives them.
 .PP
 Writing to the
 .B mousectl
