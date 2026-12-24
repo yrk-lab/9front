@@ -329,7 +329,7 @@ window itself, when it is fullscreen, back where it was.
 A click instead of a sweep for
 .B New
 sizes the new window the same way, a click on a window giving only
-its size.
+its size, or fullscreen on a fullscreen one.
 Button 2 on a window's border also makes it fullscreen and back.
 The cursor shows which, before the button is let go: two boxes,
 a box, the box with an arrow in it, four corners out, or four

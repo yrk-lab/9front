@@ -2147,6 +2147,10 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 	v = wpointto(p);
 	if(w != nil && v == w)
 		return w->fullscreen? Prestore : Pnone;
+	if(w == nil && v != nil && v->fullscreen){
+		*r = deskr;
+		return Pspace;
+	}
 	if(v != nil){
 		*r = v->screenr;
 		return Pwin;
