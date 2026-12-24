@@ -119,6 +119,7 @@ threadmain(int argc, char *argv[])
 	if(mousectl == nil)
 		sysfatal("can't initialize mouse: %r");
 	mouse = mousectl;
+	write(mousectl->mfd, "gestures", 8);	/* two fingers' */
 	keyboardctl = initkeyboard(nil);
 	if(keyboardctl == nil)
 		sysfatal("can't initialize keyboard: %r");
@@ -259,9 +260,11 @@ mousethread(void *)
 {
 	Plumbmsg *pm;
 	Mouse m;
+	Gesture g;
+	Column *c;
 	Text *t;
 	int but;
-	enum { MResize, MMouse, MPlumb, MRefresh, NMALT };
+	enum { MResize, MMouse, MGest, MPlumb, MRefresh, NMALT };
 	static Alt alts[NMALT+1];
 
 	threadsetname("mousethread");
@@ -271,6 +274,9 @@ mousethread(void *)
 	alts[MMouse].c = mousectl->c;
 	alts[MMouse].v = &mousectl->Mouse;
 	alts[MMouse].op = CHANRCV;
+	alts[MGest].c = mousectl->gestc;
+	alts[MGest].v = &g;
+	alts[MGest].op = CHANRCV;
 	alts[MPlumb].c = cplumb;
 	alts[MPlumb].v = &pm;
 	alts[MPlumb].op = CHANRCV;
@@ -300,6 +306,16 @@ mousethread(void *)
 			plumbfree(pm);
 			break;
 		case MRefresh:
+			break;
+		case MGest:
+			newgesture(mousectl, &g);
+			if(g.n != 2)
+				break;
+			qlock(&row);
+			c = rowwhichcol(&row, mouse->xy);
+			if(c != nil)
+				colgesture(c, mouse->xy, &g);
+			qunlock(&row);
 			break;
 		case MMouse:
 			m = mousectl->Mouse;

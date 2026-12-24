@@ -757,6 +757,28 @@ pagetype(Page *p, Rune r, Point xy)
 		pageredraw(p);
 }
 
+/* the page goes with two fingers */
+void
+pagegesture(Page *p, Point xy, Gesture *g)
+{
+	static Point at;
+	Point d;
+
+	if(g->phase == 'b')
+		at = ZP;
+	d = subpt(at, g->d);
+	at = g->d;
+	p = pagewhich(p, xy);
+	if(p == nil || pagerefresh(p) || p->lay == nil)
+		return;
+	if(Dx(p->lay->r) <= Dx(p->r))
+		d.x = 0;
+	if(Dy(p->lay->r) <= Dy(p->r))
+		d.y = 0;
+	if(pagescrollxy(p, d.x, d.y))
+		pageredraw(p);
+}
+
 void
 pagesnarf(Page *p)
 {

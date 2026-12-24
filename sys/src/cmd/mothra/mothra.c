@@ -186,6 +186,39 @@ void sidescroll(int dx, int whence)
 	plsetscroll(text, s);
 }
 
+/* the panel under the mouse goes with two fingers, as far as its ends */
+void follow(Gesture *g)
+{
+	static Point at;
+	static int y;
+	Point d;
+	Scroll s;
+	int n;
+
+	if(g->n!=2)
+		return;
+	if(g->phase=='b')
+		at=Pt(0, 0);
+	d=subpt(at, g->d);
+	at=g->d;
+	n=gesturelines(g, &y, font->height);
+	if(defdisplay && ptinrect(mouse.xy, list->r)){	/* it scrolls by lines */
+		if(n!=0)
+			scrollpanel(list, n, 1);
+		return;
+	}
+	if(!ptinrect(mouse.xy, text->r))
+		return;
+	if(d.x!=0)
+		sidescroll(d.x, 1);
+	s=plgetscroll(text);
+	n=s.size.y-text->size.y-s.pos.y;	/* what is left below */
+	if(d.y>n)
+		d.y=n>0? n: 0;
+	if(d.y!=0)
+		scrollpanel(text, d.y, 1);
+}
+
 void mkpanels(void){
 	Panel *p, *xbar, *ybar, *swap;
 	int xflags;
@@ -286,7 +319,7 @@ extern char *mtpt; /* url */
 
 void main(int argc, char *argv[]){
 	Event e;
-	enum { Eplumb = 128, Ekick = 256 };
+	enum { Eplumb = 128, Ekick = 256, Egesture = 512 };
 	Plumbmsg *pm;
 	char *url;
 	int i;
@@ -337,6 +370,7 @@ void main(int argc, char *argv[]){
 	if(pipe(kickpipe) < 0)
 		sysfatal("pipe: %r");
 	estart(Ekick, kickpipe[0], 256);
+	egesture(Egesture);
 	plinit();
 	if(debug) notify(dienow);
 	getfonts();
@@ -416,6 +450,9 @@ Plkey:
 				sidescroll(-text->size.x/4, 1);
 				break;
 			}
+			break;
+		case Egesture:
+			follow(e.v);
 			break;
 		case Emouse:
 			mouse=e.mouse;

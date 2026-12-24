@@ -75,6 +75,10 @@ threadmain(int argc, char *argv[])
 				type(which, RKeyboard);
 			else
 				kbdblock();
+		if(got&(1<<RGest)){
+			follow(&gest);
+			gestunblock();
+		}
 		if(got&(1<<RMouse)){
 			if(hostlock==2 || !ptinrect(mousep->xy, screen->r)){
 				mouseunblock();
@@ -145,6 +149,39 @@ threadmain(int argc, char *argv[])
 			mouseunblock();
 		}
 	}
+}
+
+/* the window under the mouse goes with two fingers, by lines */
+void
+follow(Gesture *g)
+{
+	static int y;
+	Flayer *l;
+	Text *t;
+	int i, n, front;
+
+	n = gesturelines(g, &y, font->height);
+	if(g->n != 2 || n == 0 || hostlock == 2)
+		return;
+	l = flwhich(mousep->xy);
+	if(l == 0 || l->visible == None)
+		return;
+	t = (Text*)l->user1;
+	flushtyping(1);
+	if(t->lock || t->tag == Untagged)
+		return;
+	front = t->front;
+	t->front = l - t->l;	/* which the host's answer is for */
+	if(n < 0 && l->origin > 0)
+		forcenter(l, l->origin, n);
+	for(; n > 0 && l->origin+l->f.nchars < t->rasp.nrunes; n -= i){
+		/* no more than what is in view at once */
+		i = l->f.nlines > 1? l->f.nlines-1: 1;
+		if(i > n)
+			i = n;
+		forcenter(l, l->origin, i);
+	}
+	t->front = front;
 }
 
 void
