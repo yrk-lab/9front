@@ -22,6 +22,7 @@ void	*erealloc(void*, uint);
 void *emalloc(uint);
 char *estrdup(char*);
 void	button3menu(void);
+void	menuwith(int);
 void	button2menu(Window*);
 void	cvttorunes(char*, int, Rune*, int*, int*, int*);
 /* was (byte*,int)	runetobyte(Rune*, int); */

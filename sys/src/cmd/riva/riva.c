@@ -23,7 +23,6 @@ void		unhide(int);
 void		newtile(int);
 void		confirmexit(void);
 Image*	sweep(Window*, Point*);
-void	backdropdrag(void);
 Image*	bandsize(Window*);
 Image*	drag(Window*);
 void		resized(void);
@@ -885,7 +884,7 @@ mousethread(void*)
 				if(w==nil || (w==winput && w->topped>0)){
 					if(mouse->buttons & 1){
 						if(w == nil)
-							backdropdrag();
+							menuwith(1);
 					}else if(mouse->buttons & 2){
 						if(winput && !winput->deleted && !winput->mouseopen){
 							incref(winput);
@@ -1123,8 +1122,21 @@ shortlabel(char *s)
 static Window	*menuw[Maxwin];
 static int	nmenuhidden;
 
+/*
+ * the button the menu was opened with: its items pick windows,
+ * sweep and drag with it, and any other button cancels
+ */
+int	menubut = 4;
+
 void
 button3menu(void)
+{
+	menuwith(3);
+}
+
+/* the button 3 menu, worked with button but */
+void
+menuwith(int but)
 {
 	int i, n;
 	Window *w;
@@ -1150,7 +1162,8 @@ button3menu(void)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	switch(i = rmenuhit(3, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0)){
+	menubut = 1<<(but-1);
+	switch(i = rmenuhit(but, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0)){
 	case -1:
 		break;
 	case New:
@@ -1180,6 +1193,7 @@ button3menu(void)
 		break;
 	}
 	sweeping = FALSE;
+	menubut = 4;
 }
 
 void
@@ -1236,28 +1250,6 @@ onscreen(Point p)
 	p.y = max(deskr.min.y, p.y);
 	p.y = min(deskr.max.y-1, p.y);
 	return p;
-}
-
-/*
- * button 1 on the bare backdrop: a click is the backdrop's (it has
- * no program yet); dragged past a few pixels, it sweeps a new window
- */
-void
-backdropdrag(void)
-{
-	Point p0;
-	Image *i;
-
-	p0 = mouse->xy;
-	while(mouse->buttons == 1 && abs(mouse->xy.x-p0.x)+abs(mouse->xy.y-p0.y) < 4)
-		readmouse(mousectl);
-	if(mouse->buttons == 1){
-		i = sweep(nil, &p0);
-		if(i != nil)
-			new(i, FALSE, scrolling, 0, nil, "/bin/rc", nil);
-	}
-	while(mouse->buttons)
-		readmouse(mousectl);
 }
 
 enum
@@ -1481,7 +1473,7 @@ sweep(Window *w, Point *start)
 			readmouse(mousectl);
 		}
 		p0 = onscreen(mouse->xy);
-		but = 4;
+		but = menubut;
 	}
 	p = p0;
 	r = Rpt(p0, p0);
@@ -1711,7 +1703,7 @@ drag(Window *w)
 	memset(&pace, 0, sizeof pace);
 	if(!live)
 		drawborder(or, sizecol);
-	while(mouse->buttons==4 && !w->deleted){
+	while(mouse->buttons==menubut && !w->deleted){
 		/* on the bar: a drop on a desktop there sends it there */
 		bardrag(w, mouse->xy);
 		if(barunder(mouse->xy)){
@@ -1994,7 +1986,7 @@ pointat(int wait, int *d)
 		readmouse(mousectl);
 	w = nil;
 	e = -1;
-	if(mouse->buttons == 4){
+	if(mouse->buttons == menubut){
 		if(d != nil)
 			e = deskunder(mouse->xy);
 		if(e < 0)
@@ -2002,7 +1994,7 @@ pointat(int wait, int *d)
 	}
 	if(wait){
 		while(mouse->buttons){
-			if(mouse->buttons!=4 && (w!=nil || e>=0)){	/* cancel */
+			if(mouse->buttons!=menubut && (w!=nil || e>=0)){	/* cancel */
 				riosetcursor(nil);
 				w = nil;
 				e = -1;
@@ -2091,9 +2083,9 @@ confirmexit(void)
 		if(alt(alts) == 0){
 			if(mouse->buttons == 0)
 				continue;
-			ok = mouse->buttons == 4;
+			ok = mouse->buttons == menubut;
 			while(mouse->buttons){
-				if(mouse->buttons != 4)
+				if(mouse->buttons != menubut)
 					ok = 0;
 				readmouse(mousectl);
 			}

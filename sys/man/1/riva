@@ -292,11 +292,12 @@ does: the cursor turns to its confirm cursor, and only a click
 of button 3 alone leaves riva; any other button or key, Escape among
 them, puts the cursor back and riva carries on.
 .PP
-Button 1 dragged a few pixels on the bare backdrop sweeps a new
-window, as
-.B New
-does with button 3; a button 1 click on the backdrop does nothing
-yet.
+Button 1 on the bare backdrop opens the button 3 menu, worked with
+button 1: its items then pick, sweep and drag with button 1, as they
+do with button 3 from button 3, which suits a touchpad or a touch
+screen.
+Another button pressed with the one the menu was opened with
+cancels it.
 The rubber band of
 .B New
 is faintly filled with its own colour and its cursor has a plus;

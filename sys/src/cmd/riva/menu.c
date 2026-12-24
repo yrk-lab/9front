@@ -128,7 +128,7 @@ menuscan(Image *b, Menu *menu, int but, Mousectl *mc, Rectangle textr, int off, 
 	int i;
 
 	paintitem(b, menu, textr, off, lasti, 1, save, nil);
-	for(readmouse(mc); mc->buttons & (1<<(but-1)); readmouse(mc)){
+	for(readmouse(mc); mc->buttons == (1<<(but-1)); readmouse(mc)){
 		i = menusel(textr, mc->xy);
 		if(i != -1 && i == lasti)
 			continue;
@@ -260,11 +260,11 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	lit = 0;
 	if(scrolling)
 		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
-	while(mc->buttons & (1<<(but-1))){
+	while(mc->buttons == (1<<(but-1))){
 		lasti = menuscan(b, menu, but, mc, textr, off, lasti, save);
 		if(lasti >= 0)
 			break;
-		while(!ptinrect(mc->xy, textr) && (mc->buttons & (1<<(but-1)))){
+		while(!ptinrect(mc->xy, textr) && mc->buttons == (1<<(but-1))){
 			if(scrolling && ptinrect(mc->xy, scrollr) != lit){
 				lit = !lit;
 				menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
@@ -290,6 +290,9 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 			menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 		}
 	}
+	/* another button with it cancels */
+	if(mc->buttons != 0)
+		lasti = -1;
 	if(b != screen)
 		freeimage(b);
 	freeimage(save);
