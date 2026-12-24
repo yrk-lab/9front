@@ -907,9 +907,9 @@ mousethread(void*)
 			break;
 
 		Drain:
-			do
+			/* a menu or panel may have read the button up already */
+			while(mousectl->buttons)
 				readmouse(mousectl);
-			while(mousectl->buttons);
 			goto Again;	/* recalculate mouse position, cursor */
 		}
 }
