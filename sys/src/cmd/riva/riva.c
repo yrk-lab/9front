@@ -958,9 +958,6 @@ resized(void)
 		oldr[i] = mon[i].r;
 	}
 	oldn = nmon;
-	/* one monitor: it was the whole screen, as the screen was */
-	if(oldn == 1)
-		oldr[0] = viewr;
 	memmove(old, mon, sizeof old);
 	moninit();
 	dispresized();
