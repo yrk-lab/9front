@@ -227,7 +227,7 @@ static void
 vidwait(Video *v, int)
 {
 	Stream *s;
-	uvlong *ts, t0;
+	uvlong *ts, t0, ns;
 	int bad;
 
 	s = v->aux;
@@ -256,7 +256,11 @@ vidwait(Video *v, int)
 		v->bad++;
 	else{
 		ts = (uvlong*)(vd.fixed + Hws + Tstamp + 16*s->i);
-		v->busy += ((ts[1] - ts[0]) & (1ULL<<36)-1) * Tsns;
+		ns = ((ts[1] - ts[0]) & (1ULL<<36)-1) * Tsns;
+		v->busy += ns;
+		qlock(&vd);
+		videodev->busy += ns;
+		qunlock(&vd);
 	}
 }
 

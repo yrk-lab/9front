@@ -30,6 +30,7 @@
 #include <draw.h>
 #include <memdraw.h>
 #include "v3d.h"
+#include "../port/video.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);	/* screen.c */
@@ -2594,12 +2595,13 @@ static char*
 v3dstat(char *p, char *e)
 {
 	return seprint(p, e, "hwaccel %s\nhwdraw %s\n"
-		"gpubusy render %llud blit 0\n"
+		"gpubusy render %llud blit 0 video %llud\n"
 		"v3d drawn %lud ('d' %lud, 'V' %lud) refused %lud (the last: %s)\n"
 		"v3d longest shader %d\n"
 		"v3d clock %lud of %lud Hz, core %lud of %lud\n",
 		v3d.hwaccel ? "on" : "off",
-		v3d.hwdraw ? "on" : "off", v3d.busyns,
+		v3d.hwdraw ? "on" : "off",
+		v3d.busyns, videodev != nil ? videodev->busy : 0,
 		v3d.ndrawn, v3d.ndraws, gpuyuvs, v3d.nrefused,
 		v3d.nogo != nil ? v3d.nogo : "none", v3d.longest,
 		getclkrate(ClkV3d), getclkmax(ClkV3d),

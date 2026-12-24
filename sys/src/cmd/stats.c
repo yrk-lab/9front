@@ -15,6 +15,7 @@ struct Graph
 {
 	Well;
 	int		*data;
+	int		*video;		/* gpu's second line, or nil */
 	int		ndata;
 	char		*label;
 	void		(*newvalue)(Machine*, uvlong*, uvlong*, int);
@@ -83,8 +84,8 @@ struct Machine
 	uvlong		prevetherstats[9];
 	uvlong		batterystats[6];
 	uvlong		temp[10];
-	uvlong		gpu[2];		/* ns the GPU's render engine and blitter were busy */
-	uvlong		prevgpu[2];
+	uvlong		gpu[3];		/* ns the GPU's render engine, blitter and video engine were busy */
+	uvlong		prevgpu[3];
 
 	/* big enough to hold /dev/sysstat even with many processors */
 	char		buf[8*1024];
@@ -179,6 +180,7 @@ void	contextval(Machine*, uvlong*, uvlong*, int),
 	tlbpurgeval(Machine*, uvlong*, uvlong*, int),
 	batteryval(Machine*, uvlong*, uvlong*, int),
 	tempval(Machine*, uvlong*, uvlong*, int);
+uvlong	gpuns(Machine*, int);
 
 Menu	menu2 = {menu2str, nil};
 int	present[Nmenu2];
@@ -365,20 +367,31 @@ datapoint(Graph *g, int x, uvlong v, uvlong vmax)
 }
 
 /*
- * a sample's column at x over the well: the line, the last value
- * to this one, the fill under it fading down
+ * a sample's column at x over the well: the line, value j to value
+ * i, the fill under it fading down; the video engine's line over
+ * it, only where it was busy
  */
 void
-drawdatum(Graph *g, int x, uvlong prev, uvlong v, uvlong vmax)
+drawdatum(Graph *g, int x, int j, int i, uvlong vmax)
 {
 	Point p, q;
+	int c;
 
-	p = datapoint(g, x, v, vmax);
-	q = datapoint(g, x, prev, vmax);
+	p = datapoint(g, x, g->data[i], vmax);
+	q = datapoint(g, x, g->data[j], vmax);
 	if(p.y < q.y)
 		drawcol(g, x, p.y, q.y+Dot);
 	else
 		drawcol(g, x, q.y, p.y+Dot);
+	if(g->video == nil || g->video[i] == 0 && g->video[j] == 0)
+		return;
+	c = g->colindex == 4? 0 : 4;	/* blue, or on blue red */
+	p = datapoint(g, x, g->video[i], vmax);
+	q = datapoint(g, x, g->video[j], vmax);
+	if(p.y < q.y)
+		drawline(g, x, p.y, q.y+Dot, c);
+	else
+		drawline(g, x, q.y, p.y+Dot, c);
 }
 
 /* g's newest value in its own unit */
@@ -520,8 +533,8 @@ redraw(Graph *g, uvlong vmax)
 	/* the well whole, then the columns over it */
 	wellclear(g);
 	for(i=1; i<Dx(g->r); i++)
-		drawdatum(g, g->r.max.x-i, g->data[i-1], g->data[i], vmax);
-	drawdatum(g, g->r.min.x, g->data[i], g->data[i], vmax);
+		drawdatum(g, g->r.max.x-i, i-1, i, vmax);
+	drawdatum(g, g->r.min.x, i, i, vmax);
 	g->overflow = 0;
 	glabel(g);
 }
@@ -532,6 +545,10 @@ update1(Graph *g, uvlong v, uvlong vmax)
 	char buf[48];
 	int overflow, x, k;
 
+	if(g->video != nil){
+		memmove(g->video+1, g->video, (g->ndata-1)*sizeof(g->video[0]));
+		g->video[0] = gpuns(g->mach, 2);
+	}
 	overflow = 0;
 	if(v > g->hiwater){
 		g->hiwater = v;
@@ -563,7 +580,7 @@ update1(Graph *g, uvlong v, uvlong vmax)
 		if(k >= g->ndata)
 			k = g->ndata-1;
 		clearcol(g, x);
-		drawdatum(g, x, g->data[k-1], g->data[k], vmax);
+		drawdatum(g, x, k-1, k, vmax);
 	}
 	g->overflow = 0;
 	glabel(g);
@@ -682,14 +699,14 @@ ilog10(uvlong j)
 	return i;
 }
 
-/* vgactl's gpubusy line: ns each GPU engine drew (render, blitter) */
+/* vgactl's gpubusy line: ns each GPU engine was busy (render, blitter, video if it has one) */
 void
 readgpu(Machine *m)
 {
 	if(loadbuf(m, &m->gpufd))
 		while(m->bufp < m->ebufp){
 			if(strncmp(m->bufp, "gpubusy ", 8) == 0){
-				readnums(m, 2, m->gpu, 0);
+				readnums(m, 3, m->gpu, 0);
 				return;
 			}
 			readnums(m, 0, m->gpu, 0);
@@ -1107,27 +1124,31 @@ batteryval(Machine *m, uvlong *v, uvlong *vmax, int)
 	*v = m->batterystats[1] + m->batterystats[4];
 }
 
+/* the ns GPU engine i was busy since the last sample; a count that went back gives 0 */
+uvlong
+gpuns(Machine *m, int i)
+{
+	uvlong v, max;
+
+	if(m->gpu[i] <= m->prevgpu[i])
+		return 0;
+	v = m->gpu[i] - m->prevgpu[i];
+	max = sleeptime*1000000ULL;
+	return v < max? v : max;
+}
+
 /* the GPU's busy time, of the sample's */
 void
 gpuval(Machine *m, uvlong *v, uvlong *vmax, int)
 {
 	uvlong b;
 
-	/*
-	 * the busier engine: they draw at once, so a sum could pass 100%;
-	 * a count that went back gives 0, not a wrapped huge value
-	 */
-	*v = 0;
-	if(m->gpu[0] > m->prevgpu[0])
-		*v = m->gpu[0] - m->prevgpu[0];
-	b = 0;
-	if(m->gpu[1] > m->prevgpu[1])
-		b = m->gpu[1] - m->prevgpu[1];
+	/* the busier engine: they draw at once, so a sum could pass 100% */
+	*v = gpuns(m, 0);
+	b = gpuns(m, 1);
 	if(b > *v)
 		*v = b;
 	*vmax = sleeptime*1000000ULL;
-	if(*v > *vmax)
-		*v = *vmax;
 }
 
 void
@@ -1205,6 +1226,7 @@ dropgraph(int which)
 		for(j=0; j<n; j++)
 			graph[i*(ngraph-1)+j] = ograph[i*ngraph+j];
 		free(ograph[i*ngraph+j].data);
+		free(ograph[i*ngraph+j].video);
 		freeimage(ograph[i*ngraph+j].overtmp);
 		freeimage(ograph[i*ngraph+j].fade);
 		free(ograph[i*ngraph+j].inset);
@@ -1347,6 +1369,11 @@ resize(void)
 			g->data = erealloc(g->data, g->ndata*sizeof(ulong));
 			if(g->ndata > ondata)
 				memset(g->data+ondata, 0, (g->ndata-ondata)*sizeof(ulong));
+			if(g->newvalue == gpuval){
+				g->video = erealloc(g->video, g->ndata*sizeof(g->video[0]));
+				if(g->ndata > ondata)
+					memset(g->video+ondata, 0, (g->ndata-ondata)*sizeof(g->video[0]));
+			}
 			labcell(g, lw > 0, lw > 0 && i == 0? Rect(x, g->well.min.y, labx-1, g->well.max.y) : ZR);
 			wellframe(g);
 			g->overflow = 0;

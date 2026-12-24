@@ -54,4 +54,5 @@ void	wellshift(Well*);
 int	wellnext(Well*, int);
 void	clearcol(Well*, int);
 void	drawcol(Well*, int, int, int);
+void	drawline(Well*, int, int, int, int);
 void	drawlab(Well*, char*, char*);

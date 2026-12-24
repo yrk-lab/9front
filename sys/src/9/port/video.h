@@ -28,6 +28,8 @@ struct Videodev
 	char*	(*decode)(Video*, uchar *param, ulong nparam, ulong ndata);	/* starts it */
 	/* until surf is decoded, or if < 0 until data may be written again */
 	void	(*wait)(Video*, int surf);
+
+	uvlong	busy;	/* ns spent decoding, by all streams: vgactl's gpubusy */
 };
 
 extern Videodev	*videodev;

@@ -477,6 +477,24 @@ reformat(Stream *s)
 	giveout(s);
 }
 
+/*
+ * A frame sent at t is here. The firmware has several at once: only
+ * the time since the last one came is new to the whole's.
+ */
+static void
+count(Stream *s, uvlong t)
+{
+	static uvlong last;
+	uvlong now;
+
+	now = fastticks(nil);
+	s->v->busy += fastticks2ns(now - t);
+	if(t < last)
+		t = last;
+	videodev->busy += fastticks2ns(now - t);
+	last = now;
+}
+
 /* a frame, or nothing, is in an output buffer: fetch it */
 static void
 fetch(Out *o)
@@ -502,7 +520,7 @@ fetch(Out *o)
 			o->n = 0;
 		}
 		if(o->n != 0 && i < s->v->nsurf){
-			s->v->busy += fastticks2ns(fastticks(nil) - s->t[i]);
+			count(s, s->t[i]);
 			s->v->frames++;
 			s->nfmt = 0;
 			if(o->flags & Bcorrupt)

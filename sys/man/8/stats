@@ -60,6 +60,8 @@ in
 .BR /dev/vgactl :
 the busier of its render (3D) engine and blitter;
 the graph's top is the interval, one engine always busy.
+A second line, in another colour, shows its video engine
+while that decodes.
 .TP
 .B "i intr
 number of interrupts per second.
