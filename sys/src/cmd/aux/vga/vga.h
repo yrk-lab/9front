@@ -54,6 +54,8 @@ typedef struct Ctlr {
 	ulong	flag;
 
 	Ctlr*	link;
+
+	void	(*show)(Vga*, Ctlr*);	/* after drawinit: the screen is drawn */
 } Ctlr;
 
 enum {					/* flag */

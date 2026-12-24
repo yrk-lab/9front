@@ -62,10 +62,32 @@ setvol(int v[2])
 	fprint(vol, "%s %d %d", volname, v[0], v[1]);
 }
 
+/*
+ * riva's volume item, if there is one: it keeps the level and the
+ * mute, and shows a change
+ */
+static int
+rivavol(char *fmt, ...)
+{
+	va_list arg;
+	int f, n;
+
+	if((f = open("/dev/wsys/bar/volume/ctl", OWRITE)) < 0)
+		return 0;
+	va_start(arg, fmt);
+	n = vfprint(f, fmt, arg);
+	va_end(arg);
+	close(f);
+	return n > 0;
+}
+
 static void
 stepvol(int d)
 {
 	int v[2];
+
+	if(rivavol("%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
+		return;
 
 	if(getvol(v) < 0)
 		return;
@@ -84,6 +106,8 @@ togglemute(void)
 {
 	int v[2];
 
+	if(rivavol("toggle"))
+		return;
 	/* audio drivers with a mute switch of their own */
 	if(fprint(actl, "master toggle") > 0)
 		return;

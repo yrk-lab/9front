@@ -18,6 +18,7 @@ OFILES=\
 	scrl.$O\
 	time.$O\
 	util.$O\
+	vol.$O\
 	wctl.$O\
 	wind.$O\
 	xfid.$O\

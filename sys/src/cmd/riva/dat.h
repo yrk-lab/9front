@@ -364,6 +364,7 @@ enum	/* the bar's items as files */
 	Blayout,
 	Bload,
 	Btheme,
+	Bvolume,
 	Bwifi,
 	Nbaritem,
 };
@@ -393,6 +394,9 @@ enum
 	Chalt,		/* the logo back to the boot screen's, and riva gone (fshalt) */
 	Cbardel,	/* Delete on the bar: the graph, desktop or space under the pointer goes */
 	Cdisplays,	/* Super-P: the displays panel */
+	Cvolshow,	/* the level under the volume item, after a change */
+	Cvolhide,	/* that gone */
+	Cvolpanel,	/* the volume panel */
 	Cdesk	= 24,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };
