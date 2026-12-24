@@ -25,6 +25,7 @@ enum
 {
 	Step	= 3,
 	Showms	= 1500,	/* the level shown after a change */
+	Barht	= 10,	/* the level bar, its contour included */
 };
 
 static Lock	vollk;
@@ -234,32 +235,25 @@ voldraw(Image *b, int x, Image *off)
 static Image*	voloff(void);
 
 /*
- * the level bar, 6 px high across the middle of r: the unlit
- * track filled with text colour up to the level, dimmed when muted
+ * the level bar, Barht high across the middle of r: the unlit track
+ * in the contour of the bar's chips, filled inside it with text
+ * colour up to the level, dimmed when muted
  */
 static void
-volbar(Image *c, Rectangle r, Image *bg, int dim)
+volbar(Image *c, Rectangle r, int dim)
 {
 	Image *off;
-	Rectangle t;
 	int y;
 
 	y = (r.min.y+r.max.y)/2;
-	r.min.y = y-3;
-	r.max.y = y+3;
+	r.min.y = y-Barht/2;
+	r.max.y = r.min.y+Barht;
 	off = voloff();
-	if(off != nil){
-		draw(c, r, off, nil, ZP);
-		freeimage(off);
-	}
-	t = r;
-	t.max.x = r.min.x + Dx(r)*vollevel()/100;
-	draw(c, t, role[dim? DTextdim : DText], nil, ZP);
-	/* round the corners */
-	draw(c, Rect(r.min.x, r.min.y, r.min.x+1, r.min.y+1), bg, nil, ZP);
-	draw(c, Rect(r.max.x-1, r.min.y, r.max.x, r.min.y+1), bg, nil, ZP);
-	draw(c, Rect(r.min.x, r.max.y-1, r.min.x+1, r.max.y), bg, nil, ZP);
-	draw(c, Rect(r.max.x-1, r.max.y-1, r.max.x, r.max.y), bg, nil, ZP);
+	contour(c, r, 3, off != nil? off : role[DBackalt]);
+	freeimage(off);
+	r = insetrect(r, 2);
+	r.max.x = r.min.x + Dx(r)*vollevel()/100;
+	draw(c, r, role[dim? DTextdim : DText], nil, ZP);
 }
 
 /* the panel's frame under the item, w wide and h high */
@@ -310,7 +304,7 @@ volshowdraw(void)
 		snprint(buf, sizeof buf, "%d%%", vollevel());
 	string(volshown, Pt(r.max.x-16-stringwidth(font, buf), y), role[DTextdim], ZP, font, buf);
 	y += font->height+8;
-	volbar(volshown, Rect(r.min.x+16, y, r.max.x-16, y+8), role[DBackalt], muted);
+	volbar(volshown, Rect(r.min.x+16, y, r.max.x-16, y+8), muted);
 	flushimage(display, 1);
 }
 
@@ -439,7 +433,7 @@ voldrawpanel(Vpanel *p)
 	string(p->c, Pt(p->lbar.min.x, y), role[DText], ZP, font, "Sound");
 	snprint(buf, sizeof buf, "%d%%", vollevel());
 	string(p->c, Pt(p->sound.max.x-8-stringwidth(font, buf), y), role[DTextdim], ZP, font, buf);
-	volbar(p->c, p->lbar, role[DBackalt], muted);
+	volbar(p->c, p->lbar, muted);
 
 	y = p->mute.min.y+4;
 	string(p->c, Pt(r.min.x+16, y), role[DText], ZP, font, "Mute");
