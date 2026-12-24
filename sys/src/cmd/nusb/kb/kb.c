@@ -1181,7 +1181,7 @@ static void
 padmove(Hiddev *f, Touch *t, int dx, int dy)
 {
 	vlong px, py;
-	int a;
+	int a, v, g;
 
 	/* the mean of two reports' travel steadies a finger */
 	a = dx;
@@ -1190,21 +1190,26 @@ padmove(Hiddev *f, Touch *t, int dx, int dy)
 	a = dy;
 	dy = (dy + t->pdy) / 2;
 	t->pdy = a;
-	t->rx += (vlong)dx * Padpx;
-	t->ry += (vlong)dy * Padpx;
+
+	/*
+	 * faster fingers go further, up to 4 times at 14 pixels a
+	 * report, with no steps on the way: steps make a steady
+	 * finger's speed jump.  In 256ths, of a pixel and of the gain.
+	 */
+	v = ((vlong)(dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy)) * Padpx >> 23;
+	g = 256 + (v - 2*256)/4;
+	if(g < 256)
+		g = 256;
+	if(g > 4*256)
+		g = 4*256;
+	t->rx += (vlong)dx * Padpx * g / 256;
+	t->ry += (vlong)dy * Padpx * g / 256;
 	px = t->rx / (1LL<<31);
 	py = t->ry / (1LL<<31);
 	t->rx -= px << 31;
 	t->ry -= py << 31;
-	a = (px < 0 ? -px : px) + (py < 0 ? -py : py);
-	if(a > 16)
-		a = 16;
-	if(a > 2){
-		px = px * (a+12) / 14;
-		py = py * (a+12) / 14;
-	}
 	if(px != 0 || py != 0)
-		mousein(f, 'm', px, py, t->b);
+		mousein(f, 'M', px, py, t->b);
 }
 
 /*
