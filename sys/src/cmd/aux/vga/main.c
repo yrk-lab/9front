@@ -170,6 +170,27 @@ edpi(Vga *vga, int d, int x)
 }
 
 /*
+ * a boot setting, "*name" in plan9.ini.  Only the kernel has it:
+ * a session's /env leaves it out, as when run by vgawatch or by hand
+ */
+static char*
+bootenv(char *name)
+{
+	char buf[256], file[64];
+	int fd, n;
+
+	snprint(file, sizeof file, "#ec/%s", name);
+	if((fd = open(file, OREAD)) < 0)
+		return nil;
+	n = read(fd, buf, sizeof buf-1);
+	close(fd);
+	if(n <= 0)
+		return nil;
+	buf[n] = 0;
+	return strdup(buf);
+}
+
+/*
  * the screen's dpi from the chosen monitor, or else the first
  * that gives its size,
  * for the mode's width; *dpi in plan9.ini wins
@@ -180,7 +201,7 @@ setdpi(Vga *vga)
 	char buf[16], *p;
 	int dpi;
 
-	if((p = getenv("*dpi")) != nil){
+	if((p = bootenv("*dpi")) != nil){
 		free(p);
 		return;
 	}
@@ -467,6 +488,57 @@ builtin(Vga *vga, int d)
 }
 
 /*
+ * The order of display d's stripes, for text smoothed by them: rgb,
+ * bgr, or - if not known.  $*subpixel (plan9.ini) has it by monitor
+ * or connector, "c24f390:bgr,vga:rgb", the monitor's name first, or
+ * one order alone for all; a built-in panel is taken as rgb.
+ */
+static char*
+suborder(Vga *vga, int d)
+{
+	static char *orders[] = { "rgb", "bgr", "-" };
+	char *s, *p, *q, *e, *o, *r;
+	int i, rank, best;
+
+	for(i=0; d == 0 && i<nelem(vga->edid); i++)
+		if(vga->edid[i] != nil)
+			d = i+1;
+	r = "-";
+	if(d != 0 && builtin(vga, d))
+		r = "rgb";
+	if((s = bootenv("*subpixel")) == nil)
+		return r;
+	best = 0;
+	for(p = s; p != nil; p = q){
+		if((q = strchr(p, ',')) != nil)
+			*q++ = 0;
+		if((e = strrchr(p, ':')) != nil)
+			*e++ = 0;
+		o = e != nil ? e : p;
+		for(i=0; i<nelem(orders); i++)
+			if(strcmp(o, orders[i]) == 0)
+				break;
+		if(i == nelem(orders)){
+			trace("main: *subpixel: %s is no order\n", o);
+			continue;
+		}
+		rank = 0;
+		if(e == nil)
+			rank = 1;
+		else if(d != 0 && vga->edid[d-1] != nil && monname(vga->edid[d-1]->name, p))
+			rank = 3;
+		else if(d != 0 && finddisplay(vga, p) == d)
+			rank = 2;
+		if(rank > best){
+			best = rank;
+			r = orders[i];
+		}
+	}
+	free(s);
+	return r;
+}
+
+/*
  * Where an extending display sits by the first: b@right (the
  * default), b@left, b@above, b@below.
  */
@@ -635,8 +707,8 @@ void
 main(int argc, char** argv)
 {
 	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt, *mode;
-	char *type, *vtype, *sel;
-	int virtual, len, i, ra[4], rb[4];
+	char *type, *vtype, *sel, *sub;
+	int virtual, len, i, dpi, dpi2, ok, ra[4], rb[4];
 	Ctlr *ctlr;
 	Vga *vga;
 
@@ -1022,20 +1094,41 @@ main(int argc, char** argv)
 
 			/* the monitors' parts of an extended screen */
 			if(vga->extmode != nil){
-				/* with each one's dpi where its EDID gives its size */
+				/* with each one's dpi where its EDID gives its size, and stripes */
 				extpart(vga, 0, ra);
 				extpart(vga, 1, rb);
-				snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d %d %d",
+				dpi = vga->display != 0 ? edpi(vga, vga->display, vga->mode->x) : 0;
+				dpi2 = edpi(vga, vga->extend, vga->extmode->x);
+				snprint(buf, sizeof buf, "%d %d %d %d %d %s %d %d %d %d %d %s",
 					ra[0], ra[1], ra[2], ra[3],
-					vga->display != 0 ? edpi(vga, vga->display, vga->mode->x) : 0,
+					dpi, suborder(vga, vga->display),
 					rb[0], rb[1], rb[2], rb[3],
-					edpi(vga, vga->extend, vga->extmode->x));
-				if(vgactltry("display", buf) < 0){
+					dpi2, suborder(vga, vga->extend));
+				ok = vgactltry("display", buf);
+				if(ok < 0){
+					/* a kernel without the stripes' order in display lines */
+					snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d %d %d",
+						ra[0], ra[1], ra[2], ra[3], dpi,
+						rb[0], rb[1], rb[2], rb[3], dpi2);
+					ok = vgactltry("display", buf);
+				}
+				if(ok < 0){
 					/* a kernel without dpi in display lines */
 					snprint(buf, sizeof buf, "%d %d %d %d %d %d %d %d",
 						ra[0], ra[1], ra[2], ra[3],
 						rb[0], rb[1], rb[2], rb[3]);
 					vgactlw("display", buf);
+				}
+			}else{
+				/* one monitor, or the same picture on two alike */
+				sub = suborder(vga, vga->display);
+				if(vga->mirror != 0 && strcmp(sub, suborder(vga, vga->mirror)) != 0)
+					sub = "-";
+				if(strcmp(sub, "-") != 0){
+					snprint(buf, sizeof buf, "%d %d %d %d %d %s",
+						0, 0, vga->mode->x, vga->mode->y,
+						edpi(vga, vga->display, vga->mode->x), sub);
+					vgactltry("display", buf);	/* not on an older kernel */
 				}
 			}
 			touchmap(vga);

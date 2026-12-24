@@ -219,6 +219,9 @@ screeninit(void)
 		drawdpi = atoi(p);
 	else
 		drawdpi = fbdpi(Dx(xgscreen.r));
+	/* the panel's stripes, which its edid does not tell */
+	if((p = getconf("*subpixel")) != nil && subpixorder(p) > 0)
+		drawsubpix = subpixorder(p);
 	xgdata.bdata = fb;
 	xgdata.ref = 1;
 	gscreen = &xgscreen;

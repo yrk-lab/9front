@@ -40,6 +40,7 @@ enum {
 	Fcmap	= 1<<4,	/* has cmap channel */
 	Fbytes	= 1<<5,	/* has only 8-bit channels */
 	Fbuf	= 1<<6,	/* is a buffer (depth), refused by draw */
+	Fcomp	= 1<<7,	/* as a mask, red, green and blue are each one's own alpha */
 };
 
 struct Memimage

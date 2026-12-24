@@ -115,7 +115,7 @@ labelfont(void)
 	if(font->name != nil && (p = strstr(font->name, "/GoRegular/")) != nil){
 		s = smprint("%.*s/GoBold/%s", (int)(p-font->name), font->name, p+11);
 		if(s != nil)
-			f = openfontdpi(display, s, 0);	/* the size it has */
+			f = openfontdpi(display, s, 0, 0);	/* the size it has */
 		free(s);
 	}
 	fs[m] = f;

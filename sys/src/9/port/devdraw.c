@@ -2080,6 +2080,21 @@ drawclose(Chan *c)
 int	drawdpi;	/* the screen's, set by its driver; 0 if not known */
 int	dispdpi[4];	/* that of each of mousedisp; 0 if not known */
 int	samesize = 1;	/* sizes the same on every monitor, by its dpi */
+int	drawsubpix;	/* the order of the screen's stripes, Subrgb or Subbgr; 0 if not known */
+int	dispsubpix[4];	/* with several monitors, that of each of mousedisp */
+
+/* the order of a panel's stripes by name, - for not known; -1: no such */
+int
+subpixorder(char *s)
+{
+	if(strcmp(s, "-") == 0)
+		return 0;
+	if(strcmp(s, "rgb") == 0)
+		return Subrgb;
+	if(strcmp(s, "bgr") == 0)
+		return Subbgr;
+	return -1;
+}
 
 /*
  * the monitor what is drawn on i shows on: of mousedisp the one i's
@@ -2139,6 +2154,23 @@ imagedpi(Memimage *i)
 	if(dispdpi[m] <= 0)
 		return drawdpi;
 	return (drawdpi*dispdpi[m] + dispdpi[0]/2) / dispdpi[0];
+}
+
+/*
+ * the order of the stripes under i, for text smoothed by them; 0,
+ * for grey, if not known or the screen has no 8 bits of each colour
+ */
+static int
+imagesubpix(Memimage *i)
+{
+	int m;
+
+	if(screenimage == nil || (screenimage->flags&(Fbytes|Fgrey|Fcmap)) != Fbytes)
+		return 0;
+	m = imagemon(i);
+	if(m < 0 || nmousedisp < 2)
+		return m < 0 ? 0 : drawsubpix;
+	return dispsubpix[m];
 }
 
 /*
@@ -2665,6 +2697,9 @@ drawread(Chan *c, void *a, long n, vlong off)
 		/* the image's dpi, 0 if not known, for a reader with room for 13 fields */
 		if(n >= 13*12)
 			m += sprint((char*)a+m, "%11d ", imagedpi(i));
+		/* and the order of its monitor's stripes, with room for 14 */
+		if(n >= 14*12)
+			m += sprint((char*)a+m, "%11d ", imagesubpix(i));
 		n = m;
 		cl->infoid = -1;
 		break;
@@ -3456,6 +3491,9 @@ drawmesg(Client *client, void *av, int n)
 			memset(font->fchar, 0, ni*sizeof(FChar));
 			font->nfchar = ni;
 			font->ascent = j;
+			/* a font in colour is smoothed by the stripes: an alpha for each */
+			if((font->image->flags&(Fbytes|Fgrey|Fcmap|Falpha)) == Fbytes)
+				font->image->flags |= Fcomp;
 			continue;
 
 		/* load character: 'l' fontid[4] srcid[4] index[2] R[4*4] P[2*4] left[1] width[1] */

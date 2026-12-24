@@ -76,7 +76,7 @@ int	scalesize(Display *d, int n)
 int	scaledpi(Display *d, int n, int dpi)
 .PP
 .B
-Font*	openfontdpi(Display *d, char *name, int dpi)
+Font*	openfontdpi(Display *d, char *name, int dpi, int sub)
 .PP
 .B
 Font*	buildfont(Display *d, char *desc, char *name)
@@ -138,6 +138,7 @@ struct Display
 	...
 	int	dpi;
 	int	basedpi;
+	int	subpix;
 };
 .EE
 .PP
@@ -153,8 +154,14 @@ monitors as the dpi of the monitor its middle is on is to the first's
 .B samesize
 in
 .IR vga (3)).
+.B Subpix
+is the order of the stripes on that monitor,
+.B Subrgb
+or
+.BR Subbgr ,
+or 0 if it is not known.
 .I Getwindow
-reads both again.
+reads all three again.
 .I Scalesize
 scales a size in pixels meant for
 .B DefaultDPI
@@ -278,9 +285,19 @@ and is opened at the scaled size, and of a pair of names separated
 by a comma the second is opened at twice
 .B DefaultDPI
 or more, the first otherwise.
+On a monitor whose stripes are known, the
+.B a
+of such a name becomes
+.B r
+or
+.BR b ,
+for text smoothed by them; a
+.I fontsrv
+without those serves it in grey.
 When
 .I getwindow
-finds another dpi, it opens such a font again at its new size, in
+finds another dpi or other stripes, it opens such a font again as it
+is there, in
 the same
 .BR Font ,
 so a program that lays out from
@@ -289,8 +306,8 @@ and
 .I stringwidth
 on each resize follows the monitor it is on.
 .I Openfontdpi
-opens a font for the given dpi and leaves it at that; with 0 the
-name is taken as it is.
+opens a font for the given dpi and stripes and leaves it at that;
+with 0 for each the name is taken as it is.
 .I Freefont
 frees a font.
 The convention for naming font files is:

@@ -353,6 +353,16 @@ and the mode's width, unless
 is set in
 .IR plan9.ini (8)
 or the display gives no size.
+It also sets the order of the display's stripes, from
+.B *subpixel
+in
+.IR plan9.ini (8),
+or
+.B rgb
+for a built-in panel, by a
+.B display
+line.
+Displays that mirror each other with different orders have none.
 .PP
 A
 .I mode

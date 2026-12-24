@@ -318,7 +318,8 @@ fontresize(Font *f, int wid, int ncache, int depth)
 	if(d == nil)
 		goto Nodisplay;
 
-	new = allocimage(d, Rect(0, 0, ncache*wid, f->height), CHAN1(CGrey, depth), 0, 0);
+	/* a subfont in colour is smoothed by a panel's stripes */
+	new = allocimage(d, Rect(0, 0, ncache*wid, f->height), depth > 8? XRGB32 : CHAN1(CGrey, depth), 0, 0);
 	if(new == nil){
 		fprint(2, "font cache resize failed: %r\n");
 		goto Return;
