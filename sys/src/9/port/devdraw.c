@@ -1521,6 +1521,21 @@ layerunlink(Memimage *i)
 		l->screen->rearmost = l->front;
 }
 
+static	Client	*gone;	/* being closed: with drawlock held */
+
+/*
+ * a window of the client being closed, on an image it was given by
+ * name: the window it ran in, say.  That is its owner's to paint, who
+ * may have done so already: the client lives until the last file of
+ * its connection is closed, after its mouse if vblank was opened later.
+ */
+static int
+gonewindow(DScreen *ds)
+{
+	return gone != nil && ds->owner == gone
+		&& ds->dimage != nil && ds->dimage->fromname != nil;
+}
+
 void
 drawfreedimage(DImage *dimage)
 {
@@ -1557,7 +1572,7 @@ drawfreedimage(DImage *dimage)
 		if(l->layer->refreshfn == drawrefresh)	/* else true owner will clean up */
 			free(l->layer->refreshptr);
 		l->layer->refreshptr = nil;
-		if(drawgoodname(dimage))
+		if(drawgoodname(dimage) && !gonewindow(ds))
 			memldelete(l);
 		else{
 			layerunlink(l);
@@ -2061,6 +2076,7 @@ drawclose(Chan *c)
 		while(cl->cscreen)
 			drawuninstallscreen(cl, cl->cscreen);
 		/* all screens are freed, so now we can free images */
+		gone = cl;
 		dp = cl->dimage;
 		for(i=0; i<NHASH; i++){
 			while((d = *dp) != nil){
@@ -2069,6 +2085,7 @@ drawclose(Chan *c)
 			}
 			dp++;
 		}
+		gone = nil;
 		sdraw.client[cl->slot] = 0;
 		drawflush();	/* to erase visible, now dead windows */
 		free(cl);
