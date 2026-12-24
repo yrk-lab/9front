@@ -555,14 +555,11 @@ drawwsysgone(Client *cl)
 			memlorigin(l, l->r.min, far);
 		/*
 		 * a program run outside a window system that is still on
-		 * the display: what it covered is that one's to show again
+		 * the display: no console, drawfreedscreen has that one
+		 * show again what this covered
 		 */
-		if(drawscreenother(cl)){
-			for(c=comps; c!=nil; c=c->next)
-				if(c->ds->owner != cl && c->ds->screen->image->data == screenimage->data)
-					compdamage(c, s->image->r);
+		if(drawscreenother(cl))
 			continue;
-		}
 		if(drawscreengone != nil)
 			drawscreengone();
 	}
@@ -1511,12 +1508,18 @@ drawfreedscreen(DScreen *this)
 	/*
 	 * a window system's screen on the display gone: the console's
 	 * again, unless another screen is on it (a window system
-	 * making its screen anew after a resize)
+	 * making its screen anew after a resize, or the one this was
+	 * drawn over: composed, it shows again what this covered)
 	 */
 	if(screenimage != nil && this->screen->image->layer == nil
-	&& this->screen->image->data == screenimage->data && drawscreengone != nil
-	&& !drawscreenused())
-		drawscreengone();
+	&& this->screen->image->data == screenimage->data){
+		if(drawscreenused()){
+			for(c=comps; c!=nil; c=c->next)
+				if(c->ds->screen->image->data == screenimage->data)
+					compdamage(c, this->screen->image->r);
+		}else if(drawscreengone != nil)
+			drawscreengone();
+	}
 	if(this->dimage)
 		drawfreedimage(this->dimage);
 	if(this->dfill)
