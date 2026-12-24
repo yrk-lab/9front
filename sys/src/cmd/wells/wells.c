@@ -482,28 +482,35 @@ clearcol(Well *w, int x)
 		}
 }
 
-/*
- * a sample's column at x over the well: the line from row y0 to y1
- * (the last value's to this one's), the fill under it fading down;
- * the older columns fainter, by age
- */
+/* a line's column at x in colour c, from row y0 to y1; the older columns fainter, by age */
 void
-drawcol(Well *w, int x, int y0, int y1)
+drawline(Well *w, int x, int y0, int y1, int c)
 {
-	int c, top, bot;
-	Point a;
+	int top, bot;
 
-	c = w->colindex;
-	a = Pt(x-w->r.min.x, 0);
 	colspan(w, x, &top, &bot);
 	if(y0 < top)
 		y0 = top;
 	if(y1 > bot)
 		y1 = bot;
-	if(w->fade != nil && y1 < bot)
-		gendraw(screen, Rect(x, y1, x+1, bot), w->fade, Pt(0, y1-w->r.min.y), w->age, a);
 	if(y0 < y1)
-		gendraw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], ZP, w->age, a);
+		gendraw(screen, Rect(x, y0, x+1, y1), hueline[c] != nil? hueline[c] : cols[c][2], ZP, w->age, Pt(x-w->r.min.x, 0));
+}
+
+/*
+ * a sample's column at x over the well: the line from row y0 to y1
+ * (the last value's to this one's), the fill under it fading down
+ */
+void
+drawcol(Well *w, int x, int y0, int y1)
+{
+	int y, top, bot;
+
+	colspan(w, x, &top, &bot);
+	y = y1 < bot? y1 : bot;
+	if(w->fade != nil && y < bot)
+		gendraw(screen, Rect(x, y, x+1, bot), w->fade, Pt(0, y-w->r.min.y), w->age, Pt(x-w->r.min.x, 0));
+	drawline(w, x, y0, y1, w->colindex);
 }
 
 /*

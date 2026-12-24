@@ -15,6 +15,7 @@
 #include <memdraw.h>
 #include <cursor.h>
 #include "screen.h"
+#include "../port/video.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
 
@@ -285,10 +286,11 @@ vgaread(Chan* c, void* a, long n, vlong off)
 				gpu2ddraws, gpu2dcalls);
 		if(gpuyuvs != 0)
 			p = seprint(p, e, "gpuyuv 'V' %lud\n", gpuyuvs);
-		if(gpubusy != nil || blitbusy != nil)
-			p = seprint(p, e, "gpubusy render %llud blit %llud\n",
+		if(gpubusy != nil || blitbusy != nil || videodev != nil)
+			p = seprint(p, e, "gpubusy render %llud blit %llud video %llud\n",
 				gpubusy != nil ? gpubusy() : 0,
-				blitbusy != nil ? blitbusy() : 0);
+				blitbusy != nil ? blitbusy() : 0,
+				videodev != nil ? videodev->busy : 0);
 		p = seprint(p, e, "hwblank %s\n", hwblank ? "on" : "off");
 		p = seprint(p, e, "addr p 0x%.8llux v %#p size %#ux\n",
 			scr->paddr, scr->vaddr, scr->apsize);

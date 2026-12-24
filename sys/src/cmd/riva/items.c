@@ -77,6 +77,7 @@ enum
 	Gtlbpurge,
 	Gtemp,
 	Ngraph,
+	Gvideo = Ngraph,	/* not in the menu: a second line in gpu's */
 };
 
 typedef struct Graph Graph;
@@ -90,7 +91,7 @@ struct Graph
 
 static char	*graphmenustr[Ngraph+1];
 static Menu	graphmenu = { graphmenustr };
-static Graph	graph[Ngraph];
+static Graph	graph[Ngraph+1];
 static int	graphseq;
 
 /* a graph shown, at the right end, or not */
@@ -236,9 +237,9 @@ nums(char *s, uvlong *a, int n)
 static void
 sample(int ncpu)
 {
-	static uvlong prev[10], prevg[2], preve[9];
+	static uvlong prev[10], prevg[3], preve[9];
 	static int first = 1, firste = 1;
-	uvlong g[2], et[9], ea[9];
+	uvlong g[3], et[9], ea[9];
 	uvlong st[10], a[10];
 	static char buf[8192];
 	char *p, *e, *f[12], name[64];
@@ -285,14 +286,14 @@ sample(int ncpu)
 		swapline(buf, " kernel malloc", Gkern);
 		swapline(buf, " kernel draw", Gdraw);
 	}
-	/* vgactl's gpubusy line: ns each GPU engine drew; the busier one, as stats(8) */
+	/* vgactl's gpubusy line: ns each GPU engine drew; the busier one, and video's apart, as stats(8) */
 	if(readfile("/dev/vgactl", buf, sizeof buf) != nil && (p = strstr(buf, "gpubusy ")) != nil){
-		/* gpubusy render n blit m */
+		/* gpubusy render n blit m video v */
 		if((e = strchr(p, '\n')) != nil)
 			*e = 0;
-		g[0] = g[1] = 0;
-		nums(p, g, 2);
-		if(prevg[0] != 0 || prevg[1] != 0){
+		g[0] = g[1] = g[2] = 0;
+		nums(p, g, 3);
+		if(prevg[0] != 0 || prevg[1] != 0 || prevg[2] != 0){
 			/* a count that went back gives 0, not a wrapped huge value */
 			a[0] = g[0] > prevg[0]? g[0]-prevg[0] : 0;
 			a[1] = g[1] > prevg[1]? g[1]-prevg[1] : 0;
@@ -301,9 +302,14 @@ sample(int ncpu)
 			if(a[0] > Sample*1000000ULL)
 				a[0] = Sample*1000000ULL;
 			push(Ggpu, a[0], Sample*1000000ULL);
+			a[0] = g[2] > prevg[2]? g[2]-prevg[2] : 0;
+			if(a[0] > Sample*1000000ULL)
+				a[0] = Sample*1000000ULL;
+			push(Gvideo, a[0], Sample*1000000ULL);
 		}
 		prevg[0] = g[0];
 		prevg[1] = g[1];
+		prevg[2] = g[2];
 	}
 	/* every /net/ether*'s stats: in, link, out, errors, overflows */
 	memset(et, 0, sizeof et);
@@ -802,29 +808,14 @@ agemask(int n)
 	return m;
 }
 
+/* g's samples in r: as stats, a line from each value to the next, a fill under it or not */
 static void
-drawgraph(Image *b, Graph *g, Rectangle r, int col)
+drawline(Image *b, Graph *g, Rectangle r, int col, int fill)
 {
-	static Image *faint;
-	static int faintof = -1;
 	Image *age;
-	char name[16], *e;
 	uvlong max, v;
 	int i, h, n, x, ph, y0, y1;
 
-	draw(b, r, role[DTextdim], role[DHint], ZP);
-	/* its name under the samples, faint, as a watermark */
-	if(faintof != theme){
-		freeimage(faint);
-		faint = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, setalpha(rolecol(DTextdim), 0x60));
-		faintof = theme;
-	}
-	snprint(name, sizeof name, "%s", graphstr[g-graph]+Opwid);
-	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
-		e[-1] = 0;
-	if(faint != nil)
-		string(b, Pt((r.min.x+r.max.x-stringwidth(font, name))/2, (r.min.y+r.max.y-font->height)/2),
-			faint, ZP, font, name);
 	max = g->max;
 	if(max == 0)
 		for(i=0; i<Nhist; i++)
@@ -846,7 +837,6 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 			h = Dy(r);
 		if(ph < 0)
 			ph = h;
-		/* as stats: a line from the last value to this one, a fill under it */
 		x = r.max.x-n+i;
 		y0 = r.max.y - (h > ph? h : ph) - 1;
 		y1 = r.max.y - (h < ph? h : ph);
@@ -854,12 +844,38 @@ drawgraph(Image *b, Graph *g, Rectangle r, int col)
 			y0 = r.min.y;
 		if(y1 > r.max.y)
 			y1 = r.max.y;
-		if(fade[col] != nil && y1 < r.max.y)
+		if(fill && fade[col] != nil && y1 < r.max.y)
 			gendraw(b, Rect(x, y1, x+1, r.max.y), fade[col], Pt(0, y1-r.min.y), age, Pt(i, 0));
-		if(y0 < y1)
+		/* one without a fill is seen only where it is over 0 */
+		if(y0 < y1 && (fill || h > 0 || ph > 0))
 			gendraw(b, Rect(x, y0, x+1, y1), hint[col] != nil? hint[col] : role[DTextdim], ZP, age, Pt(i, 0));
 		ph = h;
 	}
+}
+
+static void
+drawgraph(Image *b, Graph *g, Rectangle r, int col)
+{
+	static Image *faint;
+	static int faintof = -1;
+	char name[16], *e;
+
+	draw(b, r, role[DTextdim], role[DHint], ZP);
+	/* its name under the samples, faint, as a watermark */
+	if(faintof != theme){
+		freeimage(faint);
+		faint = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, setalpha(rolecol(DTextdim), 0x60));
+		faintof = theme;
+	}
+	snprint(name, sizeof name, "%s", graphstr[g-graph]+Opwid);
+	for(e = name+strlen(name); e > name && e[-1] == ' '; e--)
+		e[-1] = 0;
+	if(faint != nil)
+		string(b, Pt((r.min.x+r.max.x-stringwidth(font, name))/2, (r.min.y+r.max.y-font->height)/2),
+			faint, ZP, font, name);
+	drawline(b, g, r, col, 1);
+	if(g == &graph[Ggpu])
+		drawline(b, &graph[Gvideo], r, col == 4? 0 : 4, 0);	/* blue, or on blue red */
 }
 
 static char*

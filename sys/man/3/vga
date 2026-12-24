@@ -312,8 +312,12 @@ With a driver that times its engines, a line
 .I n
 .B blit
 .I m
+.B video
+.I v
 gives the nanoseconds its render (3D) engine and its blitter have spent
-drawing since boot.
+drawing, and its video engine decoding (see
+.IR draw (3)),
+since boot.
 .PP
 A read of
 .B vgaevent
