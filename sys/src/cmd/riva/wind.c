@@ -965,6 +965,10 @@ wkeyctl(Window *w, Rune r)
 	/* navigation keys work only when mouse and kbd is not open */
 	if(!w->mouseopen)
 		switch(r){
+		case Kscroll:
+			if(w->scrolling ^= 1)
+				wshow(w, w->nr);
+			return;
 		case Kdown:
 			n = shiftdown ? 1 : w->maxlines/3;
 			goto case_Down;

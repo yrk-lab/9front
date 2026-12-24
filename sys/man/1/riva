@@ -109,6 +109,11 @@ New windows start in scroll mode: text written to them scrolls
 into view, as after
 .B scroll
 in the button 2 menu, instead of stopping at the bottom.
+The Scroll Lock key switches the window it is typed in between the
+two, as the menu's
+.B scroll
+and
+.BR noscroll .
 This is
 .IR rio 's
 .BR -s .
