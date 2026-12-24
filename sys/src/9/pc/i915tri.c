@@ -634,6 +634,11 @@ gdrop(Gmap **o)
 	}
 }
 
+/*
+ * Take back the oldest mapping's space, after its last batch: 0, or -1.
+ * One that the call being made uses stays: the next space is past it,
+ * and it is the last to come round again.
+ */
 static int
 gevict(void)
 {
@@ -641,8 +646,16 @@ gevict(void)
 
 	m = ig.ghead;
 	if((int)(m->seq - ig.seq) > 0){
-		if(m->call == ig.call)
-			return -1;	/* the call being made uses it */
+		if(m->call == ig.call){
+			ig.gnext = m->ga + m->n;
+			if(m->next != nil){
+				ig.ghead = m->next;
+				m->next = nil;
+				ig.gtail->next = m;
+				ig.gtail = m;
+			}
+			return 0;
+		}
 		/* a call that mapped it and then left the drawing to memdraw */
 		m->seq = ig.seq;
 	}
@@ -663,19 +676,26 @@ gmapnew(Gmap **o, uintptr p0, uintptr p1)
 {
 	Gmap *m;
 	ulong n;
+	int round;
 
 	n = p1 - p0;
 	if(n > ig.ghi - ig.glo)
 		return nil;
-	if(n > ig.ghi - ig.gnext){
-		while(ig.ghead != nil && ig.ghead->ga >= ig.gnext)
-			if(gevict() < 0)
-				return nil;
-		ig.gnext = ig.glo;
-	}
-	while(ig.ghead != nil && ig.ghead->ga >= ig.gnext && ig.ghead->ga < ig.gnext + n)
+	round = 0;
+	for(;;){
+		m = ig.ghead;
+		if(n > ig.ghi - ig.gnext){
+			if(m == nil || m->ga < ig.gnext){
+				if(++round > 2)
+					return nil;	/* no room between those in use */
+				ig.gnext = ig.glo;
+				continue;
+			}
+		}else if(m == nil || m->ga < ig.gnext || m->ga >= ig.gnext + n)
+			break;
 		if(gevict() < 0)
 			return nil;
+	}
 	m = malloc(sizeof *m);
 	if(m == nil)
 		return nil;
