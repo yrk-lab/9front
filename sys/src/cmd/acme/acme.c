@@ -178,6 +178,7 @@ threadmain(int argc, char *argv[])
 		threadexitsall("mouse");
 	}
 	mouse = mousectl;
+	write(mousectl->mfd, "gestures", 8);	/* two fingers' */
 	keyboardctl = initkeyboard(nil);
 	if(keyboardctl == nil){
 		fprint(2, "acme: can't initialize keyboard: %r\n");
@@ -426,13 +427,14 @@ void
 mousethread(void *)
 {
 	Text *t, *argt;
-	int but;
+	int but, y, n;
 	uint q0, q1;
 	Window *w;
 	Plumbmsg *pm;
 	Mouse m;
+	Gesture g;
 	char *act;
-	enum { MResize, MMouse, MPlumb, MWarnings, NMALT };
+	enum { MResize, MMouse, MGest, MPlumb, MWarnings, NMALT };
 	static Alt alts[NMALT+1];
 
 	threadsetname("mousethread");
@@ -442,6 +444,10 @@ mousethread(void *)
 	alts[MMouse].c = mousectl->c;
 	alts[MMouse].v = &mousectl->Mouse;
 	alts[MMouse].op = CHANRCV;
+	alts[MGest].c = mousectl->gestc;
+	alts[MGest].v = &g;
+	alts[MGest].op = CHANRCV;
+	y = 0;
 	alts[MPlumb].c = cplumb;
 	alts[MPlumb].v = &pm;
 	alts[MPlumb].op = CHANRCV;
@@ -476,6 +482,22 @@ mousethread(void *)
 			plumbfree(pm);
 			break;
 		case MWarnings:
+			break;
+		case MGest:
+			/* the text under the mouse goes with two fingers, by lines */
+			newgesture(mousectl, &g);
+			n = gesturelines(&g, &y, font->height);
+			if(g.n != 2 || n == 0)
+				break;
+			qlock(&row);
+			t = rowwhich(&row, mouse->xy);
+			if(t != nil && t->what == Body && t->w != nil){
+				winlock(t->w, 'M');
+				t->eq0 = ~0;
+				textfollow(t, n);
+				winunlock(t->w);
+			}
+			qunlock(&row);
 			break;
 		case MMouse:
 			/*

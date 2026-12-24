@@ -1603,10 +1603,63 @@ scroll(int y)
 	qunlock(current);
 }
 
+/* d, but not past the page's end at 0 or at size n in a view of v */
+static int
+within(int d, int pos, int n, int v)
+{
+	int left;
+
+	left = d > 0? -pos: pos+n-v;
+	if(left <= 0)
+		return 0;
+	if(abs(d) <= left)
+		return d;
+	return d > 0? left: -left;
+}
+
+/*
+ * The page goes with two fingers, as far as its ends; pulled on past
+ * one by a sixth of the window it is turned, once for each gesture.
+ */
+static void
+follow(Gesture *g)
+{
+	static Point at;
+	static int past;
+	static int turned;
+	Rectangle r;
+	Point d, t;
+
+	if(g->n != 2)
+		return;
+	if(g->phase == 'b'){
+		at = ZP;
+		past = 0;
+		turned = 0;
+	}
+	d = subpt(g->d, at);
+	at = g->d;
+	if(turned || current == nil || !canqlock(current))
+		return;
+	r = xformrect(Rpt(ZP, pagesize(current)), warpmat);
+	t.x = within(d.x, r.min.x, Dx(r), Dx(screen->r));
+	t.y = within(d.y, r.min.y, Dy(r), Dy(screen->r));
+	translate(current, t);
+	qunlock(current);
+	if(t.y != 0)
+		past = 0;
+	else if(g->phase == 'm')	/* and not by momentum */
+		past += d.y;
+	if(abs(past) > Dy(screen->r)/6){
+		turned = 1;
+		scroll(-past);
+	}
+}
+
 void
 main(int argc, char *argv[])
 {
-	enum { Eplumb = 4 };
+	enum { Eplumb = 4, Egesture = 8 };
 	char buf[NPATH];
 	Plumbmsg *pm;
 	Point o;
@@ -1672,6 +1725,7 @@ main(int argc, char *argv[])
 
 	einit(Ekeyboard|Emouse);
 	eplumb(Eplumb, "image");
+	egesture(Egesture);
 	memset(&m, 0, sizeof(m));
 	if((nullfd = open("/dev/null", ORDWR)) < 0)
 		sysfatal("open: %r");
@@ -1725,6 +1779,9 @@ main(int argc, char *argv[])
 			} else if(m.buttons & 16){
 				scroll(m.xy.y - screen->r.min.y);
 			}
+			break;
+		case Egesture:
+			follow(e.v);
 			break;
 		case Ekeyboard:
 			switch(e.kbdc){

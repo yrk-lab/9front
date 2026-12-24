@@ -26,7 +26,7 @@ typedef struct Gesture	Gesture;
 struct Gesture
 {
 	int	n;		/* fingers */
-	int	phase;		/* b, m, e or c */
+	int	phase;		/* b, m, f, e or c */
 	Point	d;		/* travel since b, pixels */
 	ulong	msec;
 };
@@ -60,6 +60,7 @@ struct Mouseinfo
 	Gesture	gq[32];		/* circular buffer of gestures */
 	ulong	gri;
 	ulong	gwi;
+	int	wheel;		/* y a wheel made of scrolling has got to */
 };
 
 enum
@@ -292,7 +293,9 @@ mouseread(Chan *c, void *va, long n, vlong off)
 		mouseblankscreen(0);
 
 		ilock(&mouse);
-		if(mouse.ri == mouse.wi && mouse.gri != mouse.gwi){
+		/* where the pointer is comes before what is done there */
+		if(mouse.ri == mouse.wi && mouse.gri != mouse.gwi
+		&& mouse.lastcounter == mouse.counter && mouse.resize == 0){
 			g = mouse.gq[mouse.gri++ % nelem(mouse.gq)];
 			iunlock(&mouse);
 			snprint(buf, sizeof(buf), "g%c%10d %11d %11d %11lud ",
@@ -393,15 +396,41 @@ setbuttonmap(char* map)
 void scmousetrack(int, int, int, ulong);
 
 /*
- * "n phase dx dy [msec]" from mousein: fingers, b, m, e or c,
- * travel since b scaled to 0..2^31 over the absrect (or the
- * screen) as 'a' input is; queued for a reader taking gestures.
+ * A reader taking no gestures gets two fingers' scrolling as a
+ * wheel, a click each Wheelpx; not what goes on without them,
+ * as programs may go far with each click.
  */
 static void
-gesturein(char *s)
+gesturewheel(Gesture *g)
 {
-	Gesture g;
+	enum { Wheelpx = 28 };
+	int b, z;
+
+	if(g->phase == 'b')
+		mouse.wheel = 0;
+	if(g->n != 2 || g->phase != 'm')
+		return;
+	while(abs(g->d.y - mouse.wheel) >= Wheelpx){
+		z = g->d.y > mouse.wheel? 8: 16;
+		mouse.wheel += z == 8? Wheelpx: -Wheelpx;
+		b = mouse.buttons & ~(8|16);
+		absmousetrack(mouse.xy.x, mouse.xy.y, b|z, g->msec);
+		absmousetrack(mouse.xy.x, mouse.xy.y, b, g->msec);
+	}
+}
+
+/*
+ * "n phase dx dy [msec]" from mousein: fingers, b, m, f, e or c,
+ * travel since b in pixels or, scaled, in 0..2^31 over the absrect
+ * (or the screen) as 'a' input is; queued for a reader taking
+ * gestures.
+ */
+static void
+gesturein(char *s, int scaled)
+{
+	Gesture g, *q;
 	Rectangle r;
+	vlong dx, dy;
 	char *p;
 
 	g.n = strtol(s, &p, 0);
@@ -410,26 +439,38 @@ gesturein(char *s)
 	if(*p == 0)
 		error(Eshort);
 	g.phase = *p++;
-	if(strchr("bmec", g.phase) == nil)
+	if(strchr("bmfec", g.phase) == nil)
 		error(Ebadarg);
-	g.d.x = strtol(p, &p, 0);
-	g.d.y = strtol(p, &p, 0);
+	dx = strtoll(p, &p, 0);
+	dy = strtoll(p, &p, 0);
 	g.msec = (ulong)strtoll(p, 0, 0);
 	if(g.msec == 0)
 		g.msec = TK2MS(MACHP(0)->ticks);
-	if(!mouse.gestures || gscreen == nil)
+	if(gscreen == nil)
 		return;
-	r = absrect;
-	if(badrect(r))
-		r = gscreen->clipr;
-	g.d.x = ((vlong)g.d.x * Dx(r)) >> 31;
-	g.d.y = ((vlong)g.d.y * Dy(r)) >> 31;
+	if(scaled){
+		r = absrect;
+		if(badrect(r))
+			r = gscreen->clipr;
+		dx = (dx * Dx(r)) >> 31;
+		dy = (dy * Dy(r)) >> 31;
+	}
+	g.d = Pt(dx, dy);
+	if(!mouse.gestures){
+		gesturewheel(&g);
+		return;
+	}
 
+	/*
+	 * the travel is since b, so of the moves not yet read the
+	 * newest will do
+	 */
 	ilock(&mouse);
-	if(mouse.gwi - mouse.gri < nelem(mouse.gq))
+	q = &mouse.gq[(mouse.gwi-1) % nelem(mouse.gq)];
+	if(mouse.gwi != mouse.gri && q->n == g.n && q->phase == g.phase)
+		*q = g;
+	else if(mouse.gwi - mouse.gri < nelem(mouse.gq))
 		mouse.gq[mouse.gwi++ % nelem(mouse.gq)] = g;
-	else	/* full: the newest says where the fingers are now */
-		mouse.gq[(mouse.gwi-1) % nelem(mouse.gq)] = g;
 	iunlock(&mouse);
 	wakeup(&mouse.r);
 }
@@ -537,8 +578,8 @@ mousewrite(Chan *c, void *va, long n, vlong)
 		memmove(buf, va, n);
 		buf[n] = 0;
 
-		if(buf[0] == 'g'){
-			gesturein(buf+1);
+		if(buf[0] == 'g' || buf[0] == 'G'){
+			gesturein(buf+1, buf[0] == 'g');
 			return n;
 		}
 

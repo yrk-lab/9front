@@ -39,6 +39,7 @@ typedef	struct	Dirtab Dirtab;
 typedef	struct	Fid Fid;
 typedef	struct	Filsys Filsys;
 typedef	struct	Mouseinfo	Mouseinfo;
+typedef	struct	Mousemesg Mousemesg;
 typedef	struct	Mousereadmesg Mousereadmesg;
 typedef	struct	Mousestate	Mousestate;
 typedef	struct	Ref Ref;
@@ -102,7 +103,13 @@ struct Consreadmesg
 
 struct Mousereadmesg
 {
-	Channel	*cm;		/* chan(Mouse) */
+	Channel	*cm;		/* chan(Mousemesg) */
+};
+
+struct Mousemesg	/* what a read of mouse gives */
+{
+	Mouse;
+	Gesture	g;		/* it instead, if it has a phase */
 };
 
 struct Stringpair	/* rune and nrune or byte and nbyte */
@@ -126,6 +133,10 @@ struct Mouseinfo
 	ulong	lastcounter;	/* serial no. of last mouse event sent to client */
 	int	lastb;	/* last button state we received */
 	uchar	qfull;	/* filled the queue; no more recording until client comes back */	
+	uchar	gestures;	/* the client takes two fingers' gestures */
+	Gesture	gq[16];	/* those not yet read */
+	uint	gri;
+	uint	gwi;
 };
 
 struct Window
@@ -136,6 +147,8 @@ struct Window
 	Image		*i;		/* window image, nil when deleted */
 	Mousectl	mc;
 	Mouseinfo	mouse;
+	Channel		*gestc;	/* chan(int)[1]: scrolly or mouse.gq has something new */
+	int		scrolly;	/* fingers' travel the text is yet to scroll by, pixels */
 	Channel		*ck;		/* chan(char*) */
 	Channel		*cctl;		/* chan(Wctlmesg)[4] */
 	Channel		*conswrite;	/* chan(Conswritemesg) */
@@ -469,6 +482,8 @@ Mon	*curmon;
 #define	labelr	(curmon->mlabelr)
 #define	piller	(curmon->mpiller)
 Channel	*cmdc;		/* chan(ulong) */
+Channel	*gestc;		/* chan(Gesture): but for two fingers' */
+int	mousefree;	/* mousethread is waiting, not in a menu or a drag */
 Channel	*kbdgrab;	/* chan(char*): keys for riva itself, when not nil */
 
 enum	/* how devdraw composes a window ('k') */

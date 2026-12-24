@@ -26,6 +26,7 @@ Channel	*plumbc;
 Channel	*hostc;
 Mousectl *mousectl;
 Mouse	*mousep;
+Gesture	gest;
 Channel *kbdchan;
 
 static void
@@ -104,6 +105,7 @@ initio(void)
 		threadexitsall("mouse");
 	}
 	mousep = mousectl;
+	write(mousectl->mfd, "gestures", 8);	/* two fingers' */
 	kbdchan = initkbd();
 	hoststart();
 	plumbstart();
@@ -120,6 +122,12 @@ void
 mouseunblock(void)
 {
 	got &= ~(1<<RMouse);
+}
+
+void
+gestunblock(void)
+{
+	got &= ~(1<<RGest);
 }
 
 void
@@ -180,6 +188,12 @@ again:
 	if(block & (1<<RResize))
 		alts[RResize].op = CHANNOP;
 
+	alts[RGest].c = mousectl->gestc;
+	alts[RGest].v = &gest;
+	alts[RGest].op = CHANRCV;
+	if(block & (1<<RGest))
+		alts[RGest].op = CHANNOP;
+
 	alts[NRes].op = CHANEND;
 
 	if(got & ~block)
@@ -200,6 +214,9 @@ again:
 		kbdkey(s);
 		break;
 	case RMouse:
+		break;
+	case RGest:
+		newgesture(mousectl, &gest);
 		break;
 	case RResize:
 		resized = 1;

@@ -1,6 +1,6 @@
 .TH MOUSE 2
 .SH NAME
-initmouse, readmouse, closemouse, moveto, getrect, drawgetrect, menuhit, setcursor, enter \- mouse control
+initmouse, readmouse, closemouse, newgesture, gesturelines, moveto, getrect, drawgetrect, menuhit, setcursor, enter \- mouse control
 .SH SYNOPSIS
 .nf
 .B
@@ -24,6 +24,12 @@ int		readmouse(Mousectl *mc)
 .PP
 .B
 void		closemouse(Mousectl *mc)
+.PP
+.B
+void		newgesture(Mousectl *mc, Gesture *g)
+.PP
+.B
+int		gesturelines(Gesture *g, int *y, int h)
 .PP
 .B
 void		moveto(Mousectl *mc, Point pt)
@@ -158,12 +164,28 @@ one that comes while the channel is full is dropped.
 typedef struct Gesture Gesture;
 struct Gesture
 {
-	int	phase;	/* b begin, m move, e end, c cancelled */
+	int	phase;	/* b begin, m move, f move without fingers, e end, c cancelled */
 	int	n;	/* fingers */
 	Point	d;	/* travel since b */
 	ulong	msec;
 };
 .EE
+.PP
+Two fingers' gestures scroll.
+A program should draw only for the newest it can have:
+.I newgesture
+makes
+.IR g ,
+received from
+.BR gestc ,
+the newest there.
+Text that scrolls by lines of
+.I h
+pixels should go
+.I gesturelines
+lines further, or back if it is less than 0;
+.BI * y
+is where it keeps the travel already scrolled for.
 .PP
 .I Readmouse
 updates the

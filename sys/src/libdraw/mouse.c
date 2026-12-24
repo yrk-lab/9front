@@ -23,6 +23,17 @@ closemouse(Mousectl *mc)
 	threadint(mc->pid);
 }
 
+/*
+ * g is from mc->gestc: make it the newest there, as travel is since
+ * the gesture began, but never miss that it did
+ */
+void
+newgesture(Mousectl *mc, Gesture *g)
+{
+	while(g->phase != 'b' && nbrecv(mc->gestc, g) > 0)
+		;
+}
+
 int
 readmouse(Mousectl *mc)
 {

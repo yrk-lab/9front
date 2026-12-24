@@ -26,6 +26,7 @@ static	Slave	eslave[MAXSLAVE];
 static	int	Skeyboard = -1;
 static	int	Smouse = -1;
 static	int	Stimer = -1;
+static	int	Sgesture = -1;
 static	int	logfid;
 
 static	int	nslave;
@@ -39,6 +40,18 @@ static	int	enote(void *, char *);
 
 static	int	mousefd;
 static	int	cursorfd;
+
+static void
+eatgesture(Gesture *g, char *buf)
+{
+	char *p;
+
+	g->phase = buf[1];
+	g->n = strtol(buf+2, &p, 10);
+	g->d.x = strtol(p, &p, 10);
+	g->d.y = strtol(p, &p, 10);
+	g->msec = strtoul(p, nil, 10);
+}
 
 static
 Ebuf*
@@ -78,7 +91,13 @@ eread(ulong keys, Event *e)
 					e->kbdc = ekbd();
 				else if(i == Stimer)
 					eslave[i].head = 0;
-				else{
+				else if(i == Sgesture){
+					eb = ebread(&eslave[i]);
+					eb->buf[eb->n] = 0;
+					eatgesture((Gesture*)e->data, (char*)eb->buf);
+					e->v = e->data;
+					free(eb);
+				}else{
 					eb = ebread(&eslave[i]);
 					e->n = eb->n;
 					if(eslave[i].fn)
@@ -182,6 +201,34 @@ etimer(ulong key, int n)
 	_exits(0);
 }
 
+/*
+ * two fingers' gestures, which the mouse file sends once asked;
+ * 0 if it doesn't know them
+ */
+ulong
+egesture(ulong key)
+{
+	int i;
+
+	if(Smouse < 0)
+		drawerror(display, "events: mouse not initialized");
+	if(Sgesture >= 0)
+		drawerror(display, "events: gestures started twice");
+	if(write(mousefd, "gestures", 8) != 8)
+		return 0;
+	for(i=0; i<MAXSLAVE; i++)
+		if((key & ~(1<<i)) == 0 && eslave[i].pid == 0){
+			if(nslave <= i)
+				nslave = i + 1;
+			eslave[i].pid = -1;	/* the mouse's slave reads them */
+			eslave[i].head = eslave[i].tail = 0;
+			Sgesture = i;
+			return 1<<i;
+		}
+	drawerror(display, "events: bad slave assignment");
+	return 0;
+}
+
 static void
 ekeyslave(int fd)
 {
@@ -279,7 +326,16 @@ loop:
 	}
 	if(i == Skeyboard && n != (1+UTFmax))
 		drawerror(display, "events: protocol error: keyboard");
-	if(i == Smouse){
+	if(i == Smouse && ebuf[1] == 'g'){
+		if(Sgesture < 0)
+			return;
+		s = &eslave[Sgesture];
+		/* travel is since the gesture began: the newest will do */
+		if((eb=s->tail) && memcmp(eb->buf, &ebuf[1], 13)==0){
+			memmove(eb->buf, &ebuf[1], n - 1);
+			return;
+		}
+	}else if(i == Smouse){
 		if(n < 1+1+2*12)
 			drawerror(display, "events: protocol error: mouse");
 		if(ebuf[1] == 'r')
@@ -291,7 +347,7 @@ loop:
 		}
 	}
 	/* try to save space by only allocating as much buffer as we need */
-	eb = malloc(sizeof(*eb) - sizeof(eb->buf) + n - 1);
+	eb = malloc(sizeof(*eb) - sizeof(eb->buf) + n);
 	if(eb == 0)
 		drawerror(display, "events: protocol error 4");
 	eb->n = n - 1;
@@ -355,7 +411,7 @@ ekill(void)
 
 	pid = getpid();
 	for(i=0; i<nslave; i++){
-		if(eslave[i].pid == 0 || pid == eslave[i].pid)
+		if(eslave[i].pid <= 0 || pid == eslave[i].pid)
 			continue;	/* don't kill myself */
 		postnote(PNPROC, eslave[i].pid, "die");
 	}

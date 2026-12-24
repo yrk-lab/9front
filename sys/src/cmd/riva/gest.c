@@ -11,15 +11,21 @@
 #include "fns.h"
 
 /*
- * Three-finger gestures on a touch screen.  riva asks /dev/mouse for
- * them, so its reader gets g messages besides m and r: the phase,
+ * Fingers' gestures on a touch screen or pad.  riva asks /dev/mouse
+ * for them, so its reader gets g messages besides m and r: the phase,
  * the fingers and the travel since the gesture began, in pixels.
- * Windows never see them.  Sideways, the desktop slides with the
+ *
+ * Two fingers scroll the window they began on, to the end: one whose
+ * program asked for gestures gets them as they are, another's gets
+ * the clicks of a wheel, and the text of one without a program for
+ * the mouse is scrolled here.
+ *
+ * Three are riva's and windows never see them.  Sideways, the desktop slides with the
  * fingers to the one on that side, and on to it when let go a third
  * of the screen along or flicked, else back.  Up brings Overview,
  * down takes it away, as soon as the fingers have gone a twentieth
- * of the screen, without waiting for them to be let go.  The axis is the one the fingers first go 20
- * pixels along.
+ * of the screen, without waiting for them to be let go.  The axis is
+ * the one the fingers first go 20 pixels along.
  */
 
 enum
@@ -28,6 +34,7 @@ enum
 	Vert	= 20,	/* up or down a twentieth of the screen: Overview */
 	Flick	= 100,	/* ms the speed at the end is taken over */
 	Npast	= 16,
+	Click	= 28,	/* pixels two fingers go for a wheel's click */
 };
 
 enum
@@ -48,6 +55,145 @@ static struct
 	Gesture	past[Npast];	/* the last moves, for the speed at the end */
 	int	npast;
 } gs;
+
+static struct
+{
+	Window	*w;	/* under the fingers, nil if none */
+	int	y;	/* travel done with */
+	int	on;	/* begun and not ended */
+	int	stop;	/* end what momentum is left */
+} sc;
+
+/* the wheel's clicks for the travel, to w or to riva's own reader */
+static void
+wheel(Window *w, Gesture *g)
+{
+	Channel *c;
+	Mouse m;
+	int b;
+
+	if(g->phase != 'm')
+		return;
+	for(; abs(g->d.y - sc.y) >= Click; sc.y += b==8? Click: -Click){
+		if(mouse->buttons != 0)
+			return;
+		b = g->d.y > sc.y? 8: 16;
+		m = mousectl->Mouse;
+		c = mousectl->c;
+		if(w != nil){
+			if(w->deleted || w->i == nil)
+				return;
+			m.xy = addpt(m.xy, subpt(w->i->r.min, w->screenr.min));
+			c = w->mc.c;
+		}
+		m.buttons = b;
+		send(c, &m);
+		m.buttons = 0;
+		send(c, &m);
+	}
+}
+
+/* g to w's program; moves not yet read are the newest one */
+static void
+wgesture(Window *w, Gesture *g)
+{
+	Mouseinfo *mi;
+	Gesture *q;
+	Mouse m;
+
+	mi = &w->mouse;
+	if(g->phase == 'b' && mouse->buttons == 0){
+		/* it may not be the current window and not know where the mouse is */
+		m = mousectl->Mouse;
+		m.xy = addpt(m.xy, subpt(w->i->r.min, w->screenr.min));
+		send(w->mc.c, &m);
+	}
+	q = &mi->gq[(mi->gwi-1) % nelem(mi->gq)];
+	if(mi->gwi != mi->gri && q->phase == g->phase && g->phase != 'b')
+		*q = *g;
+	else if(mi->gwi - mi->gri < nelem(mi->gq))
+		mi->gq[mi->gwi++ % nelem(mi->gq)] = *g;
+	nbsendul(w->gestc, 1);
+}
+
+static void
+scrolldone(void)
+{
+	Window *w;
+
+	w = sc.w;
+	sc.w = nil;
+	sc.on = FALSE;
+	if(w != nil)
+		wclose(w);
+}
+
+static void
+scroll2(Gesture *g)
+{
+	Window *w;
+
+	if(g->phase == 'b'){
+		scrolldone();
+		sc.on = TRUE;
+		sc.stop = FALSE;
+		sc.y = 0;
+		if(mousefree && !barunder(mouse->xy) && (w = wpointto(mouse->xy)) != nil){
+			incref(w);
+			sc.w = w;
+		}
+	}
+	if(!sc.on)
+		return;
+	if(g->phase == 'f' && sc.stop)
+		g->phase = 'e';
+	w = sc.w;
+	if(w == nil)
+		wheel(nil, g);
+	else if(!w->deleted && w->i != nil){
+		if(!w->mouseopen){
+			w->scrolly += g->d.y - sc.y;
+			if(g->phase == 'b')
+				w->scrolly = 0;
+			sc.y = g->d.y;
+			nbsendul(w->gestc, 1);
+		}else if(w->mouse.gestures)
+			wgesture(w, g);
+		else
+			wheel(w, g);
+	}
+	if(g->phase == 'e' || g->phase == 'c')
+		scrolldone();
+}
+
+/* a button or a key: the text stays where it is */
+void
+scrollstop(void)
+{
+	sc.stop = TRUE;
+}
+
+static void
+gestthread(void*)
+{
+	Gesture g;
+
+	threadsetname("gestthread");
+	for(;;){
+		recv(mousectl->gestc, &g);
+		if(g.n == 2)
+			scroll2(&g);
+		else
+			nbsend(gestc, &g);
+	}
+}
+
+void
+gestinit(void)
+{
+	gestc = chancreate(sizeof(Gesture), 64);
+	threadcreate(gestthread, nil, STACK);
+}
 
 /* the fingers' speed along x at the end, pixels a second */
 static int
