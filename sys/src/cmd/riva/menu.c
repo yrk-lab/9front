@@ -128,7 +128,7 @@ menuscan(Image *b, Menu *menu, int but, Mousectl *mc, Rectangle textr, int off, 
 	int i;
 
 	paintitem(b, menu, textr, off, lasti, 1, save, nil);
-	for(readmouse(mc); mc->buttons & (1<<(but-1)); readmouse(mc)){
+	for(readmouse(mc); mc->buttons == (1<<(but-1)); readmouse(mc)){
 		i = menusel(textr, mc->xy);
 		if(i != -1 && i == lasti)
 			continue;
@@ -179,10 +179,10 @@ int
 rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
-	int scrolling, lit;
+	int scrolling, lit, tapped;
 	Rectangle r, menur, sc, textr, scrollr, mr;
 	Image *b, *save;
-	Point pt;
+	Point pt, p0, p1;
 	char *item;
 
 	sc = screen->clipr;
@@ -254,17 +254,21 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 	contour(b, menur, Menurad, role[DBackalt]);
 	save = allocimage(display, menurect(textr, 0), screen->chan, 0, -1);
 	r = menurect(textr, lasti);
+	p1 = mc->xy;
 	if(pt.x || pt.y)
 		moveto(mc, divpt(addpt(r.min, r.max), 2));
 	menupaint(b, menu, textr, off, nitemdrawn);
 	lit = 0;
 	if(scrolling)
 		menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
-	while(mc->buttons & (1<<(but-1))){
+	p0 = mc->xy;
+	tapped = 0;
+Again:
+	while(mc->buttons == (1<<(but-1))){
 		lasti = menuscan(b, menu, but, mc, textr, off, lasti, save);
 		if(lasti >= 0)
 			break;
-		while(!ptinrect(mc->xy, textr) && (mc->buttons & (1<<(but-1)))){
+		while(!ptinrect(mc->xy, textr) && mc->buttons == (1<<(but-1))){
 			if(scrolling && ptinrect(mc->xy, scrollr) != lit){
 				lit = !lit;
 				menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
@@ -290,11 +294,38 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 			menuscrollpaint(b, scrollr, off, nitem, nitemdrawn, lit);
 		}
 	}
+	/* another button with it cancels */
+	if(mc->buttons != 0)
+		lasti = -1;
+	/*
+	 * button 1 let go where it went down: a tap, which picks
+	 * nothing; the menu stays for a tap on an item, a tap
+	 * elsewhere or another button putting it away.  A touch screen
+	 * lets go where the finger is (p1), not where moveto() put it
+	 */
+	if(but == 1 && !tapped && mc->buttons == 0
+	&& (abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
+	|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
+		tapped = 1;
+		do
+			readmouse(mc);
+		while(mc->buttons == 0);
+		if(mc->buttons == 1 && ptinrect(mc->xy, menur)){
+			if(lasti >= 0)
+				paintitem(b, menu, textr, off, lasti, 0, nil, save);
+			lasti = menusel(textr, mc->xy);
+			goto Again;
+		}
+		lasti = -1;
+	}
 	if(b != screen)
 		freeimage(b);
 	freeimage(save);
 	replclipr(screen, 0, sc);
 	flushimage(display, 1);
+	/* cancelled: a button still down is no new click */
+	while(mc->buttons)
+		readmouse(mc);
 	if(lasti >= 0){
 		menu->lasthit = lasti+off;
 		return menu->lasthit;
