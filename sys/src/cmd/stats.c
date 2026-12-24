@@ -481,7 +481,7 @@ drawlabels(int maxx)
 	starty = y;
 	dx = (screen->r.max.x - startx)/nmach;
 
-	if(!dy>Nlab*(font->height+1))
+	if(dy <= Nlab * (font->height + 1))
 		return maxx;
 
 	/* if there's not enough room */
