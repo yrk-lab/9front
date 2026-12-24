@@ -900,8 +900,8 @@ Nomem:
 static Videodev vcvid = {
 	"h264",
 	vidopen,
-	vidcopy,
 	vidclose,
+	vidcopy,
 	viddecode,
 	vidwait,
 };
