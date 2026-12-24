@@ -710,6 +710,7 @@ iteminit(void)
 	graphset(Gmem, 1);
 	proccreate(itemproc, nil, STACK);
 	dispinit();
+	volinit();
 }
 
 /*
@@ -896,7 +897,7 @@ boxdist(double x, double y, double cx, double cy, double w, double h, double r)
 }
 
 /* the signed distance from (x, y) to the polygon of n points p, x then y */
-static double
+double
 polydist(double x, double y, double *p, int n)
 {
 	double d, ex, ey, wx, wy, t, s;
@@ -1299,6 +1300,7 @@ drawitems(Image *b, int x, int, Rectangle clock)
 		wifir = Rect(r.min.x, bar->r.min.y, r.max.x, bar->r.max.y);
 		x = r.min.x - 6;
 	}
+	x = voldraw(b, x, wifioff());
 	x = dispdraw(b, x);
 	s = layoutname();
 	n = stringwidth(font, s) + 2*(chipht/5);
@@ -1495,6 +1497,10 @@ itemclick(Mouse *m)
 			wifipanel();
 		return 1;
 	}
+	if(volat(m->xy)){
+		volclick(m);
+		return 1;
+	}
 	if(dispat(m->xy)){
 		if(m->buttons & 1)
 			dispanel();
@@ -1535,6 +1541,7 @@ itemclick(Mouse *m)
  *	load	add temp, drop mem	a graph, by stats(1)'s name
  *	theme	dark, light, toggle
  *	displays	mirror, extend [left|right|above|below], only, panel
+ *	volume	up [n], down [n], set n, mute, unmute, toggle, panel
  */
 char *baritems[] = {
 	[Bbattery]	"battery",
@@ -1543,6 +1550,7 @@ char *baritems[] = {
 	[Blayout]	"layout",
 	[Bload]	"load",
 	[Btheme]	"theme",
+	[Bvolume]	"volume",
 	[Bwifi]	"wifi",
 	nil
 };
@@ -1597,6 +1605,9 @@ itemread(int i)
 	case Bdisplays:
 		free(fmtstrflush(&f));
 		return dispread();
+	case Bvolume:
+		free(fmtstrflush(&f));
+		return volread();
 	case Bwifi:
 		lock(&wifilk);
 		if(joined)
@@ -1624,6 +1635,10 @@ itemwrite(int i, char *s)
 		if(nf != 1 && nf != 2)
 			return "bad displays control";
 		return dispwrite(f[0], nf > 1? f[1] : nil);
+	case Bvolume:
+		if(nf > 2)
+			return "bad volume control";
+		return volwrite(f, nf);
 	case Bclock:
 		if(nf != 1 || strcmp(f[0], "long") != 0 && strcmp(f[0], "short") != 0)
 			return "bad clock control";

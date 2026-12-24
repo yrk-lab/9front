@@ -480,7 +480,8 @@ The bar's items are files too: each is a directory in
 .BR clock ,
 .BR layout ,
 .BR load ,
-.B theme
+.BR theme ,
+.B volume
 and
 .BR wifi ,
 holding a
@@ -494,9 +495,17 @@ prints it and under it
 or
 .BR short ,
 the layouts and the current one, the graphs shown, the
-theme's name and the wifi network; the battery and wifi read empty
+theme's name, the volume as
+.B mix
+(or
+.BR master ),
+its two sides and
+.B muted
+if it is, and the wifi network; the battery, volume and wifi read
+empty or
+.B none
 when there is none.
-Writing changes the four that can change, and the bar follows:
+Writing changes the five that can change, and the bar follows:
 .TP
 .BR long ", " short
 to
@@ -527,6 +536,25 @@ and
 .BR dark ", " light ", " toggle
 to
 .BR theme/ctl .
+.TP
+.BI up " \fR[\fPn\fR]\fP, " down " \fR[\fPn\fR]\fP, " set " n\fR, \fPmute\fR, \fPunmute\fR, \fPtoggle\fR, \fPpanel"
+to
+.BR volume/ctl :
+the volume of
+.BR /dev/volume
+by
+.I n
+(3 if left out), to
+.IR n ,
+muted (it goes to 0 and comes back to the level it had),
+or its panel; each change shows the level under the bar's speaker
+a moment.
+.IR Shortcuts ,
+in
+.IR reform (1),
+sends the volume keys here when there is the file.
+On the speaker, button 1 opens the panel, button 2 mutes and the
+wheel steps it.
 .PP
 These are not kept from one run to the next; a
 .I riostart
