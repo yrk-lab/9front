@@ -231,23 +231,35 @@ voldraw(Image *b, int x, Image *off)
 	return r.min.x - 6;
 }
 
+static Image*	voloff(void);
+
 /*
- * the level bar in r, after the windows' thin scroll bars: a 1 px
- * rule along its middle as their right rule, and from its left end
- * to the level a thumb as theirs, lit, or dimmed when muted
+ * the level bar, 6 px high across the middle of r: the unlit
+ * track filled with text colour up to the level, dimmed when muted
  */
 static void
 volbar(Image *c, Rectangle r, Image *bg, int dim)
 {
+	Image *off;
 	Rectangle t;
 	int y;
 
 	y = (r.min.y+r.max.y)/2;
-	draw(c, Rect(r.min.x, y, r.max.x, y+1), role[DBorder], nil, ZP);
+	r.min.y = y-3;
+	r.max.y = y+3;
+	off = voloff();
+	if(off != nil){
+		draw(c, r, off, nil, ZP);
+		freeimage(off);
+	}
 	t = r;
 	t.max.x = r.min.x + Dx(r)*vollevel()/100;
-	if(Dx(t) >= 6)
-		drawthumb(c, t, bg, dim? Dimmed : Lit);
+	draw(c, t, role[dim? DTextdim : DText], nil, ZP);
+	/* round the corners */
+	draw(c, Rect(r.min.x, r.min.y, r.min.x+1, r.min.y+1), bg, nil, ZP);
+	draw(c, Rect(r.max.x-1, r.min.y, r.max.x, r.min.y+1), bg, nil, ZP);
+	draw(c, Rect(r.min.x, r.max.y-1, r.min.x+1, r.max.y), bg, nil, ZP);
+	draw(c, Rect(r.max.x-1, r.max.y-1, r.max.x, r.max.y), bg, nil, ZP);
 }
 
 /* the panel's frame under the item, w wide and h high */
