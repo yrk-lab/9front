@@ -617,6 +617,8 @@ mousewrite(Chan *c, void *va, long n, vlong)
 			absmousetrack(pt.x, pt.y, b, msec);
 		else if(buf[0] == 'a')
 			scmousetrack(pt.x, pt.y, b, msec);
+		else if(buf[0] == 'M')
+			absmousetrack(mouse.xy.x + pt.x, mouse.xy.y + pt.y, b, msec);
 		else
 			mousetrack(pt.x, pt.y, b, msec);
 		return n;
