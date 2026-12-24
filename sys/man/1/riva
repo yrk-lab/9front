@@ -318,7 +318,7 @@ window, to that window's size; on the backdrop, to the whole
 desktop; on a desktop on the bar, to the whole desktop and onto
 that desktop; on a fullscreen space, fullscreen.
 The cursor shows which, before the button is let go: two boxes,
-a box with a band, the box with an arrow, or four corners.
+a box, the box with an arrow in it, or four corners.
 .PP
 Moving a window,
 by
