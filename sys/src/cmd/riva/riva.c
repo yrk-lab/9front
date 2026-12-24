@@ -49,7 +49,6 @@ enum
 	Move,
 	Delete,
 	Hide,
-	Full,
 	Overview,
 	Exit,
 };
@@ -89,7 +88,6 @@ char		*menu3str[100] = {
  [Move]		"Move",
  [Delete]		"Delete",
  [Hide]		"Hide",
- [Full]		"Fullscreen",
  [Overview]		"Overview",
  [Exit]		"Exit",
 			nil
@@ -1147,10 +1145,6 @@ button3menu(void)
 		free(menu3str[i+Hidden]);
 		menu3str[i+Hidden] = shortlabel(menuw[i]->label);
 	}
-	if(input != nil && input->fullscreen)
-		menu3str[Full] = "Window";
-	else
-		menu3str[Full] = "Fullscreen";
 	for(i+=Hidden; menu3str[i]; i++){
 		free(menu3str[i]);
 		menu3str[i] = nil;
@@ -1173,12 +1167,6 @@ button3menu(void)
 		break;
 	case Hide:
 		hide();
-		break;
-	case Full:
-		if(input != nil && input->fullscreen)
-			wfullscreen(input);
-		else
-			wfullscreen(pointto(TRUE));
 		break;
 	case Overview:
 		sweeping = FALSE;
@@ -1436,6 +1424,8 @@ enum
 	Pback,	/* the desktop's: maximised */
 	Pdesk,	/* that, on desktop *d */
 	Pspace,	/* fullscreen */
+	Pplus,	/* fullscreen, by the bar's + */
+	Prestore,	/* out of fullscreen, back where it was */
 };
 
 static int	sizeat(Window*, Point, Rectangle*, int*);
@@ -1452,6 +1442,8 @@ sizehint(Window *w, Point p)
 	[Pback]	&maxcursor,
 	[Pdesk]	&deskcursor,
 	[Pspace]	&fullszcursor,
+	[Pplus]	&fullszcursor,
+	[Prestore]	&unfullcursor,
 	};
 	Rectangle r;
 	int d;
@@ -2144,11 +2136,13 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 		*r = deskr;
 		return deskfrom[e] != 0? Pspace : Pdesk;
 	}
+	if(barplus(p))
+		return curmonn() == w->mon? Pplus : Pnone;
 	if(barunder(p))
 		return Pnone;
 	v = wpointto(p);
 	if(v == w)
-		return Pnone;
+		return w->fullscreen? Prestore : Pnone;
 	if(v != nil){
 		*r = v->screenr;
 		return Pwin;
@@ -2168,9 +2162,13 @@ sizeto(Window *w, Point p)
 	k = sizeat(w, p, &r, &d);
 	if(k == Pnone)
 		return;
-	if(k == Pspace){
+	if(k == Pspace || k == Pplus){
 		if(!w->fullscreen)
 			wfullscreen(w);
+		return;
+	}
+	if(k == Prestore){
+		wfullscreen(w);
 		return;
 	}
 	if(w->fullscreen){
@@ -2196,7 +2194,7 @@ sizeto(Window *w, Point p)
  * Resize: the window clicked, then its new size swept, or clicked:
  * on another window, its size; on the backdrop, the desktop's; on
  * a desktop on the bar, that and on that desktop; on a fullscreen
- * space, fullscreen
+ * space or the bar's +, fullscreen; on itself fullscreen, back
  */
 void
 resize(void)

@@ -59,6 +59,7 @@ void	gesture(Gesture*);
 int	gestend(Gesture*);
 int	barmini(Point);
 int	barunder(Point);
+int	barplus(Point);
 int	barhover(Point);
 void	bardelete(Point);
 Rectangle	barsize(Point, Point, Point);

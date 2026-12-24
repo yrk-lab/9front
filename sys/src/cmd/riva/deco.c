@@ -1474,6 +1474,13 @@ barmini(Point p)
 	return -1;
 }
 
+/* p is on the bar's + for a new desktop */
+int
+barplus(Point p)
+{
+	return barunder(p) && ptinrect(p, plusr);
+}
+
 /* p is on the bar, as shown, floating or over Overview */
 int
 barunder(Point p)
