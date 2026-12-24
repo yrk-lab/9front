@@ -22,9 +22,9 @@ struct Videodev
 	char	*name;	/* the format */
 	/* called with drawlock held; open and decode return an error, or nil */
 	char*	(*open)(Video*);
-	void	(*copy)(Video*, int surf, Point, Memimage *y, Memimage *u, Memimage *v);
 	void	(*close)(Video*);
 	/* called without */
+	void	(*copy)(Video*, int surf, Point, Memimage *y, Memimage *u, Memimage *v);	/* no error() */
 	char*	(*decode)(Video*, uchar *param, ulong nparam, ulong ndata);	/* starts it */
 	/* until surf is decoded, or if < 0 until data may be written again */
 	void	(*wait)(Video*, int surf);

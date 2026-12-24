@@ -467,8 +467,8 @@ vidcopy(Video *v, int surf, Point p, Memimage *y, Memimage *cb, Memimage *cr)
 static Videodev igfxvid = {
 	"h264",
 	vidopen,
-	vidcopy,
 	vidclose,
+	vidcopy,
 	viddecode,
 	vidwait,
 };

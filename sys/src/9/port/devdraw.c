@@ -4,6 +4,7 @@
 #include	"dat.h"
 #include	"fns.h"
 #include	"../port/error.h"
+#include	<pool.h>
 
 #define	Image	IMAGE
 #include	<draw.h>
@@ -2510,7 +2511,7 @@ videopart(Vstream *v, int state, uchar *p, ulong want)
 	v->want = want;
 }
 
-static Memimage*
+static DImage*
 videoplane(Client *cl, uchar *p, int dx, int dy)
 {
 	DImage *d;
@@ -2522,16 +2523,36 @@ videoplane(Client *cl, uchar *p, int dx, int dy)
 	i = d->image;
 	if(i->chan != GREY8 || i->layer != nil || dx > 0 && (Dx(i->r) != dx || Dy(i->r) != dy))
 		error("bad video plane");
-	return i;
+	return d;
+}
+
+/*
+ * With drawlock held: image memory stays where it is until as many
+ * calls with -1, the pool moves no block to make room.
+ */
+static void
+pinimages(int n)
+{
+	static int npin;
+	static void (*move)(void*, void*);
+
+	if(npin == 0){
+		move = imagmem->move;
+		imagmem->move = nil;
+	}
+	npin += n;
+	if(npin == 0)
+		imagmem->move = move;
 }
 
 /* 'S' surf[1] yid[4] uid[4] vid[4] x[2] y[2] */
 static void
 videoshow(Client *cl, Vstream *v, uchar *a)
 {
+	DImage *d[3];
 	Memimage *y, *cb, *cr;
 	Point p;
-	int dx, dy;
+	int i, dx, dy;
 
 	if(a[0] >= v->nsurf)
 		error("bad video frame");
@@ -2542,19 +2563,36 @@ videoshow(Client *cl, Vstream *v, uchar *a)
 		nexterror();
 	}
 	p = Pt(BGSHORT(a+13), BGSHORT(a+15));
-	y = videoplane(cl, a+1, 0, 0);
+	d[0] = videoplane(cl, a+1, 0, 0);
+	y = d[0]->image;
 	dx = Dx(y->r);
 	dy = Dy(y->r);
-	cb = videoplane(cl, a+5, (dx+1)/2, (dy+1)/2);
-	cr = videoplane(cl, a+9, (dx+1)/2, (dy+1)/2);
+	d[1] = videoplane(cl, a+5, (dx+1)/2, (dy+1)/2);
+	cb = d[1]->image;
+	d[2] = videoplane(cl, a+9, (dx+1)/2, (dy+1)/2);
+	cr = d[2]->image;
 	if((p.x|p.y) & 1
 	|| p.x+dx > v->mbw*16 || p.y+dy > v->mbh*16)
 		error("bad video frame");
 	memsync(y, y->r, Mover);
 	memsync(cb, cb->r, Mover);
 	memsync(cr, cr->r, Mover);
-	videodev->copy(v, a[0], p, y, cb, cr);
+	for(i = 0; i < 3; i++)
+		d[i]->ref++;
+	pinimages(1);
 	poperror();
+	dunlock();
+
+	/* it takes milliseconds: the others draw meanwhile */
+	videodev->copy(v, a[0], p, y, cb, cr);
+
+	dlock();
+	pinimages(-1);
+	for(i = 0; i < 3; i++){
+		/* the client may have drawn from it: a copy made of it is old */
+		memsync(d[i]->image, d[i]->image->r, Mover);
+		drawfreedimage(d[i]);
+	}
 	dunlock();
 }
 
