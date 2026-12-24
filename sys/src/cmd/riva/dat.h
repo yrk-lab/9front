@@ -327,6 +327,7 @@ Cursor	copycursor;
 Cursor	maxcursor;
 Cursor	deskcursor;
 Cursor	fullszcursor;
+Cursor	unfullcursor;
 Cursor	sightcursor;
 Cursor	whitearrow;
 Cursor	query;

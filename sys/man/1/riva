@@ -280,14 +280,6 @@ their monitor.
 .PP
 The button 3 menu has two items after
 .BR Hide :
-.B Fullscreen
-picks a window, like
-.BR Move ,
-and makes it cover the screen, bar and all; while the current
-window is fullscreen the item reads
-.B Window
-and puts it back.
-Button 2 on a window's border does the same.
 .B Overview
 is as above.
 .B Move
@@ -300,11 +292,14 @@ does: the cursor turns to its confirm cursor, and only a click
 of button 3 alone leaves riva; any other button or key, Escape among
 them, puts the cursor back and riva carries on.
 .PP
-Button 1 dragged a few pixels on the bare backdrop sweeps a new
-window, as
-.B New
-does with button 3; a button 1 click on the backdrop does nothing
-yet.
+Button 1 on the bare backdrop opens the button 3 menu, worked with
+button 1: its items then pick, sweep and drag with button 1, as they
+do with button 3 from button 3, which suits a touchpad or a touch
+screen.
+Another button pressed with the one the menu was opened with
+cancels it.
+A tap of button 1, let go where it went down, picks nothing: the
+menu stays for a tap on an item, and a tap elsewhere puts it away.
 The rubber band of
 .B New
 is faintly filled with its own colour and its cursor has a plus;
@@ -316,9 +311,14 @@ is let go.
 A click instead of a sweep sizes it by what it lands on: on another
 window, to that window's size; on the backdrop, to the whole
 desktop; on a desktop on the bar, to the whole desktop and onto
-that desktop; on a fullscreen space, fullscreen.
+that desktop; on a fullscreen space or the
+.B +
+on the bar, fullscreen, covering the screen, bar and all; on the
+window itself, when it is fullscreen, back where it was.
+Button 2 on a window's border also makes it fullscreen and back.
 The cursor shows which, before the button is let go: two boxes,
-a box, the box with an arrow in it, or four corners.
+a box, the box with an arrow in it, four corners out, or four
+corners in.
 .PP
 Moving a window,
 by
