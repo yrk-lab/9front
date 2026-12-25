@@ -3,7 +3,7 @@
 #include <libsec.h>
 
 char*		charset = "utf-8";
-char*		encodings = "copyrect zrle hextile corre rre raw mousewarp desktopsize xdesktopsize";
+char*		encodings = "copyrect zrle hextile corre rre raw cursor mousewarp desktopsize xdesktopsize";
 int		autoscale;
 int		bpp12;
 int		bpp16;
@@ -199,6 +199,7 @@ main(int argc, char **argv)
 	sendencodings(vnc);
 	initfb(vnc);
 	initmouse();
+	initcursor(vnc);
 
 	rfork(RFREND);
 	atexit(shutdown);

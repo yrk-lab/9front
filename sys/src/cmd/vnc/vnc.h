@@ -91,6 +91,7 @@ enum {
 	EncZrle		= 16,
 
 	EncDesktopSize	= -223,
+	EncCursor	= -239,
 	EncXDesktopSize	= -308,
 
 	/* paramaters for hextile encoding */

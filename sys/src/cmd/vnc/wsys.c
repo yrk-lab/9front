@@ -1,8 +1,5 @@
 #include "vnc.h"
 #include "vncv.h"
-#include <cursor.h>
-
-typedef struct Cursor Cursor;
 
 typedef struct Mouse Mouse;
 struct Mouse {
@@ -62,42 +59,6 @@ resized(int first)
 		requestupdate(vnc, 0);
 }
 
-static Cursor dotcursor = {
-	{-7, -7},
-	{0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00, 
-	 0x03, 0xc0,
-	 0x07, 0xe0,
-	 0x0f, 0xf0, 
-	 0x0f, 0xf0,
-	 0x0f, 0xf0,
-	 0x07, 0xe0,
-	 0x03, 0xc0,
-	 0x00, 0x00, 
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00, },
-	{0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00, 
-	 0x00, 0x00,
-	 0x03, 0xc0,
-	 0x07, 0xe0, 
-	 0x07, 0xe0,
-	 0x07, 0xe0,
-	 0x03, 0xc0,
-	 0x00, 0x00,
-	 0x00, 0x00, 
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00,
-	 0x00, 0x00, }
-};
-
 static void
 mouseevent(Vnc *v, Mouse m)
 {
@@ -134,22 +95,9 @@ enum {
 void
 readmouse(Vnc *v)
 {
-	int cursorfd, len, n;
+	int len, n;
 	char buf[10*EventSize], *start, *end;
-	uchar curs[2*4+2*2*16];
-	Cursor *cs;
 	Mouse m;
-
-	cs = &dotcursor;
-
-	snprint(buf, sizeof buf, "%s/cursor", display->devdir);
-	if((cursorfd = open(buf, OWRITE)) < 0)
-		sysfatal("open %s: %r", buf);
-
-	BPLONG(curs+0*4, cs->offset.x);
-	BPLONG(curs+1*4, cs->offset.y);
-	memmove(curs+2*4, cs->clr, 2*2*16);
-	write(cursorfd, curs, sizeof curs);
 
 	resized(1);
 	start = end = buf;

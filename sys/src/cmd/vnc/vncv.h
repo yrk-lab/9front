@@ -3,6 +3,10 @@ extern	void		choosecolor(Vnc*);
 extern	void		(*cvtpixels)(uchar*, uchar*, int);
 extern  void            settranslation(Vnc*);
 
+/* cursor.c */
+extern	void		initcursor(Vnc*);
+extern	void		docursor(Vnc*, Rectangle);
+
 /* draw.c */
 extern	void		sendencodings(Vnc*);
 extern	void		requestupdate(Vnc*, int);

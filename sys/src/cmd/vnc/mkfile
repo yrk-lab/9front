@@ -29,6 +29,7 @@ COFILES=\
 	kbdv.$O\
 	color.$O\
 	wsys.$O\
+	cursor.$O\
 
 HFILES=\
 	vnc.h\

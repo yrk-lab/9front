@@ -11,6 +11,7 @@ static struct {
 	"raw",		EncRaw,
 	"rre",		EncRre,
 	"zrle",		EncZrle,
+	"cursor",	EncCursor,
 	"mousewarp",	EncMouseWarp,
 	"desktopsize",	EncDesktopSize,
 	"xdesktopsize",	EncXDesktopSize,
@@ -550,6 +551,9 @@ dorectangle(Vnc *v)
 	switch(type){
 	case EncMouseWarp:
 		mousewarp(v, r.min);
+		return;
+	case EncCursor:
+		docursor(v, r);
 		return;
 	case EncDesktopSize:
 		v->canresize |= 1;
