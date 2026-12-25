@@ -2804,6 +2804,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	spitch = dpitch = 0;
 	sr = ZR;
 	src = p->src;
+	if(p->prog != 0)
+		return gpuleft("program");
+	if(p->mode & (Tclampu|Tclampv))
+		return gpuleft("src");
 	switch(p->op){
 	case S:
 	case SoverD:

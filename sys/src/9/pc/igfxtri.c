@@ -103,13 +103,14 @@ enum {
 	Sdepth	= 0x100,	/* DEPTH_STENCIL_STATE */
 	Scc	= 0x140,	/* COLOR_CALC_STATE */
 	Ssamp	= 0x180,	/* SAMPLER_STATE */
-	Ssamp1	= 0x190,	/* SAMPLER_STATE of a video call's table */
+	Ssamp1	= 0x190,	/* those of a program's other sources, or a video call's table */
+	Ssamp2	= 0x1A0,
 	Sborder	= 0x200,	/* border colour: zero, transparent black */
-	Syuv	= 0x280,	/* RENDER_SURFACE_STATE: u, v and the table of a video call */
+	Syuv	= 0x280,	/* RENDER_SURFACE_STATE: a program's other sources, or u, v and the table of a video call */
 	Skern	= 0x400,	/* the pixel shader, 64-aligned */
 	Ssize	= 0x10000,
 
-	Vfloats	= 12,		/* x y z w, r g b a, u v 0 1 */
+	Vfloats	= 12,		/* x y z w, r g b a, u v, the second u v */
 	Vsize	= Vfloats*4,
 	Maxv	= (Slotsz-0x20000)/Vsize/3*3,
 	Maxside	= 8192,		/* a surface's width or height */
@@ -249,6 +250,15 @@ static struct {
 
 static void	dqflush(void);
 static void	dqtouch(Memdata*, int);
+
+static float
+uf(u32int u)
+{
+	union { float f; u32int u; } x;
+
+	x.u = u;
+	return x.f;
+}
 
 static u32int
 fu(float f)
@@ -917,87 +927,6 @@ send(u32int *k, int sfid, int dreg, int dfile, int msg, u32int desc)
 }
 
 /*
- * The kernel for a call: tex samples the texture and multiplies by
- * c; gouraud interpolates c, else c is flat; sw[ch] is the sampler's
- * reply channel holding colour channel ch (R, G, B, A), for formats
- * whose bytes the sampler reads in another order.
- */
-static void
-mkkernel(u32int *k, int tex, int gouraud, int *sw, int zout)
-{
-	int s, cb, ch, p, sub, mlen;
-	Op d;
-
-	s = tex && gouraud ? 10 : 6;	/* setup data, or source depth */
-	if(zout)
-		s += 2;			/* setup data past source depth */
-	cb = tex ? 6 : 2;		/* c's barycentrics */
-	if(tex){
-		k = pln(k, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
-		k = pln(k, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
-		/*
-		 * sample (message type 0, bits 15:12) with sampler 0
-		 * (11:8) from binding table entry 1 (7:0), SIMD16 (17:16
-		 * 2), no header, mlen 4, rlen 8: R G B A in g20-g27.
-		 */
-		k = send(k, Sfsampler, 20, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | 0<<8 | 1);
-	}
-	for(ch = 0; ch < 4; ch++){
-		p = s + ch/2;
-		sub = (ch%2)*16;
-		/* with zout, alpha goes to g40-g41 first, as an operand below */
-		d = zout && ch == 3 ? grf(40, 0, 0) : mrf(2+2*ch);
-		if(gouraud){
-			if(tex)
-				k = pln(k, grf(30+2*ch, 0, 0), p, sub, cb);
-			else
-				k = pln(k, d, p, sub, cb);
-		}
-		if(tex && gouraud)
-			k = inst(k, Ofmul, 4, 0, d, grf(20+2*sw[ch], 0, Rvec8), grf(30+2*ch, 0, Rvec8));
-		else if(tex)
-			k = inst(k, Ofmul, 4, 0, d, grf(20+2*sw[ch], 0, Rvec8), grf(p, sub+12, Rscalar));
-		else if(!gouraud)
-			k = inst(k, Ofmov, 4, 0, d, grf(p, sub+12, Rscalar), none);
-	}
-	mlen = 8;
-	if(zout){
-		/*
-		 * The discard rule: a fragment of alpha 0 (below half of
-		 * 1/255) gets depth 1.0, the farthest, which fails Zless
-		 * and Zless|Zequal against what is there, so that neither
-		 * its colour nor its depth is written; the others keep
-		 * their source depth.
-		 *	mov(16) m8 g40		alpha, to the message
-		 *	mul(16) g42 g40 -1e6
-		 *	add.sat(16) g42 g42 1960	1 below 0.00196, 0 above
-		 *	sel.ge(16) m10 g(s-2) g42	max: depth m10 m11
-		 */
-		k = inst(k, Ofmov, 4, 0, mrf(8), grf(40, 0, Rvec8), none);
-		k = inst(k, Ofmul, 4, 0, grf(42, 0, 0), grf(40, 0, Rvec8), imm);
-		k[-1] = fu(-1e6);
-		k = inst(k, Ofadd, 4, 0, grf(42, 0, 0), grf(42, 0, Rvec8), imm);
-		k[-4] |= Sat;
-		k[-1] = fu(1960);
-		k = inst(k, Ofsel, 4, 0, mrf(10), grf(s-2, 0, Rvec8), grf(42, 0, Rvec8));
-		k[-4] |= Cge;
-		mlen += 2;
-	}
-	/*
-	 * Render target write (message type 12, bits 16:13) to entry 0,
-	 * the last (bit 12), SIMD16 single source (10:8 0), mlen 8 (10
-	 * with depth), no reply, end of thread. Its dst is the null register's encoding
-	 * as tested (ARF 0x20).
-	 */
-	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<13 | 1<<12);
-	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
-		k[0] = Ofnop;
-		k[1] = k[2] = k[3] = 0;
-		k += 4;
-	}
-}
-
-/*
  * The kernel for a 'V'. Attribute 1 is the pixel's column and row in
  * a table of two rows, then the constants 1/4 and 3/4, the middles of
  * those: a column's or a row's texel holds where to sample the luma
@@ -1389,13 +1318,12 @@ igfxcopy(Memdrawparam *par)
 		v[i].q = ~0;
 		v[i].c = ~0;
 	}
+	memset(&t, 0, sizeof t);
 	t.dst = dst;
-	t.zbuf = nil;
 	t.src = src;
 	t.sp = par->sr.min;
 	t.v = v;
 	t.n = 6;
-	t.mode = 0;
 	t.op = S;
 	t.r = par->r;
 	ig.disjoint = 1;
@@ -1576,18 +1504,25 @@ igfxdraw(Memdrawparam *par)
 	return 0;
 }
 
+/* a source's place in the texture unit */
+typedef struct Mtex Mtex;
+struct Mtex
+{
+	int	wrapu, wrapv;	/* replicated, and not clamped */
+	int	bx, by;		/* sp - src->r.min */
+	int	tw, th;
+	double	itw, ith;	/* 1/tw, 1/th */
+};
+
 typedef struct Map Map;
 struct Map
 {
 	Point	o;		/* the target's origin, in dst */
-	int	tex;
-	int	repl;
-	int	bx, by;		/* sp - src->r.min */
-	int	tw, th;
+	int	tex;		/* textures, 0 to 2 */
+	Mtex	t[2];		/* the second for a second u, v (Pmul) */
 	int	zbits;		/* 16, 24, or 0 */
 	int	flat;		/* c the same at the vertices: kept exact */
 	double	zs, zb;		/* depth as z·zs + zb (emit) */
-	double	itw, ith;	/* 1/tw, 1/th */
 	ulong	srgba;		/* a plain colour, when !tex */
 	Rectangle	clip;	/* r and Margin round it, from o */
 };
@@ -1610,7 +1545,7 @@ calc11(int a, int b)
 
 /* a vertex for the GPU; x, y in 28.4 from the origin, q in (0, 1] */
 static void
-emit(Map *m, float *g, double x, double y, double z, double c[4], double q, double u, double v)
+emit(Map *m, float *g, double x, double y, double z, double c[4], double q, double *u, double *v)
 {
 	double k;
 	int i;
@@ -1625,10 +1560,10 @@ emit(Map *m, float *g, double x, double y, double z, double c[4], double q, doub
 			k = calc11(k, m->srgba >> (24-8*i) & 0xFF);
 		g[4+i] = k*(1.0/255);
 	}
-	g[8] = u*m->itw;
-	g[9] = v*m->ith;
-	g[10] = 0;
-	g[11] = 1;
+	g[8] = u[0]*m->t[0].itw;
+	g[9] = v[0]*m->t[0].ith;
+	g[10] = u[1]*m->t[1].itw;
+	g[11] = v[1]*m->t[1].ith;
 }
 
 static double
@@ -1724,16 +1659,40 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 	return k;
 }
 
-/* one triangle into g; returns its vertices, 0, 3, or a fan's */
+/*
+ * The texels uv[0..3) of t, by src's r.min. The base is wrapped: a
+ * float keeps the fractions near it.
+ */
+static void
+texels(Mtex *t, Point *uv, double *u, double *v)
+{
+	vlong eu, ev;
+	int i, bu, bv;
+
+	bu = uv[0].x >> 16;
+	bv = uv[0].y >> 16;
+	eu = bu + t->bx;
+	ev = bv + t->by;
+	if(t->wrapu)
+		eu = (eu % t->tw + t->tw) % t->tw;
+	if(t->wrapv)
+		ev = (ev % t->th + t->th) % t->th;
+	for(i = 0; i < 3; i++){
+		u[i] = eu + ((vlong)uv[i].x - ((vlong)bu<<16)) / 65536.0;
+		v[i] = ev + ((vlong)uv[i].y - ((vlong)bv<<16)) / 65536.0;
+	}
+}
+
+/* one triangle into g, uv2 its second u, v if any; returns its vertices, 0, 3, or a fan's */
 static int
-tri(Map *m, Vertex *v, ulong mode, float *g)
+tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 {
 	vlong x[3], y[3], o;
-	double c[3][4], q[3], u[3], vv[3], lam[3], A, lc[4], lq, lu, lv, lz;
+	double c[3][4], q[3], u[2][3], vv[2][3], lam[3], A, lc[4], lq, lu[2], lv[2], lz;
+	Point uv[3];
 	Pt2 a[Maxclip+2], b[Maxclip+2];
 	u32int qmax;
-	int i, j, k, n, p, r, front, cull, inside, bu, bv;
-	vlong eu, ev;
+	int i, j, k, n, p, r, front, cull, inside;
 
 	o = ((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
@@ -1749,15 +1708,14 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 		qmax = v[1].q;
 	if(v[2].q > qmax)
 		qmax = v[2].q;
-	/* the texel base, wrapped: float keeps the fractions near it */
-	bu = v[0].uv.x >> 16;
-	bv = v[0].uv.y >> 16;
-	eu = bu + m->bx;
-	ev = bv + m->by;
-	if(m->repl){
-		eu = (eu % m->tw + m->tw) % m->tw;
-		ev = (ev % m->th + m->th) % m->th;
-	}
+	memset(u, 0, sizeof u);
+	memset(vv, 0, sizeof vv);
+	for(i = 0; i < 3; i++)
+		uv[i] = v[i].uv;
+	if(m->tex > 0)
+		texels(&m->t[0], uv, u[0], vv[0]);
+	if(m->tex > 1)
+		texels(&m->t[1], uv2, u[1], vv[1]);
 	inside = 1;
 	for(i = 0; i < 3; i++){
 		x[i] = v[i].xy.x - 16*(vlong)m->o.x;
@@ -1768,12 +1726,15 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 		for(j = 0; j < 4; j++)
 			c[i][j] = v[i].c >> (24-8*j) & 0xFF;
 		q[i] = m->tex && qmax != 0 ? (double)v[i].q / qmax : 1;
-		u[i] = eu + ((vlong)v[i].uv.x - ((vlong)bu<<16)) / 65536.0;
-		vv[i] = ev + ((vlong)v[i].uv.y - ((vlong)bv<<16)) / 65536.0;
 	}
 	if(inside){
-		for(i = 0; i < 3; i++)
-			emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], u[i], vv[i]);
+		for(i = 0; i < 3; i++){
+			for(k = 0; k < 2; k++){
+				lu[k] = u[k][i];
+				lv[k] = vv[k][i];
+			}
+			emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], lu, lv);
+		}
 		return 3;
 	}
 
@@ -1801,20 +1762,27 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 			lam[i] = ((double)(x[r] - x[p])*(a[j].y - y[p])
 				- (double)(y[r] - y[p])*(a[j].x - x[p])) / A;
 		}
-		lz = lq = lu = lv = 0;
+		lz = lq = 0;
+		lu[0] = lu[1] = lv[0] = lv[1] = 0;
 		lc[0] = lc[1] = lc[2] = lc[3] = 0;
 		for(i = 0; i < 3; i++){
 			lz += lam[i]*v[i].z;
 			lq += lam[i]*q[i];
-			lu += lam[i]*q[i]*u[i];
-			lv += lam[i]*q[i]*vv[i];
+			for(k = 0; k < 2; k++){
+				lu[k] += lam[i]*q[i]*u[k][i];
+				lv[k] += lam[i]*q[i]*vv[k][i];
+			}
 			for(k = 0; k < 4; k++)
 				lc[k] += lam[i]*c[i][k];
 		}
 		if(m->flat)
 			for(k = 0; k < 4; k++)
 				lc[k] = c[0][k];
-		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, lc, lq, lu/lq, lv/lq);
+		for(k = 0; k < 2; k++){
+			lu[k] /= lq;
+			lv[k] /= lq;
+		}
+		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, lc, lq, lu, lv);
 	}
 	/* a fan; the polygon's vertices are after the 3(n-2) it needs */
 	k = 0;
@@ -1826,23 +1794,59 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 	return k;
 }
 
-/* the texels the call can sample, in src's coordinates, before wrapping */
+/*
+ * The texels the call can sample, in the source's coordinates, before
+ * wrapping: at the vertices' second u, v or their first.
+ */
 static Rectangle
-reach(Memtriparam *p)
+reach(Memtriparam *p, int second, Point sp)
 {
 	vlong u0, u1, v0, v1;
+	Point uv;
 	int i;
 
 	u0 = v0 = 1LL<<40;
 	u1 = v1 = -(1LL<<40);
 	for(i = 0; i < p->n; i++){
-		if(p->v[i].uv.x < u0) u0 = p->v[i].uv.x;
-		if(p->v[i].uv.x > u1) u1 = p->v[i].uv.x;
-		if(p->v[i].uv.y < v0) v0 = p->v[i].uv.y;
-		if(p->v[i].uv.y > v1) v1 = p->v[i].uv.y;
+		uv = second ? p->uv2[i] : p->v[i].uv;
+		if(uv.x < u0) u0 = uv.x;
+		if(uv.x > u1) u1 = uv.x;
+		if(uv.y < v0) v0 = uv.y;
+		if(uv.y > v1) v1 = uv.y;
 	}
-	return Rect(p->sp.x + (u0>>16) - 2, p->sp.y + (v0>>16) - 2,
-		p->sp.x + (u1>>16) + 3, p->sp.y + (v1>>16) + 3);
+	return Rect(sp.x + (u0>>16) - 2, sp.y + (v0>>16) - 2,
+		sp.x + (u1>>16) + 3, sp.y + (v1>>16) + 3);
+}
+
+/*
+ * src, read at sp as how says, as t. The sampler's wrapping or edge
+ * is src->r's (§5.3): clipr may cut nothing that is reached.
+ */
+static int
+settex(Mtex *t, Memimage *src, Point sp, int how, Rectangle reach)
+{
+	Rectangle r;
+
+	r = src->r;
+	t->wrapu = (src->flags & Frepl) != 0 && !(how & Tclampu);
+	t->wrapv = (src->flags & Frepl) != 0 && !(how & Tclampv);
+	if(t->wrapu){
+		r.min.x = reach.min.x;
+		r.max.x = reach.max.x;
+	}
+	if(t->wrapv){
+		r.min.y = reach.min.y;
+		r.max.y = reach.max.y;
+	}
+	if(!rectinrect(r, src->clipr))
+		return 0;
+	t->tw = Dx(src->r);
+	t->th = Dy(src->r);
+	t->itw = 1.0/t->tw;
+	t->ith = 1.0/t->th;
+	t->bx = sp.x - src->r.min.x;
+	t->by = sp.y - src->r.min.y;
+	return 1;
 }
 
 /* a sampler format for chan, and where its reply puts R G B A */
@@ -1885,21 +1889,174 @@ struct Call
 	int	gouraud;
 	int	op;
 	ulong	mode;
-	int	smooth;
+	int	how[3];		/* each texture's Tsmooth, Tclampu, Tclampv */
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
-	Gmap	*gm[4];	/* the mappings it uses */
+	Gmap	*gm[5];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
-	int	yuv;	/* a 'V': the texture is y, and these are u, v and the table */
+	int	yuv;	/* a 'V': the texture is y, and s are u, v and the table */
+	int	prog;	/* a program's: the texture is its first source, s the others */
+	int	ns;
 	struct {
 		ulong	ga;
-		int	w, h, pitch;
+		int	fmt, w, h, pitch;
 	} s[3];
-	double	mat[3][4];	/* mkyuvkernel's */
+	int	sw2[4];		/* sw of Pmul's second source */
+	double	mat[3][4];	/* what each channel takes of y, u, v and 1, for 0..1 */
+	double	su, sv;		/* Pyuv: u, v of the planes u and v by those of y */
 };
+
+/*
+ * sample (message type 0, bits 15:12) with sampler i (11:8) from
+ * binding table entry i+1 (7:0), SIMD16 (17:16 2), no header, mlen 4,
+ * rlen 8: u and v in m2-m5, R G B A into g(d)-g(d+7).
+ */
+static u32int*
+sample(u32int *k, int i, int d)
+{
+	return send(k, Sfsampler, d, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | i<<8 | i+1);
+}
+
+/*
+ * The colour of a program ('G', draw3d §10.4) into g52-g59, R G B A.
+ * The u, v's setup is from g(s) on, the second's in the register after.
+ *
+ * Pmul: the product of g20-g27 and g28-g35, a sample of each source.
+ * Pyuv: the planes' samples are R of g20, g28 and g36, 0..1; each of
+ * red, green and blue takes of them what c->mat says.
+ */
+static u32int*
+progkernel(u32int *k, Call *c, int s)
+{
+	int i, ch;
+	Op d;
+
+	if(c->prog == Pmul){
+		for(i = 0; i < 2; i++){
+			k = pln(k, mrf(2), s+i, 0, 2);
+			k = pln(k, mrf(4), s+i, 16, 2);
+			k = sample(k, i, 20+8*i);
+		}
+		for(ch = 0; ch < 4; ch++)
+			k = inst(k, Ofmul, 4, 0, grf(52+2*ch, 0, 0),
+				grf(20+2*c->sw[ch], 0, Rvec8), grf(28+2*c->sw2[ch], 0, Rvec8));
+		return k;
+	}
+	k = pln(k, grf(60, 0, 0), s, 0, 2);
+	k = pln(k, grf(62, 0, 0), s, 16, 2);
+	for(i = 0; i < 3; i++){
+		k = inst(k, Ofmul, 4, 0, mrf(2), grf(60, 0, Rvec8), imm);
+		k[-1] = fu(i == 0 ? 1 : c->su);
+		k = inst(k, Ofmul, 4, 0, mrf(4), grf(62, 0, Rvec8), imm);
+		k[-1] = fu(i == 0 ? 1 : c->sv);
+		k = sample(k, i, 20+8*i);
+	}
+	for(ch = 0; ch < 3; ch++){
+		d = grf(52+2*ch, 0, 0);
+		k = inst(k, Ofmul, 4, 0, d, grf(20, 0, Rvec8), imm);
+		k[-1] = fu(c->mat[ch][0]);
+		for(i = 1; i < 3; i++){
+			k = inst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(20+8*i, 0, Rvec8), imm);
+			k[-1] = fu(c->mat[ch][i]);
+			k = inst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), grf(62, 0, Rvec8));
+		}
+		k = inst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), imm);
+		k[-4] |= Sat;
+		k[-1] = fu(c->mat[ch][3]);
+	}
+	/* alpha 1 */
+	k = inst(k, Ofmul, 4, 0, grf(58, 0, 0), grf(20, 0, Rvec8), imm);
+	k[-1] = fu(0);
+	k = inst(k, Ofadd, 4, 0, grf(58, 0, 0), grf(58, 0, Rvec8), imm);
+	k[-1] = fu(1);
+	return k;
+}
+
+/*
+ * The kernel for a call: with a texture, its sample, or what a
+ * program makes of several, times c; gouraud interpolates c, else c
+ * is flat; c->sw[ch] is the sampler's reply channel holding colour
+ * channel ch (R, G, B, A), for formats whose bytes the sampler reads
+ * in another order.
+ */
+static void
+mkkernel(u32int *k, Call *c)
+{
+	int s, cb, ch, p, sub, mlen, tex, gouraud, zout;
+	Op d, t;
+
+	tex = c->m.tex;
+	gouraud = c->gouraud;
+	zout = c->zdiscard;
+	s = tex && gouraud ? 10 : 6;	/* setup data, or source depth */
+	if(zout)
+		s += 2;			/* setup data past source depth */
+	cb = tex ? 6 : 2;		/* c's barycentrics */
+	if(c->prog != 0)
+		k = progkernel(k, c, s+2);
+	else if(tex){
+		k = pln(k, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
+		k = pln(k, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
+		k = sample(k, 0, 20);
+	}
+	for(ch = 0; ch < 4; ch++){
+		p = s + ch/2;
+		sub = (ch%2)*16;
+		/* with zout, alpha goes to g40-g41 first, as an operand below */
+		t = c->prog != 0 ? grf(52+2*ch, 0, Rvec8) : grf(20+2*c->sw[ch], 0, Rvec8);
+		d = zout && ch == 3 ? grf(40, 0, 0) : mrf(2+2*ch);
+		if(gouraud){
+			if(tex)
+				k = pln(k, grf(30+2*ch, 0, 0), p, sub, cb);
+			else
+				k = pln(k, d, p, sub, cb);
+		}
+		if(tex && gouraud)
+			k = inst(k, Ofmul, 4, 0, d, t, grf(30+2*ch, 0, Rvec8));
+		else if(tex)
+			k = inst(k, Ofmul, 4, 0, d, t, grf(p, sub+12, Rscalar));
+		else if(!gouraud)
+			k = inst(k, Ofmov, 4, 0, d, grf(p, sub+12, Rscalar), none);
+	}
+	mlen = 8;
+	if(zout){
+		/*
+		 * The discard rule: a fragment of alpha 0 (below half of
+		 * 1/255) gets depth 1.0, the farthest, which fails Zless
+		 * and Zless|Zequal against what is there, so that neither
+		 * its colour nor its depth is written; the others keep
+		 * their source depth.
+		 *	mov(16) m8 g40		alpha, to the message
+		 *	mul(16) g42 g40 -1e6
+		 *	add.sat(16) g42 g42 1960	1 below 0.00196, 0 above
+		 *	sel.ge(16) m10 g(s-2) g42	max: depth m10 m11
+		 */
+		k = inst(k, Ofmov, 4, 0, mrf(8), grf(40, 0, Rvec8), none);
+		k = inst(k, Ofmul, 4, 0, grf(42, 0, 0), grf(40, 0, Rvec8), imm);
+		k[-1] = fu(-1e6);
+		k = inst(k, Ofadd, 4, 0, grf(42, 0, 0), grf(42, 0, Rvec8), imm);
+		k[-4] |= Sat;
+		k[-1] = fu(1960);
+		k = inst(k, Ofsel, 4, 0, mrf(10), grf(s-2, 0, Rvec8), grf(42, 0, Rvec8));
+		k[-4] |= Cge;
+		mlen += 2;
+	}
+	/*
+	 * Render target write (message type 12, bits 16:13) to entry 0,
+	 * the last (bit 12), SIMD16 single source (10:8 0), mlen 8 (10
+	 * with depth), no reply, end of thread. Its dst is the null register's encoding
+	 * as tested (ARF 0x20).
+	 */
+	k = send(k, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<13 | 1<<12);
+	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
+		k[0] = Ofnop;
+		k[1] = k[2] = k[3] = 0;
+		k += 4;
+	}
+}
 
 /* RENDER_SURFACE_STATE of a linear texture of one level */
 static void
@@ -1909,6 +2066,23 @@ texsurf(u32int *s, int fmt, ulong ga, int w, int h, int pitch)
 	s[1] = ga;
 	s[2] = (h-1)<<19 | (w-1)<<6;
 	s[3] = (pitch-1)<<3;
+}
+
+/* SAMPLER_STATE of one level: wrap, or §5.3's 0 outside, or the edge */
+static void
+sampler(u32int *s, int how, int wrapu, int wrapv)
+{
+	int smooth;
+
+	smooth = (how & Tsmooth) != 0;
+	s[0] = smooth<<17		/* mag filter: 1 linear, 0 nearest */
+		| smooth<<14;		/* min filter */
+	/* TCX, TCY: 0 wrap, 2 clamp to the edge, 4 to the border */
+	s[1] = (how & Tclampu ? 2 : wrapu ? 0 : 4)<<6
+		| (how & Tclampv ? 2 : wrapv ? 0 : 4)<<3;
+	s[2] = Sborder;			/* border colour pointer */
+	if(smooth)
+		s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
 }
 
 /* the state of a call, and its kernel */
@@ -1932,29 +2106,17 @@ setstate(Call *c)
 	s[0] = Ssurf;			/* entry 0: the target */
 	s[1] = Stex;			/* entry 1: the texture */
 	if(c->m.tex){
-		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.tw, c->m.th, c->texpitch);
-		s = gpage(State + Ssamp);	/* SAMPLER_STATE */
-		s[0] = c->smooth<<17		/* mag filter: 1 linear, 0 nearest */
-			| c->smooth<<14;	/* min filter */
-		if(!c->m.repl)			/* TCX, TCY: clamp to the border, 0 (§5.3) */
-			s[1] = 4<<6 | 4<<3;	/* else 0, wrap */
-		s[2] = Sborder;			/* border colour pointer */
-		if(c->smooth)
-			s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
+		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.t[0].tw, c->m.t[0].th, c->texpitch);
+		sampler(gpage(State + Ssamp), c->how[0], c->m.t[0].wrapu, c->m.t[0].wrapv);
 	}
-	if(c->yuv){
-		s = gpage(State + Sbind);
-		for(i = 0; i < 3; i++){
-			s[2+i] = Syuv + i*0x20;
-			texsurf(gpage(State + Syuv + i*0x20), i < 2 ? L8 : R32G32F,
-				c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch);
-		}
-		s = gpage(State + Ssamp);
-		s[1] = 2<<6 | 2<<3;		/* TCX, TCY: clamp to the edge */
-		s = gpage(State + Ssamp1);
-		s[1] = 2<<6 | 2<<3;		/* nearest */
-		s[2] = Sborder;
+	s = gpage(State + Sbind);
+	for(i = 0; i < c->ns; i++){
+		s[2+i] = Syuv + i*0x20;
+		texsurf(gpage(State + Syuv + i*0x20), c->s[i].fmt,
+			c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch);
 	}
+	for(i = 1; i < 3; i++)
+		sampler(gpage(State + Ssamp + i*0x10), c->how[i], c->m.t[1].wrapu, c->m.t[1].wrapv);
 	s = gpage(State + Sccvp);
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
@@ -1978,7 +2140,7 @@ setstate(Call *c)
 	if(c->yuv)
 		mkyuvkernel(gpage(State + Skern), c->mat);
 	else
-		mkkernel(gpage(State + Skern), c->m.tex, c->gouraud, c->sw, c->zdiscard);
+		mkkernel(gpage(State + Skern), c);
 }
 
 /* each slot's last call and its vertices, for hangdump */
@@ -2109,7 +2271,7 @@ mkbatch(Call *c, int n)
 	b[i++] = 0x78140007;		/* 3DSTATE_WM */
 	b[i++] = Skern;
 	b[i++] = (c->m.tex ? 1<<27 : 0)	/* samplers 1-4 */
-		| (c->yuv ? 5 : 2)<<18;	/* binding table entries */
+		| (2 + c->ns)<<18;	/* binding table entries */
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
 		| ((c->m.tex && c->gouraud ? 10 : 6)
@@ -2139,7 +2301,7 @@ mkbatch(Call *c, int n)
 	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
 	b[i++] = 1<<25 | 0x000<<16 | 16;	/* attribute 0: c */
 	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
-	b[i++] = 1<<25 | 0x000<<16 | 32;	/* attribute 1: u v 0 1 */
+	b[i++] = 1<<25 | 0x000<<16 | 32;	/* attribute 1: u v u2 v2 */
 	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
 	b[i++] = 0x78011002;		/* 3DSTATE_BINDING_TABLE_POINTERS: PS */
 	b[i++] = 0; b[i++] = 0;
@@ -2203,11 +2365,11 @@ hangdump(u32int a)
 	c = &slotcall[s];
 	n = slotn[s];
 	print("igfx: slot %d, batch %ud, %d vertices: op %d mode %#lux target %dx%d pitch %d dr %d %d %d %d"
-		" tex %d fmt %#x %dx%d repl %d smooth %d depth %d"
+		" tex %d fmt %#x %dx%d repl %d how %#x prog %d depth %d"
 		" gouraud %d zdiscard %d opaque %d zonly %d\n",
 		s, ig.slotseq[s], n, c->op, c->mode, c->rtw, c->rth, c->rtpitch,
 		c->dr.min.x, c->dr.min.y, c->dr.max.x, c->dr.max.y,
-		c->m.tex, c->texfmt, c->m.tw, c->m.th, c->m.repl, c->smooth,
+		c->m.tex, c->texfmt, c->m.t[0].tw, c->m.t[0].th, c->m.t[0].wrapu, c->how[0], c->prog,
 		c->m.zbits,
 		c->gouraud, c->zdiscard, c->opaque, c->zonly);
 	v = gpage(Gbase + s*Slotsz + 0x20000);
@@ -2276,8 +2438,8 @@ dqflush(void)
 	c.op = SoverD;
 	c.m.tex = 1;
 	c.m.o = dst->r.min;
-	c.m.tw = Dx(mask->r);
-	c.m.th = Dy(mask->r);
+	c.m.t[0].tw = Dx(mask->r);
+	c.m.t[0].th = Dy(mask->r);
 	c.texfmt = L8;		/* sw is 0: the value, for all four */
 	c.texpitch = mask->width*sizeof(ulong);
 	c.rtw = Dx(dst->r);
@@ -2291,7 +2453,7 @@ dqflush(void)
 	|| (c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min),
 		(ulong)(c.rth-1)*c.rtpitch + c.rtw*4)) == ~0
 	|| (c.texga = gaddr(&hm->tex, byteaddr(mask, mask->r.min),
-		(ulong)(c.m.th-1)*c.texpitch + c.m.tw)) == ~0
+		(ulong)(c.m.t[0].th-1)*c.texpitch + c.m.t[0].tw)) == ~0
 	|| (c.texga & 3) != 0
 	|| slotfree() < 0 || ig.init <= 0){
 		dqmemdraw(n);
@@ -2320,8 +2482,8 @@ dqflush(void)
 			g[5] = col[1];
 			g[6] = col[2];
 			g[7] = col[3];
-			g[8] = (u + (k & 1)*w)/c.m.tw;
-			g[9] = (v + (k>>1)*h)/c.m.th;
+			g[8] = (u + (k & 1)*w)/c.m.t[0].tw;
+			g[9] = (v + (k>>1)*h)/c.m.t[0].th;
 			g[10] = 0;
 			g[11] = 1;
 			g += Vfloats;
@@ -2365,13 +2527,13 @@ dqscreen(void)
 static int
 igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src;
+	Memimage *dst, *zb, *src, *im[3];
 	Call c;
 	Zcopy *z;
-	Hw *hd, *hs;
+	Hw *hd, *hs[3];
 	float *g;
 	ulong ga;
-	int i, n, k, plain;
+	int i, n, k, plain, nim;
 
 	dst = p->dst;
 	zb = p->zbuf;
@@ -2382,25 +2544,27 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return gpuleft("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
-	|| !memapart(dst->data))
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || !memapart(dst->data))
 		return gpuleft("dst");
+	im[0] = src;
+	im[1] = p->more[0].i;
+	im[2] = p->more[1].i;
+	nim = p->prog == Pyuv ? 3 : p->prog == Pmul ? 2 : 1;
+	for(i = 0; i < nim; i++)
+		if(im[i]->data == dst->data)
+			return gpuleft("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
-	hs = nil;
 	c.disjoint = ig.disjoint;
 	c.op = p->op;
 	c.mode = p->mode;
-	c.smooth = (p->mode & Tsmooth) != 0;
+	c.prog = p->prog;
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
-	c.m.repl = (src->flags & Frepl) != 0;
-	plain = (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
-	if(c.m.repl){
-		if(!rectinrect(reach(p), src->clipr))
-			return gpuleft("src");
-	}else if(!rectinrect(src->r, src->clipr))
+	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
+	c.how[0] = p->mode & (Tsmooth|Tclampu|Tclampv);
+	if(!settex(&c.m.t[0], src, p->sp, c.how[0], reach(p, 0, p->sp)))
 		return gpuleft("src");
 	if(plain){
 		/* a 1×1 colour the GPU does not draw on: no need to wait (memsync) */
@@ -2409,18 +2573,50 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
 		if(c.m.srgba == 0 && p->op == SoverD)
 			return 1;	/* every fragment 0, discarded */
-		c.m.tw = c.m.th = 1;
 	}else{
 		if((c.texfmt = texfmt(src->chan, c.sw)) < 0)
 			return gpuleft("src");
 		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
 			return gpuleft("size");
 		c.m.tex = 1;
-		c.m.tw = Dx(src->r);
-		c.m.th = Dy(src->r);
-		c.m.bx = p->sp.x - src->r.min.x;
-		c.m.by = p->sp.y - src->r.min.y;
 		c.texpitch = src->width*sizeof(ulong);
+	}
+	switch(p->prog){
+	case Pmul:
+		c.m.tex = 2;
+		if(!settex(&c.m.t[1], im[1], p->more[0].sp, p->more[0].how, reach(p, 1, p->more[0].sp)))
+			return gpuleft("src");
+		break;
+	case Pyuv:
+		/* one u, v for all three, 0 to 1 over the luma plane */
+		if(c.m.t[0].wrapu || c.m.t[0].wrapv)
+			return gpuleft("src");
+		c.su = c.sv = 1;
+		if(Dx(im[1]->r) != Dx(src->r))
+			c.su = Dx(src->r)*0.5/Dx(im[1]->r);
+		if(Dy(im[1]->r) != Dy(src->r))
+			c.sv = Dy(src->r)*0.5/Dy(im[1]->r);
+		for(i = 0; i < 12; i++){
+			if((p->arg[i]>>23 & 0xFF) > 127+20)
+				return gpuleft("program");	/* floats would not do */
+			c.mat[i/4][i%4] = uf(p->arg[i]);
+		}
+		for(i = 0; i < 3; i++)
+			c.mat[i][3] *= 1.0/255;
+		break;
+	}
+	c.ns = nim-1;
+	for(i = 1; i < nim; i++){
+		c.how[i] = p->more[i-1].how;
+		if((im[i]->flags & Frepl) != 0 && p->prog == Pyuv
+		|| !rectinrect(im[i]->r, im[i]->clipr) && p->prog == Pyuv
+		|| (c.s[i-1].fmt = texfmt(im[i]->chan, c.sw2)) < 0)
+			return gpuleft("src");
+		if(Dx(im[i]->r) > Maxside || Dy(im[i]->r) > Maxside)
+			return gpuleft("size");
+		c.s[i-1].w = Dx(im[i]->r);
+		c.s[i-1].h = Dy(im[i]->r);
+		c.s[i-1].pitch = im[i]->width*sizeof(ulong);
 	}
 
 	/* the target's origin: where the depth buffer lines up with dst */
@@ -2456,8 +2652,14 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	 * Zless|Zequal reject, and which costs about four times the fill
 	 * rate, so only where something is discarded.
 	 */
-	if(p->op == SoverD && z != nil && (p->mode & Zwrite))
-		switch(discards(src, p->v, p->n, plain, c.m.srgba)){
+	if(p->op == SoverD && z != nil && (p->mode & Zwrite)){
+		if(p->prog == Pyuv)
+			n = discards(src, p->v, p->n, 1, 0xFF);	/* opaque but for c */
+		else
+			n = discards(src, p->v, p->n, plain, c.m.srgba);
+		if(p->prog == Pmul && (k = discards(im[1], p->v, 0, 0, 0)) > n)
+			n = k;
+		switch(n){
 		case Kadd:
 			return gpuleft("depth");	/* for now */
 		case Kkill:
@@ -2466,6 +2668,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.zdiscard = 1;
 			break;
 		}
+	}
 
 	/* the pages: the target's rows, the texture's, the depth copy */
 	if((hd = gethw(dst->data)) == nil)
@@ -2476,23 +2679,26 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.gm[0] = hd->rt;
 	c.rtga = ga;
 	c.rtpitch = dst->width*sizeof(ulong);
-	if(c.m.tex){
-		if((hs = gethw(src->data)) == nil)
+	for(i = 0; i < nim && c.m.tex; i++){
+		if((hs[i] = gethw(im[i]->data)) == nil)
 			return 0;
-		ga = gaddr(&hs->tex, byteaddr(src, src->r.min),
-			(ulong)(c.m.th-1)*c.texpitch + (c.m.tw*src->depth+7)/8);
+		ga = gaddr(&hs[i]->tex, byteaddr(im[i], im[i]->r.min),
+			(ulong)(Dy(im[i]->r)-1)*im[i]->width*sizeof(ulong) + (Dx(im[i]->r)*im[i]->depth+7)/8);
 		if(ga == ~0)
 			return 0;
-		c.gm[1] = hs->tex;
+		c.gm[2+i] = hs[i]->tex;
 		if(ga & 3)
 			return 0;	/* a surface starts on 4 bytes */
-		c.texga = ga;
+		if(i == 0)
+			c.texga = ga;
+		else
+			c.s[i-1].ga = ga;
 	}
 	if(z != nil){
 		c.zga = gaddr(&z->m, z->t, z->size);
 		if(c.zga == ~0)
 			return 0;
-		c.gm[2] = z->m;
+		c.gm[1] = z->m;
 		if(z->state == Zcpu){
 			if(hwwait(zb->data->hw) < 0)
 				return 0;
@@ -2517,8 +2723,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			break;
 		}
 	c.m.flat = !c.gouraud;
-	/* a plain opaque source and opaque c: no blending, no read of dst */
-	c.opaque = plain && (c.m.srgba & 0xFF) == 0xFF;
+	/* an opaque source and opaque c: no blending, no read of dst */
+	c.opaque = plain && (c.m.srgba & 0xFF) == 0xFF || p->prog == Pyuv;
 	for(i = 0; c.opaque && i < p->n; i++)
 		if((p->v[i].c & 0xFF) != 0xFF)
 			c.opaque = 0;
@@ -2535,11 +2741,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.zs = 1.0/256/16777215;
 		c.m.zb = -0.5/16777215;
 	}
-	c.m.itw = 1.0/c.m.tw;
-	c.m.ith = 1.0/c.m.th;
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
-		n += tri(&c.m, &p->v[i], p->mode, ig.gv + n*Vfloats);
+		n += tri(&c.m, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil, p->mode, ig.gv + n*Vfloats);
 
 	for(i = 0; i < n; i += k){
 		k = n - i;
@@ -2556,8 +2760,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(i > 0){
 		hd->seq = ig.seq;
 		hd->disc = 0;
-		if(c.m.tex)
-			hs->seq = ig.seq;
+		for(k = 0; k < nim && c.m.tex; k++)
+			hs[k]->seq = ig.seq;
 		if(z != nil)
 			((Hw*)zb->data->hw)->seq = ig.seq;
 	}
@@ -2612,7 +2816,8 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	c.disjoint = 1;
 	c.opaque = 1;
 	c.op = S;
-	c.smooth = (par->flags & Ysmooth) != 0;
+	c.how[0] = Tclampu|Tclampv | (par->flags & Ysmooth ? Tsmooth : 0);
+	c.how[1] = Tclampu|Tclampv;	/* the table */
 	c.m.o = dst->r.min;
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);
@@ -2642,13 +2847,14 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 		c.gm[1+i] = h[i]->tex;
 		if(i == 0){
 			c.m.tex = 1;
-			c.m.tw = w;
-			c.m.th = k;
+			c.m.t[0].tw = w;
+			c.m.t[0].th = k;
 			c.texfmt = L8;
 			c.texga = ga;
 			c.texpitch = im[i]->width*sizeof(ulong);
 		}else{
 			c.s[i-1].ga = ga;
+			c.s[i-1].fmt = L8;
 			c.s[i-1].w = w;
 			c.s[i-1].h = k;
 			c.s[i-1].pitch = im[i]->width*sizeof(ulong);
@@ -2673,16 +2879,18 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 		free(t);
 		return 0;
 	}
+	c.ns = 3;
 	c.s[2].ga = Vbuf + Tab;
+	c.s[2].fmt = R32G32F;
 	c.s[2].w = w;
 	c.s[2].h = 2;
 	c.s[2].pitch = w*2*sizeof(float);
 	setstate(&c);
 	tab = gpage(Vbuf + Tab);
 	_memyuvtaps(par, 0, r.min.x, nx, t, t+nx);
-	yuvtable(tab, t, t+nx, nx, c.m.tw, c.s[0].w);
+	yuvtable(tab, t, t+nx, nx, c.m.t[0].tw, c.s[0].w);
 	_memyuvtaps(par, 1, r.min.y, ny, t, t+ny);
-	yuvtable(tab + 2*w, t, t+ny, ny, c.m.th, c.s[0].h);
+	yuvtable(tab + 2*w, t, t+ny, ny, c.m.t[0].th, c.s[0].h);
 	free(t);
 
 	g = gpage(Vbuf);
@@ -2723,7 +2931,7 @@ igfxzclear(Zcopy *z, u32int v)
 {
 	Call c;
 	float *g;
-	double col[4], x, y, zz;
+	double col[4], x, y, zz, zero[2];
 	int i, k;
 
 	if(z->bpp == 4 && v != 0 && v != 0xFFFFFF)
@@ -2734,8 +2942,6 @@ igfxzclear(Zcopy *z, u32int v)
 	c.mode = Zalways|Zwrite;
 	c.m.flat = 1;
 	c.m.srgba = ~0;
-	c.m.tw = c.m.th = 1;
-	c.m.itw = c.m.ith = 1;
 	c.opaque = 1;
 	c.z = z;
 	c.rtw = Dx(z->r);
@@ -2759,6 +2965,7 @@ igfxzclear(Zcopy *z, u32int v)
 	}
 	for(i = 0; i < 4; i++)
 		col[i] = 255;
+	zero[0] = zero[1] = 0;
 	if(ig.ngv < 6){
 		g = malloc(6*Vsize);
 		if(g == nil)
@@ -2772,7 +2979,7 @@ igfxzclear(Zcopy *z, u32int v)
 		k = "\0\1\2\2\1\3"[i];
 		x = (k & 1 ? c.rtw : 0) << 4;
 		y = (k & 2 ? c.rth : 0) << 4;
-		emit(&c.m, ig.gv + i*Vfloats, x, y, zz, col, 1, 0, 0);
+		emit(&c.m, ig.gv + i*Vfloats, x, y, zz, col, 1, zero, zero);
 	}
 	if(slotfree() < 0 || ig.init <= 0)
 		return 0;

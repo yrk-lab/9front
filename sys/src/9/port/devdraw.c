@@ -3614,17 +3614,10 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	int drew;
 
-	/* no driver clamps or has programs yet */
 	gpuleft("engine");
 	drew = 0;
-	if(gputri != nil){
-		if(par->prog != 0)
-			gpuleft("program");
-		else if(par->mode & (Tclampu|Tclampv))
-			gpuleft("src");
-		else
-			drew = gputri(par, clipr, zoff);
-	}
+	if(gputri != nil)
+		drew = gputri(par, clipr, zoff);
 	countpiece(drew);
 	if(drew)
 		return;

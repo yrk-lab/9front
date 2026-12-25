@@ -1963,6 +1963,10 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();	/* queued draws come first */
+	if(p->prog != 0)
+		return nogo("program");
+	if(p->mode & (Tclampu|Tclampv))
+		return nogo("src");
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
