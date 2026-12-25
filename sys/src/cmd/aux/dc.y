@@ -1,3 +1,4 @@
+%{
 #include <u.h>
 #include <libc.h>
 
@@ -16,26 +17,8 @@
 
 enum
 {
-	/* tokens past the characters */
-	Tname	= 256,
-	Tint,
-	Tfloat,
-	Teq,
-	Tne,
-	Tle,
-	Tge,
-	Tand,
-	Tor,
-	Taddeq,
-	Tsubeq,
-	Tmuleq,
-	Tdiveq,
-	Tinc,
-	Tdec,
-	Teof,
-
 	/* tree operations that no token names */
-	Nblock,
+	Nblock	= 1,
 	Ndecl,
 	Nset,
 	Nif,
@@ -52,6 +35,11 @@ enum
 	Float,
 	Vec,
 	Array,	/* args */
+
+	/* and a field's */
+	Ffloat	= 0,
+	Ffix,
+	Frgba,
 
 	/* where a Ref is */
 	Fnone	= 0,	/* not set yet */
@@ -196,13 +184,10 @@ struct Decl
 };
 
 static char *fname = "<stdin>";
-static int line;
-
-static char *in;
-static int tok;
-static char *tokname;
-static double tokf;
-static int toki;
+static int line;	/* for errors */
+static char *in, *word;	/* the text left, and its last word */
+static int inln;	/* the line in is on */
+static int dtype;	/* of the names being declared */
 
 static Decl *fields, *args;
 static int nfield, narg, argreg, row;
@@ -211,7 +196,7 @@ static Func *funcs;
 static Sym *syms;	/* the globals, then the locals of each call */
 static int nsym, nglobal, frame;
 static int npass;
-static int deep;
+static int deep;	/* calls being walked */
 
 static Ins *code;
 static int ncode;
@@ -225,9 +210,296 @@ static int nkonst;
 static char *types[] = { "void", "int", "float", "vec", "array" };
 static char *swiz = "xyzw";
 
+static Node*	node(int, Node*, Node*);
+static Node*	append(Node*, Node*);
+static Node*	setnode(Node*, int, Node*);
+static Node*	local(char*, Node*);
+static int	count(Node*, int);
+static void	field(char*, int);
+static void	arg(char*, int);
+static void	constant(char*, Node*);
+static void	enumname(char*, Node*);
+static void	function(int, char*, Node*, Node*);
+static Node*	param(int, char*);
+static void	fatal(char*, ...);
+int	yylex(void);
+int	yyparse(void);
+void	yyerror(char*);
+%}
+
+%union
+{
+	Node	*n;
+	char	*s;
+	double	f;
+	int	i;
+}
+
+%token	<s>	Tname
+%token	<i>	Tint Ttype
+%token	<f>	Tfloat
+%token		Tstruct Tenum Targ Tconst Tfix Trgba
+%token		Tif Telse Tfor Treturn
+%token		Taddeq Tsubeq Tmuleq Tdiveq Tinc Tdec
+
+%right	'?' ':'
+%left	Tor
+%left	Tand
+%left	Teq Tne
+%left	'<' '>' Tle Tge
+%left	'+' '-'
+%left	'*' '/' '%'
+%nonassoc	Tthen
+%nonassoc	Telse
+
+%type	<n>	params plist param stmts stmt locals dlist dname init
+%type	<n>	simple osimple expr oexpr unary primary args elist
+%%
+
+prog:
+|	prog decl
+
+decl:
+	Tstruct Tname '{' fields '}' ';'
+	{
+		if(strcmp($2, "vertex") != 0)
+			fatal("struct vertex is the only struct");
+	}
+|	Targ Ttype anames ';'
+	{
+		if($2 != Vec)
+			fatal("an arg is a vec");
+	}
+|	Tconst Ttype { dtype = $2; } knames ';'
+|	Tenum '{' enames ocomma '}' ';'
+|	Ttype Tname '(' params ')' '{' stmts '}'
+	{
+		function($1, $2, $4, $7);
+	}
+
+ocomma:
+|	','
+
+fields:
+	ftype fnames ';'
+|	fields ftype fnames ';'
+
+ftype:
+	Ttype
+	{
+		if($1 != Float)
+			fatal("a field is float, fix or rgba");
+		dtype = Ffloat;
+	}
+|	Tfix	{ dtype = Ffix; }
+|	Trgba	{ dtype = Frgba; }
+
+fnames:
+	fname
+|	fnames ',' fname
+
+fname:
+	Tname	{ field($1, 0); }
+|	Tname '[' expr ']'	{ field($1, count($3, 4)); }
+
+anames:
+	aname
+|	anames ',' aname
+
+aname:
+	Tname	{ arg($1, 0); }
+|	Tname '[' expr ']'	{ arg($1, count($3, Maxreg)); }
+
+knames:
+	kname
+|	knames ',' kname
+
+kname:
+	Tname '=' expr	{ constant($1, $3); }
+|	Tname '=' '{' elist ocomma '}'
+	{
+		$4 = node(Ncall, $4, nil);
+		$4->s = "vec";
+		constant($1, $4);
+	}
+
+enames:
+	ename
+|	enames ',' ename
+
+ename:
+	Tname	{ enumname($1, nil); }
+|	Tname '=' expr	{ enumname($1, $3); }
+
+params:
+	{ $$ = nil; }
+|	Ttype
+	{
+		if($1 != Void)
+			fatal("an operand without a name");
+		$$ = nil;
+	}
+|	plist
+
+plist:
+	param
+|	plist ',' param	{ $$ = append($1, $3); }
+
+param:
+	Ttype Tname	{ $$ = param($1, $2); }
+|	Ttype Tname '[' ']'
+	{
+		if($1 != Vec)
+			fatal("%s: only args are arrays", $2);
+		$$ = param(Array, $2);
+	}
+|	Ttype Tname '[' expr ']'
+	{
+		if($1 != Vec)
+			fatal("%s: only args are arrays", $2);
+		$$ = param(Array, $2);
+		$$->i = count($4, Maxreg);
+	}
+
+stmts:
+	{ $$ = nil; }
+|	stmts stmt	{ $$ = append($1, $2); }
+
+stmt:
+	';'	{ $$ = node(Nblock, nil, nil); }
+|	'{' stmts '}'	{ $$ = node(Nblock, $2, nil); }
+|	locals
+|	simple ';'
+|	Tif '(' expr ')' stmt %prec Tthen
+	{
+		$$ = node(Nif, $3, $5);
+	}
+|	Tif '(' expr ')' stmt Telse stmt
+	{
+		$$ = node(Nif, $3, $5);
+		$$->x = $7;
+	}
+|	Tfor '(' init oexpr ';' osimple ')' stmt
+	{
+		$$ = node(Nfor, $3, $4);
+		$$->x = $6;
+		$$->y = $8;
+	}
+|	Treturn oexpr ';'	{ $$ = node(Nreturn, $2, nil); }
+
+init:
+	osimple ';'
+|	locals
+
+locals:
+	Ttype { dtype = $1; } dlist ';'
+	{
+		$$ = node(Nblock, $3, nil);
+		$$->i = 1;	/* no scope of its own */
+	}
+
+dlist:
+	dname
+|	dlist ',' dname	{ $$ = append($1, $3); }
+
+dname:
+	Tname	{ $$ = local($1, nil); }
+|	Tname '=' expr	{ $$ = local($1, $3); }
+
+osimple:
+	{ $$ = nil; }
+|	simple
+
+simple:
+	primary
+	{
+		if($1->op != Ncall)
+			fatal("this does nothing");
+	}
+|	primary '=' expr	{ $$ = node(Nset, $1, $3); }
+|	primary Taddeq expr	{ $$ = setnode($1, '+', $3); }
+|	primary Tsubeq expr	{ $$ = setnode($1, '-', $3); }
+|	primary Tmuleq expr	{ $$ = setnode($1, '*', $3); }
+|	primary Tdiveq expr	{ $$ = setnode($1, '/', $3); }
+|	primary Tinc	{ $$ = setnode($1, '+', nil); }
+|	primary Tdec	{ $$ = setnode($1, '-', nil); }
+
+oexpr:
+	{ $$ = nil; }
+|	expr
+
+expr:
+	unary
+|	expr '*' expr	{ $$ = node('*', $1, $3); }
+|	expr '/' expr	{ $$ = node('/', $1, $3); }
+|	expr '%' expr	{ $$ = node('%', $1, $3); }
+|	expr '+' expr	{ $$ = node('+', $1, $3); }
+|	expr '-' expr	{ $$ = node('-', $1, $3); }
+|	expr '<' expr	{ $$ = node('<', $1, $3); }
+|	expr '>' expr	{ $$ = node('>', $1, $3); }
+|	expr Tle expr	{ $$ = node(Tle, $1, $3); }
+|	expr Tge expr	{ $$ = node(Tge, $1, $3); }
+|	expr Teq expr	{ $$ = node(Teq, $1, $3); }
+|	expr Tne expr	{ $$ = node(Tne, $1, $3); }
+|	expr Tand expr	{ $$ = node(Tand, $1, $3); }
+|	expr Tor expr	{ $$ = node(Tor, $1, $3); }
+|	expr '?' expr ':' expr
+	{
+		$$ = node('?', $1, $3);
+		$$->x = $5;
+	}
+
+unary:
+	primary
+|	'+' unary	{ $$ = $2; }
+|	'-' unary	{ $$ = node(Nneg, $2, nil); }
+|	'!' unary	{ $$ = node('!', $2, nil); }
+
+primary:
+	Tint
+	{
+		$$ = node(Tint, nil, nil);
+		$$->i = $1;
+	}
+|	Tfloat
+	{
+		$$ = node(Tfloat, nil, nil);
+		$$->f = $1;
+	}
+|	Tname
+	{
+		$$ = node(Tname, nil, nil);
+		$$->s = $1;
+	}
+|	Tname '(' args ')'
+	{
+		$$ = node(Ncall, $3, nil);
+		$$->s = $1;
+	}
+|	Ttype '(' args ')'
+	{
+		$$ = node(Ncall, $3, nil);
+		$$->s = types[$1];
+	}
+|	'(' expr ')'	{ $$ = $2; }
+|	primary '[' expr ']'	{ $$ = node(Nindex, $1, $3); }
+|	primary '.' Tname
+	{
+		$$ = node(Npart, $1, nil);
+		$$->s = $3;
+	}
+
+args:
+	{ $$ = nil; }
+|	elist
+
+elist:
+	expr
+|	elist ',' expr	{ $$ = append($1, $3); }
+
+%%
+
 static Val	eval(Node*);
-static Node*	expr(void);
-static Node*	stmt(void);
 static void	walk(Node*);
 
 static void
@@ -268,6 +540,41 @@ more(void *p, int n, int size)
  * The words.
  */
 
+static struct
+{
+	char	*s;
+	int	t;
+	int	i;
+} words[] =
+{
+	"void", Ttype, Void,
+	"int", Ttype, Int,
+	"float", Ttype, Float,
+	"vec", Ttype, Vec,
+	"fix", Tfix, 0,
+	"rgba", Trgba, 0,
+	"struct", Tstruct, 0,
+	"enum", Tenum, 0,
+	"arg", Targ, 0,
+	"const", Tconst, 0,
+	"if", Tif, 0,
+	"else", Telse, 0,
+	"for", Tfor, 0,
+	"return", Treturn, 0,
+	"==", Teq, 0,
+	"!=", Tne, 0,
+	"<=", Tle, 0,
+	">=", Tge, 0,
+	"&&", Tand, 0,
+	"||", Tor, 0,
+	"+=", Taddeq, 0,
+	"-=", Tsubeq, 0,
+	"*=", Tmuleq, 0,
+	"/=", Tdiveq, 0,
+	"++", Tinc, 0,
+	"--", Tdec, 0,
+};
+
 static int
 alpha(int c)
 {
@@ -280,170 +587,79 @@ digit(int c)
 	return c >= '0' && c <= '9';
 }
 
+/* past blanks and comments */
 static void
 skip(void)
 {
-	for(;;){
-		while(*in == ' ' || *in == '\t' || *in == '\r' || *in == '\n')
-			if(*in++ == '\n')
-				line++;
+	char *e;
+
+	for(;; in++){
 		if(in[0] == '/' && in[1] == '/'){
-			while(*in != 0 && *in != '\n')
+			while(in[1] != 0 && in[1] != '\n')
 				in++;
 		}else if(in[0] == '/' && in[1] == '*'){
-			for(in += 2; in[0] != '*' || in[1] != '/'; in++){
-				if(*in == 0)
-					fatal("a comment without an end");
+			e = strstr(in+2, "*/");
+			if(e == nil)
+				fatal("a comment without an end");
+			for(; in <= e; in++)
 				if(*in == '\n')
-					line++;
-			}
-			in += 2;
-		}else
+					inln++;
+		}else if(*in == '\n')
+			inln++;
+		else if(*in != ' ' && *in != '\t' && *in != '\r')
 			break;
 	}
 }
 
-static void
-next(void)
+int
+yylex(void)
 {
-	static struct { char *s; int t; } two[] = {
-		"==", Teq, "!=", Tne, "<=", Tle, ">=", Tge, "&&", Tand,
-		"||", Tor, "+=", Taddeq, "-=", Tsubeq, "*=", Tmuleq,
-		"/=", Tdiveq, "++", Tinc, "--", Tdec,
-	};
-	char *s, *e;
-	int i;
+	char *e;
+	int i, n;
 
+	line = inln;
 	skip();
-	if(*in == 0){
-		tok = Teof;
-		return;
-	}
-	s = in;
-	if(alpha(*s)){
-		while(alpha(*in) || digit(*in))
-			in++;
-		tokname = grow(nil, in-s+1);
-		memmove(tokname, s, in-s);
-		tokname[in-s] = 0;
-		tok = Tname;
-		return;
-	}
-	if(digit(*s) || *s == '.' && digit(s[1])){
-		tok = Tint;
-		toki = strtol(s, &e, 0);
-		in = e;
-		if(*in == '.' || *in == 'e' || *in == 'E'){
-			tok = Tfloat;
-			tokf = strtod(s, &e);
-			in = e;
-			if(*in == 'f')
-				in++;
+	line = inln;
+	word = in;
+	if(*in == 0)
+		return 0;
+	if(digit(*in) || *in == '.' && digit(in[1])){
+		yylval.i = strtol(in, &e, 0);
+		i = Tint;
+		if(*e == '.' || *e == 'e' || *e == 'E'){
+			yylval.f = strtod(in, &e);
+			i = Tfloat;
+			if(*e == 'f')
+				e++;
 		}
+		in = e;
 		if(alpha(*in) || digit(*in) || *in == '.')
 			fatal("a number not understood");
-		return;
+		return i;
 	}
-	for(i = 0; i < nelem(two); i++)
-		if(s[0] == two[i].s[0] && s[1] == two[i].s[1]){
-			in += 2;
-			tok = two[i].t;
-			return;
+	for(n = 0; alpha(in[n]) || digit(in[n]); n++)
+		;
+	for(i = 0; i < nelem(words); i++)
+		if(strlen(words[i].s) == (n ? n : 2) && strncmp(in, words[i].s, n ? n : 2) == 0){
+			in += n ? n : 2;
+			yylval.i = words[i].i;
+			return words[i].t;
 		}
-	tok = *in++ & 0xFF;
+	if(n == 0)
+		return *in++ & 0xFF;
+	yylval.s = grow(nil, n+1);
+	memmove(yylval.s, in, n);
+	yylval.s[n] = 0;
+	in += n;
+	return Tname;
 }
 
-static char*
-tokstr(void)
+void
+yyerror(char*)
 {
-	static char buf[8];
-
-	switch(tok){
-	case Tname:
-		return tokname;
-	case Tint:
-	case Tfloat:
-		return "a number";
-	case Teof:
-		return "the end";
-	}
-	if(tok > Tfloat)
-		return "an operator";
-	sprint(buf, "%c", tok);
-	return buf;
-}
-
-static int
-got(int t)
-{
-	if(tok != t)
-		return 0;
-	next();
-	return 1;
-}
-
-static void
-want(int t)
-{
-	if(tok != t)
-		fatal("%c expected, not %s", t, tokstr());
-	next();
-}
-
-static int
-isword(char *s)
-{
-	return tok == Tname && strcmp(tokname, s) == 0;
-}
-
-static int
-gotword(char *s)
-{
-	if(!isword(s))
-		return 0;
-	next();
-	return 1;
-}
-
-/* the N of outN, or -1 */
-static int
-outnum(char *s)
-{
-	int n;
-
-	if(strncmp(s, "out", 3) != 0 || !digit(s[3]))
-		return -1;
-	n = 0;
-	for(s += 3; digit(*s); s++)
-		if((n = 10*n + *s-'0') >= Maxreg)
-			return -1;
-	return *s == 0 ? n : -1;
-}
-
-static char*
-newname(void)
-{
-	static char *taken[] = {
-		"void", "int", "float", "vec", "fix", "rgba", "struct", "enum",
-		"arg", "const", "if", "else", "for", "return",
-	};
-	char *s;
-	int i;
-
-	if(tok != Tname)
-		fatal("a name expected, not %s", tokstr());
-	s = tokname;
-	for(i = 0; i < nelem(taken); i++)
-		if(strcmp(s, taken[i]) == 0)
-			fatal("%s: a word of the language", s);
-	for(i = 0; i < Nop; i++)
-		if(strcmp(s, ops[i].name) == 0)
-			fatal("%s: a function that is there already", s);
-	if(s[0] == '_' || strcmp(s, "position") == 0 || strcmp(s, "addr") == 0
-	|| strcmp(s, "out") == 0 || outnum(s) >= 0)
-		fatal("%s: a name with a meaning of its own", s);
-	next();
-	return s;
+	if(*word == 0)
+		fatal("the end comes too early");
+	fatal("%.*s: not understood here", (int)(in-word), word);
 }
 
 /*
@@ -464,268 +680,33 @@ node(int op, Node *l, Node *r)
 	return n;
 }
 
-static int
-gettype(void)
+static Node*
+append(Node *l, Node *n)
 {
-	int t;
+	Node *e;
 
-	for(t = Void; t <= Vec; t++)
-		if(gotword(types[t]))
-			return t;
-	return -1;
+	if(l == nil)
+		return n;
+	for(e = l; e->next != nil; e = e->next)
+		;
+	e->next = n;
+	return l;
 }
 
+/* n op= v, or by 1 if v is nil; p.yz starts from p, whose y goes to y */
 static Node*
-primary(void)
+setnode(Node *n, int op, Node *v)
 {
-	Node *n, **e;
+	Node *was;
 
-	n = nil;
-	switch(tok){
-	case Tint:
-		n = node(Tint, nil, nil);
-		n->i = toki;
-		next();
-		break;
-	case Tfloat:
-		n = node(Tfloat, nil, nil);
-		n->f = tokf;
-		next();
-		break;
-	case '(':
-		next();
-		n = expr();
-		want(')');
-		break;
-	case Tname:
-		n = node(Tname, nil, nil);
-		n->s = tokname;
-		next();
-		if(got('(')){
-			n->op = Ncall;
-			e = &n->l;
-			if(!got(')')){
-				do{
-					*e = expr();
-					e = &(*e)->next;
-				}while(got(','));
-				want(')');
-			}
-		}
-		break;
-	default:
-		fatal("%s: not understood here", tokstr());
+	if(v == nil){
+		v = node(Tint, nil, nil);
+		v->i = 1;
 	}
-	for(;;){
-		if(got('[')){
-			n = node(Nindex, n, expr());
-			want(']');
-		}else if(got('.')){
-			n = node(Npart, n, nil);
-			if(tok != Tname)
-				fatal("nothing after the dot");
-			n->s = tokname;
-			next();
-		}else
-			return n;
-	}
-}
-
-static Node*
-unary(void)
-{
-	if(got('-'))
-		return node(Nneg, unary(), nil);
-	if(got('!'))
-		return node('!', unary(), nil);
-	if(got('+'))
-		return unary();
-	return primary();
-}
-
-static Node*
-binary(int prec)
-{
-	static struct { int t, prec; } lev[] = {
-		'*', 6, '/', 6, '%', 6, '+', 5, '-', 5,
-		'<', 4, '>', 4, Tle, 4, Tge, 4, Teq, 3, Tne, 3, Tand, 2, Tor, 1,
-	};
-	Node *n;
-	int i, op;
-
-	n = unary();
-	for(;;){
-		for(i = 0; i < nelem(lev); i++)
-			if(lev[i].t == tok)
-				break;
-		if(i == nelem(lev) || lev[i].prec < prec)
-			return n;
-		op = tok;
-		next();
-		n = node(op, n, binary(lev[i].prec+1));
-	}
-}
-
-static Node*
-expr(void)
-{
-	Node *n;
-
-	n = binary(1);
-	if(got('?')){
-		n = node('?', n, expr());
-		want(':');
-		n->x = expr();
-	}
-	return n;
-}
-
-/* n once more, as what op= starts from: of p.yz, p, whose y goes to y */
-static Node*
-again(Node *n)
-{
-	Node *m;
-
+	was = n;
 	if(n->op == Npart && n->s[1] != 0)
-		n = n->l;
-	m = node(n->op, nil, nil);
-	*m = *n;
-	m->next = nil;
-	return m;
-}
-
-/* an assignment, a call, ++ or --, without what ends it */
-static Node*
-simple(void)
-{
-	Node *n, *one;
-	int op;
-
-	n = unary();
-	op = 0;
-	switch(tok){
-	case '=':
-		next();
-		return node(Nset, n, expr());
-	case Taddeq:
-		op = '+';
-		break;
-	case Tsubeq:
-		op = '-';
-		break;
-	case Tmuleq:
-		op = '*';
-		break;
-	case Tdiveq:
-		op = '/';
-		break;
-	case Tinc:
-	case Tdec:
-		op = tok == Tinc ? '+' : '-';
-		next();
-		one = node(Tint, nil, nil);
-		one->i = 1;
-		return node(Nset, n, node(op, again(n), one));
-	default:
-		if(n->op != Ncall)
-			fatal("this does nothing");
-		return n;
-	}
-	next();
-	return node(Nset, n, node(op, again(n), expr()));
-}
-
-/* type name = value, name... ; */
-static Node*
-locals(int type)
-{
-	Node *n, *all, **e;
-
-	if(type == Void)
-		fatal("a void variable");
-	all = node(Nblock, nil, nil);
-	all->i = 1;	/* no scope of its own */
-	e = &all->l;
-	do{
-		n = node(Ndecl, nil, nil);
-		n->type = type;
-		n->s = newname();
-		if(got('='))
-			n->l = expr();
-		*e = n;
-		e = &n->next;
-	}while(got(','));
-	want(';');
-	return all;
-}
-
-static Node*
-block(void)
-{
-	Node *n, **e;
-
-	n = node(Nblock, nil, nil);
-	e = &n->l;
-	while(!got('}')){
-		if(tok == Teof)
-			fatal("} missing");
-		*e = stmt();
-		e = &(*e)->next;
-	}
-	return n;
-}
-
-static Node*
-stmt(void)
-{
-	Node *n;
-	int t;
-
-	if(got('{'))
-		return block();
-	if(got(';'))
-		return node(Nblock, nil, nil);
-	if(gotword("if")){
-		want('(');
-		n = node(Nif, expr(), nil);
-		want(')');
-		n->r = stmt();
-		if(gotword("else"))
-			n->x = stmt();
-		return n;
-	}
-	if(gotword("for")){
-		want('(');
-		n = node(Nfor, nil, nil);
-		if(!got(';')){
-			if((t = gettype()) >= 0)
-				n->l = locals(t);
-			else{
-				n->l = simple();
-				want(';');
-			}
-		}
-		if(tok != ';')
-			n->r = expr();
-		want(';');
-		if(tok != ')')
-			n->x = simple();
-		want(')');
-		n->y = stmt();
-		return n;
-	}
-	if(gotword("return")){
-		n = node(Nreturn, nil, nil);
-		if(tok != ';')
-			n->l = expr();
-		want(';');
-		return n;
-	}
-	if((t = gettype()) >= 0)
-		return locals(t);
-	n = simple();
-	want(';');
-	return n;
+		was = n->l;
+	return node(Nset, n, node(op, was, v));
 }
 
 /*
@@ -965,17 +946,17 @@ emit(int op, int type, Val *a, Val *b, Val *c)
 		m = mask;
 	}
 
-	/* nothing to do, or done here */
-	if(op == Iadd && allk(b->r, m, 0) || op == Imul && allk(b->r, m, 1)){
-		v = *a;
-		v.type = type;
-		return v;
-	}
-	if(op == Iadd && allk(a->r, m, 0) || op == Imul && allk(a->r, m, 1)){
-		v = *b;
-		v.type = type;
-		return v;
-	}
+	/* nothing to do, or less */
+	if(op == Iadd && allk(b->r, m, 0) || op == Imul && allk(b->r, m, 1))
+		return *a;
+	if(op == Iadd && allk(a->r, m, 0) || op == Imul && allk(a->r, m, 1))
+		return *b;
+	if(op == Imad && allk(c->r, m, 0))
+		return emit(Imul, type, a, b, nil);
+	if(op == Imad && allk(a->r, m, 1))
+		return emit(Iadd, type, b, c, nil);
+	if(op == Imad && allk(b->r, m, 1))
+		return emit(Iadd, type, a, c, nil);
 	for(i = 0; i < n; i++)
 		for(k = 0; k < 4; k++){
 			if((m & 1<<k) && x[i]->r[k].file != Fconst)
@@ -1475,7 +1456,7 @@ call(Node *n)
 	}
 	memset(&r, 0, sizeof r);
 	r.type = Void;
-	for(s = f->body->l; s != nil; s = s->next){
+	for(s = f->body; s != nil; s = s->next){
 		if(s->op != Nreturn){
 			walk(s);
 			continue;
@@ -1499,81 +1480,43 @@ call(Node *n)
 	return r;
 }
 
-/* v is l times r, with what is added to it */
-static int
-product(Node *n, Val *a, Val *b)
-{
-	if(n->op != '*')
-		return 0;
-	*a = eval(n->l);
-	*b = eval(n->r);
-	return 1;
-}
-
-static int
-isconst(Val *v)
-{
-	int k;
-
-	if(v->type == Int)
-		return 1;
-	for(k = 0; k < 4; k++)
-		if(v->r[k].file != Fconst)
-			return 0;
-	return 1;
-}
-
-static int
-isk(Val *v, double k)
-{
-	if(v->type == Int)
-		return v->i == k;
-	return allk(v->r, 0xF, k);
-}
-
+/* a product added to something is one instruction */
 static Val
 sum(Node *n)
 {
-	Val a, b, c, d;
+	Node *p, *o;
+	Val a, b, c;
 	int sub;
 
-	/* a product added to something is one instruction */
 	sub = n->op == '-';
-	if(product(n->l, &a, &b)){
-		c = eval(n->r);
+	p = n->l;
+	o = n->r;
+	if(p->op != '*' && o->op == '*'){
+		p = n->r;
+		o = n->l;
+	}
+	if(p->op == '*'){
+		a = eval(p->l);
+		b = eval(p->r);
+		c = eval(o);
 		line = n->line;
-		if(!isk(&c, 0) && !isk(&a, 1) && !isk(&b, 1) && !(isconst(&a) && isconst(&b))){
-			if(sub)
-				c = negate(c);
+		if(sub && p == n->r)
+			a = negate(a);
+		else if(sub)
+			c = negate(c);
+		if(a.type != Int || b.type != Int)
 			return arith(Imad, a, b, c);
-		}
-		if(a.type == Int && b.type == Int)
-			a = ival(a.i*b.i);
-		else
-			a = arith(Imul, a, b, a);
+		a = ival(a.i*b.i);
 	}else{
 		a = eval(n->l);
-		if(product(n->r, &b, &c)){
-			line = n->line;
-			if(!isk(&a, 0) && !isk(&b, 1) && !isk(&c, 1) && !(isconst(&b) && isconst(&c))){
-				if(sub)
-					b = negate(b);
-				return arith(Imad, b, c, a);
-			}
-			if(b.type == Int && c.type == Int)
-				c = ival(b.i*c.i);
-			else
-				c = arith(Imul, b, c, b);
-		}else
-			c = eval(n->r);
+		c = eval(n->r);
+		line = n->line;
+		if(sub)
+			c = negate(c);
 	}
-	line = n->line;
 	if(a.type == Int && c.type == Int)
-		return ival(sub ? a.i-c.i : a.i+c.i);
-	d = c;
-	if(sub)
-		d = negate(d);
-	return arith(Iadd, a, d, d);
+		return ival(a.i+c.i);
+	return arith(Iadd, a, c, c);
 }
 
 static Val
@@ -1991,89 +1934,55 @@ dropunread(void)
 }
 
 /*
- * Where an index is first needed, and addr doesn't have it: put it
- * there, and with it others of the same register that come later.
+ * Where an index is needed and addr doesn't have it, put it there, in
+ * place of the one not used for longest: an instruction has three at most.
  */
 static void
 loadaddr(void)
 {
-	Ins *old, in;
-	int has[4], used[4], *last, nold;
-	int i, j, k, n, m, a, b;
+	Ins *old, in, *o;
+	Src *s;
+	Ref r[4];
+	int has[4], used[4], nold, i, j, k;
 
 	old = code;
 	nold = ncode;
 	code = nil;
 	ncode = 0;
-	last = grow(nil, (ntemp+1)*sizeof(int));
-	for(i = 0; i < nold; i++)
-		if(old[i].file == Ftemp)
-			last[old[i].reg] = i;
-	for(k = 0; k < 4; k++){
-		has[k] = 0;
-		used[k] = -1;
-	}
+	memset(has, 0, sizeof has);
+	memset(used, 0, sizeof used);
 	for(i = 0; i < nold; i++){
-		n = ops[old[i].op].nsrc;
-		for(j = 0; j < n; j++){
-			a = old[i].s[j].rel;
-			if(a == 0)
-				continue;
+		o = &old[i];
+		for(j = 0; j < ops[o->op].nsrc; j++)
 			for(k = 0; k < 4; k++)
-				if(has[k] == a)
-					used[k] = i;
-		}
-		for(j = 0; j < n; j++){
-			a = old[i].s[j].rel;
-			if(a == 0)
+				if(has[k] != 0 && has[k] == o->s[j].rel)
+					used[k] = i+1;
+		for(s = o->s; s < o->s + ops[o->op].nsrc; s++){
+			if(s->rel == 0)
 				continue;
-			for(k = 0; k < 4 && has[k] != a; k++)
+			for(k = 0; k < 4 && has[k] != s->rel; k++)
 				;
-			if(k < 4)
-				continue;
-			memset(&in, 0, sizeof in);
-			in.op = Imov;
-			in.file = Faddr;
-			for(m = i; m < nold; m++)
-				for(k = 0; k < ops[old[m].op].nsrc; k++){
-					b = old[m].s[k].rel;
-					if(b == 0 || !samereg(&indexes[a-1], &indexes[b-1]))
-						continue;
-					if(has[0] == b || has[1] == b || has[2] == b || has[3] == b)
-						continue;
-					if(indexes[b-1].file == Ftemp && last[indexes[b-1].reg] >= i)
-						continue;
-					/* the place not used for longest; not one this needs */
-					for(b = 0, n = 1; n < 4; n++)
-						if(used[n] < used[b])
-							b = n;
-					if(used[b] >= i)
-						continue;
-					if(m > i && used[b] >= 0)
-						continue;
-					has[b] = old[m].s[k].rel;
-					used[b] = i;
-					in.mask |= 1<<b;
-					in.s[0].file = indexes[has[b]-1].file;
-					in.s[0].reg = indexes[has[b]-1].reg;
-					in.s[0].neg = indexes[has[b]-1].neg;
-					in.s[0].o[b] = indexes[has[b]-1].c;
-				}
-			addins(&in);
-			n = ops[old[i].op].nsrc;
+			if(k == 4){
+				k = 0;
+				for(j = 1; j < 4; j++)
+					if(used[j] < used[k])
+						k = j;
+				has[k] = s->rel;
+				used[k] = i+1;
+				memset(&in, 0, sizeof in);
+				in.op = Imov;
+				in.file = Faddr;
+				in.mask = 1<<k;
+				for(j = 0; j < 4; j++)
+					r[j] = indexes[s->rel-1];
+				setsrc(&in.s[0], r, in.mask);
+				addins(&in);
+			}
+			s->rel = -(k+1);
 		}
-		/* from which of the four to where it is */
-		in = old[i];
-		for(j = 0; j < n; j++)
-			for(k = 0; k < 4; k++)
-				if(in.s[j].rel != 0 && has[k] == in.s[j].rel){
-					in.s[j].rel = -(k+1);
-					break;
-				}
-		addins(&in);
+		addins(o);
 	}
 	free(old);
-	free(last);
 }
 
 /* temps numbered again, each from its first line to its last */
@@ -2125,52 +2034,39 @@ packtemps(void)
 static void
 placeconst(Src *s, int reads)
 {
-	double v[4], x;
-	int i, j, k, c, n, neg, room;
+	double v[4];
+	int i, j, k, c, has;
 
-	n = neg = 0;
-	for(i = 0; i <= nkonst; i++){
+	for(i = 0;; i++){
 		if(i == nkonst){
 			konst = more(konst, nkonst, sizeof *konst);
 			kset = more(kset, nkonst, sizeof *kset);
 			kset[nkonst++] = 0;
 		}
-		for(neg = 0; neg < 2; neg++){
-			memmove(v, konst[i], sizeof v);
-			n = kset[i];
-			for(k = 0; k < 4; k++){
-				if((reads & 1<<k) == 0)
-					continue;
-				x = neg ? -s->k[k] : s->k[k];
-				room = -1;
-				for(j = 0; j < 4; j++){
-					c = (k+j)&3;	/* its own place if it can be */
-					if(n & 1<<c){
-						if(v[c] == x)
-							break;
-					}else if(room < 0)
-						room = c;
-				}
-				if(j == 4){
-					if(room < 0)
-						break;
-					c = room;
-					v[c] = x;
-					n |= 1<<c;
-				}
-				s->o[k] = c;
-			}
-			/* a sign is not worth a new number */
-			if(k == 4 && (neg == 0 || n == kset[i]))
+		memmove(v, konst[i], sizeof v);
+		has = kset[i];
+		for(k = 0; k < 4; k++){
+			if((reads & 1<<k) == 0)
+				continue;
+			for(c = 0; c < 4; c++)
+				if((has & 1<<c) && v[c] == s->k[k])
+					break;
+			/* else its own place if it can be */
+			for(j = 0; c == 4 && j < 4; j++)
+				if((has & 1<<((k+j)&3)) == 0)
+					c = (k+j)&3;
+			if(c == 4)
 				break;
+			v[c] = s->k[k];
+			has |= 1<<c;
+			s->o[k] = c;
 		}
-		if(neg < 2)
+		if(k == 4)
 			break;
 	}
 	memmove(konst[i], v, sizeof v);
-	kset[i] = n;
+	kset[i] = has;
 	s->reg = i;
-	s->neg = neg;
 }
 
 /*
@@ -2191,7 +2087,6 @@ printparts(int *o, int reads)
 	if(at < 0)
 		return;
 	at = -1;
-	n = 0;
 	for(k = 0; k < 4; k++){
 		if(reads & 1<<k)
 			at = o[k];
@@ -2272,7 +2167,9 @@ printall(void)
 	for(i = 0; i < nkonst; i++){
 		print("const _c%d", i);
 		for(k = 0; k < 4; k++){
-			x = kset[i] & 1<<k ? konst[i][k] : 0.0;
+			x = 0;
+			if((kset[i] & 1<<k) && konst[i][k] != 0)	/* not -0 */
+				x = konst[i][k];
 			/* as short as gives the same float */
 			for(j = 6; j <= 9; j++){
 				sprint(num, "%.*g", j, x);
@@ -2319,209 +2216,167 @@ printall(void)
  * The declarations.
  */
 
+/* the N of outN, or -1 */
 static int
-constint(void)
+outnum(char *s)
 {
-	return evalint(expr());
+	int n;
+
+	if(strncmp(s, "out", 3) != 0 || !digit(s[3]))
+		return -1;
+	n = 0;
+	for(s += 3; digit(*s); s++)
+		if((n = 10*n + *s-'0') >= Maxreg)
+			return -1;
+	return *s == 0 ? n : -1;
 }
 
-static void
-vertexstruct(void)
+/* s, if a program may use it */
+static char*
+newname(char *s)
 {
-	Decl *d;
-	Sym *s;
-	int type, n;
-
-	if(!gotword("vertex"))
-		fatal("struct vertex is the only struct");
-	if(row > 0)
-		fatal("struct vertex twice");
-	want('{');
-	while(!got('}')){
-		if(gotword("float"))
-			type = 0;
-		else if(gotword("fix"))
-			type = 1;
-		else if(gotword("rgba"))
-			type = 2;
-		else{
-			fatal("%s: a field is float, fix or rgba", tokstr());
-			return;
-		}
-		do{
-			fields = more(fields, nfield, sizeof *fields);
-			d = &fields[nfield];
-			memset(d, 0, sizeof *d);
-			d->s = newname();
-			d->type = type;
-			d->off = row;
-			n = 0;
-			if(got('[')){
-				n = constint();
-				want(']');
-				if(n < 1 || n > 4)
-					fatal("%s: 1 to 4 numbers", d->s);
-			}
-			if(type == 2){
-				if(n != 0)
-					fatal("%s: a color is one word", d->s);
-				d->n = 4;
-				row += 4;
-			}else{
-				d->n = n ? n : 1;
-				row += 4*d->n;
-			}
-			s = addsym(d->s, 0);
-			s->readonly = 1;
-			s->v = regval(Fin, nfield, type != 2 && n == 0 ? Float : Vec);
-			nfield++;
-		}while(got(','));
-		want(';');
-	}
-	want(';');
-	if(row == 0)
-		fatal("struct vertex is empty");
-}
-
-static void
-argdecl(void)
-{
-	Decl *d;
-	Sym *s;
-
-	if(gettype() != Vec)
-		fatal("an arg is a vec");
-	do{
-		args = more(args, narg, sizeof *args);
-		d = &args[narg++];
-		memset(d, 0, sizeof *d);
-		d->s = newname();
-		d->reg = argreg;
-		if(got('[')){
-			d->size = constint();
-			want(']');
-			if(d->size < 1 || d->size > Maxreg)
-				fatal("%s: 1 to %d vecs", d->s, Maxreg);
-		}
-		argreg += d->size ? d->size : 1;
-		if(argreg > Maxreg)
-			fatal("more than %d vecs of args", Maxreg);
-		s = addsym(d->s, 0);
-		s->readonly = 1;
-		s->v = regval(Farg, d->reg, Vec);
-		if(d->size){
-			s->v.type = Array;
-			s->v.i = d->reg;
-			s->v.n = d->size;
-		}
-	}while(got(','));
-	want(';');
-}
-
-static void
-constdecl(void)
-{
-	Sym *s;
-	Val v, e;
-	char *name;
-	int k, type;
-
-	type = gettype();
-	if(type <= Void)
-		fatal("const what?");
-	do{
-		name = newname();
-		want('=');
-		if(type == Vec && got('{')){
-			memset(&v, 0, sizeof v);
-			for(k = 0; k < 4; k++){
-				e = conv(eval(expr()), Float);
-				v.r[k] = e.r[0];
-				if(k < 3)
-					want(',');
-			}
-			got(',');
-			want('}');
-			v.type = Vec;
-		}else
-			v = conv(eval(expr()), type);
-		if(!isconst(&v))
-			fatal("%s: not a constant", name);
-		v.n = 1;
-		s = addsym(name, 0);
-		s->readonly = 1;
-		s->v = v;
-	}while(got(','));
-	want(';');
-}
-
-static void
-enumdecl(void)
-{
-	Sym *s;
-	char *name;
 	int i;
 
-	want('{');
-	i = 0;
-	while(!got('}')){
-		name = newname();
-		if(got('='))
-			i = constint();
-		s = addsym(name, 0);
-		s->readonly = 1;
-		s->v = ival(i++);
-		s->v.n = 1;
-		if(!got(',') && tok != '}')
-			fatal("} expected, not %s", tokstr());
-	}
-	want(';');
+	for(i = 0; i < Nop; i++)
+		if(strcmp(s, ops[i].name) == 0)
+			fatal("%s: a function that is there already", s);
+	if(s[0] == '_' || strcmp(s, "position") == 0 || strcmp(s, "addr") == 0
+	|| strcmp(s, "out") == 0 || outnum(s) >= 0)
+		fatal("%s: a name with a meaning of its own", s);
+	return s;
+}
+
+/* a global that doesn't change */
+static void
+global(char *s, Val v)
+{
+	Sym *y;
+
+	y = addsym(newname(s), 0);
+	y->readonly = 1;
+	y->v = v;
+}
+
+/* how many, in brackets */
+static int
+count(Node *n, int max)
+{
+	int i;
+
+	i = evalint(n);
+	if(i < 1 || i > max)
+		fatal("[%d]: 1 to %d", i, max);
+	return i;
 }
 
 static void
-funcdecl(int type)
+field(char *s, int n)
 {
-	Func *f, **e;
-	Node *p, **pe, *q;
+	Decl *d;
 
-	f = grow(nil, sizeof *f);
-	memset(f, 0, sizeof *f);
-	f->s = newname();
-	f->type = type;
-	if(lookfunc(f->s) != nil)
-		fatal("%s: declared twice", f->s);
-	want('(');
-	pe = &f->param;
-	if(!got(')')){
-		do{
-			p = node(Ndecl, nil, nil);
-			p->type = gettype();
-			if(p->type == Void && f->param == nil && tok == ')')
-				break;
-			if(p->type <= Void)
-				fatal("%s: an operand without a type", f->s);
-			p->s = newname();
-			for(q = f->param; q != nil; q = q->next)
-				if(strcmp(q->s, p->s) == 0)
-					fatal("%s: declared twice", p->s);
-			if(got('[')){
-				if(p->type != Vec)
-					fatal("%s: only args are arrays", p->s);
-				p->type = Array;
-				if(tok != ']')
-					p->i = constint();
-				want(']');
-			}
-			*pe = p;
-			pe = &p->next;
-		}while(got(','));
-		want(')');
+	if(dtype == Frgba && n != 0)
+		fatal("%s: a color is one word", s);
+	global(s, regval(Fin, nfield, dtype != Frgba && n == 0 ? Float : Vec));
+	fields = more(fields, nfield, sizeof *fields);
+	d = &fields[nfield++];
+	memset(d, 0, sizeof *d);
+	d->s = s;
+	d->type = dtype;
+	d->off = row;
+	d->n = n ? n : 1;
+	row += 4*d->n;
+}
+
+static void
+arg(char *s, int n)
+{
+	Decl *d;
+	Val v;
+
+	v = regval(Farg, argreg, Vec);
+	if(n){
+		v.type = Array;
+		v.i = argreg;
+		v.n = n;
 	}
-	want('{');
-	f->body = block();
-	for(e = &funcs; *e != nil; e = &(*e)->next)
-		;
-	*e = f;
+	global(s, v);
+	args = more(args, narg, sizeof *args);
+	d = &args[narg++];
+	memset(d, 0, sizeof *d);
+	d->s = s;
+	d->reg = argreg;
+	d->size = n;
+	argreg += n ? n : 1;
+	if(argreg > Maxreg)
+		fatal("more than %d vecs of args", Maxreg);
+}
+
+static void
+constant(char *s, Node *n)
+{
+	Val v;
+	int k;
+
+	v = conv(eval(n), dtype);
+	for(k = 0; k < 4; k++)
+		if(v.type != Int && v.r[k].file != Fconst)
+			fatal("%s: not a constant", s);
+	v.n = 1;
+	global(s, v);
+}
+
+static void
+enumname(char *s, Node *n)
+{
+	static int i;
+	Val v;
+
+	if(n != nil)
+		i = evalint(n);
+	v = ival(i++);
+	v.n = 1;
+	global(s, v);
+}
+
+static Node*
+local(char *s, Node *v)
+{
+	Node *n;
+
+	if(dtype == Void)
+		fatal("%s: a void variable", s);
+	n = node(Ndecl, v, nil);
+	n->type = dtype;
+	n->s = newname(s);
+	return n;
+}
+
+static Node*
+param(int type, char *s)
+{
+	dtype = type;
+	return local(s, nil);
+}
+
+static void
+function(int type, char *s, Node *params, Node *body)
+{
+	Func *f;
+	Node *p, *q;
+
+	if(lookfunc(s) != nil)
+		fatal("%s: declared twice", s);
+	for(p = params; p != nil; p = p->next)
+		for(q = p->next; q != nil; q = q->next)
+			if(strcmp(p->s, q->s) == 0)
+				fatal("%s: declared twice", p->s);
+	f = grow(nil, sizeof *f);
+	f->s = newname(s);
+	f->type = type;
+	f->param = params;
+	f->body = body;
+	f->next = funcs;
+	funcs = f;
 }
 
 static char*
@@ -2577,7 +2432,7 @@ main(int argc, char **argv)
 {
 	Node *n;
 	Ref *r;
-	int fd, i, j, k, m, t;
+	int fd, i, j, k, m;
 
 	fd = 0;
 	if(argc > 2 || argc == 2 && argv[1][0] == '-'){
@@ -2592,22 +2447,8 @@ main(int argc, char **argv)
 	}
 	in = readall(fd);
 	results(in);
-	line = 1;
-	next();
-	while(tok != Teof){
-		if(gotword("struct"))
-			vertexstruct();
-		else if(gotword("arg"))
-			argdecl();
-		else if(gotword("const"))
-			constdecl();
-		else if(gotword("enum"))
-			enumdecl();
-		else if((t = gettype()) >= 0)
-			funcdecl(t);
-		else
-			fatal("%s: not understood here", tokstr());
-	}
+	inln = 1;
+	yyparse();
 	line = 0;
 	nglobal = frame = nsym;
 	if(row == 0)
