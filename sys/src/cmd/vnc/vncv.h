@@ -26,6 +26,12 @@ extern	void		setscale(Point, Point);
 extern	Rectangle	scalerect(Rectangle);
 extern	void		scale(ulong*, Rectangle);
 
+/* tri.c */
+extern	int		hastri(void);
+extern	int		trisize(Point, Point);
+extern	void		trifree(void);
+extern	void		triload(Rectangle, uchar*, long, Rectangle, Point, Point);
+
 /* zrle.c */
 extern	void		dozrle(Vnc*, Rectangle);
 

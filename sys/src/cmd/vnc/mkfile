@@ -24,6 +24,7 @@ SOFILES=\
 COFILES=\
 	draw.$O\
 	scale.$O\
+	tri.$O\
 	zrle.$O\
 	kbdv.$O\
 	color.$O\

@@ -31,6 +31,8 @@ static	Image	*winimage;	/* for windows of another format than chan */
 static	Rectangle	view;	/* where fb is in the window, when scaled */
 static	int	updating;	/* an update is arriving */
 static	int	wantfull;	/* ask for everything after it */
+static	int	cantri;		/* the draw device can scale */
+static	int	usetri;		/* it does */
 static	Rectangle	asked;	/* what the server keeps us up to date with */
 
 int	vpixb;
@@ -127,6 +129,25 @@ srvpt(Vnc *v, Point p)
 }
 
 /*
+ * the pixels of r of the frame buffer, *n bytes with no gaps
+ */
+static uchar*
+packed(Rectangle r, long *n)
+{
+	uchar *p;
+	int y, bpl;
+
+	bpl = Dx(r)*pixb;
+	*n = bpl*Dy(r);
+	if(bpl == stride)
+		return fbaddr(r.min);
+	p = getwinbuf(*n);
+	for(y = r.min.y; y < r.max.y; y++)
+		memmove(p + (y-r.min.y)*bpl, fbaddr(Pt(r.min.x, y)), bpl);
+	return p;
+}
+
+/*
  * show r of the frame buffer.  called with the display locked.
  */
 static void
@@ -135,10 +156,14 @@ updatewin(Rectangle r)
 	Rectangle wr;
 	uchar *p;
 	long n;
-	int y, bpl;
 
 	if(isempty(r))
 		return;
+	if(usetri){
+		p = packed(r, &n);
+		triload(r, p, n, scalerect(r), subpt(view.max, view.min), addpt(view.min, screen->r.min));
+		return;
+	}
 	if(autoscale){
 		r = scalerect(r);
 		if(Dx(r) <= 0 || Dy(r) <= 0)
@@ -151,15 +176,7 @@ updatewin(Rectangle r)
 		if(!rectclip(&r, rectsubpt(screen->r, screen->r.min)))
 			return;
 		wr = rectaddpt(r, screen->r.min);
-		bpl = Dx(r)*pixb;
-		n = bpl*Dy(r);
-		if(bpl == stride)
-			p = fbaddr(r.min);
-		else{
-			p = getwinbuf(n);
-			for(y = r.min.y; y < r.max.y; y++)
-				memmove(p + (y-r.min.y)*bpl, fbaddr(Pt(r.min.x, y)), bpl);
-		}
+		p = packed(r, &n);
 	}
 
 	/*
@@ -188,6 +205,51 @@ updatescreen(Rectangle r)
 	unlockdisplay(display);
 }
 
+/* time to show r, until it is drawn */
+static vlong
+timewin(Rectangle r)
+{
+	uchar buf[4];
+	vlong t;
+
+	t = nsec();
+	updatewin(r);
+	r.min = addpt(view.min, screen->r.min);
+	r.max = addpt(r.min, Pt(1, 1));
+	unloadimage(screen, r, buf, sizeof buf);
+	return nsec() - t;
+}
+
+/*
+ * who scales: the draw device, if it is faster than we are.
+ * a GPU is; its software isn't.
+ */
+static void
+choosescaler(Vnc *v)
+{
+	enum { Try = 512 };
+	Rectangle r;
+	vlong dev, us;
+
+	usetri = 0;
+	if(!cantri || isempty(v->dim))
+		return;
+	r = v->dim;
+	rectclip(&r, Rect(0, 0, Try, Try));
+	us = timewin(r);
+	if(trisize(v->dim.max, subpt(view.max, view.min)) < 0)
+		return;
+	usetri = 1;
+	timewin(r);	/* the first has to set things up */
+	dev = timewin(r);
+	if(verbose > 1)
+		fprint(2, "scaling %R takes the draw device %lld µs, us %lld\n", r, dev/1000, us/1000);
+	if(dev >= us){
+		usetri = 0;
+		trifree();
+	}
+}
+
 /*
  * draw the whole window, after a resize.  called with the display locked.
  */
@@ -204,6 +266,7 @@ redraw(Vnc *v)
 		draw(screen, Rpt(Pt(screen->r.min.x, r.max.y), screen->r.max), display->black, nil, ZP);
 		draw(screen, Rpt(screen->r.min, Pt(r.min.x, screen->r.max.y)), display->black, nil, ZP);
 		draw(screen, Rpt(Pt(r.max.x, screen->r.min.y), screen->r.max), display->black, nil, ZP);
+		choosescaler(v);
 	}
 	updatewin(v->dim);
 	flushimage(display, 1);
@@ -629,6 +692,9 @@ initfb(Vnc *v)
 		sysfatal("can't handle your screen: bad depth %d", pixb);
 	}
 	allocfb(v);
+	lockdisplay(display);
+	cantri = autoscale && hastri();
+	unlockdisplay(display);
 }
 
 void
