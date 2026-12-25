@@ -562,6 +562,14 @@ It returns the number of vertices, at most
 which must be
 .B Memprogmin
 or more; 0 after the last; and \-1 if there is no memory.
+The program runs for up to
+.B Memprogmax
+of the vertices named at a time, once on each,
+so an
+.I nv
+of
+.B Memprogmax+Memprogmin
+gives the fewest and largest parts.
 The caller sets
 .IR m 's
 fields up to

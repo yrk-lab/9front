@@ -2214,14 +2214,13 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 static void
 drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 {
-	enum { Nv = 3*1024 };
 	Memprogtris m;
 	Memtriparam t;
 	Vertex *v;
 	Rectangle all, r, area;
 	uvlong k;
 	ulong i;
-	int n;
+	int n, nv;
 
 	for(i=0; i<ni; i++){
 		k = (uvlong)g->first + i;
@@ -2238,11 +2237,13 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 	m.p = p;
 	m.arg = par->arg;
 	m.v = g->v;
+	m.nv = g->nv;
 	m.i = g->i;
 	m.base = g->base;
 	m.first = g->first;
 	m.n = ni;
-	v = malloc(Nv*sizeof(Vertex));
+	nv = Memprogmin + (ni < Memprogmax ? ni : Memprogmax);
+	v = malloc(nv*sizeof(Vertex));
 	if(v == nil)
 		error(Enomem);
 	if(waserror()){
@@ -2251,7 +2252,7 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 		nexterror();
 	}
 	area = ZR;
-	while((n = memprogtris(&m, v, Nv)) > 0){
+	while((n = memprogtris(&m, v, nv)) > 0){
 		if(!memtriarea(par->dst, v, n, &r))
 			continue;
 		if(Dx(area) == 0)

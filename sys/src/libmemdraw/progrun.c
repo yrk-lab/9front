@@ -15,7 +15,7 @@
 enum
 {
 	W	= 32,	/* vertices at a time */
-	Batch	= 3*1024,	/* indices at a time */
+	Batch	= Memprogmax,	/* indices at a time */
 
 	/* what a program gives for a vertex */
 	Px	= 0,
@@ -337,7 +337,7 @@ batch(Memprogtris *m, int n)
 	Regs *r;
 	Reg *g;
 	uchar *v[W], *b;
-	ulong nr;
+	ulong nr, nd;
 	uvlong k;
 	int i, j, at, ndone;
 
@@ -345,7 +345,10 @@ batch(Memprogtris *m, int n)
 	if(m->regs == nil){
 		nr = p->ntemp[0] + p->n[Hfield] + p->n[Hpass] + 1 + Nwork;
 		m->regs = malloc(sizeof(Regs) + nr*sizeof(Reg));
-		m->done = malloc(Batch*sizeof(Progvert));
+		nd = m->nv < m->n ? m->nv : m->n;
+		if(nd > Batch)
+			nd = Batch;
+		m->done = malloc(nd*sizeof(Progvert));
 		m->at = malloc(Batch*sizeof(ushort));
 		if(m->i != nil)
 			m->where = malloc(65536*sizeof(ushort));
@@ -512,37 +515,39 @@ memprogtris(Memprogtris *m, Vertex *v, int nv)
 {
 	Progvert *t[3], o[5];
 	ulong fcr;
-	int i, j, k, n, got;
+	int j, k, got;
 
 	got = 0;
 	fcr = _progenter();
-	while(got == 0 && m->next < m->n){
-		n = Batch;
-		if(n > nv/3)
-			n = nv/3 - nv/3%3;
-		if(n > m->n - m->next)
-			n = m->n - m->next;
-		if(batch(m, n) < 0){
-			got = -1;
-			break;
-		}
-		for(i=0; i<n; i+=3){
-			for(j=0; j<3; j++)
-				t[j] = (Progvert*)m->done + m->at[i+j];
-			if(((t[0]->how | t[1]->how | t[2]->how) & Cut) == 0){
-				if(((t[0]->how | t[1]->how | t[2]->how) & Off) == 0){
-					finish(v+got, t[0], t[1], t[2]);
-					got += 3;
-				}
-				continue;
+	for(;;){
+		if(m->in == m->nin){
+			if(got > 0 || m->next == m->n)
+				break;
+			m->in = 0;
+			m->nin = m->n - m->next < Batch ? m->n - m->next : Batch;
+			if(batch(m, m->nin) < 0){
+				got = -1;
+				break;
 			}
-			k = clipped(m->regs, t, o);
-			for(j=2; j<k; j++){
-				finish(v+got, &o[0], &o[j-1], &o[j]);
+			m->next += m->nin;
+		}
+		if(got+Memprogmin > nv)
+			break;
+		for(j=0; j<3; j++)
+			t[j] = (Progvert*)m->done + m->at[m->in+j];
+		m->in += 3;
+		if(((t[0]->how | t[1]->how | t[2]->how) & Cut) == 0){
+			if(((t[0]->how | t[1]->how | t[2]->how) & Off) == 0){
+				finish(v+got, t[0], t[1], t[2]);
 				got += 3;
 			}
+			continue;
 		}
-		m->next += n;
+		k = clipped(m->regs, t, o);
+		for(j=2; j<k; j++){
+			finish(v+got, &o[0], &o[j-1], &o[j]);
+			got += 3;
+		}
 	}
 	_progleave(fcr);
 	return got;
