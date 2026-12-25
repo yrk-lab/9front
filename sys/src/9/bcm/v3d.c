@@ -76,7 +76,7 @@ enum {
 	Maxclip		= 9,	/* a triangle clipped by four lines */
 
 	Maxtex		= 2,	/* textures of a call */
-	Texvary		= 3,	/* varyings of each: u, v, and q if perspective */
+	Texvary		= 4,	/* varyings of each: u, v, q if perspective, the level if mipmapped */
 	Maxvary		= 4 + Maxtex*Texvary + 5,	/* colour, textures, depth plane */
 	Maxvbytes	= 12 + 4*Maxvary,
 	Maxshader	= 1024,	/* instructions: Sshader's 8K */
@@ -419,6 +419,12 @@ qchan(Qinst *q, int s, int sh)
 	return q;
 }
 
+static int
+pow2(int n)
+{
+	return n > 0 && (n & (n-1)) == 0;
+}
+
 /* what u or v past the texture reads (§5.3) */
 enum {
 	Awrap,		/* the texture again: its size is a power of 2 */
@@ -436,7 +442,66 @@ struct Mtex
 	int	pastu, pastv;	/* Awrap, Azero, Aclamp */
 	Point	ts;	/* sp less the first texel: texel (0, 0)'s offset */
 	int	tw, th;	/* its size */
+	int	lod;	/* the last mipmap level the call reads, 0 for none */
+	Memmips	*mip;	/* where they are */
 };
+
+/*
+ * The level for a pixel, of a texture with levels (protocol.md §10.3).
+ * r0, r1 are u, v in level 0's texels, and become the level's own;
+ * rb8, rb9 and rb11 are set to its width and height less 1 and its
+ * first texel, rb10 to the bytes a row, which all levels share. The
+ * varying is s = 1/√ρ·2^-24, ρ being the change of u, v to the next
+ * pixel: that is nearly straight across the screen, as ρ goes by 1/q
+ * to 1/q². The level is the least k with ρ² ≤ 2·4^k, so with s⁴·2^96 ≥
+ * 2^-(2k+1), which the exponent of s⁴ tells.
+ *
+ * The levels lie as mip.c puts them: at h rows down for level 1, then
+ * beside it from h + h/2 - 2h/2^k on. The width and height are powers of 2
+ * and the last level read is no smaller than 1 either way.
+ *
+ * For an axis that doesn't wrap u, v came 2 widths too large, and
+ * ra14, ra15 are set to what that is in the level.
+ */
+static Qinst*
+qlevel(Qinst *q, Mtex *t)
+{
+	q = qvary(q, Wr2, Mux2);
+	MUL(Opfmul, Wr2, 2, 2);
+	MUL(Opfmul, Wr2, 2, 2);
+	ADD(Opshr, Wr2, 2, Imm+Im24);
+	ADD(Opsub, Wr2, Imm+15, 2);
+	ADD(Opmax, Wr2, 2, Imm+0);
+	ADD(Opmin, Wr2, 2, Unif);	/* k */
+	/* 2^-k */
+	ADD(Opshl, Wr3, 2, Imm+23);
+	ADD(Opsub, Wr3, Imm+Imf1, 3);
+	MUL(Opfmul, Wr0, 0, 3);
+	MUL(Opfmul, Wr1, 1, 3);
+	ADD(Opshr, Wr3, Unif, 2);
+	MOV(Fb+8, 3);
+	if(t->pastu != Awrap){
+		ADD(Opadd, Wr3, 3, Imm+Im1);
+		ADD(Opshl, Fa+14, 3, Imm+Im1);
+	}
+	ADD(Opshr, Wr3, Unif, 2);
+	MOV(Fb+9, 3);
+	if(t->pastv != Awrap){
+		ADD(Opadd, Wr3, 3, Imm+Im1);
+		ADD(Opshl, Fa+15, 3, Imm+Im1);
+	}
+	MOV(Fb+10, Unif);
+	/* from level 2 on; below that, k times level 0's bytes */
+	ADD(Opshr, Wr3, Unif, 2);
+	ADD(Opsub, Wr3, Unif, 3);
+	MUL(Opmul24, Fb+14, 2, Unif);
+	ADD(Opsub, Wnop, 2, Imm+Im2);
+	q[-1].hi |= Sf;
+	ADD(Opadd, Wr3, Fb+14, Unif);
+	q[-1].hi = (q[-1].hi & ~(7<<17)) | Condns<<17;
+	MOV(Fb+11, 3);
+	return q;
+}
 
 /* d = 0 where the flags are N: the texel was outside */
 static Qinst*
@@ -530,7 +595,8 @@ qoutside(Qinst *q, int past, int x, int size, int t, int d)
 
 /*
  * The sample of t at the pixel, into ra1, times ra1's colour if mulc.
- * Its varyings: u, v in texels, or u·q, v·q and q if persp. Its
+ * Its varyings: u, v in texels, or u·q, v·q and q if persp, and
+ * qlevel's. Its
  * uniforms, in order (texunif): the texture's width and height less
  * 1, its bytes a row, the bus address of its first texel, the bits
  * to or into each texel (alpha, for XRGB32); and if smooth 255,
@@ -540,7 +606,7 @@ qoutside(Qinst *q, int past, int x, int size, int t, int d)
 static Qinst*
 qtex(Qinst *q, Mtex *t, int persp, int mulc)
 {
-	int i, sh, zero, uoff, voff;
+	int i, sh, zero, uoff, voff, us, vs, op;
 
 	zero = t->pastu == Azero || t->pastv == Azero;
 	uoff = t->pastu != Awrap;
@@ -559,11 +625,20 @@ qtex(Qinst *q, Mtex *t, int persp, int mulc)
 		MUL(Opfmul, Wr0, 0, 3);
 		MUL(Opfmul, Wr1, 1, 3);
 	}
+	/* how to take off what keeps them positive: add -16, or as qlevel has it */
+	op = Opadd;
+	us = vs = Imm+Im16;
+	if(t->lod){
+		q = qlevel(q, t);
+		op = Opsub;
+		us = Fa+14;
+		vs = Fa+15;
+	}
 	if(uoff)
 		ADD(Opfmax, Wr0, 0, Imm+Imf1);
 	if(voff)
 		ADD(Opfmax, Wr1, 1, Imm+Imf1);
-	for(i = 8; i <= 12; i++)
+	for(i = t->lod ? 12 : 8; i <= 12; i++)
 		MOV(Fb+i, Unif);
 	if(t->smooth){
 		MOV(Fb+13, Unif);
@@ -575,9 +650,9 @@ qtex(Qinst *q, Mtex *t, int persp, int mulc)
 		ADD(Opftoi, Wr0, 0, 0);
 		ADD(Opftoi, Wr1, 1, 1);
 		if(uoff)
-			ADD(Opadd, Wr0, 0, Imm+Im16);	/* -16 */
+			ADD(op, Wr0, 0, us);
 		if(voff)
-			ADD(Opadd, Wr1, 1, Imm+Im16);	/* -16 */
+			ADD(op, Wr1, 1, vs);
 		if(zero){
 			q = qoutside(q, t->pastu, 0, 8, 2, Wr2);
 			q = qoutside(q, t->pastv, 1, 9, 3, Wr3);
@@ -598,7 +673,7 @@ qtex(Qinst *q, Mtex *t, int persp, int mulc)
 		ADD(Opfsub, Wr1, 1, Imm+Imhalf);
 		ADD(Opftoi, Wr2, 0, 0);
 		if(uoff)
-			ADD(Opadd, Fa+8, 2, Imm+Im16);	/* -16 */
+			ADD(op, Fa+8, 2, us);
 		else
 			MOV(Fa+8, 2);
 		ADD(Opitof, Wr2, 2, 2);
@@ -609,7 +684,7 @@ qtex(Qinst *q, Mtex *t, int persp, int mulc)
 		ADD(Opsub, Fb+4, Fb+16, 2);	/* gx */
 		ADD(Opftoi, Wr2, 1, 1);
 		if(voff)
-			ADD(Opadd, Fa+9, 2, Imm+Im16);	/* -16 */
+			ADD(op, Fa+9, 2, vs);
 		else
 			MOV(Fa+9, 2);
 		ADD(Opitof, Wr2, 2, 2);
@@ -1336,7 +1411,7 @@ struct Call
 };
 
 enum {
-	Ncol	= 4 + Maxtex*Texvary,	/* of a vertex: r g b a, then each texture's u v q */
+	Ncol	= 4 + Maxtex*Texvary,	/* of a vertex: r g b a, then each texture's u v q s */
 };
 
 typedef struct Pt2 Pt2;
@@ -1385,6 +1460,8 @@ emit(Call *c, vlong x, vlong y, double col[Ncol], double *zp)
 		p = putf(p, col[4+i*Texvary+1]);
 		if(c->persp)
 			p = putf(p, col[4+i*Texvary+2]);
+		if(c->t[i].lod)
+			p = putf(p, col[4+i*Texvary+3]);
 	}
 	if(c->zbits)
 		for(i = 0; i < 5; i++)
@@ -1549,7 +1626,8 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
  * The u, v of a triangle's vertices in texels, from t's first texel.
  * Where they wrap they are moved by whole widths and heights (which
  * change no texel) so that the least is in [1, 1+w): ftoi is then
- * ⌊⌋, and float keeps fractions. With u·q, v·q and q if perspective.
+ * ⌊⌋, and float keeps fractions. With levels, in [1+w, 1+2w), which
+ * leaves 1 or more in each. With u·q, v·q and q if perspective.
  * Into col from k on. One point for the whole triangle is read at its
  * texel's centre: on an edge, as a client picks a colour from a
  * palette, the varyings' rounding could take the next.
@@ -1569,7 +1647,7 @@ texvals(Mtex *t, Point *uv, u32int *q, int persp, double col[3][Ncol], int k)
 		if(one)
 			u[0] = u[1] = u[2] = (u[0] & ~0xFFFFLL) | 0x8000;
 		if((a == 0 ? t->pastu : t->pastv) != Awrap)
-			m = -((vlong)Texoff<<16);	/* off in the shader */
+			m = -((vlong)(t->lod ? 2*(a == 0 ? t->tw : t->th) : Texoff)<<16);	/* off in the shader */
 		else{
 			/* a power of 2: a shift, not a division */
 			lsize = 16;
@@ -1580,6 +1658,8 @@ texvals(Mtex *t, Point *uv, u32int *q, int persp, double col[3][Ncol], int k)
 				if(u[i] < m)
 					m = u[i];
 			m = ((m - 65536) >> lsize) << lsize;
+			if(t->lod)
+				m -= 1LL<<lsize;
 		}
 		for(i = 0; i < 3; i++)
 			col[i][k+a] = (u[i] - m)/65536.0;
@@ -1591,6 +1671,111 @@ texvals(Mtex *t, Point *uv, u32int *q, int persp, double col[3][Ncol], int k)
 			col[i][k+1] *= qn;
 			col[i][k+2] = qn;
 		}
+}
+
+/* x to the -1/4, x > 0: the kernel has no sqrt */
+static double
+rroot4(double x)
+{
+	double r, k;
+	int i;
+
+	for(k = 1; x >= 16; k /= 2)
+		x /= 16;
+	for(; x < 1; k *= 2)
+		x *= 16;
+	r = 0.6;	/* of 0.5 to 1; each step squares the error */
+	for(i = 0; i < 7; i++)
+		r *= (5 - x*r*r*r*r)/4;
+	return r*k;
+}
+
+/*
+ * How much uv changes at each vertex of a triangle from a pixel to the
+ * next, in texels, squared: the larger of x and y (protocol.md §10.3).
+ */
+static void
+changes(Vertex *v, Point *uv, int persp, double r2[3])
+{
+	double x[3], y[3], q[3], e, a, dx, dy, du[2], dv[2], dq[2], u, w, m[2];
+	int i, k;
+
+	for(k = 0; k < 2; k++)
+		du[k] = dv[k] = dq[k] = 0;
+	for(i = 0; i < 3; i++){
+		x[i] = v[i].xy.x/16.0;
+		y[i] = v[i].xy.y/16.0;
+		q[i] = persp ? v[i].q/4294967296.0 : 1;
+	}
+	a = (x[1]-x[0])*(y[2]-y[0]) - (x[2]-x[0])*(y[1]-y[0]);
+	for(i = 0; i < 3; i++){
+		/* how vertex i's share changes */
+		dx = (y[(i+1)%3] - y[(i+2)%3])/a;
+		dy = (x[(i+2)%3] - x[(i+1)%3])/a;
+		for(k = 0; k < 2; k++){
+			e = (k == 0 ? dx : dy)*q[i];
+			dq[k] += e;
+			du[k] += e*(uv[i].x/65536.0);
+			dv[k] += e*(uv[i].y/65536.0);
+		}
+	}
+	if(!persp)
+		dq[0] = dq[1] = 0;
+	for(i = 0; i < 3; i++){
+		for(k = 0; k < 2; k++){
+			u = (du[k] - uv[i].x/65536.0*dq[k])/q[i];
+			w = (dv[k] - uv[i].y/65536.0*dq[k])/q[i];
+			m[k] = u*u + w*w;
+		}
+		r2[i] = m[0] > m[1] ? m[0] : m[1];
+	}
+}
+
+/*
+ * The levels past 0 that p's triangles read of a texture w by h, their
+ * second if second, or -1 if some are not for qlevel.
+ */
+static int
+levels(Memtriparam *p, int second, int persp, int w, int h)
+{
+	double r2[3], lim;
+	Vertex *v;
+	Point uv[3];
+	int i, j, k;
+
+	k = 0;
+	lim = 2;
+	for(i = 0; i+3 <= p->n; i += 3){
+		v = p->v+i;
+		if(((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
+		== ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x))
+			continue;
+		if(second)
+			changes(v, p->uv2+i, persp, r2);
+		else{
+			for(j = 0; j < 3; j++)
+				uv[j] = v[j].uv;
+			changes(v, uv, persp, r2);
+		}
+		for(j = 0; j < 3; j++)
+			while(r2[j] > lim){
+				lim *= 4;
+				k++;
+			}
+	}
+	if(k == 0)
+		return 0;
+	if(!pow2(w) || !pow2(h))
+		return -1;
+	/* a square one ends at 1 by 1; another goes on, 1 wide or high */
+	for(j = 0; 2<<j <= w && 2<<j <= h; j++)
+		;
+	if(k > j){
+		if(w != h)
+			return -1;
+		k = j;
+	}
+	return k;
 }
 
 /* one triangle's vertices: none, 3, or a fan's; uv2 the second texture's u, v, if any */
@@ -1636,6 +1821,16 @@ tri(Call *c, Vertex *v, Point *uv2, ulong mode)
 		texvals(&c->t[0], uv, qs, c->persp, col, 4);
 	if(c->ntex > 1)
 		texvals(&c->t[1], uv2, qs, c->persp, col, 4+Texvary);
+	for(k = 0; k < c->ntex; k++)
+		if(c->t[k].lod){
+			/* qlevel's: ρ^-½·2^-24, up to a ρ of 2^-20 */
+			changes(v, k == 0 ? uv : uv2, c->persp, lam);
+			for(i = 0; i < 3; i++){
+				if(lam[i] < 1.0/(1LL<<40))
+					lam[i] = 1.0/(1LL<<40);
+				col[i][4+k*Texvary+3] = rroot4(lam[i])/(1<<24);
+			}
+		}
 
 	/* z's plane, in 24-bit units over pixels */
 	A = o;
@@ -1911,12 +2106,6 @@ discards(Vertex *v, int n, ulong srgba)
 	return 0;
 }
 
-static int
-pow2(int n)
-{
-	return n > 0 && (n & (n-1)) == 0;
-}
-
 /*
  * One axis of a texture: the source's r is [r0, r1) there and its
  * clipr [c0, c1); the triangles reach [u0, u1). Moves r0, r1 to what
@@ -1937,6 +2126,31 @@ axis(int repl, int clamped, int *r0, int *r1, int c0, int c1, vlong u0, vlong u1
 }
 
 /*
+ * The texels of a source read at sp by the triangles' u, v (their
+ * second if second): columns [b[0], b[1]), rows [b[2], b[3]), with
+ * one more each way for bilinear
+ */
+static void
+reach(vlong *b, Point sp, Memtriparam *p, int second)
+{
+	Point uv;
+	vlong u, v;
+	int i;
+
+	b[0] = b[2] = 1LL<<40;
+	b[1] = b[3] = -(1LL<<40);
+	for(i = 0; i < p->n; i++){
+		uv = second ? p->uv2[i] : p->v[i].uv;
+		u = (vlong)sp.x + (uv.x>>16);
+		v = (vlong)sp.y + (uv.y>>16);
+		if(u-2 < b[0]) b[0] = u-2;
+		if(u+2 > b[1]) b[1] = u+2;
+		if(v-2 < b[2]) b[2] = v-2;
+		if(v+2 > b[3]) b[3] = v+2;
+	}
+}
+
+/*
  * s, read at sp as how says by the triangles' u, v (their second if
  * second), as t: 32 bits a texel, and where it repeats a power of 2
  * wide or high, every texel reached inside clipr. 0 if it is not
@@ -1946,30 +2160,18 @@ static int
 texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 {
 	Rectangle k;
-	Point uv;
-	vlong u, v, u0, u1, v0, v1;
-	int i, repl;
+	vlong b[4];
+	int repl;
 
 	if(s->chan != ARGB32 && s->chan != XRGB32 && s->chan != RGBA32)
 		return 0;
-	/* the texels' bounding box, and one more each way for bilinear */
-	u0 = v0 = 1LL<<40;
-	u1 = v1 = -(1LL<<40);
-	for(i = 0; i < p->n; i++){
-		uv = second ? p->uv2[i] : p->v[i].uv;
-		u = (vlong)sp.x + (uv.x>>16);
-		v = (vlong)sp.y + (uv.y>>16);
-		if(u < u0) u0 = u;
-		if(u > u1) u1 = u;
-		if(v < v0) v0 = v;
-		if(v > v1) v1 = v;
-	}
+	reach(b, sp, p, second);
 	k = s->r;
 	repl = (s->flags&Frepl) != 0;
 	t->pastu = axis(repl, (how&Tclampu) != 0, &k.min.x, &k.max.x,
-		s->clipr.min.x, s->clipr.max.x, u0-2, u1+2);
+		s->clipr.min.x, s->clipr.max.x, b[0], b[1]);
 	t->pastv = axis(repl, (how&Tclampv) != 0, &k.min.y, &k.max.y,
-		s->clipr.min.y, s->clipr.max.y, v0-2, v1+2);
+		s->clipr.min.y, s->clipr.max.y, b[2], b[3]);
 	if(t->pastu < 0 || t->pastv < 0)
 		return 0;
 	t->i = s;
@@ -1987,10 +2189,25 @@ texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 static u32int*
 texunif(u32int *u, Mtex *t)
 {
-	*u++ = t->tw - 1;
-	*u++ = t->th - 1;
-	*u++ = t->i->width*4;
-	*u++ = bus(t->b);
+	u32int row, x;
+
+	row = t->i->width*4;
+	if(t->lod){
+		*u++ = t->lod;
+		*u++ = t->tw - 1;
+		*u++ = t->th - 1;
+		*u++ = row;
+		x = t->lod > 1 ? t->mip->level[2].min.x*4 : 0;
+		*u++ = 2*t->th*row;
+		*u++ = bus(t->b) + (t->th + t->th/2)*row + x;
+		*u++ = t->th*row;
+		*u++ = bus(t->b);
+	}else{
+		*u++ = t->tw - 1;
+		*u++ = t->th - 1;
+		*u++ = row;
+		*u++ = bus(t->b);
+	}
 	*u++ = t->i->chan == XRGB32 ? 0xFF000000 : 0;
 	if(t->smooth){
 		*u++ = 255;
@@ -2021,6 +2238,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	static Qinst q[Maxshader];	/* off the kernel stack */
 	u32int w, unif[Maxunif], *u;
 	ulong fbb;
+	vlong b[4];
 	int i, j, n, blend, opaque, mulc, started;
 
 	dst = p->dst;
@@ -2052,14 +2270,34 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 				return nogo("src");
 			c.ntex = 2;
 		}
-		for(i = 0; i < c.ntex; i++)
-			if(c.t[i].i->data->hw != nil)
-				memsync(c.t[i].i, c.t[i].i->r, Mread);
 		for(i = 1; i < p->n; i++)
 			if(p->v[i].q != p->v[0].q)
 				c.persp = 1;
+		for(i = 0; i < c.ntex; i++){
+			if(p->mip[i] == nil)
+				continue;
+			c.t[i].lod = levels(p, i, c.persp, c.t[i].tw, c.t[i].th);
+			if(c.t[i].lod < 0)
+				return nogo("src");
+			if(c.t[i].lod > 0){
+				c.t[i].mip = p->mip[i];
+				c.t[i].i = p->mip[i]->i;
+				c.t[i].b = byteaddr(c.t[i].i, ZP);
+				if((ulong)c.t[i].th*c.t[i].i->width*4 >= 1<<24
+				|| !inram(c.t[i].b, Dy(c.t[i].i->r)*c.t[i].i->width*4))
+					return nogo("size");
+			}
+		}
+		for(i = 0; i < c.ntex; i++)
+			if(c.t[i].i->data->hw != nil)
+				memsync(c.t[i].i, c.t[i].i->r, Mread);
 	}else{
-		/* a 1×1 colour the GPU does not draw on: no need to wait */
+		/* one colour, unless clipr cuts it off somewhere */
+		reach(b, p->sp, p, 0);
+		if(b[0] < src->clipr.min.x || b[1] > src->clipr.max.x
+		|| b[2] < src->clipr.min.y || b[3] > src->clipr.max.y)
+			return nogo("src");
+		/* the GPU does not draw on it: no need to wait */
 		if(src->data->hw != nil)
 			memsync(src, src->r, Mread);
 		c.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
@@ -2116,6 +2354,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 	c.nvary = (c.gouraud ? 4 : 0) + c.ntex*(2 + c.persp)
 		+ (c.zbits ? 5 : 0);
+	for(i = 0; i < c.ntex; i++)
+		c.nvary += c.t[i].lod != 0;
 	opaque = (c.srgba & 0xFF) == 0xFF;
 	for(i = 0; i < c.ntex; i++)
 		if(c.t[i].i->chan != XRGB32 || c.t[i].pastu == Azero || c.t[i].pastv == Azero)

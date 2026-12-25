@@ -261,7 +261,7 @@ enum
 struct Drawsrc
 {
 	Image	*i;
-	ulong	how;	/* Tsmooth, Tclampu, Tclampv */
+	ulong	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
 };
 
 /* triangles mode */
@@ -283,7 +283,8 @@ enum
 	/* with Tsmooth, how drawtris reads a source: past src->r its edge goes on */
 	Tclampu	= 1<<10,
 	Tclampv	= 1<<11,
-	Thowmask	= Tsmooth|Tclampu|Tclampv,
+	Tmip	= 1<<12,	/* where drawn smaller, from smaller copies: mipmaps */
+	Thowmask	= Tsmooth|Tclampu|Tclampv|Tmip,
 
 	Zbuf	= Zless|Zwrite,
 };

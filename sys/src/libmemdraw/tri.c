@@ -68,6 +68,7 @@ enum
 	Frac	= 1<<16,
 	Chunk	= 64,	/* pixels a span loop does at a time */
 	Edge	= 8,	/* perspective u within this of a texel edge is checked */
+	Miprun	= 8,	/* pixels in perspective that share a mipmap level */
 	Short	= 8,	/* a shorter span divides at every pixel, not in pieces */
 
 	Fgen	= 0,	/* pixel formats with fast paths */
@@ -84,7 +85,7 @@ struct Tex
 {
 	Memimage	*src;
 	Point	sp;
-	u32int	how;	/* Tsmooth, Tclampu, Tclampv */
+	u32int	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
 	int	halfu, halfv;	/* 1: a chroma plane half as wide, high */
 	vlong	ou, ov;	/* its corner in u, v, which halving leaves */
 	int	sfmt;
@@ -95,6 +96,12 @@ struct Tex
 	uvlong	sstride;	/* bytes per row */
 	uvlong	sw, sh;	/* Dx, Dy of k */
 	int	sx, sy;	/* sp - k.min */
+
+	Memmips	*mip;	/* its levels, or nil: k is then the current one's place */
+	int	level;
+	int	swrap;	/* replicated, but smask is not set */
+	vlong	mu, mv;	/* sp - src->r.min, 16.16 */
+	double	gu[3], gv[3], gd[3];	/* perspective: Σequ, Σeqv, Σeq at (x0, y0), their steps */
 
 	int	ru, rv;	/* the ratios of its u, v */
 	Point	uv[3];	/* at t[i] */
@@ -196,6 +203,12 @@ wrap(vlong a, int n)	/* a mod n in [0, n) */
 {
 	a %= n;
 	return a < 0 ? a+n : a;
+}
+
+static int
+pow2(int n)
+{
+	return n > 0 && (n & (n-1)) == 0;
 }
 
 static vlong
@@ -415,6 +428,9 @@ texel(Tex *t, vlong x, vlong y)
 		if(t->smask){
 			x &= t->sw-1;
 			y &= t->sh-1;
+		}else if(t->swrap){
+			x = wrap(x, t->sw);
+			y = wrap(y, t->sh);
 		}else if((uvlong)x >= t->sw || (uvlong)y >= t->sh)
 			return 0;
 		if(t->sfmt == Fplane)
@@ -480,6 +496,62 @@ planesample(Tex *t, vlong u, vlong v)
 	return ((Frac-fy)*a + fy*b + Frac/2) >> 16;
 }
 
+/* read tx's level k from now on */
+static void
+setlevel(Tex *tx, int k)
+{
+	Rectangle r;
+
+	r = tx->mip->level[k];
+	tx->level = k;
+	tx->sbase = byteaddr(tx->mip->i, r.min);
+	tx->sw = Dx(r);
+	tx->sh = Dy(r);
+	tx->smask = tx->swrap = 0;
+	if(tx->src->flags & Frepl){
+		tx->smask = pow2(tx->sw) && pow2(tx->sh);
+		tx->swrap = !tx->smask;
+	}
+}
+
+/* n, 16.16 in a level 0 of size full, in one of size part */
+static vlong
+scaled(vlong n, int k, int full, int part)
+{
+	if(pow2(full) && full>>k != 0)
+		return n >> k;
+	return fdiv(n*part, full);
+}
+
+/*
+ * The level for pixel (x, y), counted from (x0, y0): 0 while u, v
+ * change by at most √2 to the next pixel, and one more for each
+ * doubling (§10.3). In doubles, so a tie may go either way.
+ */
+static int
+levelat(Tex *tx, double x, double y)
+{
+	double u, v, d, a, b, m, m1, lim;
+	int k;
+
+	u = tx->gu[0] + x*tx->gu[1] + y*tx->gu[2];
+	v = tx->gv[0] + x*tx->gv[1] + y*tx->gv[2];
+	d = tx->gd[0] + x*tx->gd[1] + y*tx->gd[2];
+	a = tx->gu[1]*d - u*tx->gd[1];
+	b = tx->gv[1]*d - v*tx->gd[1];
+	m = a*a + b*b;
+	a = tx->gu[2]*d - u*tx->gd[2];
+	b = tx->gv[2]*d - v*tx->gd[2];
+	m1 = a*a + b*b;
+	if(m1 > m)
+		m = m1;
+	d *= d;
+	lim = 2.0*Frac*Frac*d*d;
+	for(k=0; k<tx->mip->n && m>lim; k++)
+		lim *= 4;
+	return k;
+}
+
 /* sample at (u, v), 16.16 texels from sp (§5.3, §5.4) */
 static u32int
 sample(Tex *t, vlong u, vlong v)
@@ -491,6 +563,14 @@ sample(Tex *t, vlong u, vlong v)
 
 	if(t->sfmt == Fplane)
 		return planesample(t, u, v);
+	if(t->mip != nil){
+		u += t->mu;
+		v += t->mv;
+		if(t->level > 0){
+			u = scaled(u, t->level, Dx(t->mip->r), t->sw);
+			v = scaled(v, t->level, Dy(t->mip->r), t->sh);
+		}
+	}
 	if(!(t->how&Tsmooth))
 		return texel(t, u>>16, v>>16);
 	u -= Frac/2;
@@ -970,7 +1050,7 @@ samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
 	u32int *us, *vs;
 	uchar *ok;
 	vlong u, v;
-	int i;
+	int i, k, a, e;
 
 	ok = t->buf->ok;
 	if(tx->one){
@@ -1004,12 +1084,32 @@ samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
 			lstep(&st->pv);
 			lstep(&st->d);
 		}
-		pieces(tx, frag, ok, nu, nv, dd, n);
+		if(tx->mip == nil){
+			pieces(tx, frag, ok, nu, nv, dd, n);
+			return;
+		}
+		/* runs of one level, found every Miprun pixels */
+		x -= t->x0;
+		y -= t->y0;
+		k = levelat(tx, x+Miprun/2, y);
+		for(a=0; a<n; a=e){
+			setlevel(tx, k);
+			for(e=a+Miprun; e<n; e+=Miprun)
+				if((k = levelat(tx, x+e+Miprun/2, y)) != tx->level)
+					break;
+			if(e > n)
+				e = n;
+			pieces(tx, frag+a, ok+a, nu+a, nv+a, dd+a, e-a);
+		}
 		return;
 	}
+	if(tx->mip != nil)
+		setlevel(tx, levelat(tx, x-t->x0+n/2, y-t->y0));
 	for(i=0; i<n; i++){
 		frag[i] = 0;
 		if(ok[i]){
+			if(tx->mip != nil && memtriexact)
+				setlevel(tx, levelat(tx, x+i-t->x0, y-t->y0));
 			persp2(st->pu.q, st->pv.q, st->d.q, &u, &v);
 			if(memtriexact && !(tx->how&Tsmooth)){
 				if(((u+Edge) & (Frac-1)) < 2*Edge)
@@ -1370,6 +1470,32 @@ setuv(Tri *t, Point *uv, int ru)
 	}
 }
 
+/* what levelat needs, and the level itself if u, v change evenly */
+static void
+setmip(Tri *t, Tex *tx)
+{
+	double q, w[3];
+	int i, k;
+
+	memset(tx->gu, 0, sizeof tx->gu);
+	memset(tx->gv, 0, sizeof tx->gv);
+	memset(tx->gd, 0, sizeof tx->gd);
+	for(i=0; i<3; i++){
+		q = t->persp ? t->t[i]->q : 1;
+		w[0] = q*t->e[i];
+		w[1] = q*t->ex[i];
+		w[2] = q*t->ey[i];
+		for(k=0; k<3; k++){
+			tx->gu[k] += w[k]*tx->uv[i].x;
+			tx->gv[k] += w[k]*tx->uv[i].y;
+			tx->gd[k] += w[k];
+		}
+	}
+	if(!t->persp)
+		tx->gd[1] = tx->gd[2] = 0;	/* what Σex is, but for rounding */
+	setlevel(tx, levelat(tx, 0, 0));
+}
+
 /* one triangle, clipped to clipr (§5); uv2 is its second u, v, or nil */
 static void
 tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
@@ -1445,6 +1571,8 @@ tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
 		for(i=0; i<3; i++)
 			tx->uv[i] = tx->ru == Ru2 ? uv2[n[i]] : v[n[i]].uv;
 		tx->one = eqpt(tx->uv[0], tx->uv[1]) && eqpt(tx->uv[1], tx->uv[2]);
+		if(tx->mip != nil)
+			setlevel(tx, 0);
 		if(tx->one)
 			tx->s = sample(tx, tx->uv[0].x, tx->uv[0].y);
 		else{
@@ -1463,6 +1591,8 @@ tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
 			tx = &t->tex[j];
 			if(!tx->one && (j == 0 || tx->ru != t->tex[0].ru))
 				setuv(t, tx->uv, tx->ru);
+			if(!tx->one && tx->mip != nil)
+				setmip(t, tx);
 		}
 		if(t->persp){
 			for(i=0; i<3; i++)
@@ -1551,6 +1681,7 @@ memtriarea(Memimage *dst, Vertex *v, int n, Rectangle *rp)
  * u over a triangle is within its vertices'; where it goes along one
  * axis of dst only, as in a scaled rectangle, it is taken at the
  * pixels' centres, which a smooth rectangle needs not to be past.
+ * A smaller level's texels are wider, and a smooth one is past sooner.
  */
 int
 _memtripast(Memtriparam *par, int i)
@@ -1572,6 +1703,8 @@ _memtripast(Memtriparam *par, int i)
 		uv = i == 0 ? par->sp : par->more[i-1].sp;
 		lo = axis == 0 ? s->r.min.x - uv.x : s->r.min.y - uv.y;
 		hi = axis == 0 ? s->r.max.x - uv.x : s->r.max.y - uv.y;
+		if((how & Tsmooth) && par->mip[i] != nil)
+			return 1;
 		if(how & Tsmooth){
 			lo += 0.5 - 1/1024.0;
 			hi -= 0.5 - 1/1024.0;
@@ -1626,12 +1759,6 @@ _memtripast(Memtriparam *par, int i)
 	return 0;
 }
 
-static int
-pow2(int n)
-{
-	return n > 0 && (n & (n-1)) == 0;
-}
-
 /* bring the CPU's copies up to date before _memtridraw (memsync) */
 void
 memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
@@ -1642,6 +1769,9 @@ memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 	if(par->zbuf != nil)
 		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
 	memsync(par->src, par->src->r, Mread);
+	for(i=0; i<nelem(par->mip); i++)
+		if(par->mip[i] != nil)
+			memsync(par->mip[i]->i, par->mip[i]->i->r, Mread);
 	for(i=0; i<nelem(par->more); i++)
 		if(par->more[i].i != nil)
 			memsync(par->more[i].i, par->more[i].i->r, Mread);
@@ -1649,14 +1779,33 @@ memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 
 /* how to read texels of s from sp on */
 static void
-settex(Tex *t, Memimage *s, Point sp, ulong how, int fmt)
+settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
 {
 	Rectangle reach, k;
+	vlong x, y;
 
 	t->src = s;
 	t->sp = sp;
 	t->how = how & (Tsmooth|Tclampu|Tclampv);
 	t->sfmt = fmt;
+	t->mip = mip;
+	if(mip != nil){
+		x = (vlong)sp.x - s->r.min.x;
+		y = (vlong)sp.y - s->r.min.y;
+		/* any sp repeats, but a clamped axis needs the true place */
+		if((s->flags & Frepl) && (how & Tclampu) == 0)
+			x = wrap(x, Dx(s->r));
+		if((s->flags & Frepl) && (how & Tclampv) == 0)
+			y = wrap(y, Dy(s->r));
+		/* u, v reach 2^15 texels, so farther is all the same */
+		t->mu = clamp(x, -(1<<17), (1<<17) + Dx(s->r)) << 16;
+		t->mv = clamp(y, -(1<<17), (1<<17) + Dy(s->r)) << 16;
+		t->sfmt = pixfmt(mip->i);
+		t->sfast = 1;
+		t->sstride = mip->i->width*sizeof(u32int);
+		setlevel(t, 0);
+		return;
+	}
 	/* every texel a 16.16 u, v can reach from sp */
 	reach = Rect(sp.x-(1<<15)-1, sp.y-(1<<15)-1, sp.x+(1<<15)+1, sp.y+(1<<15)+1);
 	t->sall = rectinrect(reach, s->clipr);
@@ -1712,14 +1861,14 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	t->dfmt = pixfmt(t->dst);
 	t->prog = par->prog;
 	t->ntex = 1;
-	settex(&t->tex[0], par->src, par->sp, par->mode, t->prog == Pyuv ? Fplane : pixfmt(par->src));
+	settex(&t->tex[0], par->src, par->mip[0], par->sp, par->mode, t->prog == Pyuv ? Fplane : pixfmt(par->src));
 	t->tex[0].ru = Ru;
 	t->tex[0].rv = Rv;
 	switch(t->prog){
 	case Pmul:
 		t->ntex = 2;
 		tx = &t->tex[1];
-		settex(tx, par->more[0].i, par->more[0].sp, par->more[0].how, pixfmt(par->more[0].i));
+		settex(tx, par->more[0].i, par->mip[1], par->more[0].sp, par->more[0].how, pixfmt(par->more[0].i));
 		tx->ru = Ru2;
 		tx->rv = Rv2;
 		break;
@@ -1728,7 +1877,7 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 		y = par->src;
 		for(i=1; i<3; i++){
 			tx = &t->tex[i];
-			settex(tx, par->more[i-1].i, par->more[i-1].sp, par->more[i-1].how, Fplane);
+			settex(tx, par->more[i-1].i, nil, par->more[i-1].sp, par->more[i-1].how, Fplane);
 			tx->ru = Ru;
 			tx->rv = Rv;
 			tx->halfu = Dx(tx->src->r) != Dx(y->r);

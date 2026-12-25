@@ -491,9 +491,10 @@ without
 .I Ns
 sources follow, each an image and how it is sampled:
 .BR Tsmooth ,
-.B Tclampu
+.BR Tclampu ,
+.B Tclampv
 and
-.BR Tclampv .
+.BR Tmip .
 .I Progid
 is 0, and then
 .I ns

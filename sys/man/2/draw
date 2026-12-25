@@ -125,7 +125,7 @@ int	trianglesop(Image *dst, Image *zbuf, Image *src, Point sp,
 .PB
 typedef struct Drawsrc {
 	Image	*i;
-	ulong	how;	/* Tsmooth|Tclampu|Tclampv */
+	ulong	how;	/* Tsmooth|Tclampu|Tclampv|Tmip */
 } Drawsrc;
 .PB
 int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
@@ -826,6 +826,21 @@ continue the texels at the edges of
 outside it, horizontally and vertically,
 where otherwise a replicated image repeats and any other
 is transparent.
+With
+.B Tmip
+the texture is read from smaller copies of itself, its mipmaps,
+where it is drawn smaller:
+of its full, half, quarter and so on size, the one nearest
+to its size on the screen, at each pixel.
+That keeps it from shimmering, and is faster.
+The server makes them when they are first wanted, and again after
+the image has changed.
+An image whose
+.B clipr
+cuts it has none, and
+.B builtin/yuv
+does not take
+.BR Tmip .
 .I Prog
 is nil, and then
 .I nsrc

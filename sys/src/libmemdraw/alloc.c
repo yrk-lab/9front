@@ -154,6 +154,7 @@ allocmemimage(Rectangle r, ulong chan)
 	md->ref = 1;
 	md->hw = nil;
 	md->next = nil;
+	md->mips = nil;
 	md->apart = apart;
 	md->base = imagalloc(Hdr+nw*sizeof(ulong));
 	if(md->base == nil){
@@ -202,6 +203,8 @@ freememimage(Memimage *i)
 		return;
 	md = i->data;
 	kept = 0;
+	if(md->ref == 1)
+		_memfreemips(md);
 	if(md->ref == 1 && (md->hw != nil || memsyncall) && memfreehook != nil)
 		kept = memfreehook(md);
 	if(--md->ref == 0 && md->allocd && !kept)

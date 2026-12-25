@@ -14,9 +14,19 @@ int	(*memfreehook)(Memdata*);
 int	(*memfillpolyhook)(Memimage*, Point*, int, int, Memimage*, int, int);
 int	(*memdischook)(Memimage*, Rectangle, Memimage*, Memimage*, int);
 
+/* i's pixels are about to change: its mipmaps are of the old ones */
+void
+memchanged(Memimage *i)
+{
+	if(i->data->mips != nil)
+		i->data->mips->old = 1;
+}
+
 void
 memsync(Memimage *i, Rectangle r, int mode)
 {
+	if(i != nil && (mode == Mwrite || mode == Mover))
+		memchanged(i);
 	if(i != nil && (i->data->hw != nil || memsyncall) && memsynchook != nil)
 		memsynchook(i, r, mode);
 }

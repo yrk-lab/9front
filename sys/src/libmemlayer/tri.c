@@ -93,15 +93,19 @@ ltri(Memimage *dst, Rectangle clipr, Memtriparam *par, Point zoff)
 	free(d.sv);
 }
 
-/* the pixels of a layer that is read; 0 if there are none */
+/*
+ * The pixels of a layer that is read as how says; 0 if there are none.
+ * They are on the screen, or in the backing store, which ends where the
+ * layer does, as clamping and mipmaps need.
+ */
 static int
-unlayer(Memimage **i, Point *sp)
+unlayer(Memimage **i, Point *sp, ulong how)
 {
 	Memlayer *l;
 
 	if(*i == nil || (l = (*i)->layer) == nil)
 		return 1;
-	if(l->clear){
+	if(l->clear && (l->save == nil || (how & (Tclampu|Tclampv|Tmip)) == 0)){
 		*sp = addpt(*sp, l->delta);
 		*i = l->screen->image;
 		return 1;
@@ -121,10 +125,10 @@ memltris(Memtriparam *par)
 	int i;
 
 	/* a layer as src is read from the screen or its backing store */
-	if(!unlayer(&par->src, &par->sp))
+	if(!unlayer(&par->src, &par->sp, par->mode))
 		return;
 	for(i=0; i<nelem(par->more); i++)
-		if(!unlayer(&par->more[i].i, &par->more[i].sp))
+		if(!unlayer(&par->more[i].i, &par->more[i].sp, par->more[i].how))
 			return;
 	if(par->dst->layer == nil){
 		memtris(par);

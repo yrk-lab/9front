@@ -176,6 +176,7 @@ memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask
 	 * which checks to see if there is anything it can help with.
 	 * There could be an if around this checking to see if dst is in video memory.
 	 */
+	memchanged(dst);
 	if(hwdraw(&par))
 		return;
 	memsync(dst, r, Mwrite);

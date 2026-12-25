@@ -507,9 +507,16 @@ are exact at most 16 pixels apart and within \(14 texel between.
 Its
 .I mode
 also takes
-.B Tclampu
+.BR Tclampu ,
+.B Tclampv
 and
-.BR Tclampv .
+.BR Tmip ,
+whose smaller copies of
+.I src
+are kept with its
+.B Memdata
+until the image is freed,
+and made again once the image has changed.
 .I Memtris
 draws what
 .B par

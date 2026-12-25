@@ -9,6 +9,7 @@ typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
 typedef struct	Memtriparam	Memtriparam;
 typedef struct	Memtrisrc	Memtrisrc;
+typedef struct	Memmips	Memmips;
 typedef struct	Memyuvparam	Memyuvparam;
 typedef struct	Memyuvtap	Memyuvtap;
 typedef struct	Memyuvmatrix	Memyuvmatrix;
@@ -34,6 +35,7 @@ struct Memdata
 	Memdata	*next;	/* while a back end keeps it (memkeep) */
 	ulong	seq;	/* the back end's number for its last use */
 	int	apart;	/* allocated with nothing else near the pixels (memapart) */
+	Memmips	*mips;	/* smaller copies of the pixels, if ever wanted */
 };
 
 enum {
@@ -177,7 +179,17 @@ struct Memtrisrc
 {
 	Memimage	*i;
 	Point	sp;
-	ulong	how;	/* Tsmooth, Tclampu, Tclampv */
+	ulong	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
+};
+
+/* an image at its size and at 1/2, 1/4 and so on, for Tmip */
+struct Memmips
+{
+	Memimage	*i;	/* all of them, 32 bits a pixel */
+	Rectangle	r;	/* the image's */
+	int	old;	/* the image has changed since */
+	int	n;	/* levels after 0, the full size */
+	Rectangle	level[32];	/* where each is in i */
 };
 
 struct Memtriparam
@@ -195,6 +207,7 @@ struct Memtriparam
 	Memtrisrc	more[2];	/* the sources after src */
 	Point	*uv2;	/* a second u, v for each of v */
 	u32int	*arg;	/* Pyuv: 12 float32s */
+	Memmips	*mip[2];	/* set by memtrimips: src's and more[0]'s levels, or nil */
 };
 
 extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
@@ -202,6 +215,7 @@ extern void	memtris(Memtriparam*);
 extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
 extern void	memtridraw(Memtriparam*, Rectangle, Point);
 extern void	_memtridraw(Memtriparam*, Rectangle, Point);
+extern void	memtrimips(Memtriparam*);
 extern void	memtrisync(Memtriparam*, Rectangle, Point);
 extern int	hwtriangles(Memtriparam*);
 extern int	_memtripast(Memtriparam*, int);
@@ -277,6 +291,8 @@ enum
 	Mwait,
 };
 extern void	memsync(Memimage*, Rectangle, int);
+extern void	memchanged(Memimage*);
+extern void	_memfreemips(Memdata*);
 extern void	(*memsynchook)(Memimage*, Rectangle, int);
 extern int	(*memfreehook)(Memdata*);
 extern void	memkeep(Memdata*, ulong);

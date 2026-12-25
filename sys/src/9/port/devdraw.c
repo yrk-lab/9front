@@ -3614,6 +3614,8 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	int drew;
 
+	memtrimips(par);
+	memchanged(par->dst);
 	gpuleft("engine");
 	drew = 0;
 	if(gputri != nil)
@@ -3635,6 +3637,7 @@ memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
 	static Memdrawparam avoid;
 
+	memchanged(par->dst);
 	gpuleft("engine");
 	if(gpuyuv != nil && !_memyuvdirect(par))
 		gpuleft("dst");
@@ -3710,7 +3713,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 	if((mode&~(Tmodemask&~Tsmooth)) != 0 || (mode&Cullmask) == Cullmask)
 		error("bad triangle mode");
 	for(i=0; i<ns; i++)
-		if((how[i]&~Thowmask) != 0)
+		if((how[i]&~Thowmask) != 0 || par.prog == Pyuv && (how[i]&Tmip) != 0)
 			error("bad source mode");
 	for(i=0; i<ns; i++)
 		nobuf(par.dst, src[i]);
