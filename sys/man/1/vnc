@@ -185,6 +185,7 @@ The default (and full) set is
 With
 .BR cursor ,
 the pointer takes the shape of the server's cursor.
+The standard cursor stands in for one of more than 16\(mu16 pixels.
 The encodings should be given as a single space-separated argument
 (quoted when using the shell).
 .TP
