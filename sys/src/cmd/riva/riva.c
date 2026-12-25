@@ -2167,7 +2167,8 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 		return Pwin;
 	}
 	*r = freearea(w, p);
-	return Pback;
+	/* a gap too narrow for a window */
+	return goodrect(*r)? Pback : Pnone;
 }
 
 /*
@@ -2195,8 +2196,10 @@ cascade(Rectangle r)
 static Rectangle
 freearea(Window *w, Point p)
 {
-	Rectangle o[Maxwin], best, r;
-	int xs[2*Maxwin+2], i, j, k, n, nx, y0, y1;
+	static Rectangle o[Maxwin];	/* not on the stack: too big */
+	static int xs[2*Maxwin+2];
+	Rectangle best, r;
+	int i, j, k, n, nx, y0, y1;
 	vlong a, besta;
 	Window *v;
 
