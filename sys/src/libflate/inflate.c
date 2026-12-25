@@ -36,6 +36,7 @@ struct History
 {
 	uchar	his[HistorySize];
 	uchar	*cp;		/* current pointer in history */
+	uchar	*wp;		/* start of data not yet written */
 	int	full;		/* his has been filled up at least once */
 };
 
@@ -83,6 +84,7 @@ static	Huff	litlentab;
 static	Huff	offtab;
 static	uchar	revtab[256];
 
+static int	hisflush(Input *in, History*, uchar*);
 static int	uncblock(Input *in, History*);
 static int	fixedblock(Input *in, History*);
 static int	dynamicblock(Input *in, History*);
@@ -155,6 +157,7 @@ inflate(void *wr, int (*w)(void*, void*, int), void *getr, int (*get)(void*))
 	if(his == nil)
 		return FlateNoMem;
 	his->cp = his->his;
+	his->wp = his->his;
 	his->full = 0;
 	in.getr = getr;
 	in.get = get;
@@ -193,10 +196,8 @@ inflate(void *wr, int (*w)(void*, void*, int), void *getr, int (*get)(void*))
 		}
 	} while(!final);
 
-	if(his->cp != his->his && (*w)(wr, his->his, his->cp - his->his) != his->cp - his->his) {
-		in.error = FlateOutputFail;
+	if(!hisflush(&in, his, his->cp))
 		goto bad;
-	}
 
 	if(!sregunget(&in))
 		goto bad;
@@ -211,6 +212,23 @@ bad:
 	if(in.error == FlateOk)
 		return FlateInternal;
 	return in.error;
+}
+
+/*
+ * write the history up to p
+ */
+static int
+hisflush(Input *in, History *his, uchar *p)
+{
+	int n;
+
+	n = p - his->wp;
+	if(n > 0 && (*in->w)(in->wr, his->wp, n) != n) {
+		in->error = FlateOutputFail;
+		return 0;
+	}
+	his->wp = p;
+	return 1;
 }
 
 static int
@@ -230,6 +248,10 @@ uncblock(Input *in, History *his)
 		return 0;
 	}
 
+	/* an empty block is a sync flush: the data so far is wanted now */
+	if(len == 0)
+		return hisflush(in, his, his->cp);
+
 	hp = his->cp;
 	hs = his->his;
 	he = hs + HistorySize;
@@ -241,11 +263,9 @@ uncblock(Input *in, History *his)
 		*hp++ = c;
 		if(hp == he) {
 			his->full = 1;
-			if((*in->w)(in->wr, hs, HistorySize) != HistorySize) {
-				in->error = FlateOutputFail;
+			if(!hisflush(in, his, he))
 				return 0;
-			}
-			hp = hs;
+			hp = his->wp = hs;
 		}
 		len--;
 	}
@@ -429,11 +449,9 @@ decode(Input *in, History *his, Huff *litlentab, Huff *offtab)
 			*hp++ = c;
 			if(hp == he) {
 				his->full = 1;
-				if((*in->w)(in->wr, hs, HistorySize) != HistorySize) {
-					in->error = FlateOutputFail;
+				if(!hisflush(in, his, he))
 					return 0;
-				}
-				hp = hs;
+				hp = his->wp = hs;
 			}
 			continue;
 		}
@@ -506,11 +524,9 @@ decode(Input *in, History *his, Huff *litlentab, Huff *offtab)
 				hq = hs;
 			if(hp == he) {
 				his->full = 1;
-				if((*in->w)(in->wr, hs, HistorySize) != HistorySize) {
-					in->error = FlateOutputFail;
+				if(!hisflush(in, his, he))
 					return 0;
-				}
-				hp = hs;
+				hp = his->wp = hs;
 			}
 			len--;
 		}

@@ -114,8 +114,8 @@ choosecolor(Vnc *v)
 	int bpp, depth;
 	ulong chan;
 
-	chan = screen->chan;
-	depth = screen->depth;
+	chan = autoscale ? XRGB32 : screen->chan;	/* scale.c needs 32 bits */
+	depth = chantodepth(chan);
 	bpp = depth;
 	if((bpp / 8) * 8 != bpp)
 		sysfatal("screen not supported");
@@ -147,6 +147,9 @@ choosecolor(Vnc *v)
 		}
 	}
 
+	if(depth == 32)
+		depth = 24;	/* the rest is no colour; matters to zrle */
+
 	v->bpp = bpp;
 	v->depth = depth;
 	v->truecolor = 1;
@@ -157,7 +160,7 @@ choosecolor(Vnc *v)
 
 	if(verbose)
 		fprint(2, "%d bpp, %d depth, 0x%lx chan, %d truecolor, %d bigendian\n",
-			v->bpp, v->depth, screen->chan, v->truecolor, v->bigendian);
+			v->bpp, v->depth, chan, v->truecolor, v->bigendian);
 
 	/* send information to server */
 	vncwrchar(v, MPixFmt);
