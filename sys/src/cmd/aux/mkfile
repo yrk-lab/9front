@@ -18,6 +18,7 @@ TARG=\
 	consolefs\
 	da\
 	data2s\
+	dc\
 	dial\
 	disksim\
 	esd\
