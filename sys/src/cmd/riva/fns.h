@@ -133,6 +133,8 @@ void	kprintinit(void);
 void	kprintstop(void);
 void	windowlist(Mousectl*);
 void	overview(void);
+void	overviewnote(void);
+void	overviewtop(void);
 void	shrink(Image*, Rectangle, Image*, Rectangle);
 Rectangle	minirect(Rectangle, Rectangle);
 void	labeledit(Rectangle);

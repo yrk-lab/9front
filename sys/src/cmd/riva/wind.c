@@ -1441,6 +1441,7 @@ wclunk(Window *w)
 	deskforget(w);
 	if(i)
 		nbsendul(cmdc, Cinput);
+	overviewnote();
 	barchanged();
 	if(w == wkeyboard)
 		wkeyboard = nil;

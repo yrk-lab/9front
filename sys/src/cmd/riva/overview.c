@@ -234,6 +234,35 @@ static Ov	*ov = ovs;
 #define	deskm	(ov->odeskm)
 #define	rowcw	(ov->orowcw)
 
+static Channel	*ovc;	/* chan(ulong): a window came or went */
+
+/* a window came or went: its tile too, if Overview is up */
+void
+overviewnote(void)
+{
+	if(overviewing && ovc != nil)
+		nbsendul(ovc, 1);
+}
+
+/* Overview over every window, the bars over it */
+void
+overviewtop(void)
+{
+	Mon *c;
+	int m;
+
+	c = curmon;
+	for(m=0; m<nmon; m++){
+		if(ovs[m].o == nil)
+			continue;
+		setmon(m);
+		topwindow(ovs[m].o);
+		if(bar != nil)
+			topwindow(bar);
+	}
+	setmon(c-mon);
+}
+
 /* monitor m the one worked on, its overview too */
 static void
 setov(int m)
@@ -750,7 +779,9 @@ overview(void)
 	char *s;
 	Rune c;
 	Gesture g;
-	Alt alts[4];
+	Alt alts[5];
+	Timer *tm;
+	ulong u;
 
 	km = monat(mouse->xy);
 	any = 0;
@@ -783,6 +814,9 @@ overview(void)
 
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
+	if(ovc == nil)
+		ovc = chancreate(sizeof(ulong), 1);
+	nbrecvul(ovc);
 	overviewing = 1;
 	while(mouse->buttons)
 		readmouse(mousectl);
@@ -795,7 +829,10 @@ overview(void)
 	alts[2].c = gestc;
 	alts[2].v = &g;
 	alts[2].op = CHANRCV;
-	alts[3].op = CHANEND;
+	alts[3].c = ovc;
+	alts[3].v = &u;
+	alts[3].op = CHANRCV;
+	alts[4].op = CHANEND;
 	pick = nil;
 	super = 0;
 	for(;;){
@@ -804,6 +841,13 @@ overview(void)
 		if(ovprune() > 0)
 			reoverview();
 		switch(i){
+		case 3:
+			/* a new window: once it has drawn */
+			tm = timerstart(3*Glidestep);
+			recv(tm->c, nil);
+			timerstop(tm);
+			reoverview();
+			continue;
 		case 2:
 			/* three fingers: down leaves, sideways another desktop */
 			setov(km);

@@ -1307,6 +1307,8 @@ bartop(void)
 		setmon(i);
 		bartop1();
 	}
+	if(overviewing)
+		overviewtop();
 	setmon(c-mon);
 }
 

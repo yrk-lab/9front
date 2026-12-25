@@ -2548,6 +2548,9 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 		freeimage(i);
 		return nil;
 	}
+	/* under Overview, if it is up */
+	if(!hideit && overviewing)
+		bartop();
 	cm = chancreate(sizeof(Mouse), 0);
 	ck = chancreate(sizeof(char*), 0);
 	cctl = chancreate(sizeof(Wctlmesg), 4);
@@ -2606,6 +2609,7 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 	}
 	chanfree(cpid);
 	barchanged();
+	overviewnote();
 	return w;
 }
 

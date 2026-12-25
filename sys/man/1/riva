@@ -238,6 +238,7 @@ Button 1 on the mark shows the desktop
 .BR "Overview" :
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
+Windows that open or end meanwhile gain or lose their tiles.
 Button 1 on one makes it current; Escape or the mark again leaves.
 Over them is a row of the desktops and fullscreen spaces, each a
 picture of it with its name under it, the current one ringed.
