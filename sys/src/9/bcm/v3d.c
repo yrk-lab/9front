@@ -132,6 +132,12 @@ static struct {
 	ulong	ndrawn, nrefused;	/* calls */
 	ulong	ndraws;		/* of them, 'd's */
 	int	longest;	/* shader, in instructions */
+	/* the call in flight, for gpuidle's message */
+	struct {
+		int	w, h;		/* its frame */
+		Rectangle	dr;
+		int	nv, nvary, nshader, ntex, z;
+	} last;
 	char	*nogo;	/* the last refusal */
 } v3d = {
 	.hwaccel = 1,
@@ -295,6 +301,11 @@ gpuidle(void)
 		" debug %#ux %#ux %#ux %#ux %#ux\n",
 		ct0, ct1, ca0, ca1, bfc, rfc, err,
 		dbg[0], dbg[1], dbg[2], dbg[3], dbg[4]);
+	print("v3d: in call %lud: frame %dx%d, drawn %d,%d %d,%d, %d vertices"
+		" of %d varyings, %d textures, z %d, shader %d\n", v3d.seq,
+		v3d.last.w, v3d.last.h, v3d.last.dr.min.x, v3d.last.dr.min.y,
+		v3d.last.dr.max.x, v3d.last.dr.max.y, v3d.last.nv,
+		v3d.last.nvary, v3d.last.ntex, v3d.last.z, v3d.last.nshader);
 	return -1;
 }
 
@@ -1539,19 +1550,24 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
  * Where they wrap they are moved by whole widths and heights (which
  * change no texel) so that the least is in [1, 1+w): ftoi is then
  * ⌊⌋, and float keeps fractions. With u·q, v·q and q if perspective.
- * Into col from k on.
+ * Into col from k on. One point for the whole triangle is read at its
+ * texel's centre: on an edge, as a client picks a colour from a
+ * palette, the varyings' rounding could take the next.
  */
 static void
 texvals(Mtex *t, Point *uv, u32int *q, int persp, double col[3][Ncol], int k)
 {
 	vlong u[3], m;
 	double qn;
-	int i, a, lsize;
+	int i, a, lsize, one;
 
+	one = !t->smooth && eqpt(uv[0], uv[1]) && eqpt(uv[0], uv[2]);
 	for(a = 0; a < 2; a++){
 		for(i = 0; i < 3; i++)
 			u[i] = a == 0 ? uv[i].x + ((vlong)t->ts.x<<16)
 				: uv[i].y + ((vlong)t->ts.y<<16);
+		if(one)
+			u[0] = u[1] = u[2] = (u[0] & ~0xFFFFLL) | 0x8000;
 		if((a == 0 ? t->pastu : t->pastv) != Awrap)
 			m = -((vlong)Texoff<<16);	/* off in the shader */
 		else{
@@ -1855,6 +1871,14 @@ run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
 	R(CT0EA) = bus(bend);
 	R(CT1CA) = bus(rcl);
 	R(CT1EA) = bus(p);
+	v3d.last.w = c->fw;
+	v3d.last.h = c->fh;
+	v3d.last.dr = dr;
+	v3d.last.nv = c->nv;
+	v3d.last.nvary = c->nvary;
+	v3d.last.ntex = c->ntex;
+	v3d.last.nshader = nshader;
+	v3d.last.z = z != nil ? z->bits : 0;
 	v3d.busy = 1;
 	v3d.t0 = fastticks2us(fastticks(nil));
 	v3d.slot = (v3d.slot + 1) % Nslot;
