@@ -1904,6 +1904,7 @@ struct Call
 	int	op;
 	ulong	mode;
 	int	how[3];		/* each texture's Tsmooth, Tclampu, Tclampv */
+	int	lod[3];		/* and its levels past the first (Tmip) */
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
@@ -2074,25 +2075,27 @@ mkkernel(u32int *k, Call *c)
 
 /* RENDER_SURFACE_STATE of a linear texture of one level */
 static void
-texsurf(u32int *s, int fmt, ulong ga, int w, int h, int pitch)
+texsurf(u32int *s, int fmt, ulong ga, int w, int h, int pitch, int lod)
 {
 	s[0] = 1<<29 | fmt<<18;		/* SURFTYPE_2D */
 	s[1] = ga;
-	s[2] = (h-1)<<19 | (w-1)<<6;
+	s[2] = (h-1)<<19 | (w-1)<<6 | lod<<2;	/* the levels lie as mip.c puts them */
 	s[3] = (pitch-1)<<3;
 }
 
-/* SAMPLER_STATE of one level: wrap, or §5.3's 0 outside, or the edge */
+/* SAMPLER_STATE, lod levels past the first: wrap, or §5.3's 0 outside, or the edge */
 static void
-sampler(u32int *s, int how, int wrapu, int wrapv)
+sampler(u32int *s, int how, int wrapu, int wrapv, int lod)
 {
 	int smooth;
 
 	smooth = (how & Tsmooth) != 0;
-	s[0] = smooth<<17		/* mag filter: 1 linear, 0 nearest */
+	s[0] = (lod != 0)<<20		/* mip filter: 1 the nearest level, 0 none */
+		| smooth<<17		/* mag filter: 1 linear, 0 nearest */
 		| smooth<<14;		/* min filter */
 	/* TCX, TCY: 0 wrap, 2 clamp to the edge, 4 to the border */
-	s[1] = (how & Tclampu ? 2 : wrapu ? 0 : 4)<<6
+	s[1] = lod<<18			/* max LOD, U4.6 */
+		| (how & Tclampu ? 2 : wrapu ? 0 : 4)<<6
 		| (how & Tclampv ? 2 : wrapv ? 0 : 4)<<3;
 	s[2] = Sborder;			/* border colour pointer */
 	if(smooth)
@@ -2120,17 +2123,17 @@ setstate(Call *c)
 	s[0] = Ssurf;			/* entry 0: the target */
 	s[1] = Stex;			/* entry 1: the texture */
 	if(c->m.tex){
-		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.t[0].tw, c->m.t[0].th, c->texpitch);
-		sampler(gpage(State + Ssamp), c->how[0], c->m.t[0].wrapu, c->m.t[0].wrapv);
+		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.t[0].tw, c->m.t[0].th, c->texpitch, c->lod[0]);
+		sampler(gpage(State + Ssamp), c->how[0], c->m.t[0].wrapu, c->m.t[0].wrapv, c->lod[0]);
 	}
 	s = gpage(State + Sbind);
 	for(i = 0; i < c->ns; i++){
 		s[2+i] = Syuv + i*0x20;
 		texsurf(gpage(State + Syuv + i*0x20), c->s[i].fmt,
-			c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch);
+			c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch, c->lod[i+1]);
 	}
 	for(i = 1; i < 3; i++)
-		sampler(gpage(State + Ssamp + i*0x10), c->how[i], c->m.t[1].wrapu, c->m.t[1].wrapv);
+		sampler(gpage(State + Ssamp + i*0x10), c->how[i], c->m.t[1].wrapu, c->m.t[1].wrapv, c->lod[i]);
 	s = gpage(State + Sccvp);
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
@@ -2541,7 +2544,7 @@ dqscreen(void)
 static int
 igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src, *im[3];
+	Memimage *dst, *zb, *src, *im[3], *tex[3];	/* tex: im, or all its levels */
 	Call c;
 	Zcopy *z;
 	Hw *hd, *hs[3];
@@ -2574,6 +2577,13 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.op = p->op;
 	c.mode = p->mode;
 	c.prog = p->prog;
+	for(i = 0; i < nim; i++){
+		tex[i] = im[i];
+		if(i < nelem(p->mip) && p->mip[i] != nil){
+			tex[i] = p->mip[i]->i;
+			c.lod[i] = p->mip[i]->n;
+		}
+	}
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
 	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
@@ -2588,12 +2598,12 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		if(c.m.srgba == 0 && p->op == SoverD)
 			return 1;	/* every fragment 0, discarded */
 	}else{
-		if((c.texfmt = texfmt(src->chan, c.sw)) < 0)
+		if((c.texfmt = texfmt(tex[0]->chan, c.sw)) < 0)
 			return gpuleft("src");
 		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
 			return gpuleft("size");
 		c.m.tex = 1;
-		c.texpitch = src->width*sizeof(ulong);
+		c.texpitch = tex[0]->width*sizeof(ulong);
 	}
 	switch(p->prog){
 	case Pmul:
@@ -2632,13 +2642,13 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.how[i] = p->more[i-1].how;
 		if((im[i]->flags & Frepl) != 0 && p->prog == Pyuv
 		|| !rectinrect(im[i]->r, im[i]->clipr) && p->prog == Pyuv
-		|| (c.s[i-1].fmt = texfmt(im[i]->chan, c.sw2)) < 0)
+		|| (c.s[i-1].fmt = texfmt(tex[i]->chan, c.sw2)) < 0)
 			return gpuleft("src");
 		if(Dx(im[i]->r) > Maxside || Dy(im[i]->r) > Maxside)
 			return gpuleft("size");
 		c.s[i-1].w = Dx(im[i]->r);
 		c.s[i-1].h = Dy(im[i]->r);
-		c.s[i-1].pitch = im[i]->width*sizeof(ulong);
+		c.s[i-1].pitch = tex[i]->width*sizeof(ulong);
 	}
 
 	/* the target's origin: where the depth buffer lines up with dst */
@@ -2678,8 +2688,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		if(p->prog == Pyuv)
 			n = discards(src, p->v, p->n, 1, 0xFF);	/* opaque but for c */
 		else
-			n = discards(src, p->v, p->n, plain, c.m.srgba);
-		if(p->prog == Pmul && (k = discards(im[1], p->v, 0, 0, 0)) > n)
+			n = discards(tex[0], p->v, p->n, plain, c.m.srgba);
+		if(p->prog == Pmul && (k = discards(tex[1], p->v, 0, 0, 0)) > n)
 			n = k;
 		if(n == Kclear && !plain && p->prog != Pyuv
 		&& (_memtripast(p, 0) || p->prog == Pmul && _memtripast(p, 1)))
@@ -2705,10 +2715,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.rtga = ga;
 	c.rtpitch = dst->width*sizeof(ulong);
 	for(i = 0; i < nim && c.m.tex; i++){
-		if((hs[i] = gethw(im[i]->data)) == nil)
+		if((hs[i] = gethw(tex[i]->data)) == nil)
 			return 0;
-		ga = gaddr(&hs[i]->tex, byteaddr(im[i], im[i]->r.min),
-			(ulong)(Dy(im[i]->r)-1)*im[i]->width*sizeof(ulong) + (Dx(im[i]->r)*im[i]->depth+7)/8);
+		ga = gaddr(&hs[i]->tex, byteaddr(tex[i], tex[i]->r.min),
+			(ulong)(Dy(tex[i]->r)-1)*tex[i]->width*sizeof(ulong) + (Dx(tex[i]->r)*tex[i]->depth+7)/8);
 		if(ga == ~0)
 			return 0;
 		c.gm[2+i] = hs[i]->tex;

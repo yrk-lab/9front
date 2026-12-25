@@ -1947,6 +1947,7 @@ struct Tex
 	int	rgba;		/* as texfmt says */
 	int	grey;		/* the texel's value for all four channels */
 	int	smooth;
+	int	lod;		/* levels past the first (Tmip) */
 };
 
 typedef struct Map Map;
@@ -2251,14 +2252,23 @@ texfmt(ulong chan, int *rgba)
 }
 
 /*
- * s, read at sp as how says over k (reach), as t; 0, or why the
+ * s, read at sp as how says over k (reach), as t, from s itself or
+ * from mip, which has it in several sizes (mip.c); 0, or why the
  * sampler can't read it so. It has no clipr: the whole of s must be
  * inside it, or, on an axis where s repeats, all of k.
  */
 static char*
-texture(Tex *t, Memimage *s, Point sp, ulong how, Rectangle k)
+texture(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, Rectangle k)
 {
+	Memimage *i;
 	int repl;
+
+	i = s;
+	t->lod = 0;
+	if(mip != nil){
+		i = mip->i;
+		t->lod = mip->n;
+	}
 
 	repl = (s->flags&Frepl) != 0;
 	t->au = how&Tclampu ? Texclampedge : repl ? Texwrap : Texclampborder;
@@ -2273,11 +2283,11 @@ texture(Tex *t, Memimage *s, Point sp, ulong how, Rectangle k)
 	}
 	if(!rectinrect(k, s->clipr))
 		return "src";
-	if((t->fmt = texfmt(s->chan, &t->rgba)) < 0)
+	if((t->fmt = texfmt(i->chan, &t->rgba)) < 0)
 		return "src";
 	t->tw = Dx(s->r);
 	t->th = Dy(s->r);
-	t->pitch = s->width*sizeof(ulong);
+	t->pitch = i->width*sizeof(ulong);
 	if(t->tw > Maxside || t->th > Maxside || t->pitch > Maxpitch)
 		return "size";
 	t->itw = 1.0/t->tw;
@@ -2659,12 +2669,12 @@ mkbatch(Call *c, float *g, int n)
 		for(t = c->m.t; t < c->m.t+nt; t++){
 			b[i++] = t->ga;
 			b[i++] = (t->th-1)<<21 | (t->tw-1)<<10 | t->fmt;
-			b[i++] = (t->pitch/4 - 1)<<21;	/* one level */
+			b[i++] = (t->pitch/4 - 1)<<21 | t->lod*4<<9;	/* max LOD, U4.2 */
 		}
 		b[i++] = S3dsampler | 3*nt;
 		b[i++] = (1<<nt) - 1;
 		for(t = c->m.t; t < c->m.t+nt; t++){
-			b[i++] = 0<<20			/* no mipmaps */
+			b[i++] = (t->lod != 0)<<20	/* mip filter: 1 the nearest level, 0 none */
 				| t->smooth<<17		/* mag filter: 1 linear, 0 nearest */
 				| t->smooth<<14;	/* min filter */
 			b[i++] = t->au<<12 | t->av<<9 | Ss3normalized | (t - c->m.t)<<1;
@@ -2865,7 +2875,7 @@ dqscreen(void)
 static int
 i915tri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src, *im[2];
+	Memimage *dst, *zb, *src, *im[2];	/* im: the sources, or all their levels */
 	Call c;
 	Tex *t;
 	Zcopy *z;
@@ -2916,13 +2926,13 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
 	im[0] = src;
 	rd[0] = reach(p, p->sp, 0);
-	if((why = texture(&c.m.t[0], src, p->sp, p->mode, rd[0])) != nil && !plain)
+	if((why = texture(&c.m.t[0], src, p->mip[0], p->sp, p->mode, rd[0])) != nil && !plain)
 		return gpuleft(why);
 	c.m.ntex = 1;
 	if(p->prog == Pmul){
 		im[1] = p->more[0].i;
 		rd[1] = reach(p, p->more[0].sp, 1);
-		if((why = texture(&c.m.t[1], im[1], p->more[0].sp, p->more[0].how, rd[1])) != nil)
+		if((why = texture(&c.m.t[1], im[1], p->mip[1], p->more[0].sp, p->more[0].how, rd[1])) != nil)
 			return gpuleft(why);
 		c.m.ntex = 2;
 	}
@@ -2936,6 +2946,12 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 			return 1;
 		c.m.ntex = 0;
 	}
+
+	for(i = 0; i < c.m.ntex; i++)
+		if(p->mip[i] != nil){
+			im[i] = p->mip[i]->i;
+			rd[i] = im[i]->r;
+		}
 
 	/* the target's origin: where the depth buffer lines up with dst */
 	z = nil;
@@ -2970,7 +2986,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 
 	/* the discard rule (§4) under SoverD, where depth is written */
 	if(p->op == SoverD && z != nil && (p->mode & Zwrite)){
-		k = discards(src, p->v, p->n, plain, c.m.srgba);
+		k = discards(im[0], p->v, p->n, plain, c.m.srgba);
 		if(c.m.ntex == 2 && (i = discards(im[1], nil, 0, 0, 0)) > k)
 			k = i;
 		if(k == Kadd)
@@ -2996,7 +3012,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		if((hs[i] = gethw(im[i]->data)) == nil)
 			return 0;
 		ga = gaddr(&hs[i]->tex, byteaddr(im[i], im[i]->r.min),
-			(ulong)(t->th-1)*t->pitch + (t->tw*im[i]->depth+7)/8);
+			(ulong)(Dy(im[i]->r)-1)*t->pitch + (Dx(im[i]->r)*im[i]->depth+7)/8);
 		if(ga == ~0)
 			return 0;
 		c.gm[1+i] = hs[i]->tex;

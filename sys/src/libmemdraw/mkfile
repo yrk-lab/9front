@@ -17,6 +17,7 @@ OFILES=\
 	line.$O\
 	load.$O\
 	logo.$O\
+	mip.$O\
 	openmemsubfont.$O\
 	poly.$O\
 	read.$O\

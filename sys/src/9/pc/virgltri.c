@@ -1629,7 +1629,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return gpuleft("dst");
 	if(p->prog != 0)
 		return gpuleft("program");
-	if(p->mode & (Tclampu|Tclampv))
+	if(p->mode & (Tclampu|Tclampv) || p->mip[0] != nil)
 		return gpuleft("src");
 	if(p->op >= Ncomp)	/* SmulD, SscreenD */
 		return gpuleft("drawop");
