@@ -48,7 +48,7 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 
 	dx = Dx(dr);
 	dy = Dy(dr);
-	if(dx <= 0 || dy <= 0)
+	if(dx <= 0 || dy <= 0 || src == nil)
 		return;
 	if(probed != display){
 		probed = display;
@@ -249,6 +249,40 @@ setov(int m)
  * put up whole, by the clock, so a slow screen gets fewer frames, not
  * a longer glide
  */
+/*
+ * the tiles of windows gone since they were laid out left out, on
+ * every monitor; how many
+ */
+static int
+ovprune(void)
+{
+	Ov *o;
+	int i, j, k, n;
+
+	n = 0;
+	for(o=ovs; o<ovs+nmon; o++)
+		for(i=0; i<o->n; ){
+			for(j=0; j<nwindow; j++)
+				if(window[j] == o->v[i])
+					break;
+			if(j < nwindow && !o->v[i]->deleted && o->v[i]->i != nil){
+				i++;
+				continue;
+			}
+			for(k=i; k+1<o->n; k++){
+				o->v[k] = o->v[k+1];
+				o->tr[k] = o->tr[k+1];
+			}
+			o->n--;
+			if(o->sel > i || o->sel >= o->n)
+				o->sel--;
+			if(o->sel < 0)
+				o->sel = 0;
+			n++;
+		}
+	return n;
+}
+
 static void
 glide(int out)
 {
@@ -274,6 +308,7 @@ glide(int out)
 			if(b[m] == nil)
 				continue;
 			setov(m);
+			ovprune();
 			overviewback(b[m], k);
 			for(i=0; i<ov->n; i++)
 				shrink(b[m], between(ov->v[i]->screenr, ov->tr[i], k), ov->v[i]->i, ov->v[i]->screenr);
@@ -730,7 +765,11 @@ overview(void)
 	pick = nil;
 	super = 0;
 	for(;;){
-		switch(alt(alts)){
+		i = alt(alts);
+		/* windows that went meanwhile */
+		if(ovprune() > 0)
+			reoverview();
+		switch(i){
 		case 2:
 			/* three fingers: down leaves, sideways another desktop */
 			setov(km);
@@ -877,7 +916,9 @@ overview(void)
 			break;
 		}
 		drawborder(ZR, nil);
-		tilemove(w, km, mouse->xy);
+		for(i=0; i<nwindow; i++)
+			if(window[i] == w && !w->deleted)
+				tilemove(w, km, mouse->xy);
 		reoverview();
 	}
 Out:
