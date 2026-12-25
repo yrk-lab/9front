@@ -688,6 +688,44 @@ run(int n)
 		gpuidle();
 }
 
+/*
+ * The engine reads ahead, past the end of a mapping, through entries
+ * nobody wrote: what the BIOS, or a kernel before, left there.  Say
+ * what that is; with *gttfill set, have them all map one page of ours.
+ */
+static void
+gttscratch(void)
+{
+	u32int *g, *e, v, w;
+	ulong nbad, n;
+	uchar *page;
+
+	g = ig.gtt + Gmaps/BY2PG;
+	e = ig.gtt + ig.ngtt;
+	w = 0;
+	if(getconf("*gttfill") != nil){
+		page = mallocalign(BY2PG, BY2PG, 0, 0);
+		if(page != nil){
+			memset(page, 0, BY2PG);
+			w = (u32int)PADDR(page) & ~0xFFF | (u32int)((uvlong)PADDR(page)>>32 & 0xFF)<<4 | 2<<1 | 1;
+		}
+	}
+	n = nbad = 0;
+	for(; g < e; g++, n++){
+		v = *g;
+		if((v & 1) == 0)
+			nbad++;
+		if(n < 3 || n == 100000)
+			print("igfx: gtt entry %#lux was %#ux\n", (ulong)(g - ig.gtt), v);
+		if(w != 0)
+			*g = w;
+	}
+	USED(*(e-1));
+	ig.mmio[Gttflush] = 1;
+	USED(ig.mmio[Gttflush]);
+	print("igfx: gtt: %lud entries, %lud not valid%s\n", n, nbad, w != 0? ", now all are": "");
+}
+
 static int
 igfxinit(void)
 {
@@ -751,6 +789,8 @@ igfxinit(void)
 		memset(ig.fixed, 0, Fixedend-Gbase);
 	}
 	gttmap(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + (Fixedend-Gbase));
+	if(ig.glo == 0)
+		gttscratch();
 	if(ig.glo == 0){	/* kept, and the mappings, if 3D starts again */
 		ig.glo = ig.gnext = Gmaps;
 		ig.ghi = (uvlong)ig.ngtt*BY2PG > 0xFFFFF000ULL ? 0xFFFFF000 : ig.ngtt*BY2PG;
