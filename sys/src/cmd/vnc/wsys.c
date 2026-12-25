@@ -44,16 +44,19 @@ adjustwin(Vnc *v, int force)
 static void
 resized(int first)
 {
+	int have;
+
 	lockdisplay(display);
 	if(getwindow(display, Refnone) < 0)
 		sysfatal("internal error: can't get the window image");
 	if(!autoscale && (vnc->canresize&2) == 0)
 		adjustwin(vnc, first);
 	redraw(vnc);
+	have = haveall(vnc);
 	unlockdisplay(display);
 	if(!autoscale)
 		senddim(vnc);
-	if(!autoscale || first)
+	if(!have)
 		requestupdate(vnc, 0);
 }
 

@@ -30,6 +30,7 @@ static	long	nwinbuf;
 static	Image	*winimage;	/* for windows of another format than chan */
 static	Rectangle	view;	/* where fb is in the window, when scaled */
 static	int	wantfull;
+static	Rectangle	asked;	/* what the server keeps us up to date with */
 
 int	vpixb;
 int	pixb;
@@ -284,6 +285,10 @@ requestupdate(Vnc *v, int incremental)
 	r = v->dim;
 	if(!autoscale)
 		rectclip(&r, rectsubpt(screen->r, screen->r.min));
+	if(!incremental)
+		asked = r;
+	else
+		rectclip(&asked, r);
 	unlockdisplay(display);
 	vnclock(v);
 	vncwrchar(v, MFrameReq);
@@ -291,6 +296,21 @@ requestupdate(Vnc *v, int incremental)
 	vncwrrect(v, r);
 	vncflush(v);
 	vncunlock(v);
+}
+
+/*
+ * is all that the window shows up to date?
+ * called with the display locked.
+ */
+int
+haveall(Vnc *v)
+{
+	Rectangle r;
+
+	r = v->dim;
+	if(!autoscale)
+		rectclip(&r, rectsubpt(screen->r, screen->r.min));
+	return rectinrect(r, asked);
 }
 
 void
