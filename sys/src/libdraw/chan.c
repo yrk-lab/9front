@@ -2,7 +2,7 @@
 #include <libc.h>
 #include <draw.h>
 
-static char channames[] = "rgbkamxz";
+static char channames[] = "rgbkamxzu";
 
 /* the types a descriptor uses, as a bit mask; 0 if it is malformed */
 static int
@@ -18,12 +18,12 @@ chantypes(ulong c)
 	return t;
 }
 
-/* colour and buffer types do not mix; x may pad either */
+/* colour, depth and plain bytes do not mix; x may pad any */
 static int
 chanmixed(int t)
 {
 	t &= ~(1<<CIgnore);
-	return (t & ((1<<CDepth)-1)) && (t >> CDepth);
+	return ((t & ((1<<CDepth)-1)) != 0) + (t>>CDepth & 1) + (t>>CBuf & 1) > 1;
 }
 
 static int
@@ -97,7 +97,7 @@ strtochan(char *s)
 		if((q = strchr(channames, p[0])) == nil) 
 			return 0;
 		t = q-channames;
-		if(t != CIgnore && t != CDepth && usedt & (1<<t))
+		if(t != CIgnore && t < CDepth && usedt & (1<<t))
 			return 0;
 		if(p[1] < '0' || p[1] > '9')
 			return 0;

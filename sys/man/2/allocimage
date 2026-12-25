@@ -145,6 +145,13 @@ an opaque mask and the same channel;
 fills them with its low bits, so
 .B 0xFFFFFFFF
 clears a depth buffer to farthest.
+Buffers for
+.I drawtris
+are images of channel
+.BR BUF8 ,
+.B u8
+as a string, whose pixels are plain bytes.
+They can be loaded, read, freed and named, but not drawn.
 .PP
 Colors are specified by 32-bit numbers comprising,
 from most to least significant byte,
@@ -307,6 +314,17 @@ coordinate and data length for the block.
 and
 .I unloadimage
 return the number of bytes copied.
+.PP
+.I Unloadimage
+of an empty rectangle inside
+.I i
+copies nothing, and returns 0 once everything drawn on
+.I i
+so far is finished, on a GPU too.
+A server that does not know this refuses it;
+.I unloadimage
+then returns \-1, and reading one pixel has the same effect, perhaps at a
+higher price.
 .PP
 .I Readimage
 creates an image from data contained in an external file (see

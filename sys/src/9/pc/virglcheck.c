@@ -67,6 +67,7 @@ tridraw(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v, int n, u
 	Memtriparam p;
 	Point zoff;
 
+	memset(&p, 0, sizeof p);
 	p.dst = dst;
 	p.zbuf = zb;
 	p.src = src;

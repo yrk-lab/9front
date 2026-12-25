@@ -55,6 +55,7 @@ OFILES=\
 	subfontcache.$O\
 	subfontname.$O\
 	theme.$O\
+	drawtris.$O\
 	triangles.$O\
 	vblank.$O\
 	yuvdraw.$O\

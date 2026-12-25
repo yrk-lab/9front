@@ -17,6 +17,7 @@ typedef struct	Subfont Subfont;
 typedef struct	Warp Warp;
 typedef struct	Vblank Vblank;
 typedef struct	Vertex Vertex;
+typedef struct	Drawsrc Drawsrc;
 
 #pragma incomplete Mouse
 
@@ -107,6 +108,11 @@ typedef enum
 	DxorS	= DoutS|SoutD,	/* == SxorD */
 
 	Ncomp = 12,
+
+	/* for triangles and video alone */
+	SmulD	= 12,	/* S·D + D·(1-Sa): multiply */
+	SscreenD	= 13,	/* S + D·(1-S), channel by channel */
+	Ndrawop,
 } Drawop;
 
 /*
@@ -123,6 +129,7 @@ enum {
 
 	/* buffer channels: not colours, refused by draw */
 	CDepth,		/* z */
+	CBuf,		/* bytes: vertices, indices, programs */
 	NChan,
 };
 
@@ -156,6 +163,8 @@ enum {
 	Z16	= CHAN2(CDepth, 8, CDepth, 8),
 	Z24X8	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CIgnore, 8),
 	ZAUTO	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CDepth, 8),
+
+	BUF8	= CHAN1(CBuf, 8),
 };
 
 /*
@@ -230,7 +239,9 @@ struct Rectangle
 };
 
 /*
- * A vertex of 'T' (triangles), already in screen space.
+ * A vertex of triangles and, without a program, of drawtris: already
+ * in screen space. In a buffer it is Vertexsize bytes, the fields in
+ * this order, little-endian (putvertex).
  */
 struct Vertex
 {
@@ -239,6 +250,18 @@ struct Vertex
 	u32int	q;	/* 0.32, 1/w scaled by the client, > 0 */
 	Point	uv;	/* 16.16 texels from sp */
 	u32int	c;	/* RGBA32, premultiplied */
+};
+
+enum
+{
+	Vertexsize	= 7*4,
+};
+
+/* a source of drawtris */
+struct Drawsrc
+{
+	Image	*i;
+	ulong	how;	/* Tsmooth, Tclampu, Tclampv */
 };
 
 /* triangles mode */
@@ -256,6 +279,11 @@ enum
 	Tcw	= 1<<6,	/* front faces are clockwise on screen */
 	Tsmooth	= 1<<7,	/* bilinear sampling */
 	Tmodemask	= 0xFF,
+
+	/* with Tsmooth, how drawtris reads a source: past src->r its edge goes on */
+	Tclampu	= 1<<10,
+	Tclampv	= 1<<11,
+	Thowmask	= Tsmooth|Tclampu|Tclampv,
 
 	Zbuf	= Zless|Zwrite,
 };
@@ -568,6 +596,10 @@ extern void	fillpoly(Image*, Point*, int, int, Image*, Point);
 extern void	fillpolyop(Image*, Point*, int, int, Image*, Point, Drawop);
 extern int	triangles(Image*, Image*, Image*, Point, Vertex*, int, ulong);
 extern int	trianglesop(Image*, Image*, Image*, Point, Vertex*, int, ulong, Drawop);
+extern int	drawtris(Image*, Image*, Image*, ulong, Image*, Image*, ulong, ulong, ulong, Drawsrc*, int, Drawop);
+extern uchar*	putvertex(uchar*, Vertex*);
+extern uchar*	putuv(uchar*, Point);
+extern int	progargs(Image*, int, float*, int);
 extern void	yuvdraw(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int);
 extern void	yuvdrawop(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int, Drawop);
 extern Point	string(Image*, Point, Image*, Point, Font*, char*);

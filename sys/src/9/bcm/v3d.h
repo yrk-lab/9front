@@ -117,6 +117,7 @@ enum {
 	/* add ALU */
 	Opfadd		= 1,
 	Opfsub		= 2,
+	Opfmax		= 4,
 	Opftoi		= 7,	/* toward zero */
 	Opitof		= 8,
 	Opadd		= 12,
@@ -173,6 +174,7 @@ enum {
 	Im16		= 16,
 	Im20		= 20,	/* -12: a shift by 20 */
 	Im24		= 24,
+	Imf1		= 32,	/* 1.0 */
 	Imf2		= 33,	/* 2.0 */
 	Imhalf		= 47,
 	Im1by256	= 40,

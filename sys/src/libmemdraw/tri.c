@@ -5,17 +5,23 @@
 #include "tri.h"
 
 /*
- * Triangles ('T', draw3d doc/protocol.md §4, §5) in software.
+ * Triangles ('T', 'G', draw3d doc/protocol.md §4, §5) in software.
  * Each interpolated value is a ratio P/den, P linear in the pixel.
  * It is stepped from pixel to pixel as an exact floor quotient and
  * remainder (draw3d doc/m2.md), so coverage, z, c and affine u, v
  * are those of the exact definition, bit for bit. So are the ends of
  * each span, stepped from row to row the same way.
+ *
+ * A built-in program ('G', §10.4) reads up to three sources; each is
+ * a Tex, sampled on its own, and the samples of a chunk of pixels are
+ * then combined into one before the colour is multiplied in.
  */
 
 typedef struct Val Val;
 typedef struct Ratio Ratio;
 typedef struct Bound Bound;
+typedef struct Tex Tex;
+typedef struct Step Step;
 typedef struct Tri Tri;
 typedef struct Spanbuf Spanbuf;
 
@@ -50,7 +56,9 @@ enum
 	Rr, Rg, Rb, Ra,
 	Ru,
 	Rv,
-	Rd,	/* perspective: ⌊2^31·Σλq⌋; Ru, Rv are then ⌊Σλqu⌋ */
+	Ru2,	/* the second u, v */
+	Rv2,
+	Rd,	/* perspective: ⌊2^31·Σλq⌋; Ru, Rv, … are then ⌊Σλqu⌋ */
 	Nratio,
 
 	Bstart	= 0,	/* the span starts at x0+k */
@@ -66,18 +74,19 @@ enum
 	Frgba,
 	Fxrgb,
 	Fargb,
+	Fplane,	/* a video plane, sampled to 8.16 */
+
+	Ntex	= 3,
 };
 
-struct Tri
+/* a source */
+struct Tex
 {
-	Memimage	*dst;
-	Memimage	*zb;
 	Memimage	*src;
 	Point	sp;
-	Point	zoff;	/* the depth of dst pixel p is at p+zoff */
-	u32int	mode;
-	int	op;
-	int	dfmt;
+	u32int	how;	/* Tsmooth, Tclampu, Tclampv */
+	int	halfu, halfv;	/* 1: a chroma plane half as wide, high */
+	vlong	ou, ov;	/* its corner in u, v, which halving leaves */
 	int	sfmt;
 	int	sall;	/* src->clipr cuts no reachable texel */
 	int	smask;	/* src->r is replicated, a power of 2 wide and high */
@@ -86,6 +95,26 @@ struct Tri
 	uvlong	sstride;	/* bytes per row */
 	uvlong	sw, sh;	/* Dx, Dy of k */
 	int	sx, sy;	/* sp - k.min */
+
+	int	ru, rv;	/* the ratios of its u, v */
+	Point	uv[3];	/* at t[i] */
+	int	one;	/* u, v constant: one sample */
+	u32int	s;	/* the sample, when one */
+};
+
+struct Tri
+{
+	Memimage	*dst;
+	Memimage	*zb;
+	Point	zoff;	/* the depth of dst pixel p is at p+zoff */
+	u32int	mode;
+	int	op;
+	int	dfmt;
+	int	prog;
+	Tex	tex[Ntex];
+	int	ntex;
+	vlong	m[3][4];	/* Pyuv: args times 2^msh */
+	int	msh[3];
 
 	Vertex	*t[3];	/* clockwise on screen (y down) */
 	vlong	e[3];	/* edge functions at (x0, y0), e[i] opposite t[i] */
@@ -97,11 +126,11 @@ struct Tri
 	vlong	x;	/* where the ratios are, on the row */
 
 	int	persp;
-	int	one;	/* u, v constant: one sample */
+	int	one;	/* every source is */
 	int	flat;	/* c constant */
 	int	gray;	/* r = g = b at each vertex, a constant: only Rr is stepped */
 	u32int	c;
-	u32int	s;	/* the sample, when one */
+	u32int	s;	/* the samples combined, when one */
 
 	Bound	b[3];
 	Ratio	r[Nratio];
@@ -110,11 +139,40 @@ struct Tri
 	Spanbuf	*buf;
 };
 
+/* a ratio being stepped along a span */
+typedef struct Lin Lin;
+struct Lin
+{
+	uvlong	q, r;
+	uvlong	qx, kx, den;
+};
+
+/*
+ * A ratio whose values fit in 32 bits at covered pixels: z, c and
+ * affine u, v (m2.md §5). With den < 2^32 it is stepped in 32 bits,
+ * q modulo 2^32, so 32-bit targets need no runtime calls per pixel.
+ */
+typedef struct Run Run;
+struct Run
+{
+	int	big;	/* den ≥ 2^32: stepped in l */
+	Lin	l;
+	u32int	q, r, qx, kx, den;
+};
+
+/* a source's u, v along a span */
+struct Step
+{
+	Run	u, v;
+	Lin	pu, pv, d;	/* perspective */
+};
+
 /* span's arrays, off the stack: a kernel stack is 4K on 386 */
 struct Spanbuf
 {
 	u32int	zf[Chunk];
-	u32int	frag[Chunk];
+	u32int	frag[Ntex][Chunk];
+	Step	st[Ntex];
 	u32int	ch[4][Chunk];
 	uvlong	nu[Chunk];
 	uvlong	nv[Chunk];
@@ -138,6 +196,12 @@ wrap(vlong a, int n)	/* a mod n in [0, n) */
 {
 	a %= n;
 	return a < 0 ? a+n : a;
+}
+
+static vlong
+clamp(vlong a, vlong lo, vlong hi)	/* into [lo, hi) */
+{
+	return a < lo ? lo : a >= hi ? hi-1 : a;
 }
 
 /* memdraw's CALC11 and CALC12: a·v/255 rounded to nearest */
@@ -214,9 +278,15 @@ composite(int op, u32int s, u32int d)
 			return s;
 		fs = 255; fd = 255-sa;
 		break;
+	case SmulD:	fs = 0; fd = 255-sa; break;	/* fs, fd per channel below */
+	case SscreenD:	fs = 255; fd = 0; break;
 	}
 	r = 0;
 	for(k=24; k>=0; k-=8){
+		if(op == SmulD)
+			fs = d>>k & 0xFF;
+		else if(op == SscreenD)
+			fd = 255 - (s>>k & 0xFF);
 		x = calc12(fs, s>>k & 0xFF, fd, d>>k & 0xFF);
 		if(x > 255)
 			x = 255;
@@ -322,10 +392,11 @@ putrgba(Memimage *i, Point p, u32int v)
 /*
  * The texel at sp + (x, y), as draw does it (§5.3): the point must
  * lie in clipr; a replicated src repeats src->r over the plane, any
- * other src is 0 outside src->r.
+ * other src is 0 outside src->r, but where the mode has Tclampu or
+ * Tclampv src->r's edge goes on instead.
  */
 static u32int
-texel(Tri *t, vlong x, vlong y)
+texel(Tex *t, vlong x, vlong y)
 {
 	Memimage *s;
 	Rectangle *r;
@@ -337,22 +408,27 @@ texel(Tri *t, vlong x, vlong y)
 		 */
 		x += t->sx;
 		y += t->sy;
+		if(t->how&Tclampu)
+			x = clamp(x, 0, t->sw);
+		if(t->how&Tclampv)
+			y = clamp(y, 0, t->sh);
 		if(t->smask){
 			x &= t->sw-1;
 			y &= t->sh-1;
 		}else if((uvlong)x >= t->sw || (uvlong)y >= t->sh)
 			return 0;
+		if(t->sfmt == Fplane)
+			return t->sbase[y*t->sstride + x];
 		return fromfmt(t->sfmt, getle(t->sbase + y*t->sstride + 4*x));
 	}
 	s = t->src;
 	x += t->sp.x;
 	y += t->sp.y;
 	r = &s->r;
-	if(t->smask){
-		x = r->min.x + ((x - r->min.x) & (Dx(*r)-1));
-		y = r->min.y + ((y - r->min.y) & (Dy(*r)-1));
-		return fromfmt(t->sfmt, getle(byteaddr(s, Pt(x, y))));
-	}
+	if(t->how&Tclampu)
+		x = clamp(x, r->min.x, r->max.x);
+	if(t->how&Tclampv)
+		y = clamp(y, r->min.y, r->max.y);
 	if(!t->sall){
 		r = &s->clipr;
 		if(x < r->min.x || x >= r->max.x || y < r->min.y || y >= r->max.y)
@@ -364,6 +440,8 @@ texel(Tri *t, vlong x, vlong y)
 		y = r->min.y + wrap(y - r->min.y, Dy(*r));
 	}else if(x < r->min.x || x >= r->max.x || y < r->min.y || y >= r->max.y)
 		return 0;
+	if(t->sfmt == Fplane)
+		return *byteaddr(s, Pt(x, y));
 	return getrgba(s, t->sfmt, Pt(x, y));
 }
 
@@ -380,16 +458,40 @@ blend(uvlong gy, uvlong fy, uvlong a, uvlong b)
 	return (gy*a + fy*b + (1ULL<<31)) >> 32;
 }
 
+/* a video plane's sample at (u, v) of the luma, 8.16 and rounded to nearest */
+static u32int
+planesample(Tex *t, vlong u, vlong v)
+{
+	uvlong fx, fy, a, b;
+	vlong i, j;
+
+	u = (u - t->ou >> t->halfu) + t->ou;
+	v = (v - t->ov >> t->halfv) + t->ov;
+	if(!(t->how&Tsmooth))
+		return texel(t, u>>16, v>>16) << 16;
+	u -= Frac/2;
+	v -= Frac/2;
+	i = u>>16;
+	j = v>>16;
+	fx = u & (Frac-1);
+	fy = v & (Frac-1);
+	a = (Frac-fx)*texel(t, i, j) + fx*texel(t, i+1, j);
+	b = (Frac-fx)*texel(t, i, j+1) + fx*texel(t, i+1, j+1);
+	return ((Frac-fy)*a + fy*b + Frac/2) >> 16;
+}
+
 /* sample at (u, v), 16.16 texels from sp (§5.3, §5.4) */
 static u32int
-sample(Tri *t, vlong u, vlong v)
+sample(Tex *t, vlong u, vlong v)
 {
 	u32int s0, s1, s2, s3;
 	uvlong fx, fy, gx, gy, a0, a1, b0, b1, x0, x1;
 	uchar *y0, *y1;
 	vlong i, j;
 
-	if(!(t->mode&Tsmooth))
+	if(t->sfmt == Fplane)
+		return planesample(t, u, v);
+	if(!(t->how&Tsmooth))
 		return texel(t, u>>16, v>>16);
 	u -= Frac/2;
 	v -= Frac/2;
@@ -399,7 +501,7 @@ sample(Tri *t, vlong u, vlong v)
 	fy = v & (Frac-1);
 	gx = Frac - fx;
 	gy = Frac - fy;
-	if(t->smask){
+	if(t->smask && !(t->how&(Tclampu|Tclampv))){
 		/* the four texels of a replicated power-of-2 src, addressed once */
 		x0 = (i + t->sx) & (t->sw-1);
 		x1 = (x0 + 1) & (t->sw-1);
@@ -479,7 +581,7 @@ persp2(vlong nu, vlong nv, uvlong d, vlong *u, vlong *v)
  * (x, y), for exact nearest sampling. u is within Edge of the exact value.
  */
 static vlong
-exactu(Tri *t, vlong x, vlong y, vlong u, int k)
+exactu(Tri *t, Tex *tx, vlong x, vlong y, vlong u, int k)
 {
 	Wide w;
 	vlong e, f, fl;
@@ -494,7 +596,7 @@ exactu(Tri *t, vlong x, vlong y, vlong u, int k)
 		e = (x - t->x0)*t->ex[i];
 		e += (y - t->y0)*t->ey[i];
 		e += t->e[i];
-		f = k ? t->t[i]->uv.y : t->t[i]->uv.x;
+		f = k ? tx->uv[i].y : tx->uv[i].x;
 		wmuladd(&w, e, (vlong)t->t[i]->q * f);
 		wmuladd(&w, e, -(vlong)t->t[i]->q * fl);
 	}
@@ -748,7 +850,7 @@ bent(vlong ua, vlong ub, uvlong da, uvlong db)
 
 /* samples at pixels [a, a+l) of a chunk, l a power of 2, from u, v at a and a+l */
 static void
-piece(Tri *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int a, int l, vlong ua, vlong va, vlong ub, vlong vb)
+piece(Tex *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int a, int l, vlong ua, vlong va, vlong ub, vlong vb)
 {
 	vlong um, vm, du, dv;
 	int i, m, sh;
@@ -771,7 +873,7 @@ piece(Tri *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int a
 
 /* the samples of a chunk of n pixels, in pieces */
 static void
-pieces(Tri *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int n)
+pieces(Tex *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int n)
 {
 	vlong ua, va, ub, vb;
 	int a, l;
@@ -788,14 +890,6 @@ pieces(Tri *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int 
 	if(ok[n-1])
 		frag[n-1] = sample(t, ua, va);
 }
-
-/* a ratio being stepped along a span, in local variables */
-typedef struct Lin Lin;
-struct Lin
-{
-	uvlong	q, r;
-	uvlong	qx, kx, den;
-};
 
 static void
 lin(Lin *l, Ratio *r)
@@ -816,19 +910,6 @@ lstep(Lin *l)
 	l->r = l->r - l->kx + (l->den & -b);
 	l->q += l->qx + 1 - b;
 }
-
-/*
- * A ratio whose values fit in 32 bits at covered pixels: z, c and
- * affine u, v (m2.md §5). With den < 2^32 it is stepped in 32 bits,
- * q modulo 2^32, so 32-bit targets need no runtime calls per pixel.
- */
-typedef struct Run Run;
-struct Run
-{
-	int	big;	/* den ≥ 2^32: stepped in l */
-	Lin	l;
-	u32int	q, r, qx, kx, den;
-};
 
 static void
 run(Run *a, Ratio *r)
@@ -881,6 +962,145 @@ runs(Run *a, u32int *o, int n)
 	a->r = r;
 }
 
+/* the samples of one source at pixels [x, x+n) of row y, where ok, into frag */
+static void
+samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
+{
+	uvlong *nu, *nv, *dd;
+	u32int *us, *vs;
+	uchar *ok;
+	vlong u, v;
+	int i;
+
+	ok = t->buf->ok;
+	if(tx->one){
+		for(i=0; i<n; i++)
+			frag[i] = tx->s;
+		return;
+	}
+	if(!t->persp){
+		/* u, v lie between the vertices' 16.16 ints */
+		us = t->buf->ch[0];
+		vs = t->buf->ch[1];
+		runs(&st->u, us, n);
+		runs(&st->v, vs, n);
+		for(i=0; i<n; i++){
+			frag[i] = 0;
+			if(ok[i])
+				frag[i] = sample(tx, (int)us[i], (int)vs[i]);
+		}
+		return;
+	}
+	if(!memtriexact && n >= Short){
+		nu = t->buf->nu;
+		nv = t->buf->nv;
+		dd = t->buf->dd;
+		for(i=0; i<n; i++){
+			frag[i] = 0;
+			nu[i] = st->pu.q;
+			nv[i] = st->pv.q;
+			dd[i] = st->d.q;
+			lstep(&st->pu);
+			lstep(&st->pv);
+			lstep(&st->d);
+		}
+		pieces(tx, frag, ok, nu, nv, dd, n);
+		return;
+	}
+	for(i=0; i<n; i++){
+		frag[i] = 0;
+		if(ok[i]){
+			persp2(st->pu.q, st->pv.q, st->d.q, &u, &v);
+			if(memtriexact && !(tx->how&Tsmooth)){
+				if(((u+Edge) & (Frac-1)) < 2*Edge)
+					u = exactu(t, tx, x+i, y, u, 0);
+				if(((v+Edge) & (Frac-1)) < 2*Edge)
+					v = exactu(t, tx, x+i, y, v, 1);
+			}
+			frag[i] = sample(tx, u, v);
+		}
+		lstep(&st->pu);
+		lstep(&st->pv);
+		lstep(&st->d);
+	}
+}
+
+/*
+ * The sources' samples as one colour. Pyuv: each of red, green and
+ * blue is a row of the matrix, a0·Y + a1·Cb + a2·Cr + a3, rounded to
+ * nearest and clamped; the samples are 8.16.
+ */
+static u32int
+combine(Tri *t, u32int s0, u32int s1, u32int s2)
+{
+	u32int c;
+	vlong a, *m;
+	int k, sh;
+
+	switch(t->prog){
+	case Pmul:
+		return mulrgba(s0, s1);
+	case Pyuv:
+		c = 0xFF;
+		for(k=0; k<3; k++){
+			m = t->m[k];
+			sh = t->msh[k];
+			a = m[0]*s0;
+			a += m[1]*s1;
+			a += m[2]*s2;
+			a += m[3]<<16;
+			if(sh > 0)
+				a = (a + (1LL<<(sh-1))) >> sh;
+			else if(a > 0)
+				a = a > 255 || sh < -8 ? 255 : a << -sh;
+			c |= (u32int)clamp(a, 0, 256) << (24-8*k);
+		}
+		return c;
+	}
+	return s0;
+}
+
+/*
+ * A row of Pyuv's args, float32s, as integers times 2^k, k as large as
+ * keeps every sum in 63 bits: samples are below 2^24, so terms below
+ * 2^60. Then an arg is exact unless it is 2^12 times smaller than the
+ * largest. *shp is the shift that takes a sum back to 0..255.
+ */
+static void
+matrixrow(u32int *arg, vlong *m, int *shp)
+{
+	int e[4], i, max, k;
+	vlong f;
+
+	max = 1;
+	for(i=0; i<4; i++){
+		e[i] = arg[i]>>23 & 0xFF;
+		if(e[i] > max)
+			max = e[i];
+	}
+	/* |arg| < 2^(max-126), so |arg|·2^k < 2^36 */
+	k = 36 - (max-126);
+	if(k > 46)
+		k = 46;	/* all are tiny */
+	for(i=0; i<4; i++){
+		f = arg[i] & 0x7FFFFF;
+		if(e[i] != 0)
+			f |= 0x800000;
+		else
+			e[i] = 1;
+		/* f·2^(e-150) times 2^k */
+		e[i] += k - 150;
+		if(e[i] >= 0)
+			f <<= e[i];
+		else if(e[i] >= -25)
+			f = (f + (1LL<<(-e[i]-1))) >> -e[i];
+		else
+			f = 0;
+		m[i] = arg[i]>>31 ? -f : f;
+	}
+	*shp = k + 16;
+}
+
 /*
  * The pixels [x, xe) of row y, all covered, in chunks: the depth
  * test, the colours, the samples and the writes each in a loop of
@@ -889,23 +1109,19 @@ runs(Run *a, u32int *o, int n)
 static void
 span(Tri *t, vlong y, vlong x, vlong xe)
 {
-	static Lin zero;
-	Run z, cr, cg, cb, ca, u, v;
-	Lin pu, pv, d;
-	u32int *zf, *frag, (*ch)[Chunk];
-	uvlong *nu, *nv, *dd;
+	Run z, cr, cg, cb, ca;
+	Tex *tx;
+	Step *st;
+	u32int *zf, *frag, *f1, *f2, (*ch)[Chunk];
 	uchar *ok, *dp, *zp;
 	u32int zv, zmask, s, c, f, fc, fill;
-	vlong uu, vv;
-	int i, n, op, zfunc, zwrite, zw, z16, gouraud, tex, frags, isp, exact, dfmt, npass;
+	int i, n, op, zfunc, zwrite, zw, z16, gouraud, tex, frags, dfmt, npass;
 
-	pu = pv = d = zero;
 	zf = t->buf->zf;
-	frag = t->buf->frag;
+	frag = t->buf->frag[0];
+	f1 = t->buf->frag[1];
+	f2 = t->buf->frag[2];
 	ch = t->buf->ch;
-	nu = t->buf->nu;
-	nv = t->buf->nv;
-	dd = t->buf->dd;
 	ok = t->buf->ok;
 	op = t->op;
 	dfmt = t->dfmt;
@@ -933,15 +1149,19 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 		}
 	}
 	tex = !t->one;
-	isp = tex && t->persp;
-	exact = isp && memtriexact;
-	if(isp){
-		lin(&pu, &t->r[Ru]);
-		lin(&pv, &t->r[Rv]);
-		lin(&d, &t->r[Rd]);
-	}else if(tex){
-		run(&u, &t->r[Ru]);
-		run(&v, &t->r[Rv]);
+	for(i=0; i<t->ntex; i++){
+		tx = &t->tex[i];
+		st = &t->buf->st[i];
+		if(tx->one)
+			continue;
+		if(t->persp){
+			lin(&st->pu, &t->r[tx->ru]);
+			lin(&st->pv, &t->r[tx->rv]);
+			lin(&st->d, &t->r[Rd]);
+		}else{
+			run(&st->u, &t->r[tx->ru]);
+			run(&st->v, &t->r[tx->rv]);
+		}
 	}
 	c = t->c;
 	s = t->s;
@@ -992,43 +1212,13 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 		}
 
 		/* the fragments: the samples where the test passed, times the colour */
-		if(isp && !exact && n >= Short){
-			for(i=0; i<n; i++){
-				frag[i] = 0;
-				nu[i] = pu.q;
-				nv[i] = pv.q;
-				dd[i] = d.q;
-				lstep(&pu);
-				lstep(&pv);
-				lstep(&d);
-			}
-			pieces(t, frag, ok, nu, nv, dd, n);
-		}else if(isp)
-			for(i=0; i<n; i++){
-				frag[i] = 0;
-				if(ok[i]){
-					persp2(pu.q, pv.q, d.q, &uu, &vv);
-					if(exact && !(t->mode&Tsmooth)){
-						if(((uu+Edge) & (Frac-1)) < 2*Edge)
-							uu = exactu(t, x+i, y, uu, 0);
-						if(((vv+Edge) & (Frac-1)) < 2*Edge)
-							vv = exactu(t, x+i, y, vv, 1);
-					}
-					frag[i] = sample(t, uu, vv);
-				}
-				lstep(&pu);
-				lstep(&pv);
-				lstep(&d);
-			}
-		else if(tex){
-			/* u, v lie between the vertices' 16.16 ints */
-			runs(&u, ch[0], n);
-			runs(&v, ch[1], n);
-			for(i=0; i<n; i++){
-				frag[i] = 0;
-				if(ok[i])
-					frag[i] = sample(t, (int)ch[0][i], (int)ch[1][i]);
-			}
+		if(tex){
+			for(i=0; i<t->ntex; i++)
+				samples(t, &t->tex[i], &t->buf->st[i], t->buf->frag[i], y, x, n);
+			if(t->prog != 0)
+				for(i=0; i<n; i++)
+					if(ok[i])
+						frag[i] = combine(t, frag[i], f1[i], f2[i]);
 		}
 		if(gouraud && t->gray){
 			runs(&cr, ch[0], n);
@@ -1153,26 +1343,44 @@ spread(vlong a, vlong b, vlong c)
 }
 
 static int
-nearaffine(Vertex *v)
+nearaffine(Vertex *v, Point *uv)
 {
 	uvlong lim;
 
 	/* Δu·Δq ≤ min q·Frac/2, divided so that it cannot overflow; Δq > 0 */
 	lim = (uvlong)min3(v[0].q, v[1].q, v[2].q) * (Frac/2) / spread(v[0].q, v[1].q, v[2].q);
-	return spread(v[0].uv.x, v[1].uv.x, v[2].uv.x) <= lim
-		&& spread(v[0].uv.y, v[1].uv.y, v[2].uv.y) <= lim;
+	return spread(uv[0].x, uv[1].x, uv[2].x) <= lim
+		&& spread(uv[0].y, uv[1].y, uv[2].y) <= lim;
 }
 
-/* one triangle, clipped to clipr (§5) */
+/* uv interpolated as ratios ru and ru+1 */
 static void
-tri1(Tri *t, Vertex *v, Rectangle clipr)
+setuv(Tri *t, Point *uv, int ru)
 {
+	vlong f[3], q;
+	int i, k;
+
+	for(k=0; k<2; k++){
+		for(i=0; i<3; i++){
+			/* affine: u = Σe·u/A, exactly */
+			q = t->persp ? t->t[i]->q : 1;
+			f[i] = q * (k ? uv[i].y : uv[i].x);
+		}
+		setratio(t, ru+k, f, 0, t->area);
+	}
+}
+
+/* one triangle, clipped to clipr (§5); uv2 is its second u, v, or nil */
+static void
+tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
+{
+	Tex *tx;
 	Vertex *a, *b;
 	Bound *bd;
 	Ratio *r;
 	vlong o, x0, x1, y0, y1, y, lo, hi, k, f[3];
 	uvlong m;
-	int i, front, cull;
+	int i, j, need, front, cull, n[3];
 
 	o = edge(&v[0], &v[1], v[2].xy.x, v[2].xy.y);
 	if(o == 0)
@@ -1194,9 +1402,11 @@ tri1(Tri *t, Vertex *v, Rectangle clipr)
 	if(x0 >= x1 || y0 >= y1)
 		return;
 
-	t->t[0] = &v[0];
-	t->t[1] = o > 0 ? &v[1] : &v[2];
-	t->t[2] = o > 0 ? &v[2] : &v[1];
+	n[0] = 0;
+	n[1] = o > 0 ? 1 : 2;
+	n[2] = o > 0 ? 2 : 1;
+	for(i=0; i<3; i++)
+		t->t[i] = &v[n[i]];
 	t->area = o > 0 ? o : -o;
 	t->x0 = x0;
 	t->y0 = y0;
@@ -1228,31 +1438,37 @@ tri1(Tri *t, Vertex *v, Rectangle clipr)
 		for(i=0; i<4; i++)
 			setround(t, Rr+i, t->t[0]->c>>(24-8*i) & 0xFF,
 				t->t[1]->c>>(24-8*i) & 0xFF, t->t[2]->c>>(24-8*i) & 0xFF);
-	t->one = v[0].uv.x == v[1].uv.x && v[1].uv.x == v[2].uv.x
-		&& v[0].uv.y == v[1].uv.y && v[1].uv.y == v[2].uv.y;
 	t->persp = !(v[0].q == v[1].q && v[1].q == v[2].q);
-	if(t->persp && !memtriexact && nearaffine(v))
+	t->one = 1;
+	need = 0;
+	for(tx=t->tex; tx<t->tex+t->ntex; tx++){
+		for(i=0; i<3; i++)
+			tx->uv[i] = tx->ru == Ru2 ? uv2[n[i]] : v[n[i]].uv;
+		tx->one = eqpt(tx->uv[0], tx->uv[1]) && eqpt(tx->uv[1], tx->uv[2]);
+		if(tx->one)
+			tx->s = sample(tx, tx->uv[0].x, tx->uv[0].y);
+		else{
+			t->one = 0;
+			if(t->persp && !nearaffine(v, tx->uv))
+				need = 1;
+		}
+	}
+	if(!memtriexact && !need)
 		t->persp = 0;
 	if(t->one)
-		t->s = sample(t, v[0].uv.x, v[0].uv.y);
-	else if(!t->persp){
-		/* u = Σe·u/A, exactly */
-		for(i=0; i<3; i++)
-			f[i] = t->t[i]->uv.x;
-		setratio(t, Ru, f, 0, t->area);
-		for(i=0; i<3; i++)
-			f[i] = t->t[i]->uv.y;
-		setratio(t, Rv, f, 0, t->area);
-	}else{
-		for(i=0; i<3; i++)
-			f[i] = (vlong)t->t[i]->q * t->t[i]->uv.x;
-		setratio(t, Ru, f, 0, t->area);
-		for(i=0; i<3; i++)
-			f[i] = (vlong)t->t[i]->q * t->t[i]->uv.y;
-		setratio(t, Rv, f, 0, t->area);
-		for(i=0; i<3; i++)
-			f[i] = (vlong)t->t[i]->q << 31;
-		setratio(t, Rd, f, 0, t->area);
+		t->s = combine(t, t->tex[0].s, t->tex[1].s, t->tex[2].s);
+	else{
+		/* Pyuv's sources share one u, v */
+		for(j=0; j<t->ntex; j++){
+			tx = &t->tex[j];
+			if(!tx->one && (j == 0 || tx->ru != t->tex[0].ru))
+				setuv(t, tx->uv, tx->ru);
+		}
+		if(t->persp){
+			for(i=0; i<3; i++)
+				f[i] = (vlong)t->t[i]->q << 31;
+			setratio(t, Rd, f, 0, t->area);
+		}
 	}
 
 	for(y=y0; y<y1; y++){
@@ -1328,6 +1544,88 @@ memtriarea(Memimage *dst, Vertex *v, int n, Rectangle *rp)
 	return 1;
 }
 
+/*
+ * Whether a triangle of par may read par's source i, 0 or 1, past an
+ * edge where 0 lies (§5.3): for the back ends whose texture unit has
+ * not that 0, as with no alpha in the texels it answers alpha 1.
+ * u over a triangle is within its vertices'; where it goes along one
+ * axis of dst only, as in a scaled rectangle, it is taken at the
+ * pixels' centres, which a smooth rectangle needs not to be past.
+ */
+int
+_memtripast(Memtriparam *par, int i)
+{
+	double u[3], x[3], y[3], lo, hi, a, b, d, dx, dy, t;
+	Memimage *s;
+	Vertex *v;
+	Point uv;
+	ulong how;
+	int k, n, axis, exact;
+
+	s = i == 0 ? par->src : par->more[i-1].i;
+	how = i == 0 ? par->mode : par->more[i-1].how;
+	if(s->flags & Frepl)
+		return 0;
+	for(axis=0; axis<2; axis++){
+		if(how & (axis == 0 ? Tclampu : Tclampv))
+			continue;
+		uv = i == 0 ? par->sp : par->more[i-1].sp;
+		lo = axis == 0 ? s->r.min.x - uv.x : s->r.min.y - uv.y;
+		hi = axis == 0 ? s->r.max.x - uv.x : s->r.max.y - uv.y;
+		if(how & Tsmooth){
+			lo += 0.5 - 1/1024.0;
+			hi -= 0.5 - 1/1024.0;
+		}
+		for(n=0; n+3<=par->n; n+=3){
+			v = par->v+n;
+			for(k=0; k<3; k++){
+				uv = i == 0 ? v[k].uv : par->uv2[n+k];
+				u[k] = (axis == 0 ? uv.x : uv.y)/65536.0;
+				x[k] = v[k].xy.x/16.0;
+				y[k] = v[k].xy.y/16.0;
+			}
+			d = (x[1]-x[0])*(y[2]-y[0]) - (x[2]-x[0])*(y[1]-y[0]);
+			if(d == 0)
+				continue;
+			dx = ((u[1]-u[0])*(y[2]-y[0]) - (u[2]-u[0])*(y[1]-y[0]))/d;
+			dy = ((u[2]-u[0])*(x[1]-x[0]) - (u[1]-u[0])*(x[2]-x[0]))/d;
+			exact = v[0].q == v[1].q && v[0].q == v[2].q && (dx == 0 || dy == 0);
+			a = b = u[0];
+			if(exact && (dx != 0 || dy != 0)){
+				if(dx == 0){
+					memmove(x, y, sizeof x);
+					dx = dy;
+				}
+				a = b = x[0];
+				for(k=1; k<3; k++){
+					if(x[k] < a) a = x[k];
+					if(x[k] > b) b = x[k];
+				}
+				/* the first and the last centre */
+				a = -fdiv(-(vlong)(a*16-8), 16) + 0.5;
+				b = fdiv((vlong)(b*16-8), 16) + 0.5;
+				if(a > b)
+					continue;
+				a = u[0] + (a - x[0])*dx;
+				b = u[0] + (b - x[0])*dx;
+			}
+			if(!exact)
+				for(k=1; k<3; k++){
+					if(u[k] < a) a = u[k];
+					if(u[k] > b) b = u[k];
+				}
+			if(a > b){
+				t = a;
+				a = b;
+				b = t;
+			}
+			if(a < lo || b > hi || exact && b == hi && !(how & Tsmooth))
+				return 1;
+		}
+	}
+	return 0;
+}
+
 static int
 pow2(int n)
 {
@@ -1338,10 +1636,46 @@ pow2(int n)
 void
 memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 {
+	int i;
+
 	memsync(par->dst, clipr, Mwrite);
 	if(par->zbuf != nil)
 		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
 	memsync(par->src, par->src->r, Mread);
+	for(i=0; i<nelem(par->more); i++)
+		if(par->more[i].i != nil)
+			memsync(par->more[i].i, par->more[i].i->r, Mread);
+}
+
+/* how to read texels of s from sp on */
+static void
+settex(Tex *t, Memimage *s, Point sp, ulong how, int fmt)
+{
+	Rectangle reach, k;
+
+	t->src = s;
+	t->sp = sp;
+	t->how = how & (Tsmooth|Tclampu|Tclampv);
+	t->sfmt = fmt;
+	/* every texel a 16.16 u, v can reach from sp */
+	reach = Rect(sp.x-(1<<15)-1, sp.y-(1<<15)-1, sp.x+(1<<15)+1, sp.y+(1<<15)+1);
+	t->sall = rectinrect(reach, s->clipr);
+	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
+	t->sfast = t->sfmt != Fgen && (t->smask || !(s->flags&Frepl));
+	/* an edge that goes on is src->r's: k below must be all of it */
+	if((t->how&(Tclampu|Tclampv)) && !rectinrect(s->r, s->clipr))
+		t->sfast = 0;
+	if(t->sfast){
+		k = s->r;
+		if(!t->smask && !rectclip(&k, s->clipr))
+			k = Rect(s->r.min.x, s->r.min.y, s->r.min.x, s->r.min.y);
+		t->sbase = byteaddr(s, k.min);
+		t->sstride = s->width*sizeof(u32int);
+		t->sw = Dx(k);
+		t->sh = Dy(k);
+		t->sx = sp.x - k.min.x;
+		t->sy = sp.y - k.min.y;
+	}
 }
 
 /*
@@ -1353,47 +1687,79 @@ memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 void
 _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
-	Tri t;
-	Memimage *s;
-	Rectangle reach, k;
+	Tri *t;
+	Tex *tx;
+	Memimage *y;
 	int i;
 
 	if(par->src->flags&Fbuf || par->dst->flags&Fbuf)
 		return;
 	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
 		return;
-	memset(&t, 0, sizeof t);
-	t.buf = malloc(sizeof *t.buf);
-	if(t.buf == nil)
+	t = mallocz(sizeof *t, 1);
+	if(t == nil)
 		return;
-	t.dst = par->dst;
-	t.zb = par->zbuf;
-	t.src = s = par->src;
-	t.sp = par->sp;
-	t.zoff = zoff;
-	t.mode = par->mode;
-	t.op = par->op;
-	t.dfmt = pixfmt(t.dst);
-	t.sfmt = pixfmt(s);
-	/* every texel a 16.16 u, v can reach from sp */
-	reach = Rect(t.sp.x-(1<<15)-1, t.sp.y-(1<<15)-1, t.sp.x+(1<<15)+1, t.sp.y+(1<<15)+1);
-	t.sall = rectinrect(reach, s->clipr);
-	t.smask = t.sall && (s->flags&Frepl) && t.sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
-	t.sfast = t.sfmt != Fgen && (t.smask || !(s->flags&Frepl));
-	if(t.sfast){
-		k = s->r;
-		if(!t.smask && !rectclip(&k, s->clipr))
-			k = Rect(s->r.min.x, s->r.min.y, s->r.min.x, s->r.min.y);
-		t.sbase = byteaddr(s, k.min);
-		t.sstride = s->width*sizeof(u32int);
-		t.sw = Dx(k);
-		t.sh = Dy(k);
-		t.sx = t.sp.x - k.min.x;
-		t.sy = t.sp.y - k.min.y;
+	t->buf = malloc(sizeof *t->buf);
+	if(t->buf == nil){
+		free(t);
+		return;
+	}
+	t->dst = par->dst;
+	t->zb = par->zbuf;
+	t->zoff = zoff;
+	t->mode = par->mode;
+	t->op = par->op;
+	t->dfmt = pixfmt(t->dst);
+	t->prog = par->prog;
+	t->ntex = 1;
+	settex(&t->tex[0], par->src, par->sp, par->mode, t->prog == Pyuv ? Fplane : pixfmt(par->src));
+	t->tex[0].ru = Ru;
+	t->tex[0].rv = Rv;
+	switch(t->prog){
+	case Pmul:
+		t->ntex = 2;
+		tx = &t->tex[1];
+		settex(tx, par->more[0].i, par->more[0].sp, par->more[0].how, pixfmt(par->more[0].i));
+		tx->ru = Ru2;
+		tx->rv = Rv2;
+		break;
+	case Pyuv:
+		t->ntex = 3;
+		y = par->src;
+		for(i=1; i<3; i++){
+			tx = &t->tex[i];
+			settex(tx, par->more[i-1].i, par->more[i-1].sp, par->more[i-1].how, Fplane);
+			tx->ru = Ru;
+			tx->rv = Rv;
+			tx->halfu = Dx(tx->src->r) != Dx(y->r);
+			tx->halfv = Dy(tx->src->r) != Dy(y->r);
+			tx->ou = ((vlong)tx->src->r.min.x - tx->sp.x) << 16;
+			tx->ov = ((vlong)tx->src->r.min.y - tx->sp.y) << 16;
+		}
+		for(i=0; i<3; i++)
+			matrixrow(par->arg + 4*i, t->m[i], &t->msh[i]);
+		break;
 	}
 	for(i=0; i+3<=par->n; i+=3)
-		tri1(&t, &par->v[i], clipr);
-	free(t.buf);
+		tri1(t, &par->v[i], par->uv2 != nil ? &par->uv2[i] : nil, clipr);
+	free(t->buf);
+	free(t);
+}
+
+/* par's triangles into par->dst, an image, not a layer (memltris) */
+void
+memtris(Memtriparam *par)
+{
+	Point zoff;
+
+	if(memtriarea(par->dst, par->v, par->n, &par->r) == 0)
+		return;
+	if(hwtriangles(par))
+		return;
+	zoff = ZP;
+	if(par->zbuf != nil)
+		zoff = subpt(par->zbuf->r.min, par->dst->r.min);
+	memtridraw(par, par->r, zoff);
 }
 
 /*
@@ -1404,8 +1770,8 @@ void
 memtriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v, int n, ulong mode, int op)
 {
 	Memtriparam par;
-	Point zoff;
 
+	memset(&par, 0, sizeof par);
 	par.dst = dst;
 	par.zbuf = zbuf;
 	par.src = src;
@@ -1414,12 +1780,5 @@ memtriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v, 
 	par.n = n;
 	par.mode = mode;
 	par.op = op;
-	if(memtriarea(dst, v, n, &par.r) == 0)
-		return;
-	if(hwtriangles(&par))
-		return;
-	zoff = ZP;
-	if(zbuf != nil)
-		zoff = subpt(zbuf->r.min, dst->r.min);
-	memtridraw(&par, par.r, zoff);
+	memtris(&par);
 }

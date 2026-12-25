@@ -22,6 +22,14 @@ unloadimage(Image *i, Rectangle r, uchar *data, int ndata)
 	d = i->display;
 	chunk = d->bufsize;
 	flushimage(d, 0);	/* make sure subsequent flush is for us only */
+	if(Dx(r) == 0 || Dy(r) == 0){
+		/* no data: returns once all drawn on i is finished */
+		_lockdisplay(d);
+		if(drawcmd(d, "blR", 'r', i->id, &r) < 0 || _flushimage(d) < 0)
+			goto Error;
+		_unlockdisplay(d);
+		return 0;
+	}
 	while(r.min.y < r.max.y){
 		dx = Dx(r);
 		dy = chunk/bpl;

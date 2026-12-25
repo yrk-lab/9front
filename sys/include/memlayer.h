@@ -50,4 +50,5 @@ void			_memlsetclear(Memscreen*);
 int			memlorigin(Memimage*, Point, Point);
 void			memlnorefresh(Memimage*, Rectangle, void*);
 void			memlyuv(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
+void			memltris(Memtriparam*);
 void			memltriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);

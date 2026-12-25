@@ -12,6 +12,15 @@ memunload(Memimage *src, Rectangle r, uchar *data, int n)
 	Rectangle lr;
 	int dx;
 
+	if(Dx(r) == 0 && Dy(r) >= 0 || Dy(r) == 0 && Dx(r) >= 0){
+		/* nothing to copy: wait until all drawn on src is finished */
+		for(; (dl = src->layer) != nil; src = dl->screen->image)
+			if(!dl->clear && dl->save != nil)
+				memsync(dl->save, r, Mwait);
+		memsync(src, r, Mwait);
+		return 0;
+	}
+
     Top:
 	dl = src->layer;
 	if(dl == nil)
