@@ -16,6 +16,8 @@ adjustwin(Vnc *v, int force)
 	int fd;
 	Point d;
 
+	if(Dx(v->dim) <= 0 || Dy(v->dim) <= 0)
+		return;
 	if(force)
 		d = v->dim.max;
 	else {
@@ -44,13 +46,20 @@ adjustwin(Vnc *v, int force)
 static void
 resized(int first)
 {
+	int have;
+
 	lockdisplay(display);
 	if(getwindow(display, Refnone) < 0)
 		sysfatal("internal error: can't get the window image");
-	if((vnc->canresize&2) == 0)
-		adjustwin(vnc, !autoscale && first);
+	if(!autoscale && (vnc->canresize&2) == 0)
+		adjustwin(vnc, first);
+	redraw(vnc);
+	have = haveall(vnc);
 	unlockdisplay(display);
-	requestupdate(vnc, 0);
+	if(!autoscale)
+		senddim(vnc);
+	if(first || !have)
+		requestupdate(vnc, 0);
 }
 
 static Cursor dotcursor = {
@@ -101,8 +110,9 @@ mouseevent(Vnc *v, Mouse m)
 }
 
 void
-mousewarp(Point pt)
+mousewarp(Vnc *v, Point pt)
 {
+	pt = srvpt(v, pt);
 	pt = addpt(pt, screen->r.min);
 	if(fprint(mousefd, "m%d %d", pt.x, pt.y) < 0)
 		fprint(2, "mousefd write: %r\n");
@@ -155,10 +165,7 @@ readmouse(Vnc *v)
 				m.xy.x = atoi(start+1);
 				m.xy.y = atoi(start+1+12);
 				m.xy = subpt(m.xy, screen->r.min);
-				if(autoscale){
-					m.xy.x *= (v->dim.max.x - v->dim.min.x) / (double)(screen->r.max.x - screen->r.min.x);
-					m.xy.y *= (v->dim.max.y - v->dim.min.y) / (double)(screen->r.max.y - screen->r.min.y);
-				}
+				m.xy = winpt(v, m.xy);
 				m.buttons = atoi(start+1+2*12) & 0x1F;
 				if(ptinrect(m.xy, v->dim)){
 					mouseevent(v, m);

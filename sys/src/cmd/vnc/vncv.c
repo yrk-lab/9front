@@ -3,7 +3,7 @@
 #include <libsec.h>
 
 char*		charset = "utf-8";
-char*		encodings = "copyrect hextile corre rre raw mousewarp desktopsize xdesktopsize";
+char*		encodings = "copyrect zrle hextile corre rre raw mousewarp desktopsize xdesktopsize";
 int		autoscale;
 int		bpp12;
 int		shared;
@@ -17,10 +17,11 @@ static int	vncstart(Vnc*, int);
 
 enum
 {
-	NProcs	= 4
+	NProcs	= 5
 };
 
 static int pids[NProcs];
+static uchar inbuf[64*1024];
 static char killkin[] = "die vnc kin";
 
 /*
@@ -41,6 +42,31 @@ shutdown(void)
 	for(i = 0; i < NProcs; i++)
 		if(pids[i] != 0 && pids[i] != pid)
 			postnote(PNPROC, pids[i], killkin);
+}
+
+/*
+ * run f(v) in a new proc that shares our memory
+ */
+void
+startproc(void (*f)(Vnc*), Vnc *v)
+{
+	static Lock l;
+	int i, p;
+
+	lock(&l);
+	for(i = 1; i < NProcs-1; i++)
+		if(pids[i] == 0)
+			break;
+	switch(p = rfork(RFPROC|RFMEM)){
+	case -1:
+		sysfatal("rfork: %r");
+	case 0:
+		atexit(shutdown);
+		(*f)(v);
+		exits(nil);
+	}
+	pids[i] = p;
+	unlock(&l);
 }
 
 char*
@@ -82,7 +108,7 @@ usage(void)
 void
 main(int argc, char **argv)
 {
-	int p, dfd, cfd, shared;
+	int dfd, cfd, shared;
 	char *file, *keypattern, *label;
 
 	keypattern = nil;
@@ -149,6 +175,7 @@ main(int argc, char **argv)
 		free(conn.sessionID);
 	}
 	vnc = vncinit(dfd, cfd, nil);
+	Binits(&vnc->in, dfd, OREAD, inbuf, sizeof inbuf);	/* bigger reads */
 	vnc->srvaddr = strdup(argv[0]);
 
 	if(vnchandshake(vnc) < 0)
@@ -166,48 +193,16 @@ main(int argc, char **argv)
 
 	choosecolor(vnc);
 	sendencodings(vnc);
+	initfb(vnc);
 	initmouse();
 
 	rfork(RFREND);
 	atexit(shutdown);
 	pids[0] = getpid();
 
-	switch(p = rfork(RFPROC|RFMEM)){
-	case -1:
-		sysfatal("rfork: %r");
-	default:
-		break;
-	case 0:
-		atexit(shutdown);
-		readfromserver(vnc);
-		exits(nil);
-	}
-	pids[1] = p;
-
-	switch(p = rfork(RFPROC|RFMEM)){
-	case -1:
-		sysfatal("rfork: %r");
-	default:
-		break;
-	case 0:
-		atexit(shutdown);
-		checksnarf(vnc);
-		exits(nil);
-	}
-	pids[2] = p;
-
-	switch(p = rfork(RFPROC|RFMEM)){
-	case -1:
-		sysfatal("rfork: %r");
-	default:
-		break;
-	case 0:
-		atexit(shutdown);
-		readkbd(vnc);
-		exits(nil);
-	}
-	pids[3] = p;
-
+	startproc(readfromserver, vnc);
+	startproc(checksnarf, vnc);
+	startproc(readkbd, vnc);
 	readmouse(vnc);
 	exits(nil);
 }
