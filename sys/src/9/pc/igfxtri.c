@@ -280,6 +280,13 @@ tlbinval(void)
 		print("igfx: the TLB invalidation did not finish\n");
 }
 
+/* a GTT entry for the page at pa: cached, valid */
+static u32int
+gttent(uvlong pa)
+{
+	return (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
+}
+
 static void
 gttwrite(ulong ga, uintptr p, uintptr e)
 {
@@ -289,7 +296,7 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
-		*g++ = (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
+		*g++ = gttent(pa);
 	}
 	USED(*(g-1));	/* posted: read one back */
 	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
@@ -303,6 +310,34 @@ gttmap(ulong ga, uintptr p, uintptr e)
 	gpuidle();		/* nothing in flight uses the old entries */
 	gttwrite(ga, p, e);
 	tlbinval();
+}
+
+/*
+ * The engine reads ahead, past the end of what it is given, so it
+ * uses entries next to an image's before anything is mapped there.
+ * Until then they hold what was in them at power on, or what a kernel
+ * before a kexec left: some are valid and lead to no memory at all,
+ * and a read there stops the whole machine. Have every entry the
+ * images' mappings may come to use lead to one page, all zeros.
+ */
+static int
+gttfill(void)
+{
+	void *p;
+	u32int e;
+	ulong i;
+
+	p = mallocalign(BY2PG, BY2PG, 0, 0);
+	if(p == nil)
+		return -1;
+	memset(p, 0, BY2PG);
+	e = gttent(PADDR(p));
+	for(i = Gmaps/BY2PG; i < ig.ngtt; i++)
+		ig.gtt[i] = e;
+	USED(ig.gtt[i-1]);
+	ig.mmio[Gttflush] = 1;
+	USED(ig.mmio[Gttflush]);
+	return 0;
 }
 
 static int	waitseq(u32int);
@@ -713,6 +748,8 @@ igfxinit(void)
 		memset(ig.fixed, 0, Fixedend-Gbase);
 	}
 	gttmap(Gbase, (uintptr)ig.fixed, (uintptr)ig.fixed + (Fixedend-Gbase));
+	if(ig.glo == 0 && gttfill() < 0)
+		return -1;
 	if(ig.glo == 0){	/* kept, and the mappings, if 3D starts again */
 		ig.glo = ig.gnext = Gmaps;
 		ig.ghi = (uvlong)ig.ngtt*BY2PG > 0xFFFFF000ULL ? 0xFFFFF000 : ig.ngtt*BY2PG;
