@@ -308,6 +308,17 @@ and
 .I unloadimage
 return the number of bytes copied.
 .PP
+.I Unloadimage
+of an empty rectangle inside
+.I i
+copies nothing, and returns 0 once everything drawn on
+.I i
+so far is finished, on a GPU too.
+A server that does not know this refuses it;
+.I unloadimage
+then returns \-1, and reading one pixel has the same effect, perhaps at a
+higher price.
+.PP
 .I Readimage
 creates an image from data contained in an external file (see
 .IR image (6)

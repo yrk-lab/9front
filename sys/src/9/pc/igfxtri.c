@@ -1259,6 +1259,8 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	if(ishwimage(i))
 		igfxbltwait();	/* the blits, on the screen */
 	hwwait(i->data->hw);
+	if(mode == Mwait)
+		return;
 	if(mode != Mread && i->data->hw != nil)
 		((Hw*)i->data->hw)->disc = 0;	/* the CPU draws on it */
 	z = zof(i->data);

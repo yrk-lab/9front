@@ -238,7 +238,8 @@ extern void	memyuvsync(Memyuvparam*, Rectangle);
  * Pixels a back end keeps elsewhere (a GPU): memdraw calls memsync
  * before it reads (Mread), reads and writes (Mwrite) or overwrites
  * (Mover) r of an image whose Memdata has hw set; memsynchook then
- * brings the CPU's copy up to date. memfreehook drops the back end's
+ * brings the CPU's copy up to date. Mwait only waits until all drawn
+ * on the image so far is finished, and copies nothing. memfreehook drops the back end's
  * copy when the Memdata is freed; while the GPU still uses the pixels
  * it can instead keep an allocd one (memkeep) and return 1. While
  * memsyncall is set (the GPU may still be drawing on any image) both
@@ -252,6 +253,7 @@ enum
 	Mread,
 	Mwrite,
 	Mover,
+	Mwait,
 };
 extern void	memsync(Memimage*, Rectangle, int);
 extern void	(*memsynchook)(Memimage*, Rectangle, int);

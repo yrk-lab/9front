@@ -3828,9 +3828,12 @@ drawmesg(Client *client, void *av, int n)
 			c = bytesperline(r, i->depth);
 			c *= Dy(r);
 			free(client->readdata);
-			client->readdata = mallocz(c, 0);
-			if(client->readdata == nil)
-				error("readimage malloc failed");
+			client->readdata = nil;
+			if(c > 0){
+				client->readdata = mallocz(c, 0);
+				if(client->readdata == nil)
+					error("readimage malloc failed");
+			}
 			client->nreaddata = memunload(i, r, client->readdata, c);
 			if(client->nreaddata < 0){
 				free(client->readdata);

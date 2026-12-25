@@ -732,6 +732,11 @@ vsync(Memimage *m, Rectangle r, int mode)
 	v = m->data->hw;
 	if(pb.n > 0 && pb.v == v)
 		pflush();
+	if(mode == Mwait){
+		submit();
+		vgfence();
+		return;
+	}
 	if(v->screen && vgscreen(m->data->bdata, &gen) != v->res || v->screen && gen != v->gen){
 		dropimg(v);	/* the screen was made again */
 		return;

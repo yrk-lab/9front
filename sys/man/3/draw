@@ -771,6 +771,10 @@ rectangle
 .I r
 in image
 .IR id .
+If
+.I r
+is empty there is no data to read; instead the write of the message
+returns only when everything drawn on the image so far is finished.
 .HP
 .B s
 .IR dstid [4]

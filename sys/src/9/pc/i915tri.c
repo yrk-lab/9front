@@ -1519,6 +1519,8 @@ i915sync(Memimage *i, Rectangle r, int mode)
 		return;
 	h = i->data->hw;
 	hwwait(h);
+	if(mode == Mwait)
+		return;
 	if(h != nil){
 		gpudrop(h);
 		if(mode != Mread){

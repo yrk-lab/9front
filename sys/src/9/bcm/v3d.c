@@ -1239,6 +1239,8 @@ v3dsync(Memimage *i, Rectangle r, int mode)
 		memreap(calldone, drophw);
 		return;
 	}
+	if(mode == Mwait)
+		return;
 	z = i->data->hw;
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
