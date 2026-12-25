@@ -531,6 +531,9 @@ runcmd(int c)
 	case Cvolpanel:
 		volpanel();
 		break;
+	case Cinput:
+		deskinput();
+		break;
 	case Credraw:
 		themeto(theme);
 		break;

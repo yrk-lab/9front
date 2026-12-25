@@ -312,6 +312,54 @@ settle(void)
 	timerstop(tm);
 }
 
+/*
+ * wait for the windows of the desktop shown that are on their way
+ * back to be on the screen
+ */
+static void
+deskwait(void)
+{
+	Window *w;
+	int i, t;
+
+	for(t=0; t<20; t++){
+		for(i=0; i<nwindow; i++){
+			w = window[i];
+			if(!w->deleted && w != wkeyboard && onmon(w) && w->desk == curdesk
+			&& Dx(w->screenr) <= 0 && !w->deskaway && !ishidden(w))
+				break;
+		}
+		if(i == nwindow)
+			break;
+		settle();
+	}
+}
+
+/* with no window current, the top one of the desktop shown made so */
+void
+deskinput(void)
+{
+	Window *v[Maxwin];
+	int n;
+
+	if(input != nil)
+		return;
+	deskwait();
+	n = deskwins(v, Shown, curdesk);
+	if(n > 0 && input == nil)
+		wmakecurrent(v[n-1]);
+}
+
+/* desktop shown: c, its current window when it was left, made so again, or its top one */
+static void
+deskcurrent(Window *c)
+{
+	deskwait();
+	if(c != nil && iswindow(c))
+		wmakecurrent(c);
+	deskinput();
+}
+
 static void
 slidefree(Slide *s)
 {
@@ -397,8 +445,7 @@ slideend(Slide *s, int on)
 	}
 	slidefree(s);
 	flushimage(display, 1);
-	if(c != nil && iswindow(c))
-		wmakecurrent(c);
+	deskcurrent(c);
 }
 
 void
@@ -414,8 +461,7 @@ deskswitch(int d, int doslide)
 		return;
 	}
 	c = deskgo1(d);
-	if(c != nil && iswindow(c))
-		wmakecurrent(c);
+	deskcurrent(c);
 }
 
 void
@@ -914,6 +960,7 @@ deskdelete(int d)
 	if(deskcur[t] == nil)
 		deskcur[t] = deskcur[d];
 	deskremove(d);
+	deskinput();
 	barchanged();
 }
 

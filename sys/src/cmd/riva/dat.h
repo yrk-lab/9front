@@ -415,6 +415,7 @@ enum
 	Cvolshow,	/* the level under the volume item, after a change */
 	Cvolhide,	/* that gone */
 	Cvolpanel,	/* the volume panel */
+	Cinput,	/* the current window went: another */
 	Cdesk	= 24,	/* + n: go to desktop n */
 	Cdeldesk	= 32,	/* + n: desktop n goes */
 };

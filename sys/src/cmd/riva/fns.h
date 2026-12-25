@@ -117,6 +117,7 @@ void	deskgo(int);
 void	desknew(void);
 char*	desksolo(Window*, int);
 void	deskforget(Window*);
+void	deskinput(void);
 void	deskspaces(void);
 void	fullout(Window*);
 void	fullquit(Window*);

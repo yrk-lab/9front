@@ -198,6 +198,8 @@ and shows that one, as
 does, the old desktop sliding out to one side as the new one comes
 in from the other, in a fifth of a second.
 New windows go on the desktop shown.
+When the current window is deleted, or a desktop shown has none, its
+top window becomes current.
 Button 1 on a miniature goes to its desktop; button 1 on the
 .B +
 after them adds one.
