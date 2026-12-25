@@ -1238,6 +1238,33 @@ zdownload(Memimage *i, Zcopy *z)
 	}
 }
 
+/*
+ * A clear of the whole of i (membufcopy's, from a 1×1 replicated
+ * buffer) goes to the GPU's copy alone: 0 if it can't.
+ */
+static int
+zclear(Memimage *i, Rectangle r, u32int v)
+{
+	Zcopy *z;
+	u32int *t, *e;
+
+	z = i->data->hw;
+	if(z == nil || !eqrect(r, i->r) || !eqrect(z->r, i->r)
+	|| !eqrect(zarea(i, z), i->r))
+		return 0;
+	if(z->bits == 16)
+		v <<= 16;
+	else
+		v &= ~0xFF;
+	gpuidle();
+	e = z->t + z->size/sizeof *t;
+	for(t = z->t; t < e; t++)
+		*t = v;
+	cachedwbse(z->t, z->size);
+	z->state = Zgpu;
+	return 1;
+}
+
 static void
 zfree(Zcopy *z)
 {
@@ -1274,6 +1301,7 @@ getz(Memimage *zb, Point o, int fw, int fh)
 		if(eqpt(z->o, o) && z->fw == fw && z->fh == fh)
 			return z;
 		/* laid out for another frame: memdraw's copy first */
+		gpuidle();
 		if(z->state == Zgpu)
 			zdownload(zb, z);
 		zfree(z);
@@ -1330,6 +1358,19 @@ drophw(Memdata *md)
 		zfree(z);
 }
 
+/* i's pixels are among the rows the call in flight writes */
+static int
+gpudraws(Memimage *i)
+{
+	uchar *a;
+
+	if(!v3d.busy)
+		return 0;
+	a = byteaddr(i, i->r.min);
+	return a < v3d.rows + v3d.nrows
+		&& a + (ulong)Dy(i->r)*i->width*sizeof(ulong) > v3d.rows;
+}
+
 /* memsynchook: memdraw is about to touch r of i */
 static void
 v3dsync(Memimage *i, Rectangle r, int mode)
@@ -1345,6 +1386,9 @@ v3dsync(Memimage *i, Rectangle r, int mode)
 	|| mode != Mread && (i->data == dq.mask.data
 	|| i->data == dq.src.data)))
 		dqflush();
+	/* what the call in flight only reads, memdraw may read too */
+	if(i != nil && mode == Mread && i->data->hw == nil && !gpudraws(i))
+		return;
 	gpuidle();		/* the call in flight may touch i */
 	if(i == nil){		/* allocmemimage: the pool may move blocks */
 		memreap(calldone, drophw);
@@ -2333,13 +2377,12 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 1;
 	c.clip = insetrect(dr, -Margin);
 
-	if(gpuidle() < 0)
-		return nogo("engine");
 	z = nil;
 	if(zb != nil){
 		if((z = getz(zb, addpt(c.o, zoff), c.fw, c.fh)) == nil)
 			return nogo("depth");
 		if(z->state == Zcpu){
+			gpuidle();
 			zupload(zb, z);
 			z->state = Zsame;
 		}
@@ -2396,14 +2439,12 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		*u++ = 128;
 	}
 
-	/* the rows the GPU loads and stores, out of the caches */
-	v3drows(&c, fb, dr);
-
-	/* in pieces of what a slot's vertices hold */
+	/*
+	 * In pieces of what a slot's vertices hold, each made while the
+	 * GPU draws the one before, or the last call, from the other slot.
+	 */
 	started = 0;
 	for(i = 0; i+3 <= p->n; ){
-		if(gpuidle() < 0)
-			return started;	/* BUG: memdraw redoes all */
 		s = v3d.mem + v3d.slot*Slotsize;
 		memmove(s + Sshader, q, n*sizeof(Qinst));
 		for(j = 0; j < u - unif; j++)
@@ -2417,6 +2458,13 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 		if(c.nv == 0)
 			continue;
+		gpuidle();
+		if(v3d.init <= 0){
+			nogo("engine");
+			return started;	/* BUG: memdraw draws none of the rest */
+		}
+		/* the rows the GPU loads and stores, out of the caches */
+		v3drows(&c, fb, dr);
 		cachedwbinvse(v3d.rows, v3d.nrows);
 		run(&c, dr, fbb, z, p->mode, n);
 		started = 1;
@@ -2767,6 +2815,10 @@ v3ddraw(Memdrawparam *par)
 	/* screenputs and the cursor draw with interrupts off */
 	if(up == nil || !islo())
 		return 0;
+	if(par->dst->flags&Fbuf)
+		return par->op == S && par->src->chan == par->dst->chan
+			&& (par->state & (Simplesrc|Fullmask)) == (Simplesrc|Fullmask)
+			&& zclear(par->dst, par->r, par->sval);
 	if(!(par->state & Fullmask))
 		return dqadd(par);
 	/*
