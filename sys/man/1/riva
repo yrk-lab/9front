@@ -295,7 +295,8 @@ The button 3 menu has two items after
 is as above.
 .B Move
 on a desktop or space on the bar, button 3 held, drags it along the
-bar to the place it is let go at.
+bar to the place it is let go at; on a fullscreen window it first
+takes that out of fullscreen.
 .B Exit
 asks first, as
 .IR mothra (1)

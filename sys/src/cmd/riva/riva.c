@@ -2285,6 +2285,25 @@ deskdrag(int d)
 	flushimage(display, 1);
 }
 
+/*
+ * w out of fullscreen for a move begun at p: at the size and place it
+ * had before, or held where p has it if that place is not under p
+ */
+static void
+fullheld(Window *w, Point p)
+{
+	Rectangle r, s;
+
+	r = w->normr;
+	s = w->screenr;
+	if(!ptinrect(p, r) && Dx(s) > 0 && Dy(s) > 0){
+		r = rectaddpt(r, subpt(p, r.min));
+		r = rectsubpt(r, Pt((p.x-s.min.x)*Dx(r)/Dx(s), (p.y-s.min.y)*Dy(r)/Dy(s)));
+		w->normr = rectonscreen(r);
+	}
+	fullquit(w);
+}
+
 void
 move(void)
 {
@@ -2300,6 +2319,8 @@ move(void)
 	if(w == nil)
 		return;
 	incref(w);
+	if(w->fullscreen)
+		fullheld(w, mouse->xy);
 	i = drag(w);
 	if(i!=nil){
 		wcurrent(w);
