@@ -34,6 +34,40 @@ putuv(uchar *p, Point uv)
 }
 
 /*
+ * The program in the n bytes at a, in the format of drawprog(6), for
+ * drawtris ('B'). Where they come from is the caller's business.
+ */
+Image*
+allocprog(Display *d, uchar *a, int n)
+{
+	Image *i;
+	Rectangle r;
+	int rc;
+
+	if(n <= 0 || n%4 != 0){
+		werrstr("bad program: not a whole number of words");
+		return nil;
+	}
+	r = Rect(0, 0, 4, n/4);
+	i = allocimage(d, r, BUF8, 0, DNofill);
+	if(i == nil)
+		return nil;
+	if(loadimage(i, r, a, n) == n){
+		_lockdisplay(d);
+		/* what is refused must be this */
+		_flushimage(d);
+		rc = drawcmd(d, "bl", 'B', i->id);
+		if(rc >= 0)
+			rc = _flushimage(d);
+		_unlockdisplay(d);
+		if(rc >= 0)
+			return i;
+	}
+	freeimage(i);
+	return nil;
+}
+
+/*
  * Set n of a program's args, from number first on ('U'). They hold
  * for the drawtris calls after it, until they are set again.
  */

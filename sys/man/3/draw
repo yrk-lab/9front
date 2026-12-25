@@ -275,6 +275,27 @@ the alpha in the lowest.
 Note that color is always in this format, independent of 
 the image format.
 .HP
+.B B
+.IR id [4]
+.br
+Make the
+.B BUF8
+image
+.I id
+a program for
+.BR G .
+What it holds is read, a row after the other, as
+.IR drawprog (6)
+describes, and kept:
+writing to the image later does not change the program.
+Another
+.B B
+for the same image replaces it.
+Its args are 0.
+If the program is not right, the error begins with
+.L "bad program"
+and says why, and the image is as it was.
+.HP
 .B c
 .IR dstid [4]
 .IR repl [1]
@@ -498,10 +519,24 @@ and
 .I Progid
 is 0, and then
 .I ns
-is 1, or a built-in program:
-an image that
+is 1, or a program:
+a buffer that
+.B B
+made one, or an image that
 .B n
-found by one of these names.
+found by one of the names below.
+A program from
+.B B
+sets the size of a vertex and
+.IR ns ,
+and says where each vertex goes; what is in front of
+.I z
+0 or behind
+.I w
+is cut off.
+Its depth buffer must cover all of
+.I dst
+that can be drawn.
 .RS
 .TP
 .B builtin/mul
@@ -1112,7 +1147,7 @@ with an opaque mask.
 .br
 Set
 .I n
-args of the built-in program
+args of the program
 .IR progid ,
 from number
 .I first

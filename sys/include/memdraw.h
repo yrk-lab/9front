@@ -10,6 +10,8 @@ typedef struct	Memdrawparam	Memdrawparam;
 typedef struct	Memtriparam	Memtriparam;
 typedef struct	Memtrisrc	Memtrisrc;
 typedef struct	Memmips	Memmips;
+typedef struct	Memprog	Memprog;
+typedef struct	Memprogtris	Memprogtris;
 typedef struct	Memyuvparam	Memyuvparam;
 typedef struct	Memyuvtap	Memyuvtap;
 typedef struct	Memyuvmatrix	Memyuvmatrix;
@@ -219,6 +221,53 @@ extern void	memtrimips(Memtriparam*);
 extern void	memtrisync(Memtriparam*, Rectangle, Point);
 extern int	hwtriangles(Memtriparam*);
 extern int	_memtripast(Memtriparam*, int);
+
+/*
+ * A program that a client brought for 'G' (drawprog(6)). Its vertex
+ * part runs here and gives vertices as they are without a program, so
+ * all that draws triangles draws its.
+ */
+struct Memprog
+{
+	int	vsize;	/* bytes in a vertex */
+	int	narg;	/* float32s */
+	int	nsrc;
+	int	n[9];	/* the header; the rest is prog.c's */
+	int	ntemp[2];
+	u32int	*w;	/* all of it; the parts below are in it */
+	u32int	*field;
+	u32int	*konst;
+	u32int	*ins[2];
+};
+
+/* triangles of a program; first those the caller sets, all others 0 */
+struct Memprogtris
+{
+	Memprog	*p;
+	u32int	*arg;
+	uchar	*v;	/* the vertices, p->vsize bytes each */
+	uchar	*i;	/* 2-byte little-endian indices of vertices, or nil */
+	ulong	base;	/* added to each */
+	ulong	first;	/* the first to use, of the indices or vertices */
+	ulong	n;	/* how many */
+
+	ulong	next;
+	void	*done;	/* vertices the program has run on, */
+	ulong	lo;	/* from this number on, */
+	int	ndone;
+	int	each;	/* or one for each index */
+	void	*regs;
+};
+
+enum
+{
+	Memprogmin	= 9,	/* a triangle can become three */
+};
+
+extern Memprog*	allocmemprog(uchar*, ulong, char*, int*);
+extern void	freememprog(Memprog*);
+extern int	memprogtris(Memprogtris*, Vertex*, int);
+extern void	memprogdone(Memprogtris*);
 
 /*
  * Video ('V')
