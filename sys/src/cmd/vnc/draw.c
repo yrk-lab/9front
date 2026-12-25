@@ -317,8 +317,6 @@ sendencodings(Vnc *v)
 			continue;
 		}
 		enc[nenc++] = enctab[j].num;
-		if(enctab[j].num == EncCursor && v->macos)
-			enc[nenc++] = EncMacCursor;
 	}
 
 	vnclock(v);
@@ -556,9 +554,6 @@ dorectangle(Vnc *v)
 		return;
 	case EncCursor:
 		docursor(v, r);
-		return;
-	case EncMacCursor:
-		domaccursor(v, r);
 		return;
 	case EncDesktopSize:
 		v->canresize |= 1;

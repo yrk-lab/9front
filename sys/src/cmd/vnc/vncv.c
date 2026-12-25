@@ -199,7 +199,7 @@ main(int argc, char **argv)
 	sendencodings(vnc);
 	initfb(vnc);
 	initmouse();
-	initcursor();
+	initcursor(vnc);
 
 	rfork(RFREND);
 	atexit(shutdown);

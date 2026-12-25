@@ -184,7 +184,8 @@ The default (and full) set is
 .BR xdesktopsize .
 With
 .BR cursor ,
-the pointer takes the shape of the server's cursor.
+the pointer takes the shape of the server's cursor if it fits in
+16\(mu16 pixels, or else is the usual arrow.
 The encodings should be given as a single space-separated argument
 (quoted when using the shell).
 .TP
