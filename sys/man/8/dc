@@ -1,0 +1,244 @@
+.TH DC 8
+.SH NAME
+dc \- translator for draw programs in a language like C
+.SH SYNOPSIS
+.B aux/dc
+[
+.I file
+]
+.SH DESCRIPTION
+.I Aux/dc
+reads a program for the
+.B G
+message of
+.IR draw (3),
+written in a small language like C, from
+.I file
+(default standard input)
+and writes it to standard output as the text that
+.IR da (8)
+takes.
+It is not
+.IR dc (1),
+the calculator.
+.PP
+A program describes a vertex, names its args
+and has a function
+.B vertex
+that runs once for each vertex:
+.IP
+.EX
+.ta 4n +4n +4n
+struct vertex
+{
+	float	pos[3];
+	float	normal[3];
+	float	uv[2];
+};
+
+arg vec	mvp[4];
+arg vec	light;
+
+vec
+transform(vec m[4], vec v)
+{
+	return vec(dp4(m[0], v), dp4(m[1], v),
+		dp4(m[2], v), dp4(m[3], v));
+}
+
+void
+vertex(void)
+{
+	position = transform(mvp, pos);
+	out0 = uv;
+	out1.xyz = max(dp3(normal, light), 0) + 0.3;
+	out1.w = 1;
+}
+.EE
+.PP
+What is not said here is as in C.
+.SS Declarations
+.TP
+.B struct vertex
+The fields of a vertex, in order and without gaps,
+as a C compiler lays out the client's own structure.
+A field is one to four numbers,
+.B float
+or
+.B fix
+(16.16 fixed point),
+or
+.BR rgba ,
+one word with a color as in
+.IR color (6),
+read as four numbers from 0 to 1.
+Fields are used by their names alone.
+.TP
+.BI "arg vec " name\fR[\fIn\fR]
+Args, which the client sets with
+.BR U .
+They are numbered in the order of their declarations, from 0,
+four to each vec.
+.TP
+.B const
+A
+.BR float ,
+an
+.B int
+or a
+.B vec
+that does not change:
+.BR "const vec k = {1, 0, 0, 0.5};" .
+.TP
+.B enum
+Names for ints.
+.TP
+Functions
+They may be called before they are declared,
+but not by themselves.
+.B Return
+can only be a function's last statement.
+A parameter
+.BI vec " name" []
+takes an array of args.
+.SS Types
+A
+.B vec
+is four numbers,
+.BR x ,
+.BR y ,
+.B z
+and
+.BR w ,
+also
+.B v[0]
+to
+.BR v[3] .
+.B Vec(\fIa\fP, \fIb\fP, \fIc\fP, \fId\fP)
+makes one.
+A field of fewer numbers is a vec too:
+what it lacks is 0, and its w is 1.
+Arithmetic on vecs is number by number,
+and where one side is a float it stands for four of them.
+.PP
+.B V.zyx
+is a vec with those numbers of
+.BR v ,
+the last one repeated;
+.B v.x
+is a float.
+To set some of the numbers, name them in order:
+.L v.xz = u
+sets
+.B v.x
+from
+.B u.x
+and
+.B v.z
+from
+.BR u.z .
+.PP
+A
+.B float
+is a 32-bit floating-point number.
+An
+.B int
+is a number known to
+.IR aux/dc :
+it counts loops and picks array elements,
+and does not exist when the program runs.
+.PP
+Only args can be picked by a number computed from the vertex,
+.L bone[3*which.x+1]
+for example; it is rounded down.
+What is picked beyond the program's args is 0.
+.SS Statements
+.B If
+runs both sides and keeps the results of one, as does
+.BR ?: ,
+so it saves no time.
+What only one side sets is undefined after the other.
+Where the condition is made of ints, one side alone is used.
+.PP
+.B For
+is written out as many times as it goes round,
+which ints must decide.
+.PP
+There is no
+.BR while ,
+.BR switch ,
+.BR break ,
+.BR goto ,
+pointer, array of one's own or preprocessor.
+Comparisons and
+.BR && ,
+.B ||
+and
+.B !
+are only for conditions.
+.SS Results
+.B Position
+must be set, all four numbers of it.
+.BR Out0 ,
+.B out1
+and so on are what is passed on:
+u and v, in texels, in
+.B out0
+and the color, 0 to 1 and premultiplied by its alpha, in
+.BR out1 .
+They can't be read.
+.SS Functions that are there
+The instructions of
+.IR da (8)
+by their names:
+.BR dp3 ,
+.BR dp4 ,
+.BR rcp ,
+.BR rsq ,
+.B lg2
+and
+.B ex2
+give a float;
+.BR min ,
+.BR max ,
+.BR cmp ,
+.BR mad ,
+.B flr
+and
+.B frc
+a vec if given one.
+Others are easily made:
+.IP
+.EX
+float sqrt(float x) { return rcp(rsq(x)); }
+float fabs(float x) { return max(x, -x); }
+.EE
+.SH EXAMPLES
+Look at the instructions of
+.BR pot.dc :
+.IP
+.EX
+aux/dc pot.dc
+.EE
+.PP
+A rule for a
+.IR mkfile ,
+to go before those in
+.IR da (8):
+.IP
+.EX
+%.da:	%.dc
+	aux/dc $stem.dc >$target
+.EE
+.SH SOURCE
+.B /sys/src/cmd/aux/dc.c
+.SH SEE ALSO
+.IR 2c (1),
+.IR draw (3),
+.IR color (6),
+.IR da (8)
+.SH DIAGNOSTICS
+Errors are reported with the line, and only the first.
+.SH BUGS
+Programs with a pixel part can't be written, only in the text of
+.IR da (8).

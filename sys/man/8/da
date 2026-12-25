@@ -22,6 +22,8 @@ It makes the checks that the draw device makes,
 and reports what the device would refuse, with the line.
 .PP
 Nothing else reads the text.
+.IR Dc (8)
+writes it from a language like C.
 A client has the bytes in its binary, usually by
 .B aux/data2s
 (see Examples),
@@ -293,4 +295,5 @@ $O.out:	main.$O lit.prog.$O
 .IR mk (1),
 .IR draw (3),
 .IR color (6),
-.IR drawprog (6)
+.IR drawprog (6),
+.IR dc (8)
