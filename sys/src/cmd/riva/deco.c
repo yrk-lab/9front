@@ -1457,10 +1457,22 @@ barfloat(Mouse *m)
 		}
 		return 1;
 	}
+	return barpush(m);
+}
+
+/* the mouse pushed against the top, the bar away: down it comes, 1 */
+int
+barpush(Mouse *m)
+{
+	vlong now;
+
+	if(bar == nil || floating)
+		return 0;
 	if(m->buttons || m->xy.y > curmon->r.min.y || !away()){
 		pushes = 0;
 		return 0;
 	}
+	now = nsec()/1000000;
 	if(pushes > 0 && now-lastpush < Pushtime && abs(m->xy.x-lastxy.x) <= 2)
 		pushes++;
 	else{

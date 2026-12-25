@@ -70,6 +70,7 @@ Rectangle	barsize(Point, Point, Point);
 void	drawborder(Rectangle, Image*);
 int	bardrag(Window*, Point);
 int	barfloat(Mouse*);
+int	barpush(Mouse*);
 void	barsink(void);
 void	barshow(int);
 void	barpeek(Window*);

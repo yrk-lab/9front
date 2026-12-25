@@ -224,6 +224,8 @@ Over a fullscreen window the bar is away; pushing the mouse on
 against the top of the screen brings it down, floating over the
 window with its shadow, and it works there as ever; a second after
 the mouse leaves it, it goes back up.
+It comes down so too while an item of the button 3 menu waits for a
+click, and then stays until that.
 Button 2 on its label there leaves fullscreen.
 Super-Tab, with Super held, puts a focus coloured frame over the
 next window down the stack, and again over the next; Super-Shift-Tab

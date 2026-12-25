@@ -1483,6 +1483,8 @@ sweep(Window *w, Point *start)
 		while(mouse->buttons == 0){
 			sizehint(w, mouse->xy);
 			readmouse(mousectl);
+			setmon(monat(mouse->xy));
+			barpush(mouse);
 		}
 		p0 = onscreen(mouse->xy);
 		but = menubut;
@@ -1994,8 +1996,11 @@ pointat(int wait, int *d)
 
 	menuing = TRUE;
 	riosetcursor(&sightcursor);
-	while(mouse->buttons == 0)
+	while(mouse->buttons == 0){
 		readmouse(mousectl);
+		setmon(monat(mouse->xy));
+		barpush(mouse);
+	}
 	w = nil;
 	e = -1;
 	if(mouse->buttons == menubut){
