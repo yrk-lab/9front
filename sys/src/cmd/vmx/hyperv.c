@@ -8,9 +8,13 @@
  * The part of the Hyper-V interface (Microsoft's Hypervisor Top Level
  * Functional Specification) that saves Windows most of its exits: a page
  * from which it works out the time by itself, instead of reading the ACPI
- * timer, a word that saves it telling the local APIC the end of each
- * interrupt, and timers that take fewer exits than the RTC.  There are no
+ * timer, and timers that take fewer exits than the RTC.  There are no
  * hypercalls and no synthetic devices.
+ *
+ * The assist word stays 0, so the guest tells the end of every interrupt.
+ * Setting its bit 0 would save that exit, but Windows clears the bit with a
+ * plain BTR, not a locked one: whoever takes the bit back while the guest
+ * runs cannot know whether the guest saw it set, and the end gets lost.
  */
 
 int hyperv;
@@ -399,11 +403,8 @@ hypervmsr(int rd, u32int n, uvlong *val)
 			break;
 		}
 		assist = *val;
-		apicassist(nil);
-		p = page(assist);
-		if(p != nil)
+		if(p = page(assist), p != nil)
 			memset(p, 0, BY2PG);
-		apicassist((u32int*)p);
 		break;
 	default:
 		return 0;

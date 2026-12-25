@@ -78,7 +78,6 @@ int apicack(int);
 int lapictpr(int);
 uvlong apicmsr(int, int, uvlong);
 uvlong apicfreq(void);
-void apicassist(u32int *);
 void apicmsg(int);
 int hypervautoeoi(int);
 void hypervadvance(void);

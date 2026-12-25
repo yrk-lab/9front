@@ -98,53 +98,8 @@ struct Ioapic {
 };
 static Ioapic ioapic;
 
-/*
- * Hyper-V's assist word: bit 0 set says that the guest need not tell the
- * end of the interrupt, clearing the bit will do.  We set it before the
- * cpu gets the interrupt, as the guest may be done with it before we hear
- * that it was taken.
- */
-static u32int *assist;
-static int assisted;	/* the bit was set, and what became of it is not known yet */
-static int assistend = -1;	/* this vector is over, though we have not heard that it was taken */
-enum { ANO, AOFFER, AACK };
-
-static void isrdone(void);
-static void bitset(u32int*, int, int);
-
 static int picout, picvec;	/* what the 8259s present */
 static int irqsrc;	/* who gave irqactive: 0 nobody, 1 the 8259s, 2 the local APIC */
-
-/*
- * See whether the guest has ended the interrupt by the assist word, and if
- * not, take the bit back: it has to tell, as something waits for the end.
- */
-static void
-unassist(void)
-{
-	u32int w;
-	int a;
-
-	a = assisted;
-	if(a == ANO)
-		return;
-	assisted = ANO;
-	do{
-		w = *assist;
-		if((w & 1) == 0){
-			if(a == AACK)
-				isrdone();
-			else{
-				/* the same vector may come again before the ack */
-				assistend = irqactive;
-				bitset(lapic.irr, irqactive, 0);
-				irqactive = -1;
-				irqsrc = 0;
-			}
-			return;
-		}
-	}while(!acasl((Along*)assist, w, w & ~1));
-}
 
 enum { LVTCMCI, LVTTIMER, LVTTHERM, LVTPERF, LVTLINT0, LVTLINT1, LVTERROR };
 
@@ -208,25 +163,6 @@ lapicbest(void)
 	return v;
 }
 
-/* set the assist bit for vector v, about to be posted, if nothing will wait for its end */
-static void
-offerassist(int v)
-{
-	u32int w;
-	int i;
-
-	if(assist == nil || assisted != ANO || bitget(lapic.tmr, v) || bitget(lapic.again, v)
-	|| hypervautoeoi(v) || bithigh(lapic.isr) >= 0)
-		return;
-	for(i = 0; i < nelem(lapic.irr); i++)
-		if((lapic.irr[i] & ~(i == v >> 5 ? 1 << (v & 31) : 0)) != 0)
-			return;
-	assisted = AOFFER;
-	do
-		w = *assist;
-	while(!acasl((Along*)assist, w, w | 1));
-}
-
 /*
  * Decide what the cpu sees: the local APIC's best vector, else the
  * 8259s' (straight, or through LINT0 in ExtINT mode).
@@ -261,10 +197,6 @@ intrupdate(void)
 		src = 1;
 	}
 	if(v >= 0 && (irqactive != v || irqsrc != src)){
-		if(assisted == AOFFER)
-			unassist();
-		if(src == 2)
-			offerassist(v);
 		if(ctl("irq %d", v) < 0)
 			sysfatal("ctl: %r");
 		if(state == VMHALT)
@@ -274,8 +206,6 @@ intrupdate(void)
 		if(src == 2)
 			bitset(lapic.posted, v, 1);
 	}else if(v < 0 && irqactive >= 0){
-		if(assisted == AOFFER)
-			unassist();
 		if(ctl("irq") < 0)
 			sysfatal("ctl: %r");
 		irqactive = -1;
@@ -296,10 +226,6 @@ picoutput(int on, int vec)
 int
 apicack(int n)
 {
-	if(n >= 0 && n == assistend){
-		assistend = -1;
-		return 1;
-	}
 	if(irqsrc != 2)
 		return 0;
 	irqactive = -1;
@@ -310,8 +236,6 @@ apicack(int n)
 		bitset(lapic.posted, n, 0);
 		if(!hypervautoeoi(n))
 			bitset(lapic.isr, n, 1);
-		if(assisted == AOFFER)
-			assisted = AACK;
 	}
 	intrupdate();
 	return 1;
@@ -320,7 +244,6 @@ apicack(int n)
 static void
 lapicaccept(int v, int level)
 {
-	unassist();
 	if(v < 16){
 		lapic.esr |= 1<<6;	/* received illegal vector */
 		return;
@@ -598,7 +521,6 @@ isrdone(void)
 static void
 lapiceoi(void)
 {
-	unassist();
 	isrdone();
 	intrupdate();
 }
@@ -662,7 +584,6 @@ lapicreset(void)
 static u32int
 lapicread(u32int off)
 {
-	unassist();
 	switch(off){
 	case LID: return lapic.id;
 	case LVER: return 6 << 16 | 0x14;	/* 7 LVT entries, integrated APIC */
@@ -803,14 +724,6 @@ apicmsg(int v)
 {
 	if(lapicon())
 		lapicaccept(v, 0);
-}
-
-/* where the guest wants the assist word, or nil */
-void
-apicassist(u32int *p)
-{
-	unassist();
-	assist = p;
 }
 
 /* IA32_APIC_BASE */
