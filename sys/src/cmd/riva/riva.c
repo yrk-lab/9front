@@ -1431,6 +1431,8 @@ enum
 };
 
 static int	sizeat(Window*, Point, Rectangle*, int*);
+static Rectangle	cascade(Rectangle);
+static Rectangle	freearea(Window*, Point);
 static int	sweepclick;	/* Resize's sweep ended in a click, */
 static Point	sweepat;	/* there */
 
@@ -2161,11 +2163,28 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 		return Pspace;
 	}
 	if(v != nil){
-		*r = v->screenr;
+		*r = cascade(v->screenr);
 		return Pwin;
 	}
 	*r = freearea(w, p);
 	return Pback;
+}
+
+/*
+ * r moved on as the window command's windows are, 16 down and right,
+ * or back where that would leave the desktop
+ */
+static Rectangle
+cascade(Rectangle r)
+{
+	Point d;
+
+	d = Pt(16, 16);
+	if(r.max.x+d.x > deskr.max.x)
+		d.x = r.min.x-d.x >= deskr.min.x? -d.x : 0;
+	if(r.max.y+d.y > deskr.max.y)
+		d.y = r.min.y-d.y >= deskr.min.y? -d.y : 0;
+	return rectaddpt(r, d);
 }
 
 /*

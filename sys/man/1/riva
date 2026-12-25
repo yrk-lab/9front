@@ -332,7 +332,9 @@ is hollow with corner brackets, its cursor has a corner, and the
 window being resized stays put, without its marks, until the button
 is let go.
 A click instead of a sweep sizes it by what it lands on: on another
-window, to that window's size; on the backdrop, to the largest
+window, to that window's size, 16 down and right of it as the
+.I window
+command's windows are; on the backdrop, to the largest
 space around the click that no other window covers; on a desktop on
 the bar, to the whole desktop and onto
 that desktop; on a fullscreen space or the
