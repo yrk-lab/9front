@@ -246,22 +246,25 @@ struct Memprogtris
 	Memprog	*p;
 	u32int	*arg;
 	uchar	*v;	/* the vertices, p->vsize bytes each */
+	ulong	nv;	/* in v */
 	uchar	*i;	/* 2-byte little-endian indices of vertices, or nil */
 	ulong	base;	/* added to each */
 	ulong	first;	/* the first to use, of the indices or vertices */
 	ulong	n;	/* how many */
 
-	ulong	next;
-	void	*done;	/* vertices the program has run on, */
-	ulong	lo;	/* from this number on, */
-	int	ndone;
-	int	each;	/* or one for each index */
+	ulong	next;	/* after the batch */
+	int	nin;	/* indices in the batch */
+	int	in;	/* of them, those that v has had */
+	void	*done;	/* the batch's vertices, after the program */
+	ushort	*at;	/* where in done each index's is */
+	ushort	*where;	/* and that of each vertex an index can name */
 	void	*regs;
 };
 
 enum
 {
 	Memprogmin	= 9,	/* a triangle can become three */
+	Memprogmax	= 3*4096,	/* vertices taken at a time */
 };
 
 extern Memprog*	allocmemprog(uchar*, ulong, char*, int*);

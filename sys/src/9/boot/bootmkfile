@@ -21,6 +21,8 @@ BOOTFSPROTOS=\
 $CONF.bootfs.paq bootfs.paq:D:	$BOOTFSPROTOS `{disk/mkfs -aos / $BOOTFSPROTOS >[2]/dev/null}
 	mkdir -p $CONF.bootfs
 	disk/mkfs -s / -d $CONF.bootfs $BOOTFSPROTOS
+	# boot must get in, whatever the modes of where this was built
+	chmod a+rx `{du $CONF.bootfs | awk '{print $2}'}
 	@{
 		cd $CONF.bootfs/$objtype/bin
 		#strip * */* */*/* >[2]/dev/null || status=''

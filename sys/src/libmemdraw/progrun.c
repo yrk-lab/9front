@@ -15,7 +15,7 @@
 enum
 {
 	W	= 32,	/* vertices at a time */
-	Batch	= 3*1024,	/* indices at a time */
+	Batch	= Memprogmax,	/* indices at a time */
 
 	/* what a program gives for a vertex */
 	Px	= 0,
@@ -37,6 +37,7 @@ struct Progvert
 {
 	Vertex	v;	/* but for q */
 	int	how;
+	int	index;	/* that named it */
 	u32int	x[Nout];
 };
 
@@ -323,37 +324,35 @@ run(Regs *r, uchar **v, Progvert *o, int n)
 	project(r, o, n);
 }
 
-/* the number of the vertex that index k names */
-static ulong
-vertexof(Memprogtris *m, ulong k)
-{
-	k += m->first;
-	if(m->i != nil)
-		k = m->i[2*(uvlong)k] | m->i[2*(uvlong)k+1]<<8;
-	return k + m->base;
-}
-
 /*
- * Run the program for the n indices from next on: on every vertex from
- * the lowest to the highest, once, or for each index if those are many
- * more.
+ * Run the program for the n indices from next on, once on each vertex
+ * they name. Where a vertex went is looked up in where[], which is
+ * never cleared: an entry holds only if done[] there is of that index.
  */
 static int
 batch(Memprogtris *m, int n)
 {
 	Memprog *p;
+	Progvert *o;
 	Regs *r;
 	Reg *g;
-	uchar *v[W];
-	ulong lo, hi, k, nr;
-	int i, j;
+	uchar *v[W], *b;
+	ulong nr, nd;
+	uvlong k;
+	int i, j, at, ndone;
 
 	p = m->p;
 	if(m->regs == nil){
 		nr = p->ntemp[0] + p->n[Hfield] + p->n[Hpass] + 1 + Nwork;
 		m->regs = malloc(sizeof(Regs) + nr*sizeof(Reg));
-		m->done = malloc(2*Batch*sizeof(Progvert));
-		if(m->regs == nil || m->done == nil)
+		nd = m->nv < m->n ? m->nv : m->n;
+		if(nd > Batch)
+			nd = Batch;
+		m->done = malloc(nd*sizeof(Progvert));
+		m->at = malloc(Batch*sizeof(ushort));
+		if(m->i != nil)
+			m->where = malloc(65536*sizeof(ushort));
+		if(m->regs == nil || m->done == nil || m->at == nil || m->i != nil && m->where == nil)
 			return -1;
 		r = m->regs;
 		g = (Reg*)(r+1);
@@ -369,25 +368,32 @@ batch(Memprogtris *m, int n)
 		r->work = g;
 	}
 	r = m->regs;
-	lo = ~0;
-	hi = 0;
+	o = m->done;
+	ndone = 0;
+	j = 0;
 	for(i=0; i<n; i++){
-		k = vertexof(m, m->next+i);
-		if(k < lo)
-			lo = k;
-		if(k > hi)
-			hi = k;
-	}
-	m->lo = lo;
-	m->each = hi-lo >= 2*n;
-	m->ndone = m->each ? n : hi-lo+1;
-	for(i=0; i<m->ndone; i+=j){
-		for(j=0; j<W && i+j<m->ndone; j++){
-			k = m->each ? vertexof(m, m->next+i+j) : lo+i+j;
-			v[j] = m->v + (uvlong)k*p->vsize;
+		k = (uvlong)m->first + m->next + i;
+		if(m->i != nil){
+			b = m->i + 2*k;
+			k = b[0] | b[1]<<8;
+			at = m->where[k];
+			if(at < ndone+j && o[at].index == k){
+				m->at[i] = at;
+				continue;
+			}
+			m->where[k] = ndone+j;
+			o[ndone+j].index = k;
 		}
-		run(r, v, (Progvert*)m->done+i, j);
+		m->at[i] = ndone+j;
+		v[j++] = m->v + (k + m->base)*p->vsize;
+		if(j == W){
+			run(r, v, o+ndone, j);
+			ndone += j;
+			j = 0;
+		}
 	}
+	if(j > 0)
+		run(r, v, o+ndone, j);
 	return 0;
 }
 
@@ -508,40 +514,40 @@ int
 memprogtris(Memprogtris *m, Vertex *v, int nv)
 {
 	Progvert *t[3], o[5];
-	ulong fcr, k;
-	int i, j, n, got;
+	ulong fcr;
+	int j, k, got;
 
 	got = 0;
 	fcr = _progenter();
-	while(got == 0 && m->next < m->n){
-		n = Batch;
-		if(n > nv/3)
-			n = nv/3 - nv/3%3;
-		if(n > m->n - m->next)
-			n = m->n - m->next;
-		if(batch(m, n) < 0){
-			got = -1;
-			break;
+	for(;;){
+		if(m->in == m->nin){
+			if(got > 0 || m->next == m->n)
+				break;
+			m->in = 0;
+			m->nin = m->n - m->next < Batch ? m->n - m->next : Batch;
+			if(batch(m, m->nin) < 0){
+				got = -1;
+				break;
+			}
+			m->next += m->nin;
 		}
-		for(i=0; i<n; i+=3){
-			for(j=0; j<3; j++){
-				k = m->each != 0 ? i+j : vertexof(m, m->next+i+j) - m->lo;
-				t[j] = (Progvert*)m->done + k;
-			}
-			if(((t[0]->how | t[1]->how | t[2]->how) & Cut) == 0){
-				if(((t[0]->how | t[1]->how | t[2]->how) & Off) == 0){
-					finish(v+got, t[0], t[1], t[2]);
-					got += 3;
-				}
-				continue;
-			}
-			k = clipped(m->regs, t, o);
-			for(j=2; j<k; j++){
-				finish(v+got, &o[0], &o[j-1], &o[j]);
+		if(got+Memprogmin > nv)
+			break;
+		for(j=0; j<3; j++)
+			t[j] = (Progvert*)m->done + m->at[m->in+j];
+		m->in += 3;
+		if(((t[0]->how | t[1]->how | t[2]->how) & Cut) == 0){
+			if(((t[0]->how | t[1]->how | t[2]->how) & Off) == 0){
+				finish(v+got, t[0], t[1], t[2]);
 				got += 3;
 			}
+			continue;
 		}
-		m->next += n;
+		k = clipped(m->regs, t, o);
+		for(j=2; j<k; j++){
+			finish(v+got, &o[0], &o[j-1], &o[j]);
+			got += 3;
+		}
 	}
 	_progleave(fcr);
 	return got;
@@ -552,6 +558,10 @@ memprogdone(Memprogtris *m)
 {
 	free(m->regs);
 	free(m->done);
+	free(m->at);
+	free(m->where);
 	m->regs = nil;
 	m->done = nil;
+	m->at = nil;
+	m->where = nil;
 }
