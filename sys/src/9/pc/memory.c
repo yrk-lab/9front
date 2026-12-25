@@ -469,6 +469,40 @@ ramscan(uintptr pa, uintptr top, uintptr chunk)
 /*
  * Sort out initial memory map and discover RAM.
  */
+/*
+ * Sandy Bridge's graphics cannot access these pages, nor the first MB
+ * (Linux commit a9acc5365dbd): an image there hangs the machine when
+ * the GPU draws on it.  Nobody gets them.
+ */
+uvlong snbbad[] = {
+	0x20050000, 0x20110000, 0x20130000, 0x20138000, 0x40004000,
+};
+int nsnbbad = nelem(snbbad);
+
+static void
+snbexclude(void)
+{
+	ulong id;
+	int i;
+
+	/* PCI is not set up yet: 0.2.0's vendor and device */
+	outl(0xCF8, 0x80000000 | 2<<11);
+	id = inl(0xCFC);
+	outl(0xCF8, 0);
+	switch(id & 0xFFFFFFFF){
+	case 0x01028086: case 0x01068086: case 0x010a8086:
+	case 0x01128086: case 0x01168086: case 0x01228086: case 0x01268086:
+		break;
+	default:
+		return;
+	}
+	if(getconf("*snbbad") != nil)	/* a test: leave them in */
+		return;
+	for(i = 0; i < nelem(snbbad); i++)
+		memreserve(snbbad[i], BY2PG);
+	print("memory: 5 pages kept from Sandy Bridge's graphics\n");
+}
+
 extern void watchdogmem(void);
 
 void
@@ -521,6 +555,7 @@ meminit0(void)
 	if(e820scan() < 0)
 		ramscan(MemMin, -((uintptr)MemMin), 4*MB);
 
+	snbexclude();
 	watchdogmem();
 
 	/*

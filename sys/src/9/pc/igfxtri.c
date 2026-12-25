@@ -281,6 +281,24 @@ tlbinval(void)
 		print("igfx: the TLB invalidation did not finish\n");
 }
 
+/* TEST: say so, and leave time for a log elsewhere to get it */
+static void
+badpage(uvlong pa, ulong ga)
+{
+	extern uvlong snbbad[];
+	extern int nsnbbad;
+	int i;
+
+	for(i = 0; i < nsnbbad; i++)
+		if(pa == snbbad[i])
+			break;
+	if(i == nsnbbad && pa >= MB)
+		return;
+	print("igfx: the GPU gets page %#llux, in a mapping at %#lux\n", pa, ga);
+	if(islo())
+		tsleep(&up->sleep, return0, nil, 5000);
+}
+
 static void
 gttwrite(ulong ga, uintptr p, uintptr e)
 {
@@ -291,6 +309,7 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
+		badpage(pa, ga);
 		*g++ = (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
 	}
 	USED(*(g-1));	/* posted: read one back */
