@@ -292,11 +292,13 @@ TEXT islo(SB), 1, $-4
 TEXT splhi(SB), 1, $-4
 	MRS	DAIF, R0
 	MSR	$0x2, DAIFSet
+	MOV	R30, 8(R27)		/* save caller pc in m->splpc */
 	RETURN
 
 TEXT splfhi(SB), 1, $-4
 	MRS	DAIF, R0
 	MSR	$0x3, DAIFSet
+	MOV	R30, 8(R27)		/* save caller pc in m->splpc */
 	RETURN
 
 TEXT spllo(SB), 1, $-4
@@ -310,6 +312,9 @@ TEXT splflo(SB), 1, $-4
 
 TEXT splx(SB), 1, $-4
 	MSR	R0, DAIF
+	RETURN
+
+TEXT spldone(SB), 1, $-4		/* end marker for devkprof.c */
 	RETURN
 
 TEXT idlehands(SB), 1, $-4
