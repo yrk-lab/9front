@@ -252,10 +252,9 @@ struct Memprogtris
 	ulong	n;	/* how many */
 
 	ulong	next;
-	void	*done;	/* vertices the program has run on, */
-	ulong	lo;	/* from this number on, */
-	int	ndone;
-	int	each;	/* or one for each index */
+	void	*done;	/* the batch's vertices, after the program */
+	ushort	*at;	/* where in done each index's is */
+	ushort	*where;	/* and that of each vertex an index can name */
 	void	*regs;
 };
 
