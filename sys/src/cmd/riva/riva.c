@@ -2125,7 +2125,8 @@ confirmexit(void)
 
 /*
  * what a click at p means to Resize of w, or New if w is nil:
- * another window's size, the desktop's, the desktop's on desktop
+ * another window's size, the largest free space around p, the
+ * desktop's on desktop
  * *d on the bar (w's own monitor's only), or fullscreen for a
  * fullscreen space or the bar's +; *r the size
  */
@@ -2163,8 +2164,69 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 		*r = v->screenr;
 		return Pwin;
 	}
-	*r = deskr;
+	*r = freearea(w, p);
 	return Pback;
+}
+
+/*
+ * the largest rectangle of the desktop shown around p that no window
+ * but w lies over: of those bounded by the desktop's and the windows'
+ * edges, the one of most area
+ */
+static Rectangle
+freearea(Window *w, Point p)
+{
+	Rectangle o[Maxwin], best, r;
+	int xs[2*Maxwin+2], i, j, k, n, nx, y0, y1;
+	vlong a, besta;
+	Window *v;
+
+	n = 0;
+	for(i=0; i<nwindow && n<Maxwin; i++){
+		v = window[i];
+		if(v == w || v->deleted || !onmon(v) || v->desk != curdesk || Dx(v->screenr) <= 0)
+			continue;
+		if(rectXrect(v->screenr, deskr))
+			o[n++] = v->screenr;
+	}
+	nx = 0;
+	xs[nx++] = deskr.min.x;
+	xs[nx++] = deskr.max.x;
+	for(i=0; i<n; i++){
+		xs[nx++] = o[i].min.x;
+		xs[nx++] = o[i].max.x;
+	}
+	best = deskr;
+	besta = -1;
+	for(i=0; i<nx; i++)
+		for(j=0; j<nx; j++){
+			r.min.x = max(xs[i], deskr.min.x);
+			r.max.x = min(xs[j], deskr.max.x);
+			if(r.min.x > p.x || r.max.x <= p.x)
+				continue;
+			y0 = deskr.min.y;
+			y1 = deskr.max.y;
+			for(k=0; k<n; k++){
+				if(o[k].max.x <= r.min.x || o[k].min.x >= r.max.x)
+					continue;
+				if(o[k].max.y <= p.y)
+					y0 = max(y0, o[k].max.y);
+				else if(o[k].min.y > p.y)
+					y1 = min(y1, o[k].min.y);
+				else
+					break;
+			}
+			if(k < n)
+				continue;
+			r.min.y = y0;
+			r.max.y = y1;
+			a = (vlong)Dx(r)*Dy(r);
+			if(a > besta){
+				besta = a;
+				best = r;
+			}
+		}
+	return best;
 }
 
 /* w sized by a click at p, as sizeat says */
@@ -2242,7 +2304,7 @@ newwin(void)
 
 /*
  * Resize: the window clicked, then its new size swept, or clicked:
- * on another window, its size; on the backdrop, the desktop's; on
+ * on another window, its size; on the backdrop, the free space; on
  * a desktop on the bar, that and on that desktop; on a fullscreen
  * space or the bar's +, fullscreen; on itself fullscreen, back.
  * A click on a fullscreen space on the bar picks its window
