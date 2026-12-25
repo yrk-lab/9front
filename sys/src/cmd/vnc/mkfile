@@ -23,6 +23,7 @@ SOFILES=\
 
 COFILES=\
 	draw.$O\
+	scale.$O\
 	kbdv.$O\
 	color.$O\
 	wsys.$O\

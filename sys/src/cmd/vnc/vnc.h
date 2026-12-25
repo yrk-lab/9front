@@ -38,6 +38,7 @@ struct Vnc {
 	char		*name;
 	char		*srvaddr;
 	int		vers;
+	int		macos;		/* the server is macOS itself */
 
 	int		canresize;
 	struct {

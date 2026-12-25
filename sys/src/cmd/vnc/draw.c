@@ -15,32 +15,212 @@ static struct {
 	"xdesktopsize",	EncXDesktopSize,
 };
 
-static	uchar	*pixbuf;
-static	uchar	*linebuf;
-static	int	vpixb;
-static	int	pixb;
-static	void	(*pixcp)(uchar*, uchar*);
-static double scalex;
-static double scaley;
+/*
+ * all of the server's screen, in the format of chan.
+ * the lock on the display covers its size and moves in it.
+ */
+static	uchar	*fb;
+static	int	stride;
+static	ulong	chan;
+
+static	uchar	*linebuf;	/* for cvtpixels */
+static	uchar	*winbuf;	/* rectangle on its way to the window */
+static	long	nwinbuf;
+static	Image	*winimage;	/* for windows of another format than chan */
+static	Rectangle	view;	/* where fb is in the window, when scaled */
+static	int	updating;	/* an update is arriving */
+static	int	wantfull;	/* ask for everything after it */
+static	Rectangle	asked;	/* what the server keeps us up to date with */
+
+int	vpixb;
+int	pixb;
+void	(*pixcp)(uchar*, uchar*);
+
+uchar*
+fbaddr(Point p)
+{
+	return fb + p.y*stride + p.x*pixb;
+}
+
+static uchar*
+getwinbuf(long n)
+{
+	if(n > nwinbuf){
+		free(winbuf);
+		winbuf = malloc(n);
+		if(winbuf == nil)
+			sysfatal("malloc: %r");
+		nwinbuf = n;
+	}
+	return winbuf;
+}
 
 static void
-vncsetscale(Vnc *v)
+allocfb(Vnc *v)
 {
-	scalex = (v->dim.max.x - v->dim.min.x) / (double)(screen->r.max.x - screen->r.min.x);
-	scaley = (v->dim.max.y - v->dim.min.y) / (double)(screen->r.max.y - screen->r.min.y);
-	if(verbose > 1) fprint(2, "scaling %fx%f\n", scalex, scaley);
+	free(fb);
+	free(linebuf);
+	stride = v->dim.max.x * pixb;
+	fb = mallocz(stride * v->dim.max.y + 1, 1);	/* + 1: may be empty */
+	linebuf = malloc(v->dim.max.x * vpixb + 1);
+	if(fb == nil || linebuf == nil)
+		sysfatal("can't allocate frame buffer: %r");
+}
+
+/*
+ * a server whose display is asleep may say that it has size 0,
+ * until it wakes up
+ */
+static int
+isempty(Rectangle r)
+{
+	return Dx(r) <= 0 || Dy(r) <= 0;
+}
+
+/*
+ * fit the server's screen in the window, keeping its shape
+ */
+static void
+setview(Vnc *v)
+{
+	Point d, w;
+
+	d = v->dim.max;
+	if(isempty(v->dim))
+		d = Pt(1, 1);
+	w = Pt(Dx(screen->r), Dy(screen->r));
+	if((vlong)w.x*d.y <= (vlong)w.y*d.x)
+		view.max = Pt(w.x, (vlong)w.x*d.y/d.x);
+	else
+		view.max = Pt((vlong)w.y*d.x/d.y, w.y);
+	if(view.max.x < 1)
+		view.max.x = 1;
+	if(view.max.y < 1)
+		view.max.y = 1;
+	setscale(d, view.max);
+	view.min = divpt(subpt(w, view.max), 2);
+	view.max = addpt(view.min, view.max);
+	if(verbose > 1)
+		fprint(2, "scaling %P to %R\n", d, view);
+}
+
+/* points in the window to points on the server's screen, and back */
+Point
+winpt(Vnc *v, Point p)
+{
+	if(!autoscale)
+		return p;
+	p = subpt(p, view.min);
+	if(p.x < 0 || p.y < 0)
+		return Pt(-1, -1);
+	return Pt((vlong)p.x*v->dim.max.x/Dx(view), (vlong)p.y*v->dim.max.y/Dy(view));
+}
+
+Point
+srvpt(Vnc *v, Point p)
+{
+	if(!autoscale || isempty(v->dim))
+		return p;
+	p = Pt((vlong)p.x*Dx(view)/v->dim.max.x, (vlong)p.y*Dy(view)/v->dim.max.y);
+	return addpt(p, view.min);
+}
+
+/*
+ * show r of the frame buffer.  called with the display locked.
+ */
+static void
+updatewin(Rectangle r)
+{
+	Rectangle wr;
+	uchar *p;
+	long n;
+	int y, bpl;
+
+	if(isempty(r))
+		return;
+	if(autoscale){
+		r = scalerect(r);
+		if(Dx(r) <= 0 || Dy(r) <= 0)
+			return;
+		wr = rectaddpt(r, addpt(view.min, screen->r.min));
+		n = Dx(r)*Dy(r)*pixb;
+		p = getwinbuf(n);
+		scale((ulong*)p, r);
+	}else{
+		if(!rectclip(&r, rectsubpt(screen->r, screen->r.min)))
+			return;
+		wr = rectaddpt(r, screen->r.min);
+		bpl = Dx(r)*pixb;
+		n = bpl*Dy(r);
+		if(bpl == stride)
+			p = fbaddr(r.min);
+		else{
+			p = getwinbuf(n);
+			for(y = r.min.y; y < r.max.y; y++)
+				memmove(p + (y-r.min.y)*bpl, fbaddr(Pt(r.min.x, y)), bpl);
+		}
+	}
+
+	/*
+	 * loads fail only because of a resize, which draws it all again
+	 */
+	if(screen->chan == chan){
+		if(loadimage(screen, wr, p, n) != n && verbose)
+			fprint(2, "loadimage %R: %r\n", wr);
+		return;
+	}
+	if(winimage == nil || !rectinrect(r, winimage->r)){
+		freeimage(winimage);
+		winimage = allocimage(display, Rpt(ZP, r.max), chan, 0, DNofill);
+		if(winimage == nil)
+			sysfatal("allocimage: %r");
+	}
+	loadimage(winimage, r, p, n);
+	draw(screen, wr, winimage, nil, r.min);
+}
+
+static void
+updatescreen(Rectangle r)
+{
+	lockdisplay(display);
+	updatewin(r);
+	unlockdisplay(display);
+}
+
+/*
+ * draw the whole window, after a resize.  called with the display locked.
+ */
+void
+redraw(Vnc *v)
+{
+	Rectangle r;
+
+	if(autoscale){
+		setview(v);
+		/* black bars around it */
+		r = rectaddpt(view, screen->r.min);
+		draw(screen, Rpt(screen->r.min, Pt(screen->r.max.x, r.min.y)), display->black, nil, ZP);
+		draw(screen, Rpt(Pt(screen->r.min.x, r.max.y), screen->r.max), display->black, nil, ZP);
+		draw(screen, Rpt(screen->r.min, Pt(r.min.x, screen->r.max.y)), display->black, nil, ZP);
+		draw(screen, Rpt(Pt(r.max.x, screen->r.min.y), screen->r.max), display->black, nil, ZP);
+	}
+	updatewin(v->dim);
+	flushimage(display, 1);
 }
 
 static void
 vncsetdim(Vnc *v, Rectangle dim)
 {
-	v->dim = rectsubpt(dim, dim.min);
-	linebuf = realloc(linebuf, v->dim.max.x * vpixb);
-	pixbuf = realloc(pixbuf, v->dim.max.x * pixb * v->dim.max.y);
-	if(linebuf == nil || pixbuf == nil)
-		sysfatal("can't allocate pix decompression storage");
+	dim = rectsubpt(dim, dim.min);
 	lockdisplay(display);
-	adjustwin(v, 0);
+	if(!eqrect(dim, v->dim)){
+		v->dim = dim;
+		allocfb(v);
+		redraw(v);
+		wantfull = 1;
+	}
+	if(!autoscale)
+		adjustwin(v, 0);
 	unlockdisplay(display);
 }
 
@@ -82,17 +262,19 @@ sendencodings(Vnc *v)
 	vncunlock(v);
 }
 
+/*
+ * ask for a server screen of the window's size
+ */
 void
-requestupdate(Vnc *v, int incremental)
+senddim(Vnc *v)
 {
 	Rectangle r;
 
 	lockdisplay(display);
-	flushimage(display, 1);
-	r = autoscale ? v->dim : rectsubpt(screen->r, screen->r.min);
+	r = rectsubpt(screen->r, screen->r.min);
 	unlockdisplay(display);
 	vnclock(v);
-	if(incremental == 0 && (v->canresize&2)!=0 && !eqrect(r, v->dim)){
+	if((v->canresize&2) != 0 && !eqrect(r, v->dim)){
 		vncwrchar(v, MSetDesktopSize);
 		vncwrchar(v, 0);
 		vncwrpoint(v, r.max);
@@ -101,107 +283,114 @@ requestupdate(Vnc *v, int incremental)
 		vncwrlong(v, v->screen[0].id);
 		vncwrrect(v, r);
 		vncwrlong(v, v->screen[0].flags);
-	} else 
-		rectclip(&r, v->dim);
+		vncflush(v);
+	}
+	vncunlock(v);
+}
+
+void
+requestupdate(Vnc *v, int incremental)
+{
+	Rectangle r;
+
+	lockdisplay(display);
+	r = v->dim;
+	if(!autoscale)
+		rectclip(&r, rectsubpt(screen->r, screen->r.min));
+	if(!incremental)
+		asked = r;
+	else
+		rectclip(&asked, r);
+	unlockdisplay(display);
+	vnclock(v);
+	if(updating && v->macos){
+		/* it would ignore the request */
+		if(!incremental)
+			wantfull = 1;
+		vncunlock(v);
+		return;
+	}
 	vncwrchar(v, MFrameReq);
-	vncwrchar(v, autoscale ? 0 : incremental);
+	vncwrchar(v, incremental);
 	vncwrrect(v, r);
 	vncflush(v);
 	vncunlock(v);
 }
 
-static Rectangle
-clippixbuf(Rectangle r, int maxx, int maxy)
+/*
+ * is all that the window shows up to date?
+ * called with the display locked.
+ */
+int
+haveall(Vnc *v)
 {
-	int y, h, stride1, stride2;
+	Rectangle r;
 
-	if(r.min.x > maxx || r.min.y > maxy){
-		r.max.x = 0;
-		return r;
-	}
-	if(r.max.y > maxy)
-		r.max.y = maxy;
-	if(r.max.x <= maxx)
-		return r;
-
-	stride2 = Dx(r) * pixb;
-	r.max.x = maxx;
-	stride1 = Dx(r) * pixb;
-	h = Dy(r);
-	for(y = 0; y < h; y++)
-		memmove(&pixbuf[y * stride1], &pixbuf[y * stride2], stride1);
-
-	return r;
+	r = v->dim;
+	if(!autoscale)
+		rectclip(&r, rectsubpt(screen->r, screen->r.min));
+	return rectinrect(r, asked);
 }
 
-/* must be called with display locked */
-static void
-updatescreen(Rectangle r)
+void
+fillrect(Rectangle r, uchar *color)
 {
-	int b, bb;
+	int x, y, n;
+	uchar *p, *d;
 
-	lockdisplay(display);
-	if(r.max.x > Dx(screen->r) || r.max.y > Dy(screen->r)){
-		r = clippixbuf(r, Dx(screen->r), Dy(screen->r));
-		if(r.max.x == 0){
-			unlockdisplay(display);
-			return;
-		}
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		return;
+	p = d = fbaddr(r.min);
+	for(x = r.min.x; x < r.max.x; x++){
+		(*pixcp)(d, color);
+		d += pixb;
 	}
-
-	/*
-	 * assume load image fails only because of resize
-	 */
-	b = Dx(r) * pixb * Dy(r);
-	bb = loadimage(screen, rectaddpt(r, screen->r.min), pixbuf, b);
-	if(bb != b && verbose)
-		fprint(2, "loadimage %d on %R for %R returned %d: %r\n", b, rectaddpt(r, screen->r.min), screen->r, bb);
-	unlockdisplay(display);
-}
-
-static void
-fillrect(Rectangle r, int stride, uchar *color)
-{
-	int x, xe, y, off;
-
-	y = r.min.y;
-	off = y * stride;
-	for(; y < r.max.y; y++){
-		xe = off + r.max.x * pixb;
-		for(x = off + r.min.x * pixb; x < xe; x += pixb)
-			(*pixcp)(&pixbuf[x], color);
-		off += stride;
+	n = Dx(r)*pixb;
+	d = p;
+	for(y = r.min.y+1; y < r.max.y; y++){
+		d += stride;
+		memmove(d, p, n);
 	}
 }
 
 static void
-loadbuf(Vnc *v, Rectangle r, int stride)
+loadbuf(Vnc *v, Rectangle r)
 {
-	int off;
-	double x, y, endy;
+	int y;
+	uchar *p;
 
-	if(cvtpixels){
-		y = r.min.y;
-		off = y * stride + r.min.x * pixb;
-		for(; y < r.max.y; y++){
+	p = fbaddr(r.min);
+	for(y = r.min.y; y < r.max.y; y++){
+		if(cvtpixels){
 			vncrdbytes(v, linebuf, Dx(r) * vpixb);
-			(*cvtpixels)(&pixbuf[off], linebuf, Dx(r));
-			off += stride;
-		}
-	}else{
-		y = r.min.y;
-		off = y * stride + r.min.x * pixb;
-		for(; y < r.max.y; y++){
-			vncrdbytes(v, &pixbuf[off], Dx(r) * pixb);
-			off += stride;
-		}
+			(*cvtpixels)(p, linebuf, Dx(r));
+		}else
+			vncrdbytes(v, p, Dx(r) * pixb);
+		p += stride;
 	}
-	if(autoscale){
-		endy = off/(double)stride;
-		for(y = 0; y < endy; y += scaley)
-			for(x = 0; x < stride; x+=scalex)
-				memmove(&pixbuf[(int)(y/scaley)*stride+(int)(x/scalex)/pixb*pixb], &pixbuf[(int)(y)*stride+(int)(x/pixb)*pixb], pixb);
-	}
+}
+
+static void
+copyrect(Rectangle r, Point p)
+{
+	int y, n;
+	Rectangle sr, wr;
+
+	sr = rectaddpt(r, subpt(p, r.min));
+	n = Dx(r)*pixb;
+	lockdisplay(display);
+	if(p.y >= r.min.y)
+		for(y = 0; y < Dy(r); y++)
+			memmove(fbaddr(Pt(r.min.x, r.min.y+y)), fbaddr(Pt(p.x, p.y+y)), n);
+	else
+		for(y = Dy(r)-1; y >= 0; y--)
+			memmove(fbaddr(Pt(r.min.x, r.min.y+y)), fbaddr(Pt(p.x, p.y+y)), n);
+	wr = rectsubpt(screen->r, screen->r.min);
+	if(!autoscale && rectinrect(sr, wr))
+		draw(screen, rectaddpt(r, screen->r.min), screen, nil, addpt(p, screen->r.min));
+	else
+		updatewin(r);
+	unlockdisplay(display);
 }
 
 static Rectangle
@@ -219,34 +408,26 @@ hexrect(ushort u)
 
 
 static void
-dohextile(Vnc *v, Rectangle r, int stride)
+dohextile(Vnc *v, Rectangle r)
 {
 	ulong bg, fg, c;
-	int enc, nsub, sx, sy, w, h, th, tw;
+	int enc, nsub;
 	Rectangle sr, ssr;
 
 	fg = bg = 0;
-	h = Dy(r);
-	w = Dx(r);
-	for(sy = 0; sy < h; sy += HextileDim){
-		th = h - sy;
-		if(th > HextileDim)
-			th = HextileDim;
-		for(sx = 0; sx < w; sx += HextileDim){
-			tw = w - sx;
-			if(tw > HextileDim)
-				tw = HextileDim;
-
-			sr = Rect(sx, sy, sx + tw, sy + th);
+	for(sr.min.y = r.min.y; sr.min.y < r.max.y; sr.min.y += HextileDim){
+		for(sr.min.x = r.min.x; sr.min.x < r.max.x; sr.min.x += HextileDim){
+			sr.max = addpt(sr.min, Pt(HextileDim, HextileDim));
+			rectclip(&sr, r);
 			enc = vncrdchar(v);
 			if(enc & HextileRaw){
-				loadbuf(v, sr, stride);
+				loadbuf(v, sr);
 				continue;
 			}
 
 			if(enc & HextileBack)
 				vncrdcolor(v, (uchar*)&bg);
-			fillrect(sr, stride, (uchar*)&bg);
+			fillrect(sr, (uchar*)&bg);
 
 			if(enc & HextileFore)
 				vncrdcolor(v, (uchar*)&fg);
@@ -258,7 +439,9 @@ dohextile(Vnc *v, Rectangle r, int stride)
 					if(enc & HextileCols)
 						vncrdcolor(v, (uchar*)&c);
 					ssr = rectaddpt(hexrect(vncrdshort(v)), sr.min);
-					fillrect(ssr, stride, (uchar*)&c);
+					if(!rectinrect(ssr, sr))
+						sysfatal("bad encoding from server");
+					fillrect(ssr, (uchar*)&c);
 				}
 			}
 		}
@@ -269,16 +452,16 @@ static void
 dorectangle(Vnc *v)
 {
 	ulong type;
-	long n, stride;
+	long n;
 	ulong color;
 	Point p;
-	Rectangle r, subr, maxr;
+	Rectangle r, subr;
 
 	r = vncrdrect(v);
 	type = vncrdlong(v);
 	switch(type){
 	case EncMouseWarp:
-		mousewarp(r.min);
+		mousewarp(v, r.min);
 		return;
 	case EncDesktopSize:
 		v->canresize |= 1;
@@ -303,53 +486,81 @@ dorectangle(Vnc *v)
 
 	if(!rectinrect(r, v->dim))
 		sysfatal("bad rectangle from server: %R not in %R", r, v->dim);
-	maxr = autoscale ? rectsubpt(v->dim, v->dim.min) : rectsubpt( r, r.min );
-	maxr.max.x = Dx(maxr); maxr.min.x = 0;
-	maxr.max.y = Dy(maxr); maxr.min.y = 0;
-	stride = maxr.max.x * pixb;
-	if(verbose > 2) fprint(2, "maxr.max.x %d; maxr.max.y %d; maxr.min.x %d; maxr.min.y %d, pixb: %d, stride: %ld, type: %lx\n", maxr.max.x, maxr.max.y, maxr.min.x, maxr.min.y, pixb, stride, type);
-
 	switch(type){
 	default:
 		sysfatal("bad rectangle encoding from server: %lx", type);
 		break;
 	case EncRaw:
-		loadbuf(v, maxr, stride);
+		loadbuf(v, r);
 		updatescreen(r);
 		break;
 
 	case EncCopyRect:
 		p = vncrdpoint(v);
-		lockdisplay(display);
-		p = addpt(p, screen->r.min);
-		r = rectaddpt(r, screen->r.min);
-		draw(screen, r, screen, nil, p);
-		unlockdisplay(display);
+		if(!rectinrect(rectaddpt(r, subpt(p, r.min)), v->dim))
+			sysfatal("bad copy from server: %R from %P", r, p);
+		copyrect(r, p);
 		break;
 
 	case EncRre:
 	case EncCorre:
 		n = vncrdlong(v);
 		vncrdcolor(v, (uchar*)&color);
-		fillrect(maxr, stride, (uchar*)&color);
+		fillrect(r, (uchar*)&color);
 		while(n-- > 0){
 			vncrdcolor(v, (uchar*)&color);
 			if(type == EncRre)
 				subr = vncrdrect(v);
 			else
 				subr = vncrdcorect(v);
-			if(!rectinrect(subr, maxr))
+			subr = rectaddpt(subr, r.min);
+			if(!rectinrect(subr, r))
 				sysfatal("bad encoding from server");
-			fillrect(subr, stride, (uchar*)&color);
+			fillrect(subr, (uchar*)&color);
 		}
 		updatescreen(r);
 		break;
 
 	case EncHextile:
-		dohextile(v, r, stride);
+		dohextile(v, r);
 		updatescreen(r);
 		break;
 	}
+}
+
+static void
+doupdate(Vnc *v, int n)
+{
+	int i, full;
+	vlong t, o;
+
+	t = nsec();
+	o = Boffset(&v->in);
+	/*
+	 * ask for the next update now, so that the server can
+	 * prepare it while we draw this one.  macOS ignores
+	 * requests while it is sending.
+	 */
+	if(!v->macos)
+		requestupdate(v, 1);
+	vnclock(v);
+	updating = 1;
+	vncunlock(v);
+	for(i = 0; i < n; i++)
+		dorectangle(v);
+	vnclock(v);
+	updating = 0;
+	full = wantfull;
+	wantfull = 0;
+	vncunlock(v);
+	if(v->macos || full)
+		requestupdate(v, !full);
+	lockdisplay(display);
+	flushimage(display, 1);
+	unlockdisplay(display);
+	if(verbose > 1)
+		fprint(2, "%lld ms: update of %d rectangles, %lld bytes, took %lld ms\n",
+			t/1000000, n, Boffset(&v->in)-o, (nsec()-t)/1000000);
 }
 
 static void
@@ -386,15 +597,15 @@ calcpixb(int bpp)
 	return bpp / 8;
 }
 
+/*
+ * to be called before anything draws
+ */
 void
-readfromserver(Vnc *v)
+initfb(Vnc *v)
 {
-	uchar type;
-	uchar junk[100];
-	long n;
-
+	chan = autoscale ? XRGB32 : screen->chan;
 	vpixb = calcpixb(v->bpp);
-	pixb = calcpixb(screen->depth);
+	pixb = calcpixb(chantodepth(chan));
 	switch(pixb){
 	case 1:
 		pixcp = pixcp8;
@@ -411,7 +622,16 @@ readfromserver(Vnc *v)
 	default:
 		sysfatal("can't handle your screen: bad depth %d", pixb);
 	}
-	vncsetdim(v, v->dim);
+	allocfb(v);
+}
+
+void
+readfromserver(Vnc *v)
+{
+	uchar type;
+	uchar junk[100];
+	long n;
+
 	for(;;){
 		type = vncrdchar(v);
 		switch(type){
@@ -419,13 +639,9 @@ readfromserver(Vnc *v)
 			sysfatal("bad message from server: %x", type);
 			break;
 		case MFrameUpdate:
-			if(autoscale)
-				vncsetscale(v);
 			vncrdchar(v);
 			n = vncrdshort(v);
-			while(n-- > 0)
-				dorectangle(v);
-			requestupdate(v, 1);
+			doupdate(v, n);
 			break;
 
 		case MSetCmap:

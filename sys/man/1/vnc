@@ -156,7 +156,9 @@ when not using the autoscaling option.
 The options are:
 .TP
 .B -a
-autoscale remote frame buffer to local screen window size.
+scale the remote frame buffer to fit the window, keeping its shape.
+The window can then have any size, and resizing it
+does not resize the remote frame buffer.
 .TP
 .B -c
 when connecting to 8-bit displays, request
@@ -171,8 +173,8 @@ significantly better matching to the Plan 9 color map.
 set the ordered list of allowed frame buffer update encodings.
 The default (and full) set is
 .B copyrect
-.B corre
 .B hextile
+.B corre
 .B rre
 .B raw
 .B mousewarp
@@ -216,6 +218,7 @@ for more information.
 .TP
 .B -v
 print verbose output to standard error.
+Given twice, also print the size and time of each update.
 .PD
 .SH SOURCE
 .B /sys/src/cmd/vnc
@@ -224,7 +227,6 @@ print verbose output to standard error.
 .SH BUGS
 If the remote frame buffer is larger than the local screen,
 and autoscaling is disabled, only the upper left corner can be accessed.
-Autoscaling is only implemented for raw encoding.
 .PP
 .I Vncs
 and
