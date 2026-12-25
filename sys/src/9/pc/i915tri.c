@@ -1108,7 +1108,9 @@ run(void)
 }
 
 static void	i915sync(Memimage*, Rectangle, int);
-static void	i915freed(Memdata*);
+static int	i915freed(Memdata*);
+static int	seqdone(ulong);
+static void	drophw(Memdata*);
 static int	i915draw(Memdrawparam*);
 static int	i915first(Memdrawparam*);
 static int	i915tri(Memtriparam*, Rectangle, Point);
@@ -1483,6 +1485,7 @@ i915sync(Memimage *i, Rectangle r, int mode)
 		while(ig.glist != nil)
 			gpudrop(ig.glist);
 		needsync();
+		memreap(seqdone, drophw);
 		return;
 	}
 	if(ishwimage(i) && waitseq(ig.scrseq) < 0)
@@ -1519,16 +1522,21 @@ i915sync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
+/* s's batch is done, or the engine is off */
+static int
+seqdone(ulong s)
+{
+	return ig.init <= 0 || (int)(ig.hws[Seqno] - (u32int)s) >= 0;
+}
+
+/* the GPU is done with md, and md is about to go */
 static void
-i915freed(Memdata *md)
+drophw(Memdata *md)
 {
 	Hw *h;
 	Zcopy *z;
 
-	if(dq.n != 0)
-		dqtouch(md, Mwrite);
 	h = md->hw;
-	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1542,6 +1550,25 @@ i915freed(Memdata *md)
 		free(z);
 	}
 	free(h);
+}
+
+/* memfreehook: 1 if the pixels are still used and freed later */
+static int
+i915freed(Memdata *md)
+{
+	Hw *h;
+
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
+	memreap(seqdone, drophw);
+	h = md->hw;
+	if(h != nil && md->allocd && !seqdone(h->seq)){
+		memkeep(md, h->seq);
+		return 1;
+	}
+	hwwait(h);
+	drophw(md);
+	return 0;
 }
 
 /*

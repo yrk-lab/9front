@@ -1235,6 +1235,9 @@ getz(Memimage *zb)
 	return z;
 }
 
+static int	seqdone(ulong);
+static void	drophw(Memdata*);
+
 /* memsynchook: memdraw is about to touch r of i */
 static void
 igfxsync(Memimage *i, Rectangle r, int mode)
@@ -1246,6 +1249,7 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	if(i == nil){		/* the image pool may move blocks */
 		gpuidle();
 		igfxbltwait();
+		memreap(seqdone, drophw);
 		return;
 	}
 	if(ishwimage(i))
@@ -1276,16 +1280,21 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
+/* s's batch is done, or the engine is off */
+static int
+seqdone(ulong s)
+{
+	return ig.init <= 0 || (int)(((u32int*)gpage(Hws))[Seqno] - (u32int)s) >= 0;
+}
+
+/* the GPU is done with md, and md is about to go */
 static void
-igfxfreed(Memdata *md)
+drophw(Memdata *md)
 {
 	Hw *h;
 	Zcopy *z;
 
-	if(dq.n != 0)
-		dqtouch(md, Mwrite);
 	h = md->hw;
-	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1298,6 +1307,25 @@ igfxfreed(Memdata *md)
 		free(z);
 	}
 	free(h);
+}
+
+/* memfreehook: 1 if the pixels are still used and freed later */
+static int
+igfxfreed(Memdata *md)
+{
+	Hw *h;
+
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
+	memreap(seqdone, drophw);
+	h = md->hw;
+	if(h != nil && md->allocd && !seqdone(h->seq)){
+		memkeep(md, h->seq);
+		return 1;
+	}
+	hwwait(h);
+	drophw(md);
+	return 0;
 }
 
 /*

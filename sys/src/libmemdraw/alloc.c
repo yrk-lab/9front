@@ -81,6 +81,31 @@ allocmemimaged(Rectangle r, ulong chan, Memdata *md)
 	return i;
 }
 
+/*
+ * The pool may move blocks to make room, and the GPU must not be
+ * drawing on one then. It seldom has to: only if there is no room
+ * without moving any does this wait for the GPU, which also gives
+ * back what the back end kept (memkeep).
+ */
+static void*
+imagalloc(ulong n)
+{
+	void (*move)(void*, void*);
+	void *v;
+
+	if(memsynchook == nil)
+		return poolalloc(imagmem, n);
+	move = imagmem->move;
+	imagmem->move = nil;
+	v = poolalloc(imagmem, n);
+	imagmem->move = move;
+	if(v == nil){
+		memsynchook(nil, ZR, Mwrite);
+		v = poolalloc(imagmem, n);
+	}
+	return v;
+}
+
 Memimage*
 allocmemimage(Rectangle r, ulong chan)
 {
@@ -119,13 +144,8 @@ allocmemimage(Rectangle r, ulong chan)
 
 	md->ref = 1;
 	md->hw = nil;
-	/*
-	 * The pool may move blocks to make room: the GPU must not be
-	 * drawing into one (memsyncall: it may be drawing on any).
-	 */
-	if(memsyncall && memsynchook != nil)
-		memsynchook(nil, ZR, Mwrite);
-	md->base = poolalloc(imagmem, Hdr+nw*sizeof(ulong));
+	md->next = nil;
+	md->base = imagalloc(Hdr+nw*sizeof(ulong));
 	if(md->base == nil){
 		free(md);
 		return nil;
@@ -155,17 +175,27 @@ allocmemimage(Rectangle r, ulong chan)
 }
 
 void
+freememdata(Memdata *md)
+{
+	if(md->base != nil)
+		poolfree(imagmem, md->base);
+	free(md);
+}
+
+void
 freememimage(Memimage *i)
 {
+	Memdata *md;
+	int kept;
+
 	if(i == nil)
 		return;
-	if(i->data->ref == 1 && (i->data->hw != nil || memsyncall) && memfreehook != nil)
-		memfreehook(i->data);
-	if(--i->data->ref == 0 && i->data->allocd){
-		if(i->data->base)
-			poolfree(imagmem, i->data->base);
-		free(i->data);
-	}
+	md = i->data;
+	kept = 0;
+	if(md->ref == 1 && (md->hw != nil || memsyncall) && memfreehook != nil)
+		kept = memfreehook(md);
+	if(--md->ref == 0 && md->allocd && !kept)
+		freememdata(md);
 	free(i);
 }
 

@@ -10,7 +10,7 @@
  */
 void	(*memsynchook)(Memimage*, Rectangle, int);
 int	memsyncall;
-void	(*memfreehook)(Memdata*);
+int	(*memfreehook)(Memdata*);
 int	(*memfillpolyhook)(Memimage*, Point*, int, int, Memimage*, int, int);
 int	(*memdischook)(Memimage*, Rectangle, Memimage*, Memimage*, int);
 
@@ -19,4 +19,36 @@ memsync(Memimage *i, Rectangle r, int mode)
 {
 	if(i != nil && (i->data->hw != nil || memsyncall) && memsynchook != nil)
 		memsynchook(i, r, mode);
+}
+
+/*
+ * Memdatas whose images are gone while the GPU still used the pixels,
+ * in the order they were freed. The caller holds the draw lock.
+ */
+static Memdata *kept, *lastkept;
+
+void
+memkeep(Memdata *md, ulong seq)
+{
+	md->imref = nil;
+	md->seq = seq;
+	md->next = nil;
+	if(kept == nil)
+		kept = md;
+	else
+		lastkept->next = md;
+	lastkept = md;
+}
+
+/* free those the GPU is done with, up to the first it is not */
+void
+memreap(int (*done)(ulong), void (*drop)(Memdata*))
+{
+	Memdata *md;
+
+	while((md = kept) != nil && done(md->seq)){
+		kept = md->next;
+		drop(md);
+		freememdata(md);
+	}
 }
