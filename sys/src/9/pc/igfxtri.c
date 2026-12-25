@@ -1528,7 +1528,11 @@ igfx2d(Memdrawparam *par)
 		return 0;
 	if(ig.init <= 0 && !igfxon())
 		return 0;
-	return dqadd(par) || igfxblend(par);
+	/* gputest: 64 no text, 128 no blends, 256 only the screen, 512 only the rest */
+	if(gputest & 256 && par->dst->data != ig.scr->gscreendata
+	|| gputest & 512 && par->dst->data == ig.scr->gscreendata)
+		return 0;
+	return (gputest & 64) == 0 && dqadd(par) || (gputest & 128) == 0 && igfxblend(par);
 }
 
 static int
@@ -2125,7 +2129,7 @@ mkbatch(Call *c, int n)
 	 * as fast at 8. A call none of whose fragments share a pixel
 	 * (igfxcopy's) has nothing to order and takes every thread.
 	 */
-	b[i++] = ((c->disjoint ? ig.maxthreads : 8)-1)<<25	/* threads */
+	b[i++] = ((c->disjoint && (gputest & 1024) == 0 ? ig.maxthreads : 8)-1)<<25	/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
