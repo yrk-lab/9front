@@ -1047,6 +1047,8 @@ barclick(Mouse *m)
 	if(ptinrect(m->xy, plusr)){
 		if(b & 1)
 			desknew();
+		else if(b & 4)
+			button3menu();
 		return 1;
 	}
 	if(ptinrect(m->xy, piller)){
