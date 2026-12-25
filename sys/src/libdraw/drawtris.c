@@ -25,10 +25,51 @@ putvertex(uchar *p, Vertex *v)
 	return putl(p, v->c);
 }
 
+/* a second u, v, which follow a vertex's c for builtin/mul */
+uchar*
+putuv(uchar *p, Point uv)
+{
+	p = putl(p, uv.x);
+	return putl(p, uv.y);
+}
+
+/*
+ * Set n of a program's args, from number first on ('U'). They hold
+ * for the drawtris calls after it, until they are set again.
+ */
+int
+progargs(Image *prog, int first, float *arg, int n)
+{
+	Display *d;
+	uchar *a, *p;
+	u32int v;
+	int i, rc;
+
+	if(n < 0 || n > 4096){
+		werrstr("bad program args");
+		return -1;
+	}
+	a = malloc(4*n+1);
+	if(a == nil)
+		return -1;
+	p = a;
+	for(i=0; i<n; i++){
+		memmove(&v, &arg[i], sizeof v);
+		p = putl(p, v);
+	}
+	d = prog->display;
+	_lockdisplay(d);
+	rc = drawcmd(d, "blll<", 'U', prog->id, first, n, 4*n, a);
+	_unlockdisplay(d);
+	free(a);
+	return rc;
+}
+
 /*
  * Triangles from buffers ('G'): the n vertices that the indices of
  * ibuf from first on name, plus base; without ibuf, those of vbuf
- * from base+first on. Without a program, vertices are putvertex's.
+ * from base+first on. Without a program, vertices are putvertex's;
+ * prog is one that namedimage found, or nil.
  */
 int
 drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode, Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)

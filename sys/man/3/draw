@@ -495,9 +495,46 @@ sources follow, each an image and how it is sampled:
 and
 .BR Tclampv .
 .I Progid
-must be 0 and
+is 0, and then
 .I ns
-1; other values are reserved for programs.
+is 1, or a built-in program:
+an image that
+.B n
+found by one of these names.
+.RS
+.TP
+.B builtin/mul
+multiplies two sources, and the color.
+Each vertex has a second
+.I u
+and
+.I v
+after
+.IR c ,
+36 bytes in all, for the second source.
+.TP
+.B builtin/yuv
+draws video, as
+.B V
+does, from three sources, the Y, Cb and Cr planes.
+.I U
+and
+.I v
+are in the coordinates of the Y plane.
+All three have the same
+.IR r.min .
+The twelve args are three rows, for red, green and blue, of
+.IR a0 ,
+.IR a1 ,
+.I a2
+and
+.IR a3 :
+the color is
+.IR a0 \(muY+ a1 \(muCb+ a2 \(muCr+
+.IR a3 ,
+all from 0 to 255.
+.RE
+.IP
 The whole message is checked before anything is drawn.
 If
 .I ni
@@ -520,6 +557,7 @@ is not a buffer of the right shape),
 .LR "bad vertex count" ,
 .LR "bad program" ,
 .LR "bad source count" ,
+.LR "bad video planes" ,
 .L "bad source mode"
 and
 .LR "bad drawop" .
@@ -768,6 +806,9 @@ already corresponds to the
 image
 .IR id ,
 the association is deleted.
+Names that begin with
+.B builtin/
+are the server's own.
 .HP
 .B n
 .IR id [4]
@@ -1061,6 +1102,32 @@ which copies one to another of the same channel
 under
 .B S
 with an opaque mask.
+.HP
+.B U
+.IR progid [4]
+.IR first [4]
+.IR n [4]
+.IR n *( value [4])
+.br
+Set
+.I n
+args of the built-in program
+.IR progid ,
+from number
+.I first
+on, for the
+.B G
+messages that follow.
+Each is a 32-bit IEEE floating-point number.
+They are 0 until set, hold until set again,
+and belong to the client's own image:
+the same name found twice has two sets.
+The errors are
+.LR "bad program" ,
+and
+.L "bad program args"
+for args that the program does not have or that are not finite;
+then none is set.
 .HP
 .B V
 .IR dstid [4]

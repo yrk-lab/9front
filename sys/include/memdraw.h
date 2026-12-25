@@ -8,6 +8,7 @@ typedef struct	Memlayer Memlayer;
 typedef struct	Memcmap Memcmap;
 typedef struct	Memdrawparam	Memdrawparam;
 typedef struct	Memtriparam	Memtriparam;
+typedef struct	Memtrisrc	Memtrisrc;
 typedef struct	Memyuvparam	Memyuvparam;
 typedef struct	Memyuvtap	Memyuvtap;
 typedef struct	Memyuvmatrix	Memyuvmatrix;
@@ -163,8 +164,22 @@ extern void	memimagedraw(Memimage*, Rectangle, Memimage*, Point, Memimage*, Poin
 extern int	hwdraw(Memdrawparam*);
 
 /*
- * Triangles ('T')
+ * Triangles ('T' and 'G')
  */
+enum
+{
+	/* the built-in programs, Memtriparam.prog */
+	Pmul	= 1,	/* src times more[0], which is read at uv2 */
+	Pyuv,	/* video: src is Y, more is Cb and Cr; arg turns them into colour */
+};
+
+struct Memtrisrc
+{
+	Memimage	*i;
+	Point	sp;
+	ulong	how;	/* Tsmooth, Tclampu, Tclampv */
+};
+
 struct Memtriparam
 {
 	Memimage	*dst;
@@ -173,12 +188,17 @@ struct Memtriparam
 	Point	sp;
 	Vertex	*v;
 	int	n;
-	ulong	mode;
+	ulong	mode;	/* and how src is read */
 	int	op;
 	Rectangle	r;	/* the area being drawn */
+	int	prog;	/* 0 for none; a program also uses: */
+	Memtrisrc	more[2];	/* the sources after src */
+	Point	*uv2;	/* a second u, v for each of v */
+	u32int	*arg;	/* Pyuv: 12 float32s */
 };
 
 extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
+extern void	memtris(Memtriparam*);
 extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
 extern void	memtridraw(Memtriparam*, Rectangle, Point);
 extern void	_memtridraw(Memtriparam*, Rectangle, Point);

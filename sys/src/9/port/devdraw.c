@@ -147,6 +147,8 @@ struct DImage
 	int		ascent;
 	int		nfchar;
 	FChar*		fchar;
+	int		prog;	/* a built-in program (builtins), or 0 */
+	u32int*		arg;	/* its args, float32s; 'U' sets them */
 	DScreen*	dscreen;	/* 0 if not a window */
 	DImage*		fromname;	/* image this one is derived from, by name */
 	DImage*		next;
@@ -227,6 +229,8 @@ static	char Ebadop[] =	"bad drawop";
 static	char Ebadvertex[] =	"bad vertex";
 static	char Ebadvbuf[] =	"bad vertex buffer";
 static	char Ebadvindex[] =	"bad vertex index";
+static	char Ebadprog[] =	"bad program";
+static	char Ebadplanes[] =	"bad video planes";
 
 static void
 dlock(void)
@@ -1418,6 +1422,8 @@ allocdimage(Memimage *i)
 	d->dscreen = 0;
 	d->nfchar = 0;
 	d->fchar = 0;
+	d->prog = 0;
+	d->arg = 0;
 	d->fromname = 0;
 	return d;
 }
@@ -1633,6 +1639,7 @@ drawfreedimage(DImage *dimage)
 		freememimage(dimage->image);
     Return:
 	free(dimage->fchar);
+	free(dimage->arg);
 	free(dimage);
 }
 
@@ -1961,6 +1968,83 @@ checkzbuf(Memimage *zb)
 		error(Ebaddepth);
 }
 
+/*
+ * The programs of 'G' that every client has (draw3d §10.4), by
+ * Memtriparam.prog; the first is no program. 'n' finds them by name.
+ */
+static struct {
+	char	*name;
+	int	nsrc;
+	int	vsize;	/* bytes a vertex */
+	int	narg;
+} builtins[] = {
+[0]	{ nil,		1, Vertexsize,		0 },
+[Pmul]	{ "builtin/mul",	2, Vertexsize+2*4,	0 },
+[Pyuv]	{ "builtin/yuv",	3, Vertexsize,		12 },
+};
+
+/*
+ * 'n' of a built-in program: an image of the client's own, which
+ * keeps the args. Its rectangle is empty, so nothing loads into it.
+ * 0 if there is no such program.
+ */
+static int
+drawbuiltin(Client *client, int id, int n, char *str)
+{
+	Memimage *i;
+	DImage *di;
+	u32int *arg;
+	int p;
+
+	for(p=1; p<nelem(builtins); p++)
+		if(drawcmp(builtins[p].name, str, n) == 0)
+			break;
+	if(p == nelem(builtins))
+		return 0;
+	arg = mallocz((builtins[p].narg+1)*sizeof arg[0], 1);
+	i = allocmemimage(Rect(0, 0, 4, 1), BUF8);
+	if(arg == nil || i == nil || drawinstall(client, id, i, 0) == 0){
+		free(arg);
+		freememimage(i);
+		error(Edrawmem);
+	}
+	i->r = i->clipr = ZR;
+	di = drawlookup(client, id, 0);
+	di->prog = p;
+	di->arg = arg;
+	return 1;
+}
+
+/* a program's args: 'U' progid[4] first[4] n[4] n*(value[4]); returns its length */
+static int
+drawargsmesg(Client *client, uchar *a, int n)
+{
+	enum { Hdr = 1+3*4 };
+	DImage *di;
+	ulong first, na, i;
+
+	if(n < Hdr)
+		error(Eshortdraw);
+	first = BGLONG(a+5);
+	na = BGLONG(a+9);
+	if((ulong)(n-Hdr)/4 < na)
+		error(Eshortdraw);
+	di = drawlookup(client, BGLONG(a+1), 1);
+	if(di == nil)
+		error(Enodrawimage);
+	if(di->prog == 0)
+		error(Ebadprog);
+	if((uvlong)first + na > builtins[di->prog].narg)
+		error("bad program args");
+	a += Hdr;
+	for(i=0; i<na; i++)
+		if((BGLONG(a+4*i)>>23 & 0xFF) == 0xFF)	/* infinite, or not a number */
+			error("bad program args");
+	for(i=0; i<na; i++)
+		di->arg[first+i] = BGLONG(a+4*i);
+	return Hdr + 4*na;
+}
+
 /* the vertices of a 'G' */
 typedef struct Gverts Gverts;
 struct Gverts
@@ -1968,6 +2052,7 @@ struct Gverts
 	uchar	*v;	/* the vertex buffer's bytes */
 	uchar	*i;	/* the indices', or nil */
 	ulong	nv;	/* vertices in v */
+	int	size;	/* bytes each */
 	ulong	base;
 	ulong	first;
 };
@@ -1983,9 +2068,9 @@ bufbytes(Memimage *b, int n)
 	return byteaddr(b, b->r.min);
 }
 
-/* n vertices from the k'th of the message on, checked */
+/* n vertices from the k'th of the message on, checked; uv2 may be nil */
 static void
-gvertices(Gverts *g, ulong k, Vertex *v, int n)
+gvertices(Gverts *g, ulong k, Vertex *v, Point *uv2, int n)
 {
 	uvlong i;
 	uchar *p;
@@ -1999,7 +2084,7 @@ gvertices(Gverts *g, ulong k, Vertex *v, int n)
 		i += g->base;
 		if(i >= g->nv)
 			error(Ebadvindex);
-		p = g->v + i*Vertexsize;
+		p = g->v + i*g->size;
 		v->xy.x = BGLONG(p);
 		v->xy.y = BGLONG(p+4);
 		v->z = BGLONG(p+8);
@@ -2007,6 +2092,11 @@ gvertices(Gverts *g, ulong k, Vertex *v, int n)
 		v->uv.x = BGLONG(p+16);
 		v->uv.y = BGLONG(p+20);
 		v->c = BGLONG(p+24);
+		if(uv2 != nil){
+			uv2->x = BGLONG(p+28);
+			uv2->y = BGLONG(p+32);
+			uv2++;
+		}
 		if((u32int)v->xy.x+(1<<30) >= 1U<<31 || (u32int)v->xy.y+(1<<30) >= 1U<<31 || v->q == 0)
 			error(Ebadvertex);
 	}
@@ -2022,16 +2112,22 @@ enum
 };
 
 static void
-drawbuffers(int dstid, Memimage *dst, Memimage *zb, Memimage *src, Gverts *g, ulong ni, ulong mode, int op)
+drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 {
+	Memtriparam t;
 	Vertex *v, box[2];
+	Point *uv2;
 	Rectangle area;
 	ulong k;
 	int i, n;
 
-	v = malloc((ni < Maxgv ? ni : Maxgv)*sizeof(Vertex));
+	n = ni < Maxgv ? ni : Maxgv;
+	v = malloc(n*(sizeof(Vertex)+sizeof(Point)));
 	if(v == nil)
 		error(Enomem);
+	uv2 = nil;
+	if(par->prog == Pmul)
+		uv2 = (Point*)(v+n);
 	if(waserror()){
 		free(v);
 		nexterror();
@@ -2039,7 +2135,7 @@ drawbuffers(int dstid, Memimage *dst, Memimage *zb, Memimage *src, Gverts *g, ul
 	memset(box, 0, sizeof box);
 	for(k=0; k<ni; k+=n){
 		n = ni-k < Maxgv ? ni-k : Maxgv;
-		gvertices(g, k, v, n);
+		gvertices(g, k, v, uv2, n);
 		if(k == 0)
 			box[0] = box[1] = v[0];
 		for(i=0; i<n; i++){
@@ -2049,15 +2145,19 @@ drawbuffers(int dstid, Memimage *dst, Memimage *zb, Memimage *src, Gverts *g, ul
 			if(v[i].xy.y > box[1].xy.y) box[1].xy.y = v[i].xy.y;
 		}
 	}
-	if(memtriarea(dst, box, 2, &area)){
-		checkdepth(dst, zb, area);
+	if(memtriarea(par->dst, box, 2, &area)){
+		checkdepth(par->dst, par->zbuf, area);
 		for(k=0; k<ni; k+=n){
 			n = ni-k < Maxgv ? ni-k : Maxgv;
 			if(ni > Maxgv)
-				gvertices(g, k, v, n);
-			memltriangles(dst, zb, src, ZP, v, n, mode, op);
+				gvertices(g, k, v, uv2, n);
+			t = *par;
+			t.v = v;
+			t.uv2 = uv2;
+			t.n = n;
+			memltris(&t);
 		}
-		dstflush(dstid, dst, area);
+		dstflush(dstid, par->dst, area);
 	}
 	poperror();
 	free(v);
@@ -3514,11 +3614,13 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	int drew;
 
-	/* no driver clamps yet */
+	/* no driver clamps or has programs yet */
 	gpuleft("engine");
 	drew = 0;
 	if(gputri != nil){
-		if(par->mode & (Tclampu|Tclampv))
+		if(par->prog != 0)
+			gpuleft("program");
+		else if(par->mode & (Tclampu|Tclampv))
 			gpuleft("src");
 		else
 			drew = gputri(par, clipr, zoff);
@@ -3569,19 +3671,22 @@ static int
 drawtrismesg(Client *client, uchar *a, int n)
 {
 	enum { Hdr = 1+9*4+1 };
-	Memimage *dst, *zb, *src, *vb, *ib;
+	Memimage *vb, *ib, *src[3];
+	Memtriparam par;
+	DImage *di;
 	Gverts g;
-	ulong mode, how, ni;
-	int dstid, ns, op, w;
+	ulong mode, how[3], ni;
+	int dstid, i, ns, w;
 
 	if(n < Hdr || n < Hdr + 8*a[Hdr-1])
 		error(Eshortdraw);
 	ns = a[Hdr-1];
+	memset(&par, 0, sizeof par);
 	dstid = BGLONG(a+1);
-	dst = drawimage(client, dstid);
-	zb = vb = ib = nil;
+	par.dst = drawimage(client, dstid);
+	vb = ib = nil;
 	if(BGLONG(a+5) != 0)
-		zb = drawimage(client, BGLONG(a+5));
+		par.zbuf = drawimage(client, BGLONG(a+5));
 	mode = BGLONG(a+13);
 	if(BGLONG(a+17) != 0)
 		vb = drawimage(client, BGLONG(a+17));
@@ -3590,25 +3695,46 @@ drawtrismesg(Client *client, uchar *a, int n)
 	g.base = BGLONG(a+25);
 	g.first = BGLONG(a+29);
 	ni = BGLONG(a+33);
-	if(BGLONG(a+9) != 0)
-		error("bad program");
-	if(ns != 1)
+	if(BGLONG(a+9) != 0){
+		di = drawlookup(client, BGLONG(a+9), 1);
+		if(di == nil)
+			error(Enodrawimage);
+		if(di->prog == 0)
+			error(Ebadprog);
+		par.prog = di->prog;
+		par.arg = di->arg;
+	}
+	g.size = builtins[par.prog].vsize;
+	if(ns != builtins[par.prog].nsrc)
 		error("bad source count");
-	src = drawimage(client, BGLONG(a+Hdr));
-	how = BGLONG(a+Hdr+4);
-	op = drawtriop(client);
+	for(i=0; i<ns; i++){
+		src[i] = drawimage(client, BGLONG(a+Hdr+8*i));
+		how[i] = BGLONG(a+Hdr+8*i+4);
+	}
+	par.op = drawtriop(client);
 	if(ni%3 != 0)
 		error("bad vertex count");
 	if((mode&~(Tmodemask&~Tsmooth)) != 0 || (mode&Cullmask) == Cullmask)
 		error("bad triangle mode");
-	if((how&~Thowmask) != 0)
-		error("bad source mode");
-	nobuf(dst, src);
-	checkzbuf(zb);
+	for(i=0; i<ns; i++)
+		if((how[i]&~Thowmask) != 0)
+			error("bad source mode");
+	for(i=0; i<ns; i++)
+		nobuf(par.dst, src[i]);
+	par.src = src[0];
+	par.mode = mode|how[0];
+	for(i=1; i<ns; i++){
+		par.more[i-1].i = src[i];
+		par.more[i-1].how = how[i];
+	}
+	if(par.prog == Pyuv
+	&& (!memyuvok(src[0], src[1], src[2]) || !eqpt(src[0]->r.min, src[1]->r.min) || !eqpt(src[0]->r.min, src[2]->r.min)))
+		error(Ebadplanes);
+	checkzbuf(par.zbuf);
 	g.v = g.i = nil;
 	g.nv = 0;
 	if(vb != nil){
-		g.v = bufbytes(vb, Vertexsize);
+		g.v = bufbytes(vb, g.size);
 		g.nv = Dy(vb->r);
 	}
 	w = 0;
@@ -3623,7 +3749,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 		|| ib == nil && (uvlong)g.base + g.first + ni > g.nv)
 			error(Ebadvindex);
 		callwhy = -1;
-		drawbuffers(dstid, dst, zb, src, &g, ni, mode|how, op);
+		drawbuffers(dstid, &par, &g, ni);
 		countcall(client, SG);
 	}
 	return Hdr + 8*ns;
@@ -3946,6 +4072,10 @@ drawmesg(Client *client, void *av, int n)
 				error(Eshortdraw);
 			if(drawlookup(client, dstid, 0))
 				error(Eimageexists);
+			if(drawbuiltin(client, dstid, j, (char*)u)){
+				client->infoid = dstid;
+				continue;
+			}
 			dn = drawlookupname(j, (char*)u);
 			if(dn == nil)
 				error(Enoname);
@@ -3974,9 +4104,11 @@ drawmesg(Client *client, void *av, int n)
 				error(Enodrawimage);
 			if(di->name)
 				error(Enamed);
-			if(c)
+			if(c){
+				if(j >= 8 && strncmp((char*)u, "builtin/", 8) == 0)
+					error("image name reserved");
 				drawaddname(client, di, j, (char*)u);
-			else{
+			}else{
 				dn = drawlookupname(j, (char*)u);
 				if(dn == nil)
 					error(Enoname);
@@ -4355,6 +4487,12 @@ drawmesg(Client *client, void *av, int n)
 			tframe = 0;
 			continue;
 
+		/* a program's args: 'U' progid[4] first[4] n[4] n*(value[4]) */
+		case 'U':
+			printmesg(fmt="LLL", a, 0);
+			m = drawargsmesg(client, a, n);
+			continue;
+
 		/* video: 'V' dstid[4] R[4*4] yid[4] uid[4] vid[4] SR[4*4] flags[4] */
 		case 'V':
 			printmesg(fmt="LRLLLRL", a, 0);
@@ -4365,7 +4503,7 @@ drawmesg(Client *client, void *av, int n)
 			mask = drawimage(client, j);
 			nobuf(dst, nil);
 			if(!memyuvok(i, src, mask))
-				error("bad video planes");
+				error(Ebadplanes);
 			if((mode&~Yflagmask) != 0)
 				error("bad video flags");
 			op = drawtriop(client);

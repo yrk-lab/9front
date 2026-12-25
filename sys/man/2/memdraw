@@ -23,6 +23,7 @@ mempoly,
 memellipse,
 memfillpoly,
 memtriangles,
+memtris,
 memimageline,
 memlogo,
 memimagedraw,
@@ -141,6 +142,7 @@ void	memfillpoly(Memimage *dst, Point *p, int np, int wind,
 		   Memimage *src, Point sp, Drawop op)
 void	memtriangles(Memimage *dst, Memimage *zbuf, Memimage *src,
 	   Point sp, Vertex *v, int n, ulong mode, int op)
+void	memtris(Memtriparam *par)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
 Memimage*	memlogo(char *s, int n, int dx, int dy)
@@ -508,6 +510,13 @@ also takes
 .B Tclampu
 and
 .BR Tclampv .
+.I Memtris
+draws what
+.B par
+says, all of whose fields but
+.B r
+are set, and can use the built-in programs of
+.IR draw (3).
 .PP
 .I Memyuv
 is

@@ -1,7 +1,7 @@
 .TH DRAW 2
 .SH NAME
 Image, draw, drawop, gendraw, gendrawop, drawreplxy, drawrepl,
-replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, bezier, bezspline, fillbezier,
+replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, putuv, progargs, bezier, bezspline, fillbezier,
 fillbezspline, ellipse, fillellipse, arc, fillarc, icossin, icossin2,
 border, mkwarp, affinewarp, affinewarpop, genaffinewarp,
 genaffinewarpop, yuvdraw, yuvdrawop, string, stringn, runestring, runestringn, stringbg,
@@ -133,6 +133,10 @@ int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
 		Drawsrc *src, int nsrc, Drawop op)
 .PB
 uchar*	putvertex(uchar *p, Vertex *v)
+.PB
+uchar*	putuv(uchar *p, Point uv)
+.PB
+int	progargs(Image *prog, int first, float *arg, int n)
 .PB
 int	bezier(Image *dst, Point p0, Point p1, Point p2, Point p3,
 		int end0, int end1, int radius, Image *src, Point sp)
@@ -823,9 +827,19 @@ outside it, horizontally and vertically,
 where otherwise a replicated image repeats and any other
 is transparent.
 .I Prog
-must be nil and
+is nil, and then
 .I nsrc
-1; other values are reserved.
+is 1, or a built-in program that
+.I namedimage
+(see
+.IR allocimage (2))
+found:
+.B builtin/mul
+multiplies two sources, such as a texture and its lightmap, and
+.B builtin/yuv
+draws the three planes of a video frame; see
+.IR draw (3).
+A server that lacks one has no image of that name.
 .IP
 .I Drawtris
 returns \-1 if the message cannot be made.
@@ -848,6 +862,26 @@ at
 as a row of a vertex buffer,
 .B Vertexsize
 bytes, and returns a pointer to the byte after it.
+.TP
+\f5putuv(\f2p\fP, \f2uv\fP)
+.I Putuv
+writes the second texture point that follows each vertex for
+.BR builtin/mul ,
+and returns a pointer to the byte after it.
+.TP
+\f5progargs(\f2prog\fP, \f2first\fP, \f2arg\fP, \f2n\fP)
+.I Progargs
+sets
+.I n
+of a program's args, from number
+.I first
+on, for the calls of
+.I drawtris
+after it, until they are set again.
+They are 0 before that.
+The sets of two images that
+.I namedimage
+returned are separate, also for one name.
 .TP
 \f5bezier(\f2dst\fP, \f2a\fP, \f2b\fP, \f2c\fP, \f2d\fP, \f2end0\fP, \f2end1\fP, \f2thick\fP, \f2src\fP, \f2sp\fP)
 .I Bezier

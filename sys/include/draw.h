@@ -598,6 +598,8 @@ extern int	triangles(Image*, Image*, Image*, Point, Vertex*, int, ulong);
 extern int	trianglesop(Image*, Image*, Image*, Point, Vertex*, int, ulong, Drawop);
 extern int	drawtris(Image*, Image*, Image*, ulong, Image*, Image*, ulong, ulong, ulong, Drawsrc*, int, Drawop);
 extern uchar*	putvertex(uchar*, Vertex*);
+extern uchar*	putuv(uchar*, Point);
+extern int	progargs(Image*, int, float*, int);
 extern void	yuvdraw(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int);
 extern void	yuvdrawop(Image*, Rectangle, Image*, Image*, Image*, Rectangle, int, Drawop);
 extern Point	string(Image*, Point, Image*, Point, Font*, char*);

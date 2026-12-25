@@ -93,30 +93,57 @@ ltri(Memimage *dst, Rectangle clipr, Memtriparam *par, Point zoff)
 	free(d.sv);
 }
 
+/* the pixels of a layer that is read; 0 if there are none */
+static int
+unlayer(Memimage **i, Point *sp)
+{
+	Memlayer *l;
+
+	if(*i == nil || (l = (*i)->layer) == nil)
+		return 1;
+	if(l->clear){
+		*sp = addpt(*sp, l->delta);
+		*i = l->screen->image;
+		return 1;
+	}
+	if(l->save == nil)
+		return 0;	/* refresh function makes this unworkable */
+	memlhide(*i, l->screenr);
+	*i = l->save;
+	return 1;
+}
+
+/* par's triangles, whose images may be layers */
+void
+memltris(Memtriparam *par)
+{
+	Point zoff;
+	int i;
+
+	/* a layer as src is read from the screen or its backing store */
+	if(!unlayer(&par->src, &par->sp))
+		return;
+	for(i=0; i<nelem(par->more); i++)
+		if(!unlayer(&par->more[i].i, &par->more[i].sp))
+			return;
+	if(par->dst->layer == nil){
+		memtris(par);
+		return;
+	}
+	if(memtriarea(par->dst, par->v, par->n, &par->r) == 0)
+		return;
+	zoff = ZP;
+	if(par->zbuf != nil)
+		zoff = subpt(par->zbuf->r.min, par->dst->r.min);
+	ltri(par->dst, par->r, par, zoff);
+}
+
 void
 memltriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v, int n, ulong mode, int op)
 {
 	Memtriparam par;
-	Memlayer *sl;
-	Point zoff;
 
-	/* a layer as src is read from the screen or its backing store */
-	sl = src->layer;
-	if(sl != nil){
-		if(sl->clear){
-			sp = addpt(sp, sl->delta);
-			src = sl->screen->image;
-		}else{
-			if(sl->save == nil)
-				return;	/* refresh function makes this unworkable */
-			memlhide(src, sl->screenr);
-			src = sl->save;
-		}
-	}
-	if(dst->layer == nil){
-		memtriangles(dst, zbuf, src, sp, v, n, mode, op);
-		return;
-	}
+	memset(&par, 0, sizeof par);
 	par.dst = dst;
 	par.zbuf = zbuf;
 	par.src = src;
@@ -125,10 +152,5 @@ memltriangles(Memimage *dst, Memimage *zbuf, Memimage *src, Point sp, Vertex *v,
 	par.n = n;
 	par.mode = mode;
 	par.op = op;
-	if(memtriarea(dst, v, n, &par.r) == 0)
-		return;
-	zoff = ZP;
-	if(zbuf != nil)
-		zoff = subpt(zbuf->r.min, dst->r.min);
-	ltri(dst, par.r, &par, zoff);
+	memltris(&par);
 }
