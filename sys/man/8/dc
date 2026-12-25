@@ -231,7 +231,7 @@ to go before those in
 	aux/dc $stem.dc >$target
 .EE
 .SH SOURCE
-.B /sys/src/cmd/aux/dc.c
+.B /sys/src/cmd/aux/dc.y
 .SH SEE ALSO
 .IR 2c (1),
 .IR draw (3),

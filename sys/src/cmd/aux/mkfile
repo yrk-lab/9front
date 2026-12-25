@@ -60,6 +60,9 @@ BIN=/$objtype/bin/aux
 
 </sys/src/cmd/mkmany
 
+dc.c:D:	dc.y
+	$YACC -o $target $prereq
+
 DIRS=\
 	antiword\
 	mnihongo\
@@ -96,7 +99,7 @@ clean:V:
 		cd $i
 		mk clean
 	}
-	rm -f [$OS].* *.[$OS]
+	rm -f [$OS].* *.[$OS] dc.c
 
 nukedirs:V:
 	for (i in $DIRS) @{
