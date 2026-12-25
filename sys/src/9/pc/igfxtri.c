@@ -1711,7 +1711,7 @@ tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
 	if(o == 0)
 		return 0;
-	front = (mode&Tcw) ? o > 0 : o < 0;
+	front = (mode&Gcw) ? o > 0 : o < 0;
 	cull = mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return 0;
@@ -1841,8 +1841,8 @@ settex(Mtex *t, Memimage *src, Point sp, int how, Rectangle reach)
 	Rectangle r;
 
 	r = src->r;
-	t->wrapu = (src->flags & Frepl) != 0 && !(how & Tclampu);
-	t->wrapv = (src->flags & Frepl) != 0 && !(how & Tclampv);
+	t->wrapu = (src->flags & Frepl) != 0 && !(how & Gclampu);
+	t->wrapv = (src->flags & Frepl) != 0 && !(how & Gclampv);
 	if(t->wrapu){
 		r.min.x = reach.min.x;
 		r.max.x = reach.max.x;
@@ -1853,7 +1853,7 @@ settex(Mtex *t, Memimage *src, Point sp, int how, Rectangle reach)
 	}
 	if(!rectinrect(r, src->clipr))
 		return 0;
-	t->nearest = (how & Tsmooth) == 0;
+	t->nearest = (how & Gsmooth) == 0;
 	t->tw = Dx(src->r);
 	t->th = Dy(src->r);
 	t->itw = 1.0/t->tw;
@@ -1903,8 +1903,8 @@ struct Call
 	int	gouraud;
 	int	op;
 	ulong	mode;
-	int	how[3];		/* each texture's Tsmooth, Tclampu, Tclampv */
-	int	lod[3];		/* and its levels past the first (Tmip) */
+	int	how[3];		/* each texture's Gsmooth, Gclampu, Gclampv */
+	int	lod[3];		/* and its levels past the first (Gmip) */
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
@@ -2089,14 +2089,14 @@ sampler(u32int *s, int how, int wrapu, int wrapv, int lod)
 {
 	int smooth;
 
-	smooth = (how & Tsmooth) != 0;
+	smooth = (how & Gsmooth) != 0;
 	s[0] = (lod != 0)<<20		/* mip filter: 1 the nearest level, 0 none */
 		| smooth<<17		/* mag filter: 1 linear, 0 nearest */
 		| smooth<<14;		/* min filter */
 	/* TCX, TCY: 0 wrap, 2 clamp to the edge, 4 to the border */
 	s[1] = lod<<18			/* max LOD, U4.6 */
-		| (how & Tclampu ? 2 : wrapu ? 0 : 4)<<6
-		| (how & Tclampv ? 2 : wrapv ? 0 : 4)<<3;
+		| (how & Gclampu ? 2 : wrapu ? 0 : 4)<<6
+		| (how & Gclampv ? 2 : wrapv ? 0 : 4)<<3;
 	s[2] = Sborder;			/* border colour pointer */
 	if(smooth)
 		s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
@@ -2587,7 +2587,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
 	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
-	c.how[0] = p->mode & (Tsmooth|Tclampu|Tclampv);
+	c.how[0] = p->mode & (Gsmooth|Gclampu|Gclampv);
 	if(!settex(&c.m.t[0], src, p->sp, c.how[0], reach(p, 0, p->sp)))
 		return gpuleft("src");
 	if(plain){
@@ -2613,8 +2613,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	case Pyuv:
 		/* one u, v for all three, 0 to 1 over the luma plane */
-		n = ((p->mode&Tsmooth) != 0) + ((p->more[0].how&Tsmooth) != 0)
-			+ ((p->more[1].how&Tsmooth) != 0);
+		n = ((p->mode&Gsmooth) != 0) + ((p->more[0].how&Gsmooth) != 0)
+			+ ((p->more[1].how&Gsmooth) != 0);
 		c.m.t[0].mixed = n == 1 || n == 2;
 		if(c.m.t[0].wrapu || c.m.t[0].wrapv)
 			return gpuleft("src");
@@ -2851,8 +2851,8 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	c.disjoint = 1;
 	c.opaque = 1;
 	c.op = S;
-	c.how[0] = Tclampu|Tclampv | (par->flags & Ysmooth ? Tsmooth : 0);
-	c.how[1] = Tclampu|Tclampv;	/* the table */
+	c.how[0] = Gclampu|Gclampv | (par->flags & Ysmooth ? Gsmooth : 0);
+	c.how[1] = Gclampu|Gclampv;	/* the table */
 	c.m.o = dst->r.min;
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);

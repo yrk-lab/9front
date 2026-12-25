@@ -269,7 +269,7 @@ enum
 struct Drawsrc
 {
 	Image	*i;
-	ulong	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
+	ulong	how;	/* Gsmooth, Gclampu, Gclampv, Gmip */
 };
 
 /* triangles mode */
@@ -284,25 +284,25 @@ enum
 	Noback	= 1<<4,
 	Nofront	= 2<<4,
 	Cullmask	= 3<<4,
-	Tcw	= 1<<6,	/* front faces are clockwise on screen */
-	Tsmooth	= 1<<7,	/* bilinear sampling */
-	Tmodemask	= 0xFF,
+	Gcw	= 1<<6,	/* front faces are clockwise on screen */
+	Gsmooth	= 1<<7,	/* bilinear sampling */
+	Gmodemask	= 0xFF,
 
-	/* with Tsmooth, how drawtris reads a source: past src->r its edge goes on */
-	Tclampu	= 1<<10,
-	Tclampv	= 1<<11,
-	Tmip	= 1<<12,	/* where drawn smaller, from smaller copies: mipmaps */
-	Thowmask	= Tsmooth|Tclampu|Tclampv|Tmip,
+	/* with Gsmooth, how drawtris reads a source: past src->r its edge goes on */
+	Gclampu	= 1<<10,
+	Gclampv	= 1<<11,
+	Gmip	= 1<<12,	/* where drawn smaller, from smaller copies: mipmaps */
+	Ghowmask	= Gsmooth|Gclampu|Gclampv|Gmip,
 
 	Zbuf	= Zless|Zwrite,
 };
 
-/* yuvdraw flags: Tsmooth's bit, and bits triangles mode does not use */
+/* yuvdraw flags: Gsmooth's bit, and bits triangles mode does not use */
 enum
 {
 	Ybt709	= 1<<8,	/* the matrix is BT.709's, not BT.601's */
 	Yfull	= 1<<9,	/* samples are 0 to 255, not 16 to 235 and 240 */
-	Ysmooth	= Tsmooth,	/* bilinear sampling */
+	Ysmooth	= Gsmooth,	/* bilinear sampling */
 	Yflagmask	= Ysmooth|Ybt709|Yfull,
 };
 

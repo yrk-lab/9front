@@ -125,7 +125,7 @@ int	trianglesop(Image *dst, Image *zbuf, Image *src, Point sp,
 .PB
 typedef struct Drawsrc {
 	Image	*i;
-	ulong	how;	/* Tsmooth|Tclampu|Tclampv|Tmip */
+	ulong	how;	/* Gsmooth|Gclampu|Gclampv|Gmip */
 } Drawsrc;
 .PB
 int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
@@ -738,8 +738,8 @@ and
 .B Nofront
 skip triangles facing away from or towards the viewer:
 counter-clockwise on the screen is the front, or clockwise with
-.BR Tcw .
-.B Tsmooth
+.BR Gcw .
+.B Gsmooth
 samples
 .I src
 bilinearly; otherwise the nearest texel is taken.
@@ -753,9 +753,14 @@ every
 saturates each channel at 255.
 .IP
 .I Triangles
+sends the vertices in a buffer that lives for this one call.
+Geometry that is drawn more than once is better kept in a buffer
+and drawn by
+.IR drawtris .
+.I Triangles
 returns 0, or \-1 if
 .I n
-is not a multiple of 3.
+is not a multiple of 3 or there is no memory.
 The server may refuse the message: a server without triangles
 fails the next flush with
 .LR "bad draw command" .
@@ -817,19 +822,19 @@ A vertex's
 .B uv
 is a point in the texture's own coordinates; there is no
 .IR sp .
-.B Tsmooth
+.B Gsmooth
 belongs here, not in
 .IR mode .
-.B Tclampu
+.B Gclampu
 and
-.B Tclampv
+.B Gclampv
 continue the texels at the edges of
 .IB src ->i->r
 outside it, horizontally and vertically,
 where otherwise a replicated image repeats and any other
 is transparent.
 With
-.B Tmip
+.B Gmip
 the texture is read from smaller copies of itself, its mipmaps,
 where it is drawn smaller:
 of its full, half, quarter and so on size, the one nearest
@@ -842,7 +847,7 @@ An image whose
 cuts it has none, and
 .B builtin/yuv
 does not take
-.BR Tmip .
+.BR Gmip .
 .I Prog
 is nil, and then
 .I nsrc

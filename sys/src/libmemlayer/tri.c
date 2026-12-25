@@ -105,7 +105,7 @@ unlayer(Memimage **i, Point *sp, ulong how)
 
 	if(*i == nil || (l = (*i)->layer) == nil)
 		return 1;
-	if(l->clear && (l->save == nil || (how & (Tclampu|Tclampv|Tmip)) == 0)){
+	if(l->clear && (l->save == nil || (how & (Gclampu|Gclampv|Gmip)) == 0)){
 		*sp = addpt(*sp, l->delta);
 		*i = l->screen->image;
 		return 1;

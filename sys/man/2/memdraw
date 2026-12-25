@@ -515,10 +515,10 @@ are exact at most 16 pixels apart and within \(14 texel between.
 Its
 .I mode
 also takes
-.BR Tclampu ,
-.B Tclampv
+.BR Gclampu ,
+.B Gclampv
 and
-.BR Tmip ,
+.BR Gmip ,
 whose smaller copies of
 .I src
 are kept with its

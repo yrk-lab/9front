@@ -508,14 +508,14 @@ on.
 is as in
 .BR T ,
 without
-.BR Tsmooth .
+.BR Gsmooth .
 .I Ns
 sources follow, each an image and how it is sampled:
-.BR Tsmooth ,
-.BR Tclampu ,
-.B Tclampv
+.BR Gsmooth ,
+.BR Gclampu ,
+.B Gclampv
 and
-.BR Tmip .
+.BR Gmip .
 .I Progid
 is 0, and then
 .I ns
@@ -1069,6 +1069,9 @@ are moved as a group, maintaining their own order within the stack.
 .IR n [2]
 .IR n*vertex
 .br
+The form that
+.B G
+replaces, for programs built before it.
 Draw the
 .IR n /3
 triangles of the
@@ -1076,8 +1079,8 @@ triangles of the
 vertices into image
 .IR dstid ,
 as
-.I trianglesop
-does (see
+.I drawtris
+does without a program (see
 .IR draw (2)),
 with the depth buffer
 .I zid

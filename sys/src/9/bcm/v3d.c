@@ -1838,7 +1838,7 @@ tri(Call *c, Vertex *v, Point *uv2, ulong mode)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
 	if(o == 0)
 		return;
-	front = (mode&Tcw) ? o > 0 : o < 0;
+	front = (mode&Gcw) ? o > 0 : o < 0;
 	cull = mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return;
@@ -2212,9 +2212,9 @@ texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 	reach(b, sp, p, second);
 	k = s->r;
 	repl = (s->flags&Frepl) != 0;
-	t->pastu = axis(repl, (how&Tclampu) != 0, &k.min.x, &k.max.x,
+	t->pastu = axis(repl, (how&Gclampu) != 0, &k.min.x, &k.max.x,
 		s->clipr.min.x, s->clipr.max.x, b[0], b[1]);
-	t->pastv = axis(repl, (how&Tclampv) != 0, &k.min.y, &k.max.y,
+	t->pastv = axis(repl, (how&Gclampv) != 0, &k.min.y, &k.max.y,
 		s->clipr.min.y, s->clipr.max.y, b[2], b[3]);
 	if(t->pastu < 0 || t->pastv < 0)
 		return 0;
@@ -2222,7 +2222,7 @@ texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 	t->b = byteaddr(s, k.min);
 	if(!inram(t->b, Dy(k)*s->width*4))
 		return 0;
-	t->smooth = (how&Tsmooth) != 0;
+	t->smooth = (how&Gsmooth) != 0;
 	t->ts = subpt(sp, k.min);
 	t->tw = Dx(k);
 	t->th = Dy(k);

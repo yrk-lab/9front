@@ -1042,7 +1042,7 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
 	if(o == 0)
 		return 0;
-	front = (mode&Tcw) ? o > 0 : o < 0;
+	front = (mode&Gcw) ? o > 0 : o < 0;
 	cull = mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return 0;
@@ -1629,7 +1629,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return gpuleft("dst");
 	if(p->prog != 0)
 		return gpuleft("program");
-	if(p->mode & (Tclampu|Tclampv) || p->mip[0] != nil)
+	if(p->mode & (Gclampu|Gclampv) || p->mip[0] != nil)
 		return gpuleft("src");
 	if(p->op >= Ncomp)	/* SmulD, SscreenD */
 		return gpuleft("drawop");
@@ -1726,7 +1726,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return 1;
 	}
 
-	smooth = (p->mode&Tsmooth) != 0;
+	smooth = (p->mode&Gsmooth) != 0;
 	zfunc = p->mode&Zfuncmask;
 	zw = (p->mode&Zwrite) != 0 && zt != nil;
 	if(vg.blend[p->op&15][alpha] == 0)
