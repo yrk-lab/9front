@@ -51,6 +51,41 @@ cvt32to24(uchar *dst, uchar *src, int npixel)
 }
 
 /*
+ * convert RGB16 (r5g6b5) into RGB24 or XRGB32
+ */
+static void
+cvt16(uchar *dst, uchar *src, int npixel, int nb)
+{
+	int i, s, r, g, b;
+
+	for(i=0; i<npixel; i++){
+		s = src[0] | (src[1]<<8);
+		src += 2;
+		r = s>>11;
+		g = (s>>5) & 0x3f;
+		b = s & 0x1f;
+		dst[0] = (b<<3) | (b>>2);
+		dst[1] = (g<<2) | (g>>4);
+		dst[2] = (r<<3) | (r>>2);
+		if(nb == 4)
+			dst[3] = 0xff;
+		dst += nb;
+	}
+}
+
+static void
+cvt16to24(uchar *dst, uchar *src, int npixel)
+{
+	cvt16(dst, src, npixel, 3);
+}
+
+static void
+cvt16to32(uchar *dst, uchar *src, int npixel)
+{
+	cvt16(dst, src, npixel, 4);
+}
+
+/*
  * convert RGB12 (x4r4g4b4) into CMAP8
  */
 static uchar rgb12[16*16*16];
@@ -119,6 +154,15 @@ choosecolor(Vnc *v)
 	bpp = depth;
 	if((bpp / 8) * 8 != bpp)
 		sysfatal("screen not supported");
+
+	if(bpp16 && bpp >= 24){
+		if(verbose)
+			fprint(2, "%dbit emulation using 16bpp\n", bpp);
+		cvtpixels = bpp == 24 ? cvt16to24 : cvt16to32;
+		chan = RGB16;
+		bpp = 16;
+		depth = 16;
+	}
 
 	if(bpp == 24){
 		if(verbose)

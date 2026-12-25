@@ -41,6 +41,7 @@ extern	char		*charset;
 extern	char		*encodings;
 extern	int		autoscale;
 extern	int		bpp12;
+extern	int		bpp16;
 extern	Vnc*		vnc;
 extern	int		mousefd;
 
