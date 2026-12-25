@@ -57,7 +57,7 @@ smooth(Image *dst, Point o, Rectangle r, Point d, Image *src)
 		v[i].q = 1<<31;
 		v[i].c = 0xFFFFFFFF;
 	}
-	trianglesop(dst, nil, src, ZP, v, 6, Tsmooth, S);
+	trianglesop(dst, nil, src, ZP, v, 6, Gsmooth, S);
 }
 
 static Point

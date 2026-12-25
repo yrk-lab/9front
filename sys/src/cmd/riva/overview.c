@@ -49,7 +49,7 @@ smooth(Image *dst, Rectangle dr, Image *src, Rectangle sr, Drawop op)
 		v[i].q = 1<<31;
 		v[i].c = 0xFFFFFFFF;
 	}
-	trianglesop(dst, nil, src, sr.min, v, 6, Tsmooth, op);
+	trianglesop(dst, nil, src, sr.min, v, 6, Gsmooth, op);
 }
 
 /*
