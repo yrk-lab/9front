@@ -123,6 +123,7 @@ virgltri.$O:			virgl.h
 igfxtri.$O:			screen.h /sys/include/memdraw.h
 igfxvid.$O:			mfx.h ../port/video.h /sys/include/avc.h /sys/include/memdraw.h
 mfxavc.$O:			mfx.h /sys/include/avc.h
+watchdog.$O:			screen.h /sys/include/memdraw.h
 i915tri.$O:			screen.h /sys/include/memdraw.h
 
 mp.$O:				mp.h apbootstrap.i

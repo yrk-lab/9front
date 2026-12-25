@@ -216,6 +216,7 @@ static struct {
 #define	Vbuf	(Gbase + ig.slot*Slotsz + 0x20000)
 
 static int	gpuidle(void);
+extern void	crumb(u32int);
 
 /*
  * Draws of an opaque colour through a GREY8 mask (the glyphs of an
@@ -286,6 +287,7 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 	u32int *g;
 	uvlong pa;
 
+	crumb(0x40 | ga>>12<<8);
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
@@ -295,6 +297,7 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
 	ig.mmio[Gttflush] = 1;
 	USED(ig.mmio[Gttflush]);
+	crumb(1<<31|0x40);
 }
 
 static void
@@ -642,7 +645,9 @@ run(int n)
 	if(t & 1)
 		r[t++] = 0;
 	coherence();
+	crumb(0x50 | ig.seq<<8 & 0x7FFFFF00);
 	ig.mmio[Rtail] = (t*4) % Ringsz;
+	crumb(1<<31|0x50);
 	ig.slotseq[ig.slot] = ig.seq;
 	ig.pend[ig.slot] = 1;
 	ig.slot = (ig.slot + 1) % Nslot;

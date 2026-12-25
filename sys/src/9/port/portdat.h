@@ -1072,5 +1072,5 @@ enum
 struct {
 	Lock lk;
 	uint n;
-	char buf[16384];
+	char buf[65536];
 } kmesg;

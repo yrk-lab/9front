@@ -305,6 +305,8 @@ static struct {
 	int	used;		/* something sent since the last tick */
 } clk;
 
+extern void crumb(u32int);
+
 /* the GPU is sent work */
 void
 igfxclkup(void)
@@ -314,7 +316,10 @@ igfxclkup(void)
 	clk.used = 1;
 	if(!clk.up){
 		clk.up = 1;
+		crumb(0x10);
 		clk.mmio[Rpnswreq] = clk.hi<<25;
+		USED(clk.mmio[Rpnswreq]);
+		crumb(1<<31|0x10);
 	}
 }
 
@@ -323,7 +328,10 @@ clktick(void)
 {
 	if(clk.up && !clk.used){
 		clk.up = 0;
+		crumb(0x11);
 		clk.mmio[Rpnswreq] = clk.lo<<25;
+		USED(clk.mmio[Rpnswreq]);
+		crumb(1<<31|0x11);
 	}
 	clk.used = 0;
 }
@@ -510,7 +518,9 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 		ring[t++] = 0;		/* the tail on 8 bytes */
 
 	coherence();
+	crumb(0x20 | (cmd[0]>>22 & 0x7F)<<8);
 	mmio[Rtail] = t*4;
+	crumb(1<<31|0x20);
 	bq.pend[k] = 1;
 	bq.npend++;
 	bq.slot = (k + 1) % Nbq;
@@ -786,6 +796,8 @@ igfxcurmove(VGAscr* scr, Point p)
 	int i, x, y;
 	u32int *r;
 
+	crumb(0x30);
+
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
 			x = p.x + scr->offset.x - curorg[i].x;
@@ -803,6 +815,7 @@ igfxcurmove(VGAscr* scr, Point p)
 				r[CURBASE] = scr->storage;
 		}
 	}
+	crumb(1<<31|0x30);
 	return 0;
 }
 

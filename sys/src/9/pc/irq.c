@@ -44,6 +44,7 @@ intrtime(Mach*, int vno)
 int
 irqhandled(Ureg *ureg, int vno)
 {
+	extern void crumbirq(u32int);
 	Vctl *ctl, *v;
 	int i;
 
@@ -57,12 +58,14 @@ irqhandled(Ureg *ureg, int vno)
 		m->perf.intrts = perfticks();
 		m->intr++;
 		m->lastintr = ctl->irq;
+		crumbirq(vno<<8 | ctl->irq&0xFF);
 		if(ctl->isr != nil)
 			(*ctl->isr)(vno);
 		for(v = ctl; v != nil; v = v->next)
 			(*v->f)(ureg, v->a);
 		if(ctl->eoi != nil)
 			(*ctl->eoi)(vno);
+		crumbirq(1<<16 | vno<<8 | ctl->irq&0xFF);
 		intrtime(m, vno);
 		preempted(ctl == vclock);
 		return 1;

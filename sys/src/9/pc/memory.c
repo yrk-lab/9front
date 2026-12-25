@@ -469,6 +469,8 @@ ramscan(uintptr pa, uintptr top, uintptr chunk)
 /*
  * Sort out initial memory map and discover RAM.
  */
+extern void watchdogmem(void);
+
 void
 meminit0(void)
 {
@@ -518,6 +520,8 @@ meminit0(void)
 	 */
 	if(e820scan() < 0)
 		ramscan(MemMin, -((uintptr)MemMin), 4*MB);
+
+	watchdogmem();
 
 	/*
 	 * Exclude UMB's and UPA's with unusual cache attributes.
