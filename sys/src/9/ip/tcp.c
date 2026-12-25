@@ -2308,6 +2308,13 @@ reset:
 					bp = nil;
 				}
 				tcb->rcv.nxt += length;
+
+				/*
+				 *  ack at once while there's a hole (rfc5681 4.2),
+				 *  the other side may wait for it to resend more
+				 */
+				if(tcb->reseq != nil)
+					tcb->flags |= FORCE;
 				break;
 			case Finwait2:
 				reason = "send to Finwait2";
