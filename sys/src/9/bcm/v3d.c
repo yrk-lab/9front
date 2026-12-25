@@ -1966,6 +1966,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		return nogo("buffer");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
 		return nogo("chan");
+	if(!memapart(dst->data))
+		return nogo("small");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -2246,7 +2248,8 @@ dqframe(Memimage *dst, Call *c)
 	uchar *fb;
 	ulong fbb;
 
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags&Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags&Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	c->o = dst->r.min;
 	c->fw = dst->width;

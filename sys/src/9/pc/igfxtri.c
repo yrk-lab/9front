@@ -1469,7 +1469,8 @@ dqadd(Memdrawparam *par)
 		return 0;
 	if(mask->chan != GREY8 || (mask->flags & Frepl) != 0)
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	if(mask->data == dst->data || Dx(mask->r) > Maxside || Dy(mask->r) > Maxside
 	|| Dx(dst->r) > Maxrt || Dy(dst->r) > Maxrt)
@@ -2378,7 +2379,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
+	|| !memapart(dst->data))
 		return 0;
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -2599,7 +2601,8 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	dst = par->dst;
 	nx = Dx(r);
 	ny = Dy(r);
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
+	|| !memapart(dst->data))
 		return 0;
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;

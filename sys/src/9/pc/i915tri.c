@@ -1485,7 +1485,7 @@ getz(Memimage *zb)
 	z->zero = zb->zero;
 	z->width = zb->width;
 	z->pitch = ((Dx(zb->r) + Rtalign/4)*bpp + 63) & ~63;
-	z->size = z->pitch*Dy(zb->r);
+	z->size = (z->pitch*Dy(zb->r) + 127) & ~127;	/* as memapart */
 	if(z->size > ig.ghi - ig.glo || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
 		free(z);
 		return nil;
@@ -1690,7 +1690,8 @@ dqadd(Memdrawparam *par)
 		return 0;
 	if(mask->chan != GREY8 || (mask->flags & Frepl) != 0)
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	if(mask->data == dst->data || Dx(mask->r) > Maxside || Dy(mask->r) > Maxside
 	|| mask->width*sizeof(ulong) > Maxpitch
@@ -1816,7 +1817,7 @@ i915draw(Memdrawparam *par)
 	}
 	m = Simplesrc|Simplemask|Fullmask;
 	if(hwaccel && ig.init > 0 && h != nil && z == nil && !ishwimage(dst)
-	&& dst->depth == 32 && dst->width*sizeof(ulong) < 0x8000
+	&& dst->depth == 32 && dst->width*sizeof(ulong) < 0x8000 && memapart(dst->data)
 	&& par->op == S && (par->state & m) == m
 	&& Dx(par->r)*Dy(par->r) >= Minblt && (h->tri || h->ngpu != 0)){
 		if(dq.n != 0)
@@ -2815,7 +2816,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
+	|| !memapart(dst->data))
 		return 0;
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -3099,7 +3101,8 @@ i915yuv(Memyuvparam *par, Rectangle r)
 	dst = par->dst;
 	nx = Dx(r);
 	ny = Dy(r);
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
+	|| !memapart(dst->data))
 		return 0;
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;

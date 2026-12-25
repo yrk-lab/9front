@@ -6,15 +6,16 @@
 
 /*
  * Before an image's pixels: its Memdata* and the caller's pc, then
- * padding so that the pixels start on 64 bytes, as a GPU reading them
- * as a texture or drawing on them may need, and so that no line of the
- * CPU's cache holds pixels a GPU draws and something else besides. The
- * kernel's pool gives no such alignment by itself: its arenas start on
- * 8 bytes. It moves blocks by its quantum, 32, which memimagemove
- * keeps the offset in: a block moved may be on 32 only.
+ * padding so that the pixels start on 128 bytes; a 32-bit image's end
+ * on 128 too, but for the tiniest. A GPU may write back more than the
+ * pixels it draws: Sandy Bridge's, blending, writes whole units of 128
+ * bytes, and what the CPU stored in the rest of one meanwhile, such as
+ * the pool's header of the next block, is undone. The kernel's pool
+ * gives no such alignment by itself, and a block it moves may lose it:
+ * memapart tells.
  */
 enum {
-	Align	= 64,
+	Align	= 128,
 	Hdr	= sizeof(Memdata*)+sizeof(ulong)+Align-1,	/* at most */
 
 	Padwidth	= 16,	/* 32-bit images wider than this have padded rows */
@@ -32,6 +33,13 @@ memimagemove(void *from, void *to)
 	}
 	md->base = to;
 	md->bdata = (uchar*)to + (md->bdata - (uchar*)from);
+}
+
+/* whether a GPU may draw on md's pixels: no unit of Align holds them and something else */
+int
+memapart(Memdata *md)
+{
+	return !md->allocd || md->apart && ((uintptr)md->bdata & (Align-1)) == 0;
 }
 
 /* depth of a colour or buffer descriptor */
@@ -109,7 +117,7 @@ imagalloc(ulong n)
 Memimage*
 allocmemimage(Rectangle r, ulong chan)
 {
-	int d, w;
+	int d, w, apart;
 	ulong nw;
 	uchar *p;
 	Memdata *md;
@@ -131,7 +139,8 @@ allocmemimage(Rectangle r, ulong chan)
 	if(d == 32 && w > Padwidth)
 		w = (w+3) & ~3;
 	nw = w*Dy(r);
-	if(d == 32 && w > Padwidth)
+	apart = d == 32 && w > Padwidth;
+	if(apart)
 		nw = (nw + Align/sizeof(ulong)-1) & ~(ulong)(Align/sizeof(ulong)-1);
 	if(nw >= ((1UL<<31)-Hdr)/sizeof(ulong)){
 		werrstr("bad rectangle %R, depth %d", r, d);
@@ -145,6 +154,7 @@ allocmemimage(Rectangle r, ulong chan)
 	md->ref = 1;
 	md->hw = nil;
 	md->next = nil;
+	md->apart = apart;
 	md->base = imagalloc(Hdr+nw*sizeof(ulong));
 	if(md->base == nil){
 		free(md);
