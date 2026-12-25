@@ -119,6 +119,7 @@ char*	desksolo(Window*, int);
 void	deskforget(Window*);
 void	deskspaces(void);
 void	fullout(Window*);
+void	fullquit(Window*);
 void	spaceleave(int);
 void	wfullscreen(Window*);
 void	waitdrawn(Window*, Image*);

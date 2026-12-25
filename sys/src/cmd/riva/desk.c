@@ -782,13 +782,17 @@ deskmove(Window *w, int d)
 	return nil;
 }
 
-/* w out of fullscreen at once, back at its size on the desktop it came from */
-static void
+/*
+ * w out of fullscreen at once, without a slide, back at its size on
+ * the desktop it came from
+ */
+void
 fullquit(Window *w)
 {
 	Image *i;
 	Rectangle r;
 
+	setmon(w->mon);
 	fullout(w);
 	w->fullscreen = 0;
 	r = w->normr;
@@ -804,6 +808,11 @@ fullquit(Window *w)
 	wsendctlmesg(w, Reshaped, r, i);
 	/* as it is now, before it is hidden or shown again */
 	waitdrawn(w, i);
+	/* its space was away, the desktop it came from is not */
+	if(!w->deleted && w->desk == curdesk && w->deskaway){
+		w->deskaway = 0;
+		wback(w, 0);
+	}
 	wclose(w);
 }
 

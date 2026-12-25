@@ -2457,8 +2457,15 @@ hide(void)
 	Window *w;
 
 	w = pointto(TRUE);
-	if(w)
+	if(w == nil)
+		return;
+	incref(w);
+	/* its space would stay, empty */
+	if(w->fullscreen)
+		fullquit(w);
+	if(!w->deleted)
 		whide(w);
+	wclose(w);
 }
 
 void

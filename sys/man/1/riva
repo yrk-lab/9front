@@ -215,8 +215,8 @@ second while the desktop slides away left, its old picture kept and
 the rest filled with the back colour; coming back, the reverse.
 A fullscreen window has a space of its own: a desktop after the one
 it came from, with a miniature of its own, which the view goes to
-and which goes away when the window leaves fullscreen, is resized or
-is deleted, the view going back to the window's desktop.
+and which goes away when the window leaves fullscreen, is resized,
+moved, hidden or deleted, the view going back to the window's desktop.
 The windows of that desktop stay as they were.
 Over a fullscreen window the bar is away; pushing the mouse on
 against the top of the screen brings it down, floating over the
