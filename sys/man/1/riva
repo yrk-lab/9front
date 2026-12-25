@@ -244,7 +244,8 @@ Over them is a row of the desktops and fullscreen spaces, each a
 picture of it with its name under it, the current one ringed.
 Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
 Super-1 on go to that desktop and show its windows; a tile dragged to
-a desktop in the row or on the bar moves its window there.
+a desktop in the row or on the bar, marked while it is over it,
+moves its window there.
 A desktop or space dragged along the row takes the place it is let
 go at.
 The keys work there too: a ring marks the current window's tile,

@@ -430,6 +430,52 @@ deskpict(Image *o, Rectangle m, int d)
 	}
 }
 
+/* picture d of the row, ringed if it is the current one */
+static void
+rowpict(Image *o, int d)
+{
+	deskpict(o, deskm[d], d);
+	border(o, insetrect(deskm[d], -1), 1, role[DBorder], ZP);
+	if(d == curdesk)
+		ring(o, deskm[d], role[DFocus]);
+}
+
+/*
+ * picture d of this monitor's row marked as where a tile dragged
+ * would go, tinted and ringed as a desktop on the bar is; the one
+ * marked before as it was; -1, none
+ */
+static void
+rowmark(int d)
+{
+	static Image *tint;
+	static int markd = -1, markm;
+	int m;
+
+	m = curmonn();
+	if(d == markd && (d < 0 || m == markm))
+		return;
+	if(markd >= 0){
+		setov(markm);
+		if(ov->o != nil && markd < ndesk){
+			unring(ov->o, deskm[markd]);
+			rowpict(ov->o, markd);
+			barshade(ov->o);
+		}
+		setov(m);
+	}
+	markd = -1;
+	if(d >= 0 && ov->o != nil){
+		if(tint == nil)
+			tint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x383838FF);
+		draw(ov->o, deskm[d], role[DFocus], tint, ZP);
+		ring(ov->o, deskm[d], role[DFocus]);
+		markd = d;
+		markm = m;
+	}
+	flushimage(display, 1);
+}
+
 /* the row: each desktop and space with its name, the current one ringed */
 static void
 deskrow(Image *o)
@@ -440,8 +486,7 @@ deskrow(Image *o)
 
 	k = 0;
 	for(d=0; d<ndesk; d++){
-		deskpict(o, deskm[d], d);
-		border(o, insetrect(deskm[d], -1), 1, role[DBorder], ZP);
+		rowpict(o, d);
 		if(deskfrom[d] == 0){
 			snprint(buf, sizeof buf, "Desktop %d", ++k);
 			s = buf;
@@ -450,8 +495,6 @@ deskrow(Image *o)
 		else
 			s = "";
 		label(o, s, deskm[d], rowcw, d == curdesk);
-		if(d == curdesk)
-			ring(o, deskm[d], role[DFocus]);
 	}
 }
 
@@ -782,6 +825,7 @@ overview(void)
 	Alt alts[5];
 	Timer *tm;
 	ulong u;
+	Rectangle r, tr;
 
 	km = monat(mouse->xy);
 	any = 0;
@@ -976,13 +1020,18 @@ overview(void)
 			continue;
 		/* a click picks the tile; dragged, it moves */
 		w = ov->v[i];
+		tr = ov->tr[i];
 		p = mouse->xy;
 		m = km;
 		moved = 0;
 		while(mouse->buttons & 1){
 			if(abs(mouse->xy.x-p.x)+abs(mouse->xy.y-p.y) > 4)
 				moved = 1;
-			if(moved){
+			for(i=0; i<nwindow && window[i]!=w; i++)
+				;
+			if(i == nwindow)
+				moved = 1;	/* it ended: a drop does nothing */
+			else if(moved){
 				/* the bar under the pointer shows where it would go */
 				if(monat(mouse->xy) != m){
 					setov(m);
@@ -991,18 +1040,28 @@ overview(void)
 				}
 				setov(m);
 				bardrag(w, mouse->xy);
+				d = rowpick(mouse->xy);
+				if(d >= 0 && (deskfrom[d] != 0 || d == w->desk && m == km))
+					d = -1;
+				rowmark(d);
 				if(barunder(mouse->xy)){
 					/* held as the tile is, the window's size */
 					dw = subpt(w->screenr.max, w->screenr.min);
-					dm = subpt(p, ovs[km].tr[i].min);
-					dm = Pt(dm.x*dw.x/Dx(ovs[km].tr[i]), dm.y*dw.y/Dy(ovs[km].tr[i]));
+					dm = subpt(p, tr.min);
+					dm = Pt(dm.x*dw.x/Dx(tr), dm.y*dw.y/Dy(tr));
 					drawborder(barsize(mouse->xy, dm, dw), sizecol);
+				}else if(ptinrect(mouse->xy, rowr)){
+					/* as small as in the pictures, the mouse in its middle */
+					r = minirect(deskm[0], w->screenr);
+					r = rectaddpt(r, subpt(mouse->xy, divpt(addpt(r.min, r.max), 2)));
+					drawborder(r, sizecol);
 				}else
-					drawborder(rectaddpt(ovs[km].tr[i], subpt(mouse->xy, p)), sizecol);
+					drawborder(rectaddpt(tr, subpt(mouse->xy, p)), sizecol);
 			}
 			readmouse(mousectl);
 		}
 		setov(m);
+		rowmark(-1);
 		if(!moved){
 			pick = w;
 			break;
