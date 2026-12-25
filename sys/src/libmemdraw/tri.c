@@ -1544,6 +1544,88 @@ memtriarea(Memimage *dst, Vertex *v, int n, Rectangle *rp)
 	return 1;
 }
 
+/*
+ * Whether a triangle of par may read par's source i, 0 or 1, past an
+ * edge where 0 lies (§5.3): for the back ends whose texture unit has
+ * not that 0, as with no alpha in the texels it answers alpha 1.
+ * u over a triangle is within its vertices'; where it goes along one
+ * axis of dst only, as in a scaled rectangle, it is taken at the
+ * pixels' centres, which a smooth rectangle needs not to be past.
+ */
+int
+_memtripast(Memtriparam *par, int i)
+{
+	double u[3], x[3], y[3], lo, hi, a, b, d, dx, dy, t;
+	Memimage *s;
+	Vertex *v;
+	Point uv;
+	ulong how;
+	int k, n, axis, exact;
+
+	s = i == 0 ? par->src : par->more[i-1].i;
+	how = i == 0 ? par->mode : par->more[i-1].how;
+	if(s->flags & Frepl)
+		return 0;
+	for(axis=0; axis<2; axis++){
+		if(how & (axis == 0 ? Tclampu : Tclampv))
+			continue;
+		uv = i == 0 ? par->sp : par->more[i-1].sp;
+		lo = axis == 0 ? s->r.min.x - uv.x : s->r.min.y - uv.y;
+		hi = axis == 0 ? s->r.max.x - uv.x : s->r.max.y - uv.y;
+		if(how & Tsmooth){
+			lo += 0.5 - 1/1024.0;
+			hi -= 0.5 - 1/1024.0;
+		}
+		for(n=0; n+3<=par->n; n+=3){
+			v = par->v+n;
+			for(k=0; k<3; k++){
+				uv = i == 0 ? v[k].uv : par->uv2[n+k];
+				u[k] = (axis == 0 ? uv.x : uv.y)/65536.0;
+				x[k] = v[k].xy.x/16.0;
+				y[k] = v[k].xy.y/16.0;
+			}
+			d = (x[1]-x[0])*(y[2]-y[0]) - (x[2]-x[0])*(y[1]-y[0]);
+			if(d == 0)
+				continue;
+			dx = ((u[1]-u[0])*(y[2]-y[0]) - (u[2]-u[0])*(y[1]-y[0]))/d;
+			dy = ((u[2]-u[0])*(x[1]-x[0]) - (u[1]-u[0])*(x[2]-x[0]))/d;
+			exact = v[0].q == v[1].q && v[0].q == v[2].q && (dx == 0 || dy == 0);
+			a = b = u[0];
+			if(exact && (dx != 0 || dy != 0)){
+				if(dx == 0){
+					memmove(x, y, sizeof x);
+					dx = dy;
+				}
+				a = b = x[0];
+				for(k=1; k<3; k++){
+					if(x[k] < a) a = x[k];
+					if(x[k] > b) b = x[k];
+				}
+				/* the first and the last centre */
+				a = -fdiv(-(vlong)(a*16-8), 16) + 0.5;
+				b = fdiv((vlong)(b*16-8), 16) + 0.5;
+				if(a > b)
+					continue;
+				a = u[0] + (a - x[0])*dx;
+				b = u[0] + (b - x[0])*dx;
+			}
+			if(!exact)
+				for(k=1; k<3; k++){
+					if(u[k] < a) a = u[k];
+					if(u[k] > b) b = u[k];
+				}
+			if(a > b){
+				t = a;
+				a = b;
+				b = t;
+			}
+			if(a < lo || b > hi || exact && b == hi && !(how & Tsmooth))
+				return 1;
+		}
+	}
+	return 0;
+}
+
 static int
 pow2(int n)
 {

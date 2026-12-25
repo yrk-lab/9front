@@ -2975,10 +2975,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 			k = i;
 		if(k == Kadd)
 			return gpuleft("depth");
-		/* 0 past an edge */
 		for(i = 0; i < c.m.ntex; i++)
-			if((c.m.t[i].au == Texclampborder || c.m.t[i].av == Texclampborder)
-			&& !rectinrect(rd[i], im[i]->r))
+			if(_memtripast(p, i))
 				k = Kkill;
 		c.alphatest = k == Kkill;
 	}

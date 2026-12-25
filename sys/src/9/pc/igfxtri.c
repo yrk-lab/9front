@@ -1510,6 +1510,7 @@ struct Mtex
 {
 	int	wrapu, wrapv;	/* replicated, and not clamped */
 	int	nearest;
+	int	mixed;		/* of the planes read by its u, v, some are nearest, some not */
 	int	bx, by;		/* sp - src->r.min */
 	int	tw, th;
 	double	itw, ith;	/* 1/tw, 1/th */
@@ -1665,6 +1666,7 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
  * float keeps the fractions near it. One point for the whole triangle
  * is read at its texel's centre: on an edge, as a client picks a
  * colour from a palette, the sampler's rounding could take the next.
+ * If mixed it only goes off the edge, by what a smooth plane won't show.
  */
 static void
 texels(Mtex *t, Point *uv, double *u, double *v)
@@ -1676,7 +1678,7 @@ texels(Mtex *t, Point *uv, double *u, double *v)
 	bv = uv[0].y >> 16;
 	eu = bu + t->bx;
 	ev = bv + t->by;
-	one = t->nearest && eqpt(uv[0], uv[1]) && eqpt(uv[0], uv[2]);
+	one = (t->nearest || t->mixed) && eqpt(uv[0], uv[1]) && eqpt(uv[0], uv[2]);
 	if(t->wrapu)
 		eu = (eu % t->tw + t->tw) % t->tw;
 	if(t->wrapv)
@@ -1684,7 +1686,10 @@ texels(Mtex *t, Point *uv, double *u, double *v)
 	for(i = 0; i < 3; i++){
 		u[i] = eu + ((vlong)uv[i].x - ((vlong)bu<<16)) / 65536.0;
 		v[i] = ev + ((vlong)uv[i].y - ((vlong)bv<<16)) / 65536.0;
-		if(one){
+		if(one && t->mixed){
+			u[i] += 1/256.0;
+			v[i] += 1/256.0;
+		}else if(one){
 			u[i] = eu + 0.5;
 			v[i] = ev + 0.5;
 		}
@@ -2598,8 +2603,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	case Pyuv:
 		/* one u, v for all three, 0 to 1 over the luma plane */
-		if((p->more[0].how|p->more[1].how) & Tsmooth)
-			c.m.t[0].nearest = 0;
+		n = ((p->mode&Tsmooth) != 0) + ((p->more[0].how&Tsmooth) != 0)
+			+ ((p->more[1].how&Tsmooth) != 0);
+		c.m.t[0].mixed = n == 1 || n == 2;
 		if(c.m.t[0].wrapu || c.m.t[0].wrapv)
 			return gpuleft("src");
 		c.su = c.sv = 1;
@@ -2616,6 +2622,11 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.mat[i][3] *= 1.0/255;
 		break;
 	}
+	/* past an edge, a surface without alpha answers alpha 1, not 0 */
+	if(!plain && p->prog != Pyuv && (p->op != S || dst->chan != XRGB32))
+		for(i = 0; i < nim; i++)
+			if(!(im[i]->flags&Falpha) && _memtripast(p, i))
+				return gpuleft("src");
 	c.ns = nim-1;
 	for(i = 1; i < nim; i++){
 		c.how[i] = p->more[i-1].how;
@@ -2670,6 +2681,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			n = discards(src, p->v, p->n, plain, c.m.srgba);
 		if(p->prog == Pmul && (k = discards(im[1], p->v, 0, 0, 0)) > n)
 			n = k;
+		if(n == Kclear && !plain && p->prog != Pyuv
+		&& (_memtripast(p, 0) || p->prog == Pmul && _memtripast(p, 1)))
+			n = Kkill;
 		switch(n){
 		case Kadd:
 			return gpuleft("depth");	/* for now */

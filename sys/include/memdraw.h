@@ -204,6 +204,7 @@ extern void	memtridraw(Memtriparam*, Rectangle, Point);
 extern void	_memtridraw(Memtriparam*, Rectangle, Point);
 extern void	memtrisync(Memtriparam*, Rectangle, Point);
 extern int	hwtriangles(Memtriparam*);
+extern int	_memtripast(Memtriparam*, int);
 
 /*
  * Video ('V')
