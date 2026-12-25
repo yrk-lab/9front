@@ -1235,6 +1235,9 @@ getz(Memimage *zb)
 	return z;
 }
 
+static int	seqdone(ulong);
+static void	drophw(Memdata*);
+
 /* memsynchook: memdraw is about to touch r of i */
 static void
 igfxsync(Memimage *i, Rectangle r, int mode)
@@ -1246,6 +1249,7 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	if(i == nil){		/* the image pool may move blocks */
 		gpuidle();
 		igfxbltwait();
+		memreap(seqdone, drophw);
 		return;
 	}
 	if(ishwimage(i))
@@ -1276,16 +1280,21 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
+/* s's batch is done, or the engine is off */
+static int
+seqdone(ulong s)
+{
+	return ig.init <= 0 || (int)(((u32int*)gpage(Hws))[Seqno] - (u32int)s) >= 0;
+}
+
+/* the GPU is done with md, and md is about to go */
 static void
-igfxfreed(Memdata *md)
+drophw(Memdata *md)
 {
 	Hw *h;
 	Zcopy *z;
 
-	if(dq.n != 0)
-		dqtouch(md, Mwrite);
 	h = md->hw;
-	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1298,6 +1307,25 @@ igfxfreed(Memdata *md)
 		free(z);
 	}
 	free(h);
+}
+
+/* memfreehook: 1 if the pixels are still used and freed later */
+static int
+igfxfreed(Memdata *md)
+{
+	Hw *h;
+
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
+	memreap(seqdone, drophw);
+	h = md->hw;
+	if(h != nil && md->allocd && !seqdone(h->seq)){
+		memkeep(md, h->seq);
+		return 1;
+	}
+	hwwait(h);
+	drophw(md);
+	return 0;
 }
 
 /*
@@ -2809,124 +2837,14 @@ igfxfirst(Memdrawparam *par)
 	return igfxon() && igfxdraw(par);
 }
 
-/*
- * TEST ONLY. Which bytes around a target's pixels does the GPU write
- * back? The CPU keeps storing new numbers into the words before the
- * first pixel and after the last while batches draw; one that turns
- * back to an older number was lost. By lines of 64 bytes, for a
- * target at several offsets. "late": after the batch's number is seen.
- */
-enum {
-	Pw	= 1024,
-	Ph	= 32,
-	Pl	= 8,	/* lines watched on each side */
-	Pn	= 2*Pl*16,
-};
-
-static void
-probesweep(u32int **w, u32int *last, ulong *lost, u32int *v)
-{
-	int i;
-
-	for(i = 0; i < Pn; i++){
-		if(*(volatile u32int*)w[i] != last[i])
-			lost[i/16]++;
-		last[i] = ++*v;
-		*(volatile u32int*)w[i] = last[i];
-	}
-}
-
-static void
-gpuprobe(void)
-{
-	static u32int *w[Pn], last[Pn];
-	static ulong lost[2*Pl], late[2*Pl];
-	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
-	Memtriparam t;
-	Memdata md;
-	Memimage *dst;
-	Vertex vx[6];
-	uchar *mem, *e;
-	u32int v;
-	int o, b, n, i, k, bad;
-
-	mem = mallocalign(Pw*4*(Ph+4), BY2PG, 0, 0);
-	if(mem == nil)
-		return;
-	v = 0;
-	print("igfx: probe: lines of 64 bytes, %d before the pixels | %d after; lost/late\n", Pl, Pl);
-	for(b = 0; b < 2; b++)
-	for(o = 0; o < 256; o += 64){
-		gpuidle();
-		memset(mem, 0, Pw*4*(Ph+4));
-		memset(&md, 0, sizeof md);
-		md.ref = 1;
-		md.bdata = mem + BY2PG + o;
-		dst = allocmemimaged(Rect(0, 0, Pw, Ph), XRGB32, &md);
-		if(dst == nil)
-			break;
-		e = md.bdata + Pw*4*Ph;
-		for(i = 0; i < Pl*16; i++){
-			w[i] = (u32int*)(md.bdata - Pl*64) + i;
-			w[Pl*16+i] = (u32int*)e + i;
-		}
-		memset(last, 0, sizeof last);
-		memset(lost, 0, sizeof lost);
-		memset(late, 0, sizeof late);
-		memset(vx, 0, sizeof vx);
-		for(i = 0; i < 6; i++){
-			vx[i].xy.x = (corner[i] & 1 ? Pw : 0) << 4;
-			vx[i].xy.y = (corner[i] & 2 ? Ph : 0) << 4;
-			vx[i].q = 1<<30;
-			vx[i].c = b ? 0x40404080 : 0xFFFFFFFF;
-		}
-		memset(&t, 0, sizeof t);
-		t.dst = dst;
-		t.src = memwhite;
-		t.v = vx;
-		t.n = 6;
-		t.op = b ? SoverD : S;
-		t.r = dst->r;
-		bad = 0;
-		for(n = 0; n < 3000; n++){
-			if(igfxtri(&t, dst->r, ZP) == 0){
-				bad++;
-				break;
-			}
-			for(k = 0; k < 100000 && (int)(((u32int*)gpage(Hws))[Seqno] - ig.seq) < 0; k++)
-				probesweep(w, last, lost, &v);
-			for(k = 0; k < 10; k++)
-				probesweep(w, last, late, &v);
-		}
-		print("igfx: probe %s, pixels at %d mod 256, %d batches%s:",
-			b ? "blend" : "opaque", o, n, bad ? " REFUSED" : "");
-		for(i = 0; i < 2*Pl; i++)
-			print("%s%lud/%lud", i == Pl ? " | " : " ", lost[i], late[i]);
-		print("\n");
-		gpuidle();
-		if(md.hw != nil)
-			igfxfreed(&md);
-		free(dst);
-	}
-	gpuidle();
-	free(mem);
-	print("igfx: probe done\n");
-}
-
 static int
 igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 {
-	static int probed;
-
 	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
 		return 0;
 	igfxon();
 	if(ig.init < 0)
 		return othertri != nil ? othertri(p, r, zoff) : 0;
-	if(!probed){
-		probed = 1;
-		gpuprobe();
-	}
 	return igfxtri(p, r, zoff);
 }
 
