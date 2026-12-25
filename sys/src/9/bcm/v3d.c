@@ -54,8 +54,8 @@ enum {
 	Srcl		= 64*KiB,	/* the rendering list */
 	Rclsize		= 128*KiB,
 	Sshader		= 192*KiB,	/* the fragment shader */
-	Sunif		= 196*KiB,	/* its uniforms */
-	Snv		= 200*KiB,	/* the NV shader record */
+	Sunif		= 200*KiB,	/* its uniforms */
+	Snv		= 204*KiB,	/* the NV shader record */
 	Stsda		= 256*KiB,	/* tile state data, 48 bytes a tile */
 	Salloc		= 512*KiB,	/* tile lists */
 	Allocsize	= 2560*KiB,
@@ -75,12 +75,13 @@ enum {
 	Maxsnap		= 500,	/* most a clipped vertex moves on its edge */
 	Maxclip		= 9,	/* a triangle clipped by four lines */
 
-	Maxvary		= 12,	/* colour 4, texture 3, depth plane 5 */
+	Maxtex		= 2,	/* textures of a call */
+	Texvary		= 3,	/* varyings of each: u, v, and q if perspective */
+	Maxvary		= 4 + Maxtex*Texvary + 5,	/* colour, textures, depth plane */
 	Maxvbytes	= 12 + 4*Maxvary,
-	Maxshader	= 512,	/* instructions: Sshader's 4K */
-	Texrgba		= 4,	/* mkshader's tex: an RGBA32 texture */
-	Texzero		= 8,	/* not replicated: 0 outside it */
-	Texoff		= 16,	/* added to such u, v so they stay positive */
+	Maxshader	= 1024,	/* instructions: Sshader's 8K */
+	Maxunif		= 32,
+	Texoff		= 16,	/* added to u, v that do not wrap, so they stay positive */
 
 	Mindraw		= 64*64,	/* pixels: smaller 'd's stay on the CPU */
 
@@ -407,8 +408,24 @@ qchan(Qinst *q, int s, int sh)
 	return q;
 }
 
-static int qrgba;	/* the texture is RGBA32: rotate texels to ARGB */
-static int qzero;	/* the texture is not replicated: 0 outside it */
+/* what u or v past the texture reads (§5.3) */
+enum {
+	Awrap,		/* the texture again: its size is a power of 2 */
+	Azero,		/* 0 */
+	Aclamp,		/* its edge */
+};
+
+/* a texture of a call */
+typedef struct Mtex Mtex;
+struct Mtex
+{
+	Memimage	*i;
+	uchar	*b;	/* its first texel */
+	int	smooth;
+	int	pastu, pastv;	/* Awrap, Azero, Aclamp */
+	Point	ts;	/* sp less the first texel: texel (0, 0)'s offset */
+	int	tw, th;	/* its size */
+};
 
 /* d = 0 where the flags are N: the texel was outside */
 static Qinst*
@@ -421,11 +438,11 @@ qzerons(Qinst *q, int d)
 
 /* a texel's word at bus address a+b, alpha forced as the src has it */
 static Qinst*
-qfetch(Qinst *q, int a, int b, int d)
+qfetch(Qinst *q, Mtex *t, int a, int b, int d)
 {
 	ADD(Opadd, Wtmu0s, a, b);
 	*q++ = qnop(Sigloadtmu0);
-	if(qrgba)
+	if(t->i->chan == RGBA32)
 		ADD(Opror, d, 4, Imm+Im8);
 	else
 		ADD(Opor, d, 4, Fb+12);
@@ -472,20 +489,51 @@ qcalc11(Qinst *q)
 	return q;
 }
 
+/* the texel of t's axis at accumulator x, whose size less 1 is rb size, kept inside */
+static Qinst*
+qinside(Qinst *q, int past, int x, int size)
+{
+	if(past == Awrap)
+		ADD(Opand, 32+x, x, Fb+size);
+	else{
+		ADD(Opmax, 32+x, x, Imm+0);
+		ADD(Opmin, 32+x, x, Fb+size);
+	}
+	return q;
+}
+
 /*
- * The sample at the pixel, into ra1, times ra1's colour if mulc.
- * Its varyings: u, v in texels, or u·q, v·q and q if persp. Its
- * uniforms, in order: the src's width and height less 1 (powers of
- * 2), its bytes a row, the bus address of its first texel, the bits
- * to or into each texel (alpha, for XRGB32); and if smooth 255,
- * 4096.0, 4096 and 2^19. u, v are kept 1 or more by the CPU, so that
- * ftoi is ⌊⌋.
+ * d negative where the texel at accumulator x of an axis is outside,
+ * by way of accumulator t; only Azero minds.
  */
 static Qinst*
-qtex(Qinst *q, int persp, int smooth, int mulc)
+qoutside(Qinst *q, int past, int x, int size, int t, int d)
 {
-	int i, sh;
+	if(past == Azero){
+		ADD(Opsub, 32+t, Fb+size, x);
+		ADD(Opor, d, t, x);
+	}else
+		MOV(d, Imm+0);
+	return q;
+}
 
+/*
+ * The sample of t at the pixel, into ra1, times ra1's colour if mulc.
+ * Its varyings: u, v in texels, or u·q, v·q and q if persp. Its
+ * uniforms, in order (texunif): the texture's width and height less
+ * 1, its bytes a row, the bus address of its first texel, the bits
+ * to or into each texel (alpha, for XRGB32); and if smooth 255,
+ * 4096.0, 4096 and 2^19. u, v are kept 1 or more, so that ftoi is
+ * ⌊⌋: by the CPU where they wrap, else here, Texoff added.
+ */
+static Qinst*
+qtex(Qinst *q, Mtex *t, int persp, int mulc)
+{
+	int i, sh, zero, uoff, voff;
+
+	zero = t->pastu == Azero || t->pastv == Azero;
+	uoff = t->pastu != Awrap;
+	voff = t->pastv != Awrap;
 	q = qvary(q, Wr0, Mux0);
 	q = qvary(q, Wr1, Mux1);
 	if(persp){
@@ -500,46 +548,45 @@ qtex(Qinst *q, int persp, int smooth, int mulc)
 		MUL(Opfmul, Wr0, 0, 3);
 		MUL(Opfmul, Wr1, 1, 3);
 	}
+	if(uoff)
+		ADD(Opfmax, Wr0, 0, Imm+Imf1);
+	if(voff)
+		ADD(Opfmax, Wr1, 1, Imm+Imf1);
 	for(i = 8; i <= 12; i++)
 		MOV(Fb+i, Unif);
-	if(smooth){
+	if(t->smooth){
 		MOV(Fb+13, Unif);
 		MOV(Fb+15, Unif);
 		MOV(Fb+16, Unif);
 		MOV(Fb+17, Unif);
 	}
-	if(!smooth){
+	if(!t->smooth){
 		ADD(Opftoi, Wr0, 0, 0);
 		ADD(Opftoi, Wr1, 1, 1);
-		if(qzero){
+		if(uoff)
 			ADD(Opadd, Wr0, 0, Imm+Im16);	/* -16 */
+		if(voff)
 			ADD(Opadd, Wr1, 1, Imm+Im16);	/* -16 */
-			ADD(Opsub, Wr2, Fb+8, 0);
-			ADD(Opor, Wr2, 2, 0);
-			ADD(Opsub, Wr3, Fb+9, 1);
-			ADD(Opor, Wr3, 3, 1);
+		if(zero){
+			q = qoutside(q, t->pastu, 0, 8, 2, Wr2);
+			q = qoutside(q, t->pastv, 1, 9, 3, Wr3);
 			ADD(Opor, Wnop, 2, 3);
 			q[-1].hi |= Sf;
-			ADD(Opmax, Wr0, 0, Imm+0);
-			ADD(Opmin, Wr0, 0, Fb+8);
-			ADD(Opmax, Wr1, 1, Imm+0);
-			ADD(Opmin, Wr1, 1, Fb+9);
-		}else{
-			ADD(Opand, Wr0, 0, Fb+8);
-			ADD(Opand, Wr1, 1, Fb+9);
 		}
+		q = qinside(q, t->pastu, 0, 8);
+		q = qinside(q, t->pastv, 1, 9);
 		MUL(Opmul24, Wr1, 1, Fb+10);
 		ADD(Opshl, Wr0, 0, Imm+Im2);
 		ADD(Opadd, Wr0, 0, 1);
-		q = qfetch(q, 0, Fb+11, Wr3);
-		if(qzero)
+		q = qfetch(q, t, 0, Fb+11, Wr3);
+		if(zero)
 			q = qzerons(q, Wr3);
 	}else{
 		/* (u - ½, v - ½): i, j, and fractions of 12 bits */
 		ADD(Opfsub, Wr0, 0, Imm+Imhalf);
 		ADD(Opfsub, Wr1, 1, Imm+Imhalf);
 		ADD(Opftoi, Wr2, 0, 0);
-		if(qzero)
+		if(uoff)
 			ADD(Opadd, Fa+8, 2, Imm+Im16);	/* -16 */
 		else
 			MOV(Fa+8, 2);
@@ -550,7 +597,7 @@ qtex(Qinst *q, int persp, int smooth, int mulc)
 		MOV(Fb+5, 2);			/* fx */
 		ADD(Opsub, Fb+4, Fb+16, 2);	/* gx */
 		ADD(Opftoi, Wr2, 1, 1);
-		if(qzero)
+		if(voff)
 			ADD(Opadd, Fa+9, 2, Imm+Im16);	/* -16 */
 		else
 			MOV(Fa+9, 2);
@@ -560,78 +607,45 @@ qtex(Qinst *q, int persp, int smooth, int mulc)
 		ADD(Opftoi, Wr2, 2, 2);
 		MOV(Fb+7, 2);			/* fy */
 		ADD(Opsub, Fb+6, Fb+16, 2);	/* gy */
-		/* the columns' bytes, the rows' addresses */
-		if(qzero){
+		if(zero){
 			/*
-			 * each texel's column and row, kept inside, and
-			 * whether they were: x | (w-1 - x) for columns i
-			 * and i+1 in ra10, ra11, rows j, j+1 in rb18, rb19
+			 * whether columns i and i+1 are outside, in ra10
+			 * and ra11, and rows j and j+1, in rb18 and rb19
 			 */
-			ADD(Opsub, Wr0, Fb+8, Fa+8);
-			ADD(Opor, Fa+10, 0, Fa+8);
-			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
-			ADD(Opsub, Wr0, Fb+8, 1);
-			ADD(Opor, Fa+11, 0, 1);
-			ADD(Opsub, Wr0, Fb+9, Fa+9);
-			ADD(Opor, Fb+18, 0, Fa+9);
-			ADD(Opadd, Wr1, Fa+9, Imm+Im1);
-			ADD(Opsub, Wr0, Fb+9, 1);
-			ADD(Opor, Fb+19, 0, 1);
-			ADD(Opmax, Wr0, Fa+8, Imm+0);
-			ADD(Opmin, Wr0, 0, Fb+8);
-			ADD(Opshl, Wr0, 0, Imm+Im2);
-			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
-			ADD(Opmax, Wr1, 1, Imm+0);
-			ADD(Opmin, Wr1, 1, Fb+8);
-			ADD(Opshl, Wr1, 1, Imm+Im2);
-			ADD(Opmax, Wr2, Fa+9, Imm+0);
-			ADD(Opmin, Wr2, 2, Fb+9);
-			MUL(Opmul24, Wr2, 2, Fb+10);
-			ADD(Opadd, Wr2, 2, Fb+11);
-			ADD(Opadd, Wr3, Fa+9, Imm+Im1);
-			ADD(Opmax, Wr3, 3, Imm+0);
-			ADD(Opmin, Wr3, 3, Fb+9);
-			MUL(Opmul24, Wr3, 3, Fb+10);
-			ADD(Opadd, Wr3, 3, Fb+11);
-		}else{
-			ADD(Opand, Wr0, Fa+8, Fb+8);
-			ADD(Opshl, Wr0, 0, Imm+Im2);
-			ADD(Opadd, Wr1, Fa+8, Imm+Im1);
-			ADD(Opand, Wr1, 1, Fb+8);
-			ADD(Opshl, Wr1, 1, Imm+Im2);
-			ADD(Opand, Wr2, Fa+9, Fb+9);
-			MUL(Opmul24, Wr2, 2, Fb+10);
-			ADD(Opadd, Wr2, 2, Fb+11);
-			ADD(Opadd, Wr3, Fa+9, Imm+Im1);
-			ADD(Opand, Wr3, 3, Fb+9);
-			MUL(Opmul24, Wr3, 3, Fb+10);
-			ADD(Opadd, Wr3, 3, Fb+11);
+			MOV(Wr0, Fa+8);
+			q = qoutside(q, t->pastu, 0, 8, 1, Fa+10);
+			ADD(Opadd, Wr0, 0, Imm+Im1);
+			q = qoutside(q, t->pastu, 0, 8, 1, Fa+11);
+			MOV(Wr0, Fa+9);
+			q = qoutside(q, t->pastv, 0, 9, 1, Fb+18);
+			ADD(Opadd, Wr0, 0, Imm+Im1);
+			q = qoutside(q, t->pastv, 0, 9, 1, Fb+19);
 		}
-		q = qfetch(q, 0, 2, Fa+4);
-		if(qzero){
-			ADD(Opor, Wnop, Fa+10, Fb+18);
-			q[-1].hi |= Sf;
-			q = qzerons(q, Fa+4);
+		/* the columns' bytes, the rows' addresses */
+		MOV(Wr0, Fa+8);
+		ADD(Opadd, Wr1, 0, Imm+Im1);
+		MOV(Wr2, Fa+9);
+		ADD(Opadd, Wr3, 2, Imm+Im1);
+		q = qinside(q, t->pastu, 0, 8);
+		ADD(Opshl, Wr0, 0, Imm+Im2);
+		q = qinside(q, t->pastu, 1, 8);
+		ADD(Opshl, Wr1, 1, Imm+Im2);
+		q = qinside(q, t->pastv, 2, 9);
+		MUL(Opmul24, Wr2, 2, Fb+10);
+		ADD(Opadd, Wr2, 2, Fb+11);
+		q = qinside(q, t->pastv, 3, 9);
+		MUL(Opmul24, Wr3, 3, Fb+10);
+		ADD(Opadd, Wr3, 3, Fb+11);
+		for(i = 0; i < 4; i++){
+			q = qfetch(q, t, i&1, 2 + (i>>1), Fa+4+i);
+			if(zero){
+				ADD(Opor, Wnop, Fa+10+(i&1), Fb+18+(i>>1));
+				q[-1].hi |= Sf;
+				q = qzerons(q, Fa+4+i);
+			}
 		}
-		q = qfetch(q, 1, 2, Fa+5);
-		if(qzero){
-			ADD(Opor, Wnop, Fa+11, Fb+18);
-			q[-1].hi |= Sf;
-			q = qzerons(q, Fa+5);
-		}
-		q = qfetch(q, 0, 3, Fa+6);
-		if(qzero){
-			ADD(Opor, Wnop, Fa+10, Fb+19);
-			q[-1].hi |= Sf;
-			q = qzerons(q, Fa+6);
-		}
-		q = qfetch(q, 1, 3, Fa+7);
-		if(qzero){
-			ADD(Opor, Wnop, Fa+11, Fb+19);
-			q[-1].hi |= Sf;
-			q = qzerons(q, Fa+7);
+		if(zero)
 			*q++ = qnop(Signone);	/* ra7's gap */
-		}
 		/*
 		 * each channel: (gy·(gx·s0 + fx·s1 >> 4) + fy·(gx·s2 +
 		 * fx·s3 >> 4) + 2^19) >> 20, into r3
@@ -676,12 +690,12 @@ qtex(Qinst *q, int persp, int smooth, int mulc)
 /*
  * The shader for a call: gouraud, colour from varyings (times the
  * colour in the first uniform if mulsrc), else from a uniform;
- * tex, a texture (1, 2 smooth; persp, mulc as qtex);
+ * the ntex textures t, multiplied, times c if mulc (persp as qtex);
  * zbits 0, 16 or 24; blend, SoverD (else S). Returns its length in
  * instructions.
  */
 static int
-mkshader(Qinst *q0, int gouraud, int mulsrc, int tex, int persp, int mulc,
+mkshader(Qinst *q0, int gouraud, int mulsrc, Mtex *t, int ntex, int persp, int mulc,
 	int zbits, int blend)
 {
 	Qinst *q;
@@ -702,10 +716,20 @@ mkshader(Qinst *q0, int gouraud, int mulsrc, int tex, int persp, int mulc,
 			q = qcalc11(q);
 	}else
 		MOV(Fa+1, Unif);
-	if(tex){
-		qrgba = tex & Texrgba;
-		qzero = tex & Texzero;
-		q = qtex(q, persp, (tex & 3) == 2, mulc);
+	if(ntex == 1)
+		q = qtex(q, t, persp, mulc);
+	else if(ntex == 2){
+		/* the textures' product first, then c, as memdraw rounds */
+		if(mulc){
+			*q++ = qnop(Signone);	/* ra1's gap */
+			MOV(Fa+12, Fa+1);
+		}
+		q = qtex(q, t, persp, 0);
+		q = qtex(q, t+1, persp, 1);
+		if(mulc){
+			MOV(Fa+3, Fa+12);
+			q = qcalc11(q);
+		}
 	}
 	if(blend){
 		/* flags: Z where ra1, the fragment, is 0 (discarded) */
@@ -1290,16 +1314,18 @@ struct Call
 	ulong	srgba;		/* the source colour */
 	int	gouraud;
 	int	mulsrc;		/* the shader multiplies c by srgba */
-	int	tex;		/* 0, 1 nearest, 2 bilinear */
+	int	ntex;
+	Mtex	t[Maxtex];
 	int	persp;
-	Point	ts;		/* sp - src->r.min: texel (0, 0)'s offset */
-	int	tw, th;		/* the src's size, powers of 2 if replicated */
-	int	zero;		/* not replicated: 0 outside tw×th */
 	int	zbits;		/* 16, 24, or 0 */
 	int	nvary;
 	Rectangle	clip;	/* the drawing rectangle and Margin, from o */
 	uchar	*v;		/* where the next vertex goes */
 	int	nv;
+};
+
+enum {
+	Ncol	= 4 + Maxtex*Texvary,	/* of a vertex: r g b a, then each texture's u v q */
 };
 
 typedef struct Pt2 Pt2;
@@ -1326,7 +1352,7 @@ static int obyte[4] = {2, 1, 0, 3};
  * the colour, already multiplied by the source's; zp the plane.
  */
 static void
-emit(Call *c, vlong x, vlong y, double col[7], double *zp)
+emit(Call *c, vlong x, vlong y, double col[Ncol], double *zp)
 {
 	uchar *p;
 	float f[4];
@@ -1343,11 +1369,11 @@ emit(Call *c, vlong x, vlong y, double col[7], double *zp)
 		for(i = 0; i < 4; i++)
 			p = putf(p, f[i]);
 	}
-	if(c->tex){
-		p = putf(p, col[4]);
-		p = putf(p, col[5]);
+	for(i = 0; i < c->ntex; i++){
+		p = putf(p, col[4+i*Texvary]);
+		p = putf(p, col[4+i*Texvary+1]);
 		if(c->persp)
-			p = putf(p, col[6]);
+			p = putf(p, col[4+i*Texvary+2]);
 	}
 	if(c->zbits)
 		for(i = 0; i < 5; i++)
@@ -1509,57 +1535,58 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 }
 
 /*
- * u, v of a triangle's vertices in texels, from the src's first
- * texel, moved by whole widths and heights (which change no texel)
- * so that the least is in [1, 1+w): ftoi is then ⌊⌋, and float
- * keeps fractions; with u·q, v·q and q if perspective.
+ * The u, v of a triangle's vertices in texels, from t's first texel.
+ * Where they wrap they are moved by whole widths and heights (which
+ * change no texel) so that the least is in [1, 1+w): ftoi is then
+ * ⌊⌋, and float keeps fractions. With u·q, v·q and q if perspective.
+ * Into col from k on.
  */
 static void
-texvals(Call *c, Vertex *v, double col[3][7])
+texvals(Mtex *t, Point *uv, u32int *q, int persp, double col[3][Ncol], int k)
 {
-	vlong u[3], w[3], m, k;
+	vlong u[3], m;
 	double qn;
 	int i, a, lsize;
 
 	for(a = 0; a < 2; a++){
-		/* replicated sizes are powers of 2: a shift, not a division */
-		lsize = 16;
-		while((1<<(lsize-16)) < (a == 0 ? c->tw : c->th))
-			lsize++;
 		for(i = 0; i < 3; i++)
-			u[i] = a == 0 ? v[i].uv.x + ((vlong)c->ts.x<<16)
-				: v[i].uv.y + ((vlong)c->ts.y<<16);
-		m = u[0];
-		for(i = 1; i < 3; i++)
-			if(u[i] < m)
-				m = u[i];
-		/* k·size, with m - k·size in [1, 1+w) texels */
-		k = (m - 65536) >> lsize;
+			u[i] = a == 0 ? uv[i].x + ((vlong)t->ts.x<<16)
+				: uv[i].y + ((vlong)t->ts.y<<16);
+		if((a == 0 ? t->pastu : t->pastv) != Awrap)
+			m = -((vlong)Texoff<<16);	/* off in the shader */
+		else{
+			/* a power of 2: a shift, not a division */
+			lsize = 16;
+			while((1<<(lsize-16)) < (a == 0 ? t->tw : t->th))
+				lsize++;
+			m = u[0];
+			for(i = 1; i < 3; i++)
+				if(u[i] < m)
+					m = u[i];
+			m = ((m - 65536) >> lsize) << lsize;
+		}
 		for(i = 0; i < 3; i++)
-			if(c->zero)	/* Texoff more, off in the shader */
-				w[i] = u[i] + ((vlong)Texoff<<16);
-			else
-				w[i] = u[i] - (k << lsize);
-		for(i = 0; i < 3; i++)
-			col[i][4+a] = w[i]/65536.0;
+			col[i][k+a] = (u[i] - m)/65536.0;
 	}
-	if(c->persp)
+	if(persp)
 		for(i = 0; i < 3; i++){
-			qn = v[i].q/4294967296.0;
-			col[i][4] *= qn;
-			col[i][5] *= qn;
-			col[i][6] = qn;
+			qn = q[i]/4294967296.0;
+			col[i][k] *= qn;
+			col[i][k+1] *= qn;
+			col[i][k+2] = qn;
 		}
 }
 
-/* one triangle's vertices: none, 3, or a fan's */
+/* one triangle's vertices: none, 3, or a fan's; uv2 the second texture's u, v, if any */
 static void
-tri(Call *c, Vertex *v, ulong mode)
+tri(Call *c, Vertex *v, Point *uv2, ulong mode)
 {
 	vlong x[3], y[3], o;
-	double col[3][7], lam[3], A, lc[7], zp[5], zx, zy;
+	double col[3][Ncol], lam[3], A, lc[Ncol], zp[5], zx, zy;
 	double dx1, dy1, dx2, dy2, dz1, dz2;
 	Pt2 a[Maxclip+2], b[Maxclip+2], *q;
+	Point uv[3];
+	u32int qs[3];
 	int i, j, k, n, p, r, front, cull, inside;
 
 	o = ((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
@@ -1585,8 +1612,14 @@ tri(Call *c, Vertex *v, ulong mode)
 				col[i][j] = calc11(v[i].c >> (24-8*j) & 0xFF,
 					c->srgba >> (24-8*j) & 0xFF);
 	}
-	if(c->tex)
-		texvals(c, v, col);
+	for(i = 0; i < 3; i++){
+		uv[i] = v[i].uv;
+		qs[i] = v[i].q;
+	}
+	if(c->ntex > 0)
+		texvals(&c->t[0], uv, qs, c->persp, col, 4);
+	if(c->ntex > 1)
+		texvals(&c->t[1], uv2, qs, c->persp, col, 4+Texvary);
 
 	/* z's plane, in 24-bit units over pixels */
 	A = o;
@@ -1649,10 +1682,10 @@ tri(Call *c, Vertex *v, ulong mode)
 					- (double)(y[r] - y[p])*(q->x - x[p]))
 					/ A;
 			}
-			for(r = 0; r < 7; r++)
+			for(r = 0; r < Ncol; r++)
 				lc[r] = 0;
 			for(i = 0; i < 3; i++)
-				for(r = 0; r < 7; r++)
+				for(r = 0; r < Ncol; r++)
 					lc[r] += lam[i]*col[i][r];
 			emit(c, (vlong)q->x, (vlong)q->y, lc, zp);
 		}
@@ -1806,7 +1839,7 @@ run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
 	cachedwbse(bcl, bend - bcl);
 	cachedwbse(rcl, p - rcl);
 	cachedwbse(s + Sshader, nshader*sizeof(Qinst));
-	cachedwbse(s + Sunif, 128);
+	cachedwbse(s + Sunif, Maxunif*4);
 	cachedwbse(s + Snv, 16);
 	cachedwbse(s + Sverts, c->v - (s + Sverts));
 	R(L2CACTL) = 1<<2;
@@ -1861,78 +1894,87 @@ pow2(int n)
 }
 
 /*
- * A texture the GPU samples as memdraw's fast case does: 32 bits a
- * texel, replicated, a power of 2 wide and high, and every texel
- * the triangles reach inside clipr. Sets c's texture and returns
- * the src's first texel; nil if it is not such a texture.
+ * One axis of a texture: the source's r is [r0, r1) there and its
+ * clipr [c0, c1); the triangles reach [u0, u1). Moves r0, r1 to what
+ * the shader reads and returns what is past them, or -1 if it cannot.
  */
-static uchar*
-texture(Call *c, Memtriparam *p)
+static int
+axis(int repl, int clamped, int *r0, int *r1, int c0, int c1, vlong u0, vlong u1)
 {
-	Memimage *s;
-	Rectangle reach, k;
-	uchar *b;
-	Point t;
-	int i;
+	if(clamped)
+		return *r0 >= c0 && *r1 <= c1 ? Aclamp : -1;
+	if(repl)
+		return pow2(*r1 - *r0) && u0 >= c0 && u1 <= c1 ? Awrap : -1;
+	if(*r0 < c0)
+		*r0 = c0;
+	if(*r1 > c1)
+		*r1 = c1;
+	return *r0 < *r1 ? Azero : -1;
+}
 
-	s = p->src;
+/*
+ * s, read at sp as how says by the triangles' u, v (their second if
+ * second), as t: 32 bits a texel, and where it repeats a power of 2
+ * wide or high, every texel reached inside clipr. 0 if it is not
+ * such a texture.
+ */
+static int
+texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
+{
+	Rectangle k;
+	Point uv;
+	vlong u, v, u0, u1, v0, v1;
+	int i, repl;
+
 	if(s->chan != ARGB32 && s->chan != XRGB32 && s->chan != RGBA32)
-		return nil;
-	if(!(s->flags&Frepl)){
-		/*
-		 * memdraw's other fast case: s->r ∩ clipr, 0 outside it;
-		 * u, v of at least -Texoff+1 texels, kept positive
-		 */
-		k = s->r;
-		if(!rectclip(&k, s->clipr))
-			return nil;
-		b = byteaddr(s, k.min);
-		if(!inram(b, Dy(k)*s->width*4))
-			return nil;
-		for(i = 0; i < p->n; i++)
-			if(p->v[i].uv.x + ((vlong)(p->sp.x - k.min.x)<<16)
-				< -((vlong)(Texoff-1)<<16)
-			|| p->v[i].uv.y + ((vlong)(p->sp.y - k.min.y)<<16)
-				< -((vlong)(Texoff-1)<<16))
-				return nil;
-		c->zero = 1;
-		c->ts = subpt(p->sp, k.min);
-		c->tw = Dx(k);
-		c->th = Dy(k);
-		goto Found;
-	}
-	if(!pow2(Dx(s->r)) || !pow2(Dy(s->r)))
-		return nil;
-	b = byteaddr(s, s->r.min);
-	if(!inram(b, Dy(s->r)*s->width*4))
-		return nil;
+		return 0;
 	/* the texels' bounding box, and one more each way for bilinear */
-	reach = Rect(0x7FFFFFFF, 0x7FFFFFFF, -0x7FFFFFFF, -0x7FFFFFFF);
+	u0 = v0 = 1LL<<40;
+	u1 = v1 = -(1LL<<40);
 	for(i = 0; i < p->n; i++){
-		t = addpt(p->sp, Pt(p->v[i].uv.x >> 16, p->v[i].uv.y >> 16));
-		if(t.x < reach.min.x)
-			reach.min.x = t.x;
-		if(t.y < reach.min.y)
-			reach.min.y = t.y;
-		if(t.x > reach.max.x)
-			reach.max.x = t.x;
-		if(t.y > reach.max.y)
-			reach.max.y = t.y;
+		uv = second ? p->uv2[i] : p->v[i].uv;
+		u = (vlong)sp.x + (uv.x>>16);
+		v = (vlong)sp.y + (uv.y>>16);
+		if(u < u0) u0 = u;
+		if(u > u1) u1 = u;
+		if(v < v0) v0 = v;
+		if(v > v1) v1 = v;
 	}
-	reach = insetrect(reach, -2);
-	if(!rectinrect(reach, s->clipr))
-		return nil;
-	c->zero = 0;
-	c->ts = subpt(p->sp, s->r.min);
-	c->tw = Dx(s->r);
-	c->th = Dy(s->r);
-Found:
-	c->tex = (p->mode & Tsmooth) ? 2 : 1;
-	c->persp = 0;
-	for(i = 1; i < p->n; i++)
-		if(p->v[i].q != p->v[0].q)
-			c->persp = 1;
-	return b;
+	k = s->r;
+	repl = (s->flags&Frepl) != 0;
+	t->pastu = axis(repl, (how&Tclampu) != 0, &k.min.x, &k.max.x,
+		s->clipr.min.x, s->clipr.max.x, u0-2, u1+2);
+	t->pastv = axis(repl, (how&Tclampv) != 0, &k.min.y, &k.max.y,
+		s->clipr.min.y, s->clipr.max.y, v0-2, v1+2);
+	if(t->pastu < 0 || t->pastv < 0)
+		return 0;
+	t->i = s;
+	t->b = byteaddr(s, k.min);
+	if(!inram(t->b, Dy(k)*s->width*4))
+		return 0;
+	t->smooth = (how&Tsmooth) != 0;
+	t->ts = subpt(sp, k.min);
+	t->tw = Dx(k);
+	t->th = Dy(k);
+	return 1;
+}
+
+/* t's uniforms, as qtex reads them; returns where the next go */
+static u32int*
+texunif(u32int *u, Mtex *t)
+{
+	*u++ = t->tw - 1;
+	*u++ = t->th - 1;
+	*u++ = t->i->width*4;
+	*u++ = bus(t->b);
+	*u++ = t->i->chan == XRGB32 ? 0xFF000000 : 0;
+	if(t->smooth){
+		*u++ = 255;
+		*u++ = 0x45800000;	/* 4096.0 */
+		*u++ = 4096;
+		*u++ = 1<<19;
+	}
+	return u;
 }
 
 /* v3dtri's refusal, kept for vgactl */
@@ -1953,39 +1995,45 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	uchar *s, *fb, *vend;
 	Rectangle dr;
 	static Qinst q[Maxshader];	/* off the kernel stack */
-	u32int w, unif[12];
+	u32int w, unif[Maxunif], *u;
 	ulong fbb;
-	uchar *tb;
-	int i, j, n, blend, opaque, nunif, mulc, started;
+	int i, j, n, blend, opaque, mulc, started;
 
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();	/* queued draws come first */
-	if(p->prog != 0)
+	if(p->prog != 0 && p->prog != Pmul)
 		return nogo("program");
-	if(p->mode & (Tclampu|Tclampv))
-		return nogo("src");
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return nogo("dst");
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
+	|| p->prog == Pmul && p->more[0].i->data == dst->data)
 		return nogo("dst");
 	if(!memapart(dst->data))
 		return nogo("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
-	tb = nil;
-	if(!(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
-		/* a texture: memdraw's fast case of one, only */
-		if((tb = texture(&c, p)) == nil)
+	c.srgba = 0xFFFFFFFF;
+	if(p->prog == Pmul || !(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
+		if(!texture(&c.t[0], src, p->sp, p->mode, p, 0))
 			return nogo("src");
-		c.srgba = 0xFFFFFFFF;
-		if(src->data->hw != nil)
-			memsync(src, src->r, Mread);
+		c.ntex = 1;
+		if(p->prog == Pmul){
+			if(!texture(&c.t[1], p->more[0].i, p->more[0].sp, p->more[0].how, p, 1))
+				return nogo("src");
+			c.ntex = 2;
+		}
+		for(i = 0; i < c.ntex; i++)
+			if(c.t[i].i->data->hw != nil)
+				memsync(c.t[i].i, c.t[i].i->r, Mread);
+		for(i = 1; i < p->n; i++)
+			if(p->v[i].q != p->v[0].q)
+				c.persp = 1;
 	}else{
 		/* a 1×1 colour the GPU does not draw on: no need to wait */
 		if(src->data->hw != nil)
@@ -2042,9 +2090,12 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.gouraud = 1;
 			break;
 		}
-	c.nvary = (c.gouraud ? 4 : 0) + (c.tex ? 2 + c.persp : 0)
+	c.nvary = (c.gouraud ? 4 : 0) + c.ntex*(2 + c.persp)
 		+ (c.zbits ? 5 : 0);
-	opaque = (c.srgba & 0xFF) == 0xFF && (!c.tex || src->chan == XRGB32);
+	opaque = (c.srgba & 0xFF) == 0xFF;
+	for(i = 0; i < c.ntex; i++)
+		if(c.t[i].i->chan != XRGB32 || c.t[i].pastu == Azero || c.t[i].pastv == Azero)
+			opaque = 0;
 	for(i = 0; opaque && i < p->n; i++)
 		if((p->v[i].c & 0xFF) != 0xFF)
 			opaque = 0;
@@ -2062,35 +2113,23 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		for(j = 0; j < 4; j++)
 			w |= (c.srgba >> (24-8*j) & 0xFF) << 8*obyte[j];
 	}
-	n = mkshader(q, c.gouraud, c.mulsrc,
-		c.tex | (c.tex && src->chan == RGBA32 ? Texrgba : 0)
-		| (c.tex && c.zero ? Texzero : 0),
-		c.persp, mulc, c.zbits, blend);
+	n = mkshader(q, c.gouraud, c.mulsrc, c.t, c.ntex, c.persp, mulc,
+		c.zbits, blend);
 	if(n > Maxshader)	/* q has overflowed: a bug here */
 		panic("v3d: a shader of %d instructions", n);
 	if(n > v3d.longest)
 		v3d.longest = n;
-	nunif = 0;
+	u = unif;
 	if(!c.gouraud || c.mulsrc)	/* the shader reads it */
-		unif[nunif++] = w;
-	if(c.tex){
-		unif[nunif++] = c.tw - 1;
-		unif[nunif++] = c.th - 1;
-		unif[nunif++] = src->width*4;
-		unif[nunif++] = bus(tb);
-		unif[nunif++] = src->chan == XRGB32 ? 0xFF000000 : 0;
-		if(c.tex == 2){
-			unif[nunif++] = 255;
-			unif[nunif++] = 0x45800000;	/* 4096.0 */
-			unif[nunif++] = 4096;
-			unif[nunif++] = 1<<19;
-		}
-		/* the src as it is in RAM */
-		cachedwbse(byteaddr(src, src->r.min), Dy(src->r)*src->width*4);
+		*u++ = w;
+	for(i = 0; i < c.ntex; i++){
+		u = texunif(u, &c.t[i]);
+		/* the texture as it is in RAM */
+		cachedwbse(byteaddr(c.t[i].i, c.t[i].i->r.min), Dy(c.t[i].i->r)*c.t[i].i->width*4);
 	}
 	if(blend){
-		unif[nunif++] = 255;
-		unif[nunif++] = 128;
+		*u++ = 255;
+		*u++ = 128;
 	}
 
 	/* the rows the GPU loads and stores, out of the caches */
@@ -2103,13 +2142,13 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 			return started;	/* BUG: memdraw redoes all */
 		s = v3d.mem + v3d.slot*Slotsize;
 		memmove(s + Sshader, q, n*sizeof(Qinst));
-		for(j = 0; j < nunif; j++)
+		for(j = 0; j < u - unif; j++)
 			put32(s + Sunif + 4*j, unif[j]);
 		c.v = s + Sverts;
 		c.nv = 0;
 		vend = s + Sverts + Vertsize - 3*(Maxclip-2)*Maxvbytes;
 		while(i+3 <= p->n && c.v <= vend){
-			tri(&c, &p->v[i], p->mode);
+			tri(&c, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil, p->mode);
 			i += 3;
 		}
 		if(c.nv == 0)
