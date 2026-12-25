@@ -88,6 +88,7 @@ enum {
 	EncTight	= 7,
 	EncZHextile	= 8,
 	EncMouseWarp	= 9,
+	EncZrle		= 16,
 
 	EncDesktopSize	= -223,
 	EncXDesktopSize	= -308,

@@ -173,6 +173,7 @@ significantly better matching to the Plan 9 color map.
 set the ordered list of allowed frame buffer update encodings.
 The default (and full) set is
 .B copyrect
+.B zrle
 .B hextile
 .B corre
 .B rre

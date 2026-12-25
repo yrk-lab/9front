@@ -147,6 +147,9 @@ choosecolor(Vnc *v)
 		}
 	}
 
+	if(depth == 32)
+		depth = 24;	/* the rest is no colour; matters to zrle */
+
 	v->bpp = bpp;
 	v->depth = depth;
 	v->truecolor = 1;

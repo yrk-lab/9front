@@ -3,7 +3,7 @@
 #include <libsec.h>
 
 char*		charset = "utf-8";
-char*		encodings = "copyrect hextile corre rre raw mousewarp desktopsize xdesktopsize";
+char*		encodings = "copyrect zrle hextile corre rre raw mousewarp desktopsize xdesktopsize";
 int		autoscale;
 int		bpp12;
 int		shared;
@@ -17,7 +17,7 @@ static int	vncstart(Vnc*, int);
 
 enum
 {
-	NProcs	= 4
+	NProcs	= 5
 };
 
 static int pids[NProcs];

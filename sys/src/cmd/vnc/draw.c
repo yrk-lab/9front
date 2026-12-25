@@ -10,6 +10,7 @@ static struct {
 	"hextile",	EncHextile,
 	"raw",		EncRaw,
 	"rre",		EncRre,
+	"zrle",		EncZrle,
 	"mousewarp",	EncMouseWarp,
 	"desktopsize",	EncDesktopSize,
 	"xdesktopsize",	EncXDesktopSize,
@@ -523,6 +524,11 @@ dorectangle(Vnc *v)
 
 	case EncHextile:
 		dohextile(v, r);
+		updatescreen(r);
+		break;
+
+	case EncZrle:
+		dozrle(v, r);
 		updatescreen(r);
 		break;
 	}

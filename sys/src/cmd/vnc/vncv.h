@@ -26,6 +26,9 @@ extern	void		setscale(Point, Point);
 extern	Rectangle	scalerect(Rectangle);
 extern	void		scale(ulong*, Rectangle);
 
+/* zrle.c */
+extern	void		dozrle(Vnc*, Rectangle);
+
 /* vncv.c */
 extern	void		startproc(void(*)(Vnc*), Vnc*);
 extern	char		*charset;
