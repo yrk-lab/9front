@@ -267,7 +267,7 @@ ideioproc(void *dp)
 	IDEIO *io;
 	vlong a;
 	uchar *p, *cbuf;
-	int i, n, cbase, ccnt, r;
+	int i, n, cbase, ccnt, r, done;
 	
 	d = dp;
 	io = &d->io;
@@ -297,10 +297,11 @@ ideioproc(void *dp)
 				if(pwrite(d->fd, p, 512, (a+i)*512) < 512)
 					vmerror("ide%zd: write: %r", d - ide);
 				qlock(io);
-				if(io->wbufwp == (u16int)(io->wbufrp + sizeof(io->wbuf)))
-					sendnotif(idesecwdone, d);
+				done = io->wbufwp == (u16int)(io->wbufrp + sizeof(io->wbuf));
 				io->wbufrp += 512;
 				qunlock(io);
+				if(done)
+					sendnotif(idesecwdone, d);
 			}
 		}else{
 			/*
@@ -336,10 +337,11 @@ ideioproc(void *dp)
 				}
 				p = io->rbuf + (io->rbufwp & sizeof(io->rbuf) - 1);
 				memmove(p, cbuf + (i - cbase) * 512, 512);
-				if(io->rbufrp == io->rbufwp)
-					sendnotif(idesecrdone, d);
+				done = io->rbufrp == io->rbufwp;
 				io->rbufwp += 512;
 				qunlock(io);
+				if(done)
+					sendnotif(idesecrdone, d);
 			}
 		}
 	}

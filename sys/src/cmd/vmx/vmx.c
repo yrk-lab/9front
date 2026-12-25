@@ -580,6 +580,11 @@ runloop(void)
 	}
 }
 
+/*
+ * Have the main proc call f.  This waits while the queue is full, and the
+ * main proc waits for machlock: the caller must hold no lock that exit
+ * handling takes.
+ */
 void
 sendnotif(void (*f)(void *), void *arg)
 {

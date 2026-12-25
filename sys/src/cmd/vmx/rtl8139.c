@@ -227,7 +227,8 @@ rxput(Rtl *d, int off, uchar *b, int n)
 	}
 }
 
-static void
+/* put a packet into the receive ring; does it call for an interrupt? */
+static int
 rtlrx(Rtl *d, uchar *b, int n)
 {
 	static uchar bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -236,23 +237,23 @@ rtlrx(Rtl *d, uchar *b, int n)
 	uchar hdr[4], c[4];
 
 	if((d->r[Cr] & Re) == 0)
-		return;
+		return 0;
 	rcr = GET32(d->r, Rcr);
 	if(memcmp(b, bcast, 6) == 0){
 		if((rcr & Ab) == 0)
-			return;
+			return 0;
 		st = Rxbar;
 	}else if((b[0] & 1) != 0){
 		if((rcr & Am) == 0)
-			return;
+			return 0;
 		st = Rxmar;
 	}else if(memcmp(b, d->mac, 6) == 0){
 		if((rcr & (Apm|Aap)) == 0)
-			return;
+			return 0;
 		st = Rxpam;
 	}else{
 		if((rcr & Aap) == 0)
-			return;
+			return 0;
 		st = 0;
 	}
 	if(n < 60){
@@ -265,8 +266,7 @@ rtlrx(Rtl *d, uchar *b, int n)
 	if(need >= size - used){
 		PUT16(d->r, Isr, GET16(d->r, Isr) | Rxovw);
 		PUT32(d->r, Mpc, GET32(d->r, Mpc) + 1);
-		rtlirq(d);
-		return;
+		return 1;
 	}
 	vmdebug("rtl8139: rx %d bytes at %#ux", n, d->cbr);
 	PUT16(hdr, 0, st | Rxsok);
@@ -279,7 +279,7 @@ rtlrx(Rtl *d, uchar *b, int n)
 	d->cbr = (d->cbr + need) % size;
 	d->r[Cr] &= ~Bufe;
 	PUT16(d->r, Isr, GET16(d->r, Isr) | Rok);
-	rtlirq(d);
+	return 1;
 }
 
 static void
@@ -287,7 +287,7 @@ rtlrproc(void *a)
 {
 	Rtl *d;
 	uchar buf[1600];
-	int n;
+	int n, irq;
 
 	d = a;
 	threadsetname("rtl8139 rx");
@@ -300,8 +300,10 @@ rtlrproc(void *a)
 		if(n < 14)
 			continue;
 		qlock(d);
-		rtlrx(d, buf, n);
+		irq = rtlrx(d, buf, n);
 		qunlock(d);
+		if(irq)
+			rtlirq(d);
 	}
 }
 
