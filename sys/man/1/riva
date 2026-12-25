@@ -250,6 +250,11 @@ The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
 picks.
+Delete with the mouse on a tile deletes its window, on a desktop or
+space in the row or on the bar does as on the bar outside Overview.
+Button 1 on the bar's
+.B +
+adds a desktop and goes to it.
 Button 2 on the mark is a menu of the desktop's windows, top first,
 then the hidden ones; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release

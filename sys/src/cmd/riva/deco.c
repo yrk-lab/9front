@@ -1580,7 +1580,7 @@ barhover(Point p)
 void
 bardelete(Point p)
 {
-	int d, i, n;
+	int d, i;
 
 	if(!barunder(p))
 		return;
@@ -1589,10 +1589,22 @@ bardelete(Point p)
 		barchanged();
 		return;
 	}
-	if((d = barmini(p)) < 0)
-		return;
+	if((d = barmini(p)) >= 0)
+		deskgone(d);
+}
+
+/* Delete on desktop or space d */
+void
+deskgone(int d)
+{
+	Window *w;
+	int i, n;
+
 	if(deskfrom[d] != 0){
-		spaceleave(d);
+		if(!overviewing)
+			spaceleave(d);
+		else if((w = spacewin(d)) != nil)
+			fullquit(w);
 		return;
 	}
 	n = 0;

@@ -66,6 +66,7 @@ int	barunder(Point);
 int	barplus(Point);
 int	barhover(Point);
 void	bardelete(Point);
+void	deskgone(int);
 Rectangle	barsize(Point, Point, Point);
 void	drawborder(Rectangle, Image*);
 int	bardrag(Window*, Point);

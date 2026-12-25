@@ -706,6 +706,40 @@ rowdrag(int sm, int d, Point p)
 	return 1;
 }
 
+/*
+ * Delete at p, on monitor m: a tile's window goes, as from the menu;
+ * a desktop or space in the row or on the bar, or a graph there, as
+ * Delete on the bar does.  The screen is held while windows move
+ */
+static void
+ovdelete(int m, Point p)
+{
+	Timer *tm;
+	int i, d;
+
+	d = barunder(p)? barmini(p) : rowpick(p);
+	if(d < 0){
+		if(barunder(p))
+			bardelete(p);
+		else for(i=0; i<ov->n; i++)
+			if(ptinrect(p, ov->tr[i])){
+				wsendctlmesg(ov->v[i], Deleted, ZR, nil);
+				break;
+			}
+		return;
+	}
+	comphold(1);
+	flushimage(display, 1);
+	deskgone(d);
+	tm = timerstart(3*Glidestep);
+	recv(tm->c, nil);
+	timerstop(tm);
+	reoverview();
+	comphold(0);
+	flushimage(display, 1);
+	setov(m);
+}
+
 void
 overview(void)
 {
@@ -817,6 +851,10 @@ overview(void)
 					overviewdesk(d);
 				continue;
 			}
+			if(c == Kdel && !superdown){
+				ovdelete(km, mouse->xy);
+				continue;
+			}
 			if(ov->n == 0){
 				if(c == Kesc || c == '\n')
 					goto Out;
@@ -860,6 +898,16 @@ overview(void)
 			continue;
 		if(ptinrect(mouse->xy, tilesr))
 			break;
+		/* +: a new desktop, gone to */
+		if(barplus(mouse->xy)){
+			if(ndesk < Maxdesk){
+				ndesk++;
+				overviewdesk(ndesk-1);
+			}
+			while(mouse->buttons)
+				readmouse(mousectl);
+			continue;
+		}
 		/* a desktop on the bar: its windows */
 		if((d = barmini(mouse->xy)) >= 0){
 			if(d != curdesk)

@@ -931,9 +931,17 @@ deskdelete(int d)
 			v[n++] = window[i];
 	for(i=0; i<n; i++)
 		if(iswindow(v[i]) && v[i]->fullscreen){
-			if(v[i]->desk != curdesk)
-				deskswitch(v[i]->desk, 0);
-			wfullscreen(v[i]);
+			/* its space goes: d moves down one if after it */
+			t = v[i]->desk;
+			if(overviewing)
+				fullquit(v[i]);
+			else{
+				if(v[i]->desk != curdesk)
+					deskswitch(v[i]->desk, 0);
+				wfullscreen(v[i]);
+			}
+			if(t < d)
+				d--;
 		}
 	if(d < 0 || d >= ndesk || deskfrom[d] != 0)
 		return;
@@ -945,7 +953,7 @@ deskdelete(int d)
 	if(t >= ndesk)
 		return;
 	if(curdesk == d)
-		deskswitch(t, 1);
+		deskswitch(t, !overviewing);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && onmon(window[i]) && window[i]->desk == d)
