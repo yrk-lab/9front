@@ -1115,6 +1115,31 @@ static int	i915tri(Memtriparam*, Rectangle, Point);
 static int	(*otherdraw)(Memdrawparam*);
 
 /*
+ * The engine may read past the end of an image, through entries no
+ * image was mapped at yet, which hold what was there at power on or
+ * what a kernel before left: have all of them lead to one page of
+ * zeros (igfxtri.c).
+ */
+static int
+gttfill(void)
+{
+	void *p;
+	u32int e;
+	ulong i;
+
+	p = mallocalign(BY2PG, BY2PG, 0, 0);
+	if(p == nil)
+		return -1;
+	memset(p, 0, BY2PG);
+	cflush(p, BY2PG);
+	e = (u32int)PADDR(p) | (ig.flush ? Pvalid : Psnoop|Pvalid);
+	for(i = Gmaps/BY2PG; i < ig.ngtt; i++)
+		ig.gtt[i] = e;
+	USED(ig.gtt[i-1]);
+	return 0;
+}
+
+/*
  * The graphics address of Fixedsz bytes of stolen memory after the
  * screen (at graphics address 0), 0 if there are not that many. A
  * ring there is in the same pages after a reboot (fshalt -r), where
@@ -1198,6 +1223,8 @@ i915init(void)
 	}
 
 	if(ig.glo == 0){
+		if(gttfill() < 0)
+			return -1;
 		ig.glo = ig.gnext = Gmaps;
 		ig.ghi = ig.ngtt*BY2PG;
 	}
