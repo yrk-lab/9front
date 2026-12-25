@@ -482,6 +482,8 @@ wctlcmd(Window *w, Rectangle r, int cmd, char *err)
 		wsendctlmesg(w, Topped, ZR, nil);
 		return 1;
 	case Hide:
+		if(w->fullscreen && Dx(w->screenr) > 0)
+			fullquit(w);
 		switch(whide(w)){
 		case -1:
 			strcpy(err, "window already hidden");

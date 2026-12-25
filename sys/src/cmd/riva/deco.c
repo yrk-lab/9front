@@ -1307,6 +1307,8 @@ bartop(void)
 		setmon(i);
 		bartop1();
 	}
+	if(overviewing)
+		overviewtop();
 	setmon(c-mon);
 }
 
@@ -1457,10 +1459,22 @@ barfloat(Mouse *m)
 		}
 		return 1;
 	}
+	return barpush(m);
+}
+
+/* the mouse pushed against the top, the bar away: down it comes, 1 */
+int
+barpush(Mouse *m)
+{
+	vlong now;
+
+	if(bar == nil || floating)
+		return 0;
 	if(m->buttons || m->xy.y > curmon->r.min.y || !away()){
 		pushes = 0;
 		return 0;
 	}
+	now = nsec()/1000000;
 	if(pushes > 0 && now-lastpush < Pushtime && abs(m->xy.x-lastxy.x) <= 2)
 		pushes++;
 	else{
@@ -1568,7 +1582,7 @@ barhover(Point p)
 void
 bardelete(Point p)
 {
-	int d, i, n;
+	int d, i;
 
 	if(!barunder(p))
 		return;
@@ -1577,10 +1591,22 @@ bardelete(Point p)
 		barchanged();
 		return;
 	}
-	if((d = barmini(p)) < 0)
-		return;
+	if((d = barmini(p)) >= 0)
+		deskgone(d);
+}
+
+/* Delete on desktop or space d */
+void
+deskgone(int d)
+{
+	Window *w;
+	int i, n;
+
 	if(deskfrom[d] != 0){
-		spaceleave(d);
+		if(!overviewing)
+			spaceleave(d);
+		else if((w = spacewin(d)) != nil)
+			fullquit(w);
 		return;
 	}
 	n = 0;

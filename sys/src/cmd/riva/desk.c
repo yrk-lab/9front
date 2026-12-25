@@ -312,6 +312,54 @@ settle(void)
 	timerstop(tm);
 }
 
+/*
+ * wait for the windows of the desktop shown that are on their way
+ * back to be on the screen
+ */
+static void
+deskwait(void)
+{
+	Window *w;
+	int i, t;
+
+	for(t=0; t<20; t++){
+		for(i=0; i<nwindow; i++){
+			w = window[i];
+			if(!w->deleted && w != wkeyboard && onmon(w) && w->desk == curdesk
+			&& Dx(w->screenr) <= 0 && !w->deskaway && !ishidden(w))
+				break;
+		}
+		if(i == nwindow)
+			break;
+		settle();
+	}
+}
+
+/* with no window current, the top one of the desktop shown made so */
+void
+deskinput(void)
+{
+	Window *v[Maxwin];
+	int n;
+
+	if(input != nil)
+		return;
+	deskwait();
+	n = deskwins(v, Shown, curdesk);
+	if(n > 0 && input == nil)
+		wmakecurrent(v[n-1]);
+}
+
+/* desktop shown: c, its current window when it was left, made so again, or its top one */
+static void
+deskcurrent(Window *c)
+{
+	deskwait();
+	if(c != nil && iswindow(c))
+		wmakecurrent(c);
+	deskinput();
+}
+
 static void
 slidefree(Slide *s)
 {
@@ -397,8 +445,7 @@ slideend(Slide *s, int on)
 	}
 	slidefree(s);
 	flushimage(display, 1);
-	if(c != nil && iswindow(c))
-		wmakecurrent(c);
+	deskcurrent(c);
 }
 
 void
@@ -414,8 +461,7 @@ deskswitch(int d, int doslide)
 		return;
 	}
 	c = deskgo1(d);
-	if(c != nil && iswindow(c))
-		wmakecurrent(c);
+	deskcurrent(c);
 }
 
 void
@@ -782,13 +828,17 @@ deskmove(Window *w, int d)
 	return nil;
 }
 
-/* w out of fullscreen at once, back at its size on the desktop it came from */
-static void
+/*
+ * w out of fullscreen at once, without a slide, back at its size on
+ * the desktop it came from
+ */
+void
 fullquit(Window *w)
 {
 	Image *i;
 	Rectangle r;
 
+	setmon(w->mon);
 	fullout(w);
 	w->fullscreen = 0;
 	r = w->normr;
@@ -804,7 +854,38 @@ fullquit(Window *w)
 	wsendctlmesg(w, Reshaped, r, i);
 	/* as it is now, before it is hidden or shown again */
 	waitdrawn(w, i);
+	/* its space was away, the desktop it came from is not */
+	if(!w->deleted && w->desk == curdesk && w->deskaway){
+		w->deskaway = 0;
+		wback(w, 0);
+	}
 	wclose(w);
+}
+
+/*
+ * w out of fullscreen onto the desktop shown, to be given a new size;
+ * its own desktop is shown if that is a space
+ */
+void
+fullresize(Window *w)
+{
+	int i;
+
+	setmon(w->mon);
+	if(w->desk == curdesk){
+		fullout(w);
+		w->fullscreen = 0;
+		return;
+	}
+	fullquit(w);
+	if(w->desk != curdesk){
+		if(deskfrom[curdesk] != 0)
+			deskswitch(w->desk, 0);
+		else
+			deskmove(w, curdesk);
+	}
+	for(i=0; i<20 && !w->deleted && Dx(w->screenr) <= 0; i++)
+		settle();
 }
 
 /*
@@ -850,9 +931,17 @@ deskdelete(int d)
 			v[n++] = window[i];
 	for(i=0; i<n; i++)
 		if(iswindow(v[i]) && v[i]->fullscreen){
-			if(v[i]->desk != curdesk)
-				deskswitch(v[i]->desk, 0);
-			wfullscreen(v[i]);
+			/* its space goes: d moves down one if after it */
+			t = v[i]->desk;
+			if(overviewing)
+				fullquit(v[i]);
+			else{
+				if(v[i]->desk != curdesk)
+					deskswitch(v[i]->desk, 0);
+				wfullscreen(v[i]);
+			}
+			if(t < d)
+				d--;
 		}
 	if(d < 0 || d >= ndesk || deskfrom[d] != 0)
 		return;
@@ -864,7 +953,7 @@ deskdelete(int d)
 	if(t >= ndesk)
 		return;
 	if(curdesk == d)
-		deskswitch(t, 1);
+		deskswitch(t, !overviewing);
 	n = 0;
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && onmon(window[i]) && window[i]->desk == d)
@@ -879,6 +968,7 @@ deskdelete(int d)
 	if(deskcur[t] == nil)
 		deskcur[t] = deskcur[d];
 	deskremove(d);
+	deskinput();
 	barchanged();
 }
 

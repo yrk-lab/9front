@@ -198,6 +198,8 @@ and shows that one, as
 does, the old desktop sliding out to one side as the new one comes
 in from the other, in a fifth of a second.
 New windows go on the desktop shown.
+When the current window is deleted, or a desktop shown has none, its
+top window becomes current.
 Button 1 on a miniature goes to its desktop; button 1 on the
 .B +
 after them adds one.
@@ -215,13 +217,15 @@ second while the desktop slides away left, its old picture kept and
 the rest filled with the back colour; coming back, the reverse.
 A fullscreen window has a space of its own: a desktop after the one
 it came from, with a miniature of its own, which the view goes to
-and which goes away when the window leaves fullscreen, is resized or
-is deleted, the view going back to the window's desktop.
+and which goes away when the window leaves fullscreen, is resized,
+moved, hidden or deleted, the view going back to the window's desktop.
 The windows of that desktop stay as they were.
 Over a fullscreen window the bar is away; pushing the mouse on
 against the top of the screen brings it down, floating over the
 window with its shadow, and it works there as ever; a second after
 the mouse leaves it, it goes back up.
+It comes down so too while an item of the button 3 menu waits for a
+click, and then stays until that.
 Button 2 on its label there leaves fullscreen.
 Super-Tab, with Super held, puts a focus coloured frame over the
 next window down the stack, and again over the next; Super-Shift-Tab
@@ -234,18 +238,25 @@ Button 1 on the mark shows the desktop
 .BR "Overview" :
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
+Windows that open or end meanwhile gain or lose their tiles.
 Button 1 on one makes it current; Escape or the mark again leaves.
 Over them is a row of the desktops and fullscreen spaces, each a
 picture of it with its name under it, the current one ringed.
 Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
 Super-1 on go to that desktop and show its windows; a tile dragged to
-a desktop in the row or on the bar moves its window there.
+a desktop in the row or on the bar, marked while it is over it,
+moves its window there.
 A desktop or space dragged along the row takes the place it is let
 go at.
 The keys work there too: a ring marks the current window's tile,
 Tab and Shift-Tab move it down and up the stack (with Super held,
 letting go picks), the arrows move it across the grid, and Return
 picks.
+Delete with the mouse on a tile deletes its window, on a desktop or
+space in the row or on the bar does as on the bar outside Overview.
+Button 1 on the bar's
+.B +
+adds a desktop and goes to it.
 Button 2 on the mark is a menu of the desktop's windows, top first,
 then the hidden ones; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release
@@ -295,7 +306,8 @@ The button 3 menu has two items after
 is as above.
 .B Move
 on a desktop or space on the bar, button 3 held, drags it along the
-bar to the place it is let go at.
+bar to the place it is let go at; on a fullscreen window it first
+takes that out of fullscreen.
 .B Exit
 asks first, as
 .IR mothra (1)
@@ -325,7 +337,9 @@ desktop; on a desktop on the bar, to the whole desktop and onto
 that desktop; on a fullscreen space or the
 .B +
 on the bar, fullscreen, covering the screen, bar and all; on the
-window itself, when it is fullscreen, back where it was.
+window itself or its space, when it is fullscreen, back where it was.
+A fullscreen window can be picked by a click on its space on the bar;
+given a size, it comes to the desktop shown.
 A click instead of a sweep for
 .B New
 sizes the new window the same way, a click on a window giving only

@@ -1433,11 +1433,15 @@ wclunk(Window *w)
 	if(w->deleted)
 		return;
 	w->deleted = TRUE;
-	if(w == input){
+	i = w == input;
+	if(i){
 		input = nil;
 		riosetcursor(nil);
 	}
 	deskforget(w);
+	if(i)
+		nbsendul(cmdc, Cinput);
+	overviewnote();
 	barchanged();
 	if(w == wkeyboard)
 		wkeyboard = nil;

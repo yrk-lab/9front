@@ -531,6 +531,9 @@ runcmd(int c)
 	case Cvolpanel:
 		volpanel();
 		break;
+	case Cinput:
+		deskinput();
+		break;
 	case Credraw:
 		themeto(theme);
 		break;
@@ -1480,6 +1483,8 @@ sweep(Window *w, Point *start)
 		while(mouse->buttons == 0){
 			sizehint(w, mouse->xy);
 			readmouse(mousectl);
+			setmon(monat(mouse->xy));
+			barpush(mouse);
 		}
 		p0 = onscreen(mouse->xy);
 		but = menubut;
@@ -1991,15 +1996,20 @@ pointat(int wait, int *d)
 
 	menuing = TRUE;
 	riosetcursor(&sightcursor);
-	while(mouse->buttons == 0)
+	while(mouse->buttons == 0){
 		readmouse(mousectl);
+		setmon(monat(mouse->xy));
+		barpush(mouse);
+	}
 	w = nil;
 	e = -1;
 	if(mouse->buttons == menubut){
-		if(d != nil)
-			e = deskunder(mouse->xy);
-		if(e < 0)
+		e = deskunder(mouse->xy);
+		/* the bar may be down over a fullscreen window: not that */
+		if(e < 0 && !barunder(mouse->xy))
 			w = wpointto(mouse->xy);
+		if(d == nil)
+			e = -1;
 	}
 	if(wait){
 		while(mouse->buttons){
@@ -2037,17 +2047,13 @@ pointto(int wait)
 void
 delete(void)
 {
-	Window *w, *v;
+	Window *w;
 	int d, i, n;
 
 	w = pointat(TRUE, &d);
-	if(d >= 0 && deskfrom[d] != 0){
-		for(i=0; i<nwindow && w == nil; i++){
-			v = window[i];
-			if(!v->deleted && v->fullscreen && v->desk == d && onmon(v))
-				w = v;
-		}
-	}else if(d >= 0){
+	if(d >= 0 && deskfrom[d] != 0)
+		w = spacewin(d);
+	else if(d >= 0){
 		n = 0;
 		for(i=0; i<ndesk; i++)
 			if(deskfrom[i] == 0)
@@ -2136,6 +2142,8 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 			return Pnone;
 		*d = e;
 		*r = deskr;
+		if(w != nil && w->fullscreen && w->desk == e)
+			return Prestore;
 		return deskfrom[e] != 0? Pspace : Pdesk;
 	}
 	if(barplus(p)){
@@ -2176,14 +2184,17 @@ sizeto(Window *w, Point p)
 		return;
 	}
 	if(k == Prestore){
-		wfullscreen(w);
+		setmon(w->mon);
+		if(w->desk != curdesk)
+			spaceleave(w->desk);
+		else
+			wfullscreen(w);
 		return;
 	}
 	if(w->fullscreen){
 		/* its space goes: the desktops after it move down one */
 		sp = w->desk;
-		fullout(w);
-		w->fullscreen = 0;
+		fullresize(w);
 		if(k == Pdesk && d > sp)
 			d--;
 	}
@@ -2233,15 +2244,19 @@ newwin(void)
  * Resize: the window clicked, then its new size swept, or clicked:
  * on another window, its size; on the backdrop, the desktop's; on
  * a desktop on the bar, that and on that desktop; on a fullscreen
- * space or the bar's +, fullscreen; on itself fullscreen, back
+ * space or the bar's +, fullscreen; on itself fullscreen, back.
+ * A click on a fullscreen space on the bar picks its window
  */
 void
 resize(void)
 {
 	Window *w;
 	Image *i;
+	int d;
 
-	w = pointto(TRUE);
+	w = pointat(TRUE, &d);
+	if(d >= 0)
+		w = spacewin(d);
 	if(w == nil)
 		return;
 	incref(w);
@@ -2249,9 +2264,12 @@ resize(void)
 	if(i == nil && sweepclick)
 		sizeto(w, sweepat);
 	else if(i!=nil){
-		if(w->fullscreen)
-			fullout(w);
-		w->fullscreen = 0;
+		if(w->fullscreen){
+			fullresize(w);
+			/* its desktop's windows came back over it */
+			topwindow(i);
+			bartop();
+		}
 		wcurrent(w);
 		wsendctlmesg(w, Reshaped, i->r, i);
 	}
@@ -2285,6 +2303,25 @@ deskdrag(int d)
 	flushimage(display, 1);
 }
 
+/*
+ * w out of fullscreen for a move begun at p: at the size and place it
+ * had before, or held where p has it if that place is not under p
+ */
+static void
+fullheld(Window *w, Point p)
+{
+	Rectangle r, s;
+
+	r = w->normr;
+	s = w->screenr;
+	if(!ptinrect(p, r) && Dx(s) > 0 && Dy(s) > 0){
+		r = rectaddpt(r, subpt(p, r.min));
+		r = rectsubpt(r, Pt((p.x-s.min.x)*Dx(r)/Dx(s), (p.y-s.min.y)*Dy(r)/Dy(s)));
+		w->normr = rectonscreen(r);
+	}
+	fullquit(w);
+}
+
 void
 move(void)
 {
@@ -2300,6 +2337,8 @@ move(void)
 	if(w == nil)
 		return;
 	incref(w);
+	if(w->fullscreen)
+		fullheld(w, mouse->xy);
 	i = drag(w);
 	if(i!=nil){
 		wcurrent(w);
@@ -2457,8 +2496,15 @@ hide(void)
 	Window *w;
 
 	w = pointto(TRUE);
-	if(w)
+	if(w == nil)
+		return;
+	incref(w);
+	/* its space would stay, empty */
+	if(w->fullscreen)
+		fullquit(w);
+	if(!w->deleted)
 		whide(w);
+	wclose(w);
 }
 
 void
@@ -2502,6 +2548,9 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 		freeimage(i);
 		return nil;
 	}
+	/* under Overview, if it is up */
+	if(!hideit && overviewing)
+		bartop();
 	cm = chancreate(sizeof(Mouse), 0);
 	ck = chancreate(sizeof(char*), 0);
 	cctl = chancreate(sizeof(Wctlmesg), 4);
@@ -2560,6 +2609,7 @@ new(Image *i, int hideit, int scrollit, int pid, char *dir, char *cmd, char **ar
 	}
 	chanfree(cpid);
 	barchanged();
+	overviewnote();
 	return w;
 }
 
