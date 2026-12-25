@@ -1,0 +1,296 @@
+.TH DA 8
+.SH NAME
+da \- assembler for draw programs
+.SH SYNOPSIS
+.B aux/da
+[
+.I file
+]
+.SH DESCRIPTION
+.I Aux/da
+reads the text of a program for the
+.B G
+message of
+.IR draw (3)
+from
+.I file
+(default standard input)
+and writes its bytes, in the format of
+.IR drawprog (6),
+to standard output.
+It makes the checks that the draw device makes,
+and reports what the device would refuse, with the line.
+.PP
+Nothing else reads the text.
+A client has the bytes in its binary, usually by
+.B aux/data2s
+(see Examples),
+or writes them itself without
+.IR aux/da .
+.SS Text
+A line is a declaration or an instruction.
+Words are separated by blanks, tabs or commas,
+and
+.B #
+starts a comment that ends with the line.
+A name can't begin with a digit, nor contain any of
+.LR "- + , . [ ] #" .
+.PP
+The declarations come first:
+.TF "\fLfield \fIname offset type"
+.TP
+.BI row " n"
+A vertex has
+.I n
+bytes, a multiple of 4.
+It is required.
+.TP
+.BI field " name offset type"
+A field of the vertex,
+.I offset
+bytes from its start.
+.I Type
+is
+.BI f32 " n"
+for
+.I n
+32-bit floating-point numbers,
+.BI fix " n"
+for
+.I n
+numbers in 16.16 fixed point, or
+.B rgba
+for a color as in
+.IR color (6),
+read as four numbers from 0 to 1.
+.I N
+is 1 to 4.
+.TP
+.BI arg " name \fR[\fI n \fR]"
+Four args, used as
+.IR name ,
+or with
+.I n
+that many times four, used as
+.IB name [ i ]\fR.
+Args are numbered in the order of their declarations, from 0,
+four to each; these are the numbers in the
+.B U
+message.
+.TP
+.BI const " name x y z w"
+Four numbers that do not change.
+.TP
+.BI source " name"
+A source of the pixel part.
+The first is the first of the
+.B G
+message.
+.PD
+.PP
+Then follows the vertex part, after a line
+.BR vertex ,
+the pixel part, after a line
+.BR pixel ,
+or both in this order.
+.SS Instructions
+An instruction is a name, the result and the operands:
+.IP
+.EX
+mad p.xyz, b, weight.y, p
+.EE
+.PP
+Everything has four numbers, called
+.BR x ,
+.BR y ,
+.B z
+and
+.BR w .
+.PP
+A result may be followed by a dot and those of the four that are written,
+in order; the others keep their values.
+In the vertex part it is
+.BR position ;
+.BR out0 ,
+.B out1
+and so on, the values passed on; or
+.BR addr .
+In the pixel part it is
+.BR out ,
+the color.
+Any other name is a
+.IR temp ,
+which exists from the line that first writes it.
+The two parts have temps of their own.
+.PP
+An operand is a temp or a declared name,
+and in the pixel part
+.BR in0 ,
+.B in1
+and so on, the values passed on.
+It may be followed by a dot and up to four letters
+that say which of its numbers are taken as x, y, z and w;
+the last one repeats, so
+.B t.x
+is x four times.
+A
+.B -
+in front negates it.
+Only the vertex part has the fields.
+An arg declared with
+.I n
+is followed by a number in brackets, as in
+.BR mvp[2] ,
+to which the vertex part may add one of the numbers of
+.BR addr :
+.B bone[addr.x]
+or
+.BR bone[addr.x+2] .
+.B Addr
+rounds down what is written to it.
+.PP
+The instructions, with operands
+.IR a ,
+.I b
+and
+.IR c ,
+are
+.TF "\fLmad \fIa b c"
+.TP
+.BI mov " a"
+.I a
+.TP
+.BI add " a b"
+.IR a + b
+.TP
+.BI mul " a b"
+.IR a \(mu b
+.TP
+.BI mad " a b c"
+.IR a \(mu b + c
+.TP
+.BI dp3 " a b"
+the sum of the products of x, y and z
+.TP
+.BI dp4 " a b"
+the sum of all four products
+.TP
+.BI min " a b"
+the smaller
+.TP
+.BI max " a b"
+the larger
+.TP
+.BI cmp " a b c"
+.I b
+where
+.I a
+is below 0, otherwise
+.I c
+.TP
+.BI flr " a"
+.I a
+rounded down
+.TP
+.BI frc " a"
+.I a
+less that
+.TP
+.BI rcp " a"
+1/\fIa\fP
+.TP
+.BI rsq " a"
+1/\(sr\fIa\fP
+.TP
+.BI lg2 " a"
+the logarithm of
+.I a
+to base 2
+.TP
+.BI ex2 " a"
+2 to the power
+.I a
+.TP
+.BI tex " a source"
+the source at x and y of
+.IR a ;
+only in the pixel part
+.TP
+.BI kil " a"
+drops the pixel if any number of
+.I a
+is below 0;
+only in the pixel part, and without a result
+.PD
+.PP
+.BR Dp3 ,
+.BR dp4 ,
+.BR rcp ,
+.BR rsq ,
+.B lg2
+and
+.B ex2
+give one number, written to each of the result's four.
+The last four take it from the operand's x.
+.PP
+The instructions and their operands follow
+OpenGL's ARB assembly programs.
+.SS Without a pixel part
+A pixel is then a texture times a color.
+.B Out0
+must have u and v, in texels, in x and y, and
+.B out1
+the color, 0 to 1 and premultiplied by its alpha.
+.SH EXAMPLES
+A model lit from one direction:
+.IP
+.EX
+row 24
+field pos 0 f32 3
+field normal 12 f32 3
+arg mvp 4
+arg light
+arg colour
+const zero 0 0 0 1
+
+vertex
+	dp4 position.x, mvp[0], pos
+	dp4 position.y, mvp[1], pos
+	dp4 position.z, mvp[2], pos
+	dp4 position.w, mvp[3], pos
+	dp3 t.x, normal, light
+	max t.x, t.x, zero.x
+	mul out1.xyz, colour, t.x
+	mov out1.w, zero.w
+	mov out0, zero
+.EE
+.PP
+Its args 0 to 15 are the matrix, a row at a time,
+16 to 19 the light and 20 to 23 the color.
+.PP
+Rules for a
+.IR mkfile ,
+to link
+.B lit.da
+into a client as the bytes
+.B litcode
+and their count
+.BR litlen :
+.IP
+.EX
+%.prog:	%.da
+	aux/da $stem.da >$target
+%.prog.s:	%.prog
+	aux/data2s $stem <$stem.prog >$target
+
+$O.out:	main.$O lit.prog.$O
+	$LD -o $target $prereq
+.EE
+.SH SOURCE
+.B /sys/src/cmd/aux/da.c
+.SH SEE ALSO
+.IR 2l (1),
+.IR mk (1),
+.IR draw (3),
+.IR color (6),
+.IR drawprog (6)

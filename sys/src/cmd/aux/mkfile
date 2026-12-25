@@ -16,6 +16,7 @@ TARG=\
 	clog\
 	cpuid\
 	consolefs\
+	da\
 	data2s\
 	dial\
 	disksim\
