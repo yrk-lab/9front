@@ -1509,6 +1509,7 @@ typedef struct Mtex Mtex;
 struct Mtex
 {
 	int	wrapu, wrapv;	/* replicated, and not clamped */
+	int	nearest;
 	int	bx, by;		/* sp - src->r.min */
 	int	tw, th;
 	double	itw, ith;	/* 1/tw, 1/th */
@@ -1661,18 +1662,21 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 
 /*
  * The texels uv[0..3) of t, by src's r.min. The base is wrapped: a
- * float keeps the fractions near it.
+ * float keeps the fractions near it. One point for the whole triangle
+ * is read at its texel's centre: on an edge, as a client picks a
+ * colour from a palette, the sampler's rounding could take the next.
  */
 static void
 texels(Mtex *t, Point *uv, double *u, double *v)
 {
 	vlong eu, ev;
-	int i, bu, bv;
+	int i, bu, bv, one;
 
 	bu = uv[0].x >> 16;
 	bv = uv[0].y >> 16;
 	eu = bu + t->bx;
 	ev = bv + t->by;
+	one = t->nearest && eqpt(uv[0], uv[1]) && eqpt(uv[0], uv[2]);
 	if(t->wrapu)
 		eu = (eu % t->tw + t->tw) % t->tw;
 	if(t->wrapv)
@@ -1680,6 +1684,10 @@ texels(Mtex *t, Point *uv, double *u, double *v)
 	for(i = 0; i < 3; i++){
 		u[i] = eu + ((vlong)uv[i].x - ((vlong)bu<<16)) / 65536.0;
 		v[i] = ev + ((vlong)uv[i].y - ((vlong)bv<<16)) / 65536.0;
+		if(one){
+			u[i] = eu + 0.5;
+			v[i] = ev + 0.5;
+		}
 	}
 }
 
@@ -1840,6 +1848,7 @@ settex(Mtex *t, Memimage *src, Point sp, int how, Rectangle reach)
 	}
 	if(!rectinrect(r, src->clipr))
 		return 0;
+	t->nearest = (how & Tsmooth) == 0;
 	t->tw = Dx(src->r);
 	t->th = Dy(src->r);
 	t->itw = 1.0/t->tw;
@@ -2589,6 +2598,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	case Pyuv:
 		/* one u, v for all three, 0 to 1 over the luma plane */
+		if((p->more[0].how|p->more[1].how) & Tsmooth)
+			c.m.t[0].nearest = 0;
 		if(c.m.t[0].wrapu || c.m.t[0].wrapv)
 			return gpuleft("src");
 		c.su = c.sv = 1;
