@@ -130,6 +130,10 @@ The uncompressed output is written to
 .IR w ,
 which has the same interface as for
 .IR deflate .
+An empty stored block in the input, which compressors
+emit to flush their output, makes
+.I inflate
+write all the data it has so far.
 .PP
 .I
 Deflateblock
