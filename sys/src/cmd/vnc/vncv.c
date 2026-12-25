@@ -6,6 +6,7 @@ char*		charset = "utf-8";
 char*		encodings = "copyrect zrle hextile corre rre raw mousewarp desktopsize xdesktopsize";
 int		autoscale;
 int		bpp12;
+int		bpp16;
 int		shared;
 int		verbose;
 Vnc*		vnc;
@@ -101,7 +102,7 @@ vnchungup(Vnc*)
 void
 usage(void)
 {
-	fprint(2, "usage: vncv [-acstv] [-e encodings] [-k keypattern] [-l charset] [-T trustedkeys] host[:n]\n");
+	fprint(2, "usage: vncv [-acrstv] [-e encodings] [-k keypattern] [-l charset] [-T trustedkeys] host[:n]\n");
 	exits("usage");
 }
 
@@ -123,6 +124,9 @@ main(int argc, char **argv)
 		break;
 	case 'e':
 		encodings = EARGF(usage());
+		break;
+	case 'r':
+		bpp16 = 1;
 		break;
 	case 's':
 		shared = 1;

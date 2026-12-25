@@ -44,7 +44,7 @@ vncs, vncv \- remote frame buffer server and viewer for Virtual Network Computin
 .PP
 .B vncv
 [
-.B -acstv
+.B -acrstv
 ]
 [
 .B -e
@@ -195,6 +195,13 @@ sets the character set (see
 .IR tcs (1))
 used by the server to encode clipboard text. The default is
 .B utf-8.
+.TP
+.B -r
+request
+.B r5g6b5
+pixels even if the local screen has more colours.
+They take less bandwidth, which helps on a slow network,
+but smooth shades may show bands.
 .TP
 .B -s
 share the display with extant viewers;
