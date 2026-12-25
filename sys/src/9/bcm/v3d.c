@@ -2126,6 +2126,31 @@ axis(int repl, int clamped, int *r0, int *r1, int c0, int c1, vlong u0, vlong u1
 }
 
 /*
+ * The texels of a source read at sp by the triangles' u, v (their
+ * second if second): columns [b[0], b[1]), rows [b[2], b[3]), with
+ * one more each way for bilinear
+ */
+static void
+reach(vlong *b, Point sp, Memtriparam *p, int second)
+{
+	Point uv;
+	vlong u, v;
+	int i;
+
+	b[0] = b[2] = 1LL<<40;
+	b[1] = b[3] = -(1LL<<40);
+	for(i = 0; i < p->n; i++){
+		uv = second ? p->uv2[i] : p->v[i].uv;
+		u = (vlong)sp.x + (uv.x>>16);
+		v = (vlong)sp.y + (uv.y>>16);
+		if(u-2 < b[0]) b[0] = u-2;
+		if(u+2 > b[1]) b[1] = u+2;
+		if(v-2 < b[2]) b[2] = v-2;
+		if(v+2 > b[3]) b[3] = v+2;
+	}
+}
+
+/*
  * s, read at sp as how says by the triangles' u, v (their second if
  * second), as t: 32 bits a texel, and where it repeats a power of 2
  * wide or high, every texel reached inside clipr. 0 if it is not
@@ -2135,30 +2160,18 @@ static int
 texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 {
 	Rectangle k;
-	Point uv;
-	vlong u, v, u0, u1, v0, v1;
-	int i, repl;
+	vlong b[4];
+	int repl;
 
 	if(s->chan != ARGB32 && s->chan != XRGB32 && s->chan != RGBA32)
 		return 0;
-	/* the texels' bounding box, and one more each way for bilinear */
-	u0 = v0 = 1LL<<40;
-	u1 = v1 = -(1LL<<40);
-	for(i = 0; i < p->n; i++){
-		uv = second ? p->uv2[i] : p->v[i].uv;
-		u = (vlong)sp.x + (uv.x>>16);
-		v = (vlong)sp.y + (uv.y>>16);
-		if(u < u0) u0 = u;
-		if(u > u1) u1 = u;
-		if(v < v0) v0 = v;
-		if(v > v1) v1 = v;
-	}
+	reach(b, sp, p, second);
 	k = s->r;
 	repl = (s->flags&Frepl) != 0;
 	t->pastu = axis(repl, (how&Tclampu) != 0, &k.min.x, &k.max.x,
-		s->clipr.min.x, s->clipr.max.x, u0-2, u1+2);
+		s->clipr.min.x, s->clipr.max.x, b[0], b[1]);
 	t->pastv = axis(repl, (how&Tclampv) != 0, &k.min.y, &k.max.y,
-		s->clipr.min.y, s->clipr.max.y, v0-2, v1+2);
+		s->clipr.min.y, s->clipr.max.y, b[2], b[3]);
 	if(t->pastu < 0 || t->pastv < 0)
 		return 0;
 	t->i = s;
@@ -2225,6 +2238,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	static Qinst q[Maxshader];	/* off the kernel stack */
 	u32int w, unif[Maxunif], *u;
 	ulong fbb;
+	vlong b[4];
 	int i, j, n, blend, opaque, mulc, started;
 
 	dst = p->dst;
@@ -2278,7 +2292,12 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 			if(c.t[i].i->data->hw != nil)
 				memsync(c.t[i].i, c.t[i].i->r, Mread);
 	}else{
-		/* a 1×1 colour the GPU does not draw on: no need to wait */
+		/* one colour, unless clipr cuts it off somewhere */
+		reach(b, p->sp, p, 0);
+		if(b[0] < src->clipr.min.x || b[1] > src->clipr.max.x
+		|| b[2] < src->clipr.min.y || b[3] > src->clipr.max.y)
+			return nogo("src");
+		/* the GPU does not draw on it: no need to wait */
 		if(src->data->hw != nil)
 			memsync(src, src->r, Mread);
 		c.srgba = _imgtorgba(src, _pixelbits(src, src->r.min));
