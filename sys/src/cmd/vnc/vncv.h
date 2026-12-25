@@ -6,6 +6,7 @@ extern  void            settranslation(Vnc*);
 /* cursor.c */
 extern	void		initcursor(void);
 extern	void		docursor(Vnc*, Rectangle);
+extern	void		domaccursor(Vnc*, Rectangle);
 
 /* draw.c */
 extern	void		sendencodings(Vnc*);

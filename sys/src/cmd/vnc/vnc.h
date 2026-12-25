@@ -93,6 +93,7 @@ enum {
 	EncDesktopSize	= -223,
 	EncCursor	= -239,
 	EncXDesktopSize	= -308,
+	EncMacCursor	= 1104,	/* only macOS */
 
 	/* paramaters for hextile encoding */
 	HextileDim	= 16,
