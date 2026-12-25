@@ -817,6 +817,32 @@ fullquit(Window *w)
 }
 
 /*
+ * w out of fullscreen onto the desktop shown, to be given a new size;
+ * its own desktop is shown if that is a space
+ */
+void
+fullresize(Window *w)
+{
+	int i;
+
+	setmon(w->mon);
+	if(w->desk == curdesk){
+		fullout(w);
+		w->fullscreen = 0;
+		return;
+	}
+	fullquit(w);
+	if(w->desk != curdesk){
+		if(deskfrom[curdesk] != 0)
+			deskswitch(w->desk, 0);
+		else
+			deskmove(w, curdesk);
+	}
+	for(i=0; i<20 && !w->deleted && Dx(w->screenr) <= 0; i++)
+		settle();
+}
+
+/*
  * w dropped on desktop d on the bar, ndesk for a new one: w goes
  * there as it is, a fullscreen one out of fullscreen; the desktop
  * shown stays

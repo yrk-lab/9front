@@ -2182,8 +2182,7 @@ sizeto(Window *w, Point p)
 	if(w->fullscreen){
 		/* its space goes: the desktops after it move down one */
 		sp = w->desk;
-		fullout(w);
-		w->fullscreen = 0;
+		fullresize(w);
 		if(k == Pdesk && d > sp)
 			d--;
 	}
@@ -2249,9 +2248,12 @@ resize(void)
 	if(i == nil && sweepclick)
 		sizeto(w, sweepat);
 	else if(i!=nil){
-		if(w->fullscreen)
-			fullout(w);
-		w->fullscreen = 0;
+		if(w->fullscreen){
+			fullresize(w);
+			/* its desktop's windows came back over it */
+			topwindow(i);
+			bartop();
+		}
 		wcurrent(w);
 		wsendctlmesg(w, Reshaped, i->r, i);
 	}

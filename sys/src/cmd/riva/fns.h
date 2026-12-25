@@ -120,6 +120,7 @@ void	deskforget(Window*);
 void	deskspaces(void);
 void	fullout(Window*);
 void	fullquit(Window*);
+void	fullresize(Window*);
 void	spaceleave(int);
 void	wfullscreen(Window*);
 void	waitdrawn(Window*, Image*);
