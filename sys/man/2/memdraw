@@ -24,6 +24,10 @@ memellipse,
 memfillpoly,
 memtriangles,
 memtris,
+allocmemprog,
+freememprog,
+memprogtris,
+memprogdone,
 memimageline,
 memlogo,
 memimagedraw,
@@ -143,6 +147,10 @@ void	memfillpoly(Memimage *dst, Point *p, int np, int wind,
 void	memtriangles(Memimage *dst, Memimage *zbuf, Memimage *src,
 	   Point sp, Vertex *v, int n, ulong mode, int op)
 void	memtris(Memtriparam *par)
+Memprog*	allocmemprog(uchar *a, ulong n, char *err, int *where)
+void	freememprog(Memprog *p)
+int	memprogtris(Memprogtris *m, Vertex *v, int nv)
+void	memprogdone(Memprogtris *m)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
 Memimage*	memlogo(char *s, int n, int dx, int dy)
@@ -525,6 +533,47 @@ says, all of whose fields but
 are set, and can use the built-in programs of
 .IR draw (3).
 .PP
+.I Allocmemprog
+returns the program in the
+.I n
+bytes at
+.IR a ,
+in the format of
+.IR drawprog (6).
+If it is not right,
+.I allocmemprog
+returns nil, puts the reason in
+.IR err ,
+which has room for
+.B ERRMAX
+bytes, and sets
+.I where
+to the number of the instruction at fault, or \-1.
+.I Memprogtris
+runs its vertex part on the triangles that
+.I m
+names, and puts the next of them in
+.IR v ,
+finished and clipped, for
+.I memtris
+to draw.
+It returns the number of vertices, at most
+.IR nv ,
+which must be
+.B Memprogmin
+or more; 0 after the last; and \-1 if there is no memory.
+The caller sets
+.IR m 's
+fields up to
+.BR n ,
+with the others 0,
+and has checked that all vertices are in the buffer.
+.I Memprogdone
+frees what
+.I memprogtris
+kept in
+.IR m .
+.PP
 .I Memyuv
 is
 .IR yuvdrawop ,
@@ -583,6 +632,7 @@ its backdrop's.
 .IR stringsize (2),
 .IR subfont (2),
 .IR color (6),
+.IR drawprog (6),
 .IR utf (6)
 .SH BUGS
 .I Memimagestring

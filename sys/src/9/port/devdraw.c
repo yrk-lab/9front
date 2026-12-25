@@ -148,7 +148,8 @@ struct DImage
 	int		nfchar;
 	FChar*		fchar;
 	int		prog;	/* a built-in program (builtins), or 0 */
-	u32int*		arg;	/* its args, float32s; 'U' sets them */
+	Memprog*	code;	/* what 'B' made of a buffer, or nil */
+	u32int*		arg;	/* a program's args, float32s; 'U' sets them */
 	DScreen*	dscreen;	/* 0 if not a window */
 	DImage*		fromname;	/* image this one is derived from, by name */
 	DImage*		next;
@@ -1423,6 +1424,7 @@ allocdimage(Memimage *i)
 	d->nfchar = 0;
 	d->fchar = 0;
 	d->prog = 0;
+	d->code = 0;
 	d->arg = 0;
 	d->fromname = 0;
 	return d;
@@ -1639,6 +1641,7 @@ drawfreedimage(DImage *dimage)
 		freememimage(dimage->image);
     Return:
 	free(dimage->fchar);
+	freememprog(dimage->code);
 	free(dimage->arg);
 	free(dimage);
 }
@@ -2032,9 +2035,9 @@ drawargsmesg(Client *client, uchar *a, int n)
 	di = drawlookup(client, BGLONG(a+1), 1);
 	if(di == nil)
 		error(Enodrawimage);
-	if(di->prog == 0)
+	if(di->prog == 0 && di->code == nil)
 		error(Ebadprog);
-	if((uvlong)first + na > builtins[di->prog].narg)
+	if((uvlong)first + na > (di->code != nil ? di->code->narg : builtins[di->prog].narg))
 		error("bad program args");
 	a += Hdr;
 	for(i=0; i<na; i++)
@@ -2043,6 +2046,46 @@ drawargsmesg(Client *client, uchar *a, int n)
 	for(i=0; i<na; i++)
 		di->arg[first+i] = BGLONG(a+4*i);
 	return Hdr + 4*na;
+}
+
+/*
+ * 'B' id[4]: the program in buffer id (drawprog(6)) is what the
+ * buffer draws from now on, with args of 0; its length. A bad one
+ * leaves the buffer as it was.
+ */
+static int
+drawprogmesg(Client *client, uchar *a, int n)
+{
+	enum { Hdr = 1+4 };
+	char err[ERRMAX];
+	Memimage *i;
+	Memprog *p;
+	DImage *di;
+	u32int *arg;
+	int where;
+
+	if(n < Hdr)
+		error(Eshortdraw);
+	di = drawlookup(client, BGLONG(a+1), 1);
+	if(di == nil)
+		error(Enodrawimage);
+	i = di->image;
+	if(di->prog != 0 || i->chan != BUF8 || i->layer != nil || (i->r.min.x&3) != 0 || (Dx(i->r)&3) != 0)
+		error(Emisbuf);
+	memsync(i, i->r, Mread);
+	p = allocmemprog(byteaddr(i, i->r.min), Dx(i->r)*Dy(i->r), err, &where);
+	if(p == nil)
+		error(err);
+	arg = mallocz((p->narg+1)*sizeof arg[0], 1);
+	if(arg == nil){
+		freememprog(p);
+		error(Edrawmem);
+	}
+	freememprog(di->code);
+	free(di->arg);
+	di->code = p;
+	di->arg = arg;
+	return Hdr;
 }
 
 /* the vertices of a 'G' */
@@ -2160,6 +2203,72 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 		dstflush(dstid, par->dst, area);
 	}
 	poperror();
+	free(v);
+}
+
+/*
+ * The same with the program p, whose vertex part gives the vertices.
+ * Where they land is not known before, so the depth buffer must cover
+ * all of dst that can be drawn.
+ */
+static void
+drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
+{
+	enum { Nv = 3*1024 };
+	Memprogtris m;
+	Memtriparam t;
+	Vertex *v;
+	Rectangle all, r, area;
+	uvlong k;
+	ulong i;
+	int n;
+
+	for(i=0; i<ni; i++){
+		k = (uvlong)g->first + i;
+		if(g->i != nil)
+			k = g->i[2*k] | g->i[2*k+1]<<8;
+		if(k + g->base >= g->nv)
+			error(Ebadvindex);
+	}
+	all = par->dst->r;
+	if(!rectclip(&all, par->dst->clipr))
+		return;
+	checkdepth(par->dst, par->zbuf, all);
+	memset(&m, 0, sizeof m);
+	m.p = p;
+	m.arg = par->arg;
+	m.v = g->v;
+	m.i = g->i;
+	m.base = g->base;
+	m.first = g->first;
+	m.n = ni;
+	v = malloc(Nv*sizeof(Vertex));
+	if(v == nil)
+		error(Enomem);
+	if(waserror()){
+		memprogdone(&m);
+		free(v);
+		nexterror();
+	}
+	area = ZR;
+	while((n = memprogtris(&m, v, Nv)) > 0){
+		if(!memtriarea(par->dst, v, n, &r))
+			continue;
+		if(Dx(area) == 0)
+			area = r;
+		else
+			combinerect(&area, r);
+		t = *par;
+		t.v = v;
+		t.n = n;
+		memltris(&t);
+	}
+	if(n < 0)
+		error(Enomem);
+	if(Dx(area) != 0)
+		dstflush(dstid, par->dst, area);
+	poperror();
+	memprogdone(&m);
 	free(v);
 }
 
@@ -3670,6 +3779,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 	Memimage *vb, *ib, *src[3];
 	Memtriparam par;
 	DImage *di;
+	Memprog *code;
 	Gverts g;
 	ulong mode, how[3], ni;
 	int dstid, i, ns, w;
@@ -3681,6 +3791,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 	dstid = BGLONG(a+1);
 	par.dst = drawimage(client, dstid);
 	vb = ib = nil;
+	code = nil;
 	if(BGLONG(a+5) != 0)
 		par.zbuf = drawimage(client, BGLONG(a+5));
 	mode = BGLONG(a+13);
@@ -3695,13 +3806,16 @@ drawtrismesg(Client *client, uchar *a, int n)
 		di = drawlookup(client, BGLONG(a+9), 1);
 		if(di == nil)
 			error(Enodrawimage);
-		if(di->prog == 0)
+		if(di->prog == 0 && di->code == nil)
 			error(Ebadprog);
 		par.prog = di->prog;
 		par.arg = di->arg;
+		code = di->code;
 	}
 	g.size = builtins[par.prog].vsize;
-	if(ns != builtins[par.prog].nsrc)
+	if(code != nil)
+		g.size = code->vsize;
+	if(ns != (code != nil ? code->nsrc : builtins[par.prog].nsrc))
 		error("bad source count");
 	for(i=0; i<ns; i++){
 		src[i] = drawimage(client, BGLONG(a+Hdr+8*i));
@@ -3745,7 +3859,10 @@ drawtrismesg(Client *client, uchar *a, int n)
 		|| ib == nil && (uvlong)g.base + g.first + ni > g.nv)
 			error(Ebadvindex);
 		callwhy = -1;
-		drawbuffers(dstid, &par, &g, ni);
+		if(code != nil)
+			drawprogram(dstid, code, &par, &g, ni);
+		else
+			drawbuffers(dstid, &par, &g, ni);
 		countcall(client, SG);
 	}
 	return Hdr + 8*ns;
@@ -4481,6 +4598,12 @@ drawmesg(Client *client, void *av, int n)
 			drawflush();
 			client->nflush++;
 			tframe = 0;
+			continue;
+
+		/* make a buffer a program: 'B' id[4] */
+		case 'B':
+			printmesg(fmt="L", a, 0);
+			m = drawprogmesg(client, a, n);
 			continue;
 
 		/* a program's args: 'U' progid[4] first[4] n[4] n*(value[4]) */

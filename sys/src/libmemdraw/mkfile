@@ -1,5 +1,9 @@
 </$objtype/mkfile
 
+# kernels that may use floating point in a system call; the others,
+# which this library serves too, do it with integers
+PROGOPS=`{if(~ $objtype amd64 arm64) echo progflt; if not echo progsoft}
+
 LIB=/$objtype/lib/libmemdraw.a
 OFILES=\
 	alloc.$O\
@@ -12,6 +16,7 @@ OFILES=\
 	draw.$O\
 	ellipse.$O\
 	fillpoly.$O\
+	flt.$O\
 	hwdraw.$O\
 	hwtri.$O\
 	line.$O\
@@ -20,6 +25,9 @@ OFILES=\
 	mip.$O\
 	openmemsubfont.$O\
 	poly.$O\
+	prog.$O\
+	$PROGOPS.$O\
+	progrun.$O\
 	read.$O\
 	string.$O\
 	sync.$O\
@@ -37,3 +45,5 @@ OFILES=\
 
 alloc.$O draw.$O: /sys/include/pool.h
 tri.$O wide.$O: tri.h
+flt.$O progflt.$O progsoft.$O progrun.$O: flt.h
+prog.$O progflt.$O progsoft.$O progrun.$O: prog.h

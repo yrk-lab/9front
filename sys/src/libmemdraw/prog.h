@@ -1,0 +1,93 @@
+/*
+ * The program format of drawprog(6), and what runs a program.
+ * A program is little-endian words: Phdr of header, a word a field,
+ * 4 float32s a constant, then Pins words an instruction, the vertex
+ * part's before the pixel part's.
+ */
+enum
+{
+	Pmagic	= 0x31503344,	/* the bytes D3P1 */
+
+	/* header words */
+	Hmagic	= 0,
+	Hvsize,	/* bytes in a vertex */
+	Hfield,	/* how many: fields, */
+	Harg,	/* args, in fours, */
+	Hconst,	/* constants, */
+	Hpass,	/* values passed from part to part, */
+	Hsrc,	/* sources, */
+	Hvert,	/* and instructions in each part */
+	Hpix,
+	Phdr,
+
+	Pins	= 4,	/* words: operation and result, three operands */
+	Maxreg	= 1<<16,
+	Maxpsrc	= 255,	/* ns of 'G' is a byte */
+
+	/* a field: offset, then type<<16, then count<<24 */
+	Ffloat	= 0,	/* float32 */
+	Ffixed,	/* 16.16 */
+	Fcolour,	/* RGBA32, 0 to 1; four, in 4 bytes */
+	Nftype,
+
+	/* register files */
+	Rtemp	= 0,
+	Rin,
+	Rarg,
+	Rconst,
+	Nread,	/* those before can be operands */
+	Rpos	= Nread,	/* the vertex part's position */
+	Rout,	/* its passed-on values; the pixel part's colour */
+	Raddr,	/* what indexes args; one, rounded down when written */
+
+	/* an operation: code, file<<6, mask<<12 with x lowest, number<<16 */
+	Omov	= 1,
+	Oadd,
+	Omul,
+	Omad,
+	Odp3,
+	Odp4,
+	Omin,
+	Omax,
+	Ocmp,
+	Oflr,
+	Ofrc,
+	Orcp,
+	Orsq,
+	Olg2,
+	Oex2,
+	Otex,	/* the second operand's word is the source's number */
+	Okil,	/* no result */
+	Nopcode,
+
+	/* an operand: file, order<<4 with x's lowest, address part<<13, number<<16 */
+	Oneg	= 1<<3,
+	Orel	= 1<<12,
+	Straight	= 0xE4,	/* the order x y z w */
+};
+
+#define	OP(w)	((w) & 0x3F)
+#define	DFILE(w)	((w)>>6 & 7)
+#define	DMASK(w)	((w)>>12 & 0xF)
+#define	SFILE(w)	((w) & 7)
+#define	SORDER(w, k)	((w)>>(4+2*(k)) & 3)
+#define	SADDR(w)	((w)>>13 & 3)
+#define	REG(w)	((w)>>16)
+
+extern struct Opinfo
+{
+	char	*name;
+	int	nsrc;	/* operands, tex's source not counted */
+	int	reads;	/* a mask of what an operand gives; 0: what the result's mask has */
+} _opinfo[Nopcode];
+
+/*
+ * What a machine does its own way, progflt.c or progsoft.c: n float32s
+ * at a time, as their bits. No trap comes of them between
+ * _progenter and _progleave.
+ */
+extern ulong	_progenter(void);
+extern void	_progleave(ulong);
+extern void	_progop(int, u32int*, u32int*, u32int*, u32int*, int);
+extern void	_progdiv(u32int*, u32int*, u32int*, int);
+extern void	_progfix(vlong*, u32int*, int, int);

@@ -1,0 +1,213 @@
+.TH DRAWPROG 6
+.SH NAME
+drawprog \- format of draw programs
+.SH DESCRIPTION
+A draw program computes the vertices, the pixels or both of what a
+.B G
+message of
+.IR draw (3)
+draws.
+A client loads it into a buffer, an image with the channel
+.BR BUF8 ,
+and declares it with the message
+.BR B ,
+which checks all that is said here.
+.IR Drawasm (1)
+makes programs from text;
+a client may also write the words itself.
+.PP
+A program is a sequence of 32-bit words, each little-endian,
+in rows without padding.
+What follows it in the buffer is ignored.
+Its parts, in order, are the header, the fields, the constants,
+the vertex part and the pixel part.
+.SS Header
+Nine words:
+.PP
+.RS
+.nf
+.ta \w'\fL8\fP    'u
+\fL0\fP	0x31503344, the bytes \fLD3P1\fP
+\fL1\fP	bytes in a vertex, a multiple of 4
+\fL2\fP	number of fields
+\fL3\fP	number of args, in fours
+\fL4\fP	number of constants
+\fL5\fP	number of values the vertex part passes on
+\fL6\fP	number of sources, at most 255
+\fL7\fP	number of instructions in the vertex part
+\fL8\fP	number of instructions in the pixel part
+.fi
+.RE
+.PP
+Words 1 to 6 are at most 65536.
+.SS Fields
+A word for each field of a vertex:
+.PP
+.RS
+.nf
+.ta \w'\fLbits 16-23\fP    'u
+bits 0-15	offset in the vertex, a multiple of 4
+bits 16-23	type
+bits 24-31	how many numbers, 1 to 4
+.fi
+.RE
+.PP
+Type 0 is 32-bit IEEE floating point,
+type 1 is 16.16 fixed point,
+and type 2 a color as
+.I c
+is in the
+.B T
+message: one word,
+.BR 0xRRGGBBAA ,
+read as four numbers from 0 to 1.
+Its count must be 4.
+.SS Constants
+Four words each, floating-point numbers,
+neither infinite nor NaN.
+.SS Instructions
+Four words each.
+The first has the operation and its result:
+.PP
+.RS
+.nf
+.ta \w'\fLbits 16-31\fP    'u
+bits 0-5	operation
+bits 6-8	file of the result
+bits 12-15	which numbers are written, x in bit 12
+bits 16-31	register
+.fi
+.RE
+.PP
+The other three are the operands, 0 where the operation has none:
+.PP
+.RS
+.nf
+.ta \w'\fLbits 13-14\fP    'u
+bits 0-2	file
+bit 3	negate
+bits 4-11	where x, y, z and w come from, x in bits 4-5
+bit 12	add a number of \fLaddr\fP to the register
+bits 13-14	which number of \fLaddr\fP
+bits 16-31	register
+.fi
+.RE
+.PP
+A number from 0 to 3 that says which of four is meant
+stands for x, y, z or w.
+Only args can have bit 12.
+All other bits must be 0.
+.PP
+Every register has four numbers, x, y, z and w.
+The files are
+.PP
+.RS
+.nf
+.ta \w'\fL0\fP    'u
+\fL0\fP	temps
+\fL1\fP	inputs: the fields, or in the pixel part the values passed on
+\fL2\fP	args
+\fL3\fP	constants
+\fL4\fP	position, one register
+\fL5\fP	the values passed on, or the pixel part's color, one register
+\fL6\fP	\fLaddr\fP, one register
+.fi
+.RE
+.PP
+Files 0 to 3 can be operands, and 0, 4, 5 and 6 results.
+Only the vertex part has files 4 and 6.
+What a field lacks is 0, and its w is 1.
+.B Addr
+rounds down what is written to it.
+An arg picked with
+.B addr
+that the program does not have is 0.
+.PP
+The operations are
+.PP
+.RS
+.nf
+.ta \w'\fL16\fP    'u +\w'\fLmad\fP    'u
+\fL1\fP	\fLmov\fP	\fIa\fP
+\fL2\fP	\fLadd\fP	\fIa\fP+\fIb\fP
+\fL3\fP	\fLmul\fP	\fIa\fP\(mu\fIb\fP
+\fL4\fP	\fLmad\fP	\fIa\fP\(mu\fIb\fP+\fIc\fP
+\fL5\fP	\fLdp3\fP	the sum of the products of x, y and z
+\fL6\fP	\fLdp4\fP	the sum of all four products
+\fL7\fP	\fLmin\fP	the smaller
+\fL8\fP	\fLmax\fP	the larger
+\fL9\fP	\fLcmp\fP	\fIb\fP where \fIa\fP is below 0, otherwise \fIc\fP
+\fL10\fP	\fLflr\fP	\fIa\fP rounded down
+\fL11\fP	\fLfrc\fP	\fIa\fP less that
+\fL12\fP	\fLrcp\fP	1/\fIa\fP
+\fL13\fP	\fLrsq\fP	1/\(sr\fIa\fP
+\fL14\fP	\fLlg2\fP	the logarithm of \fIa\fP to base 2
+\fL15\fP	\fLex2\fP	2 to the power \fIa\fP
+\fL16\fP	\fLtex\fP	a source at x and y of \fIa\fP
+\fL17\fP	\fLkil\fP	drop the pixel if any number of \fIa\fP is below 0
+.fi
+.RE
+.PP
+where
+.IR a ,
+.I b
+and
+.I c
+are the operands.
+Operations 5, 6 and 12 to 15 give one number,
+written to all that the result names;
+12 to 15 take it from the operand's x.
+The second operand's word of
+.B tex
+is the number of the source.
+.B Kil
+has no result: the first word has only the operation.
+Only the pixel part has these two.
+.SS Running
+The vertex part runs for each vertex and the pixel part for each pixel,
+each instruction once, first to last.
+.PP
+The position is x, y, z and w,
+with x and y in pixels of the destination times w,
+y down, and z from 0 at the near plane to w at the far one.
+What lies outside those two is cut off, and x, y and z are divided by w.
+A triangle with a position that is not finite,
+or too far out for
+.BR T ,
+is not drawn.
+.PP
+If the vertex part is empty, vertices are finished:
+they begin with x, y, z and q as in
+.BR T ,
+and the fields are what the pixel part gets.
+If the pixel part is empty, there must be one source
+and two values passed on:
+a pixel is the source at x and y of the first, in texels,
+times the second, a color from 0 to 1 premultiplied by its alpha.
+.PP
+The vertex part computes with at least 16 bits of precision,
+usually in 32-bit floating point;
+the pixel part with at least 10, and with values up to 16384.
+Numbers too small for a normal 32-bit floating-point number may be taken as 0.
+.SS Checks
+A register that does not exist can't be named.
+A number must be written before it is read,
+where only the numbers an operation uses count as read.
+The position must be written whole,
+and so must the color, and
+what the pixel part, if there is one, reads of the values passed on.
+.SH DIAGNOSTICS
+.B B
+fails with an error that begins with
+.L bad program
+and names the instruction at fault, counted from 0 in its part.
+.SH BUGS
+A program with a pixel part, or without a vertex part,
+is refused: that is not built yet.
+.SH SEE ALSO
+.IR da (8),
+.IR drawtris
+in
+.IR draw (2),
+.IR draw (3),
+.IR color (6)

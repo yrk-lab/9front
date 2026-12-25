@@ -1,7 +1,7 @@
 .TH DRAW 2
 .SH NAME
 Image, draw, drawop, gendraw, gendrawop, drawreplxy, drawrepl,
-replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, putuv, progargs, bezier, bezspline, fillbezier,
+replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, putuv, allocprog, progargs, bezier, bezspline, fillbezier,
 fillbezspline, ellipse, fillellipse, arc, fillarc, icossin, icossin2,
 border, mkwarp, affinewarp, affinewarpop, genaffinewarp,
 genaffinewarpop, yuvdraw, yuvdrawop, string, stringn, runestring, runestringn, stringbg,
@@ -135,6 +135,8 @@ int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
 uchar*	putvertex(uchar *p, Vertex *v)
 .PB
 uchar*	putuv(uchar *p, Point uv)
+.PB
+Image*	allocprog(Display *d, uchar *a, int n)
 .PB
 int	progargs(Image *prog, int first, float *arg, int n)
 .PB
@@ -844,7 +846,11 @@ does not take
 .I Prog
 is nil, and then
 .I nsrc
-is 1, or a built-in program that
+is 1, or a program that
+.I allocprog
+made, which has its own layout of vertices and
+.IR nsrc ,
+or a built-in one that
 .I namedimage
 (see
 .IR allocimage (2))
@@ -884,6 +890,26 @@ writes the second texture point that follows each vertex for
 .BR builtin/mul ,
 and returns a pointer to the byte after it.
 .TP
+\f5allocprog(\f2d\fP, \f2a\fP, \f2n\fP)
+.I Allocprog
+returns a program for
+.I drawtris
+from the
+.I n
+bytes at
+.IR a ,
+which are in the format of
+.IR drawprog (6).
+.IR Da (8)
+makes them from text when the client is built,
+or the client writes them itself.
+.I Freeimage
+frees it.
+If the server refuses the program,
+.I allocprog
+returns nil and the error string begins with
+.LR "bad program" .
+.TP
 \f5progargs(\f2prog\fP, \f2first\fP, \f2arg\fP, \f2n\fP)
 .I Progargs
 sets
@@ -895,6 +921,8 @@ on, for the calls of
 after it, until they are set again.
 They are 0 before that.
 The sets of two images that
+.I allocprog
+or
 .I namedimage
 returned are separate, also for one name.
 .TP
@@ -1280,6 +1308,7 @@ is non-zero.
 .IR graphics (2),
 .IR stringsize (2),
 .IR color (6),
+.IR drawprog (6),
 .IR utf (6),
 .IR addpt (2)
 .PP
