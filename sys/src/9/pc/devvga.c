@@ -104,6 +104,7 @@ enum {
 	CMdisplay,
 	CMsamesize,
 	CMwatchdog,
+	CMgputest,
 };
 
 static Cmdtab vgactlmsg[] = {
@@ -126,12 +127,14 @@ static Cmdtab vgactlmsg[] = {
 	CMdisplay,	"display",	0,
 	CMsamesize,	"samesize",	2,
 	CMwatchdog,	"watchdogtest",	2,
+	CMgputest,	"gputest",	2,
 };
 
 /* the mouse keeps to the monitors' parts of an extended screen (devmouse.c) */
 extern Rectangle mousedisp[4];
 extern int nmousedisp;
 extern void watchdogtest(int);
+extern int gputest;
 extern int dispdpi[4];	/* devdraw.c */
 extern int dispsubpix[4];
 
@@ -286,6 +289,7 @@ vgaread(Chan* c, void* a, long n, vlong off)
 		p = seprint(p, e, "hwgc %s\n",
 			scr->cur != nil ? scr->cur->name : "off");
 		p = seprint(p, e, "hwaccel %s\n", hwaccel ? "on" : "off");
+		p = seprint(p, e, "gputest %#x\n", gputest);
 		p = seprint(p, e, "hwdraw %s\n", gpu2d ? "on" : "off");
 		if(gpu2dcalls != 0)
 			p = seprint(p, e, "gpudraw 'd' %lud calls %lud\n",
@@ -595,6 +599,10 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 		drawdpi = z;	/* programs see it at their next getwindow */
 		vgabootdpi(scr);
 		qunlock(&drawlock);
+		return;
+
+	case CMgputest:
+		gputest = strtoul(cb->f[1], 0, 0);
 		return;
 
 	case CMwatchdog:

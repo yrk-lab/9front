@@ -307,31 +307,74 @@ static struct {
 
 extern void crumb(u32int);
 
+/*
+ * switches, for finding what hangs the machine:
+ *	1	leave the GPU's clock alone
+ *	2	no blits
+ *	4	wait for the GPU, both engines, before its page table changes
+ *	8	one processor at a time at the registers
+ *	16	no cursor moves
+ *	32	wait for each batch and blit
+ */
+int gputest;
+static Lock mmiolk;
+
+int
+mmiolock(void)
+{
+	int x;
+
+	x = splhi();
+	if(gputest & 8)
+		lock(&mmiolk);
+	else
+		return x<<1;
+	return x<<1 | 1;
+}
+
+void
+mmiounlock(int x)
+{
+	if(x & 1)
+		unlock(&mmiolk);
+	splx(x>>1);
+}
+
 /* the GPU is sent work */
 void
 igfxclkup(void)
 {
+	int x;
+
+	if(gputest & 1)
+		return;
 	if(clk.mmio == nil)
 		return;
 	clk.used = 1;
 	if(!clk.up){
 		clk.up = 1;
+		x = mmiolock();
 		crumb(0x10);
 		clk.mmio[Rpnswreq] = clk.hi<<25;
 		USED(clk.mmio[Rpnswreq]);
 		crumb(1<<31|0x10);
+		mmiounlock(x);
 	}
 }
 
 static void
 clktick(void)
 {
-	if(clk.up && !clk.used){
+	int x;
+
+	if(clk.up && !clk.used && (gputest & 1) == 0){
 		clk.up = 0;
+		x = mmiolock();
 		crumb(0x11);
 		clk.mmio[Rpnswreq] = clk.lo<<25;
 		USED(clk.mmio[Rpnswreq]);
 		crumb(1<<31|0x11);
+		mmiounlock(x);
 	}
 	clk.used = 0;
 }
@@ -518,9 +561,11 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 		ring[t++] = 0;		/* the tail on 8 bytes */
 
 	coherence();
+	i = mmiolock();
 	crumb(0x20 | (cmd[0]>>22 & 0x7F)<<8);
 	mmio[Rtail] = t*4;
 	crumb(1<<31|0x20);
+	mmiounlock(i);
 	bq.pend[k] = 1;
 	bq.npend++;
 	bq.slot = (k + 1) % Nbq;
@@ -528,6 +573,8 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	if(memsynchook == nil)
 		memsynchook = bltsync;
 	memsyncall = 1;
+	if(gputest & 32)
+		igfxbltwait();
 	return 1;
 }
 
@@ -536,7 +583,7 @@ igfxfill(VGAscr *scr, Rectangle r, ulong color)
 {
 	u32int cmd[6];
 
-	if(Dx(r)*Dy(r) < Minblt)
+	if(gputest & 2 || Dx(r)*Dy(r) < Minblt)
 		return 0;
 	cmd[0] = 2<<29 | 0x50<<22 | 3<<20 | 4;	/* XY_COLOR_BLT, all 4 channels */
 	cmd[1] = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
@@ -552,7 +599,7 @@ igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
 {
 	u32int cmd[8];
 
-	if(Dx(r)*Dy(r) < Minblt)
+	if(gputest & 2 || Dx(r)*Dy(r) < Minblt)
 		return 0;
 	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
 	cmd[1] = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
@@ -793,9 +840,12 @@ igfxcurshow(VGAscr* scr, u32int *r, int i, int on)
 static int
 igfxcurmove(VGAscr* scr, Point p)
 {
-	int i, x, y;
+	int i, x, y, s;
 	u32int *r;
 
+	if(gputest & 16)
+		return 0;
+	s = mmiolock();
 	crumb(0x30);
 
 	for(i=0; i<NPIPE; i++){
@@ -816,6 +866,7 @@ igfxcurmove(VGAscr* scr, Point p)
 		}
 	}
 	crumb(1<<31|0x30);
+	mmiounlock(s);
 	return 0;
 }
 
@@ -824,7 +875,7 @@ igfxcurmove(VGAscr* scr, Point p)
  * screen from org; the first, of a mirror's two.
  */
 static int
-igfxblankleft(Point org)
+blankleft1(Point org)
 {
 	VGAscr *scr;
 	u32int *r;
@@ -844,6 +895,17 @@ igfxblankleft(Point org)
 		return l;
 	}
 	return -1;
+}
+
+static int
+igfxblankleft(Point org)
+{
+	int l, x;
+
+	x = mmiolock();
+	l = blankleft1(org);
+	mmiounlock(x);
+	return l;
 }
 
 static void

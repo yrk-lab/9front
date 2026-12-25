@@ -217,6 +217,9 @@ static struct {
 
 static int	gpuidle(void);
 extern void	crumb(u32int);
+extern int	gputest, mmiolock(void);
+void	igfxbltwait(void);
+extern void	mmiounlock(int);
 
 /*
  * Draws of an opaque colour through a GREY8 mask (the glyphs of an
@@ -304,7 +307,12 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 {
 	u32int *g;
 	uvlong pa;
+	int x;
 
+	if(gputest & 4){
+		gpuidle();
+		igfxbltwait();
+	}
 	crumb(0x40 | ga>>12<<8);
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
@@ -313,9 +321,11 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 		*g++ = (u32int)pa & ~0xFFF | (u32int)(pa>>32 & 0xFF)<<4 | 2<<1 | 1;
 	}
 	USED(*(g-1));	/* posted: read one back */
+	x = mmiolock();
 	/* and drop the GPU's old translations (GFX_FLSH_CNTL, i915_ggtt_flush) */
 	ig.mmio[Gttflush] = 1;
 	USED(ig.mmio[Gttflush]);
+	mmiounlock(x);
 	crumb(1<<31|0x40);
 }
 
@@ -639,7 +649,7 @@ static void
 run(int n)
 {
 	u32int *r;
-	int t;
+	int t, i;
 
 	if(n*4 > State-Batch)
 		panic("igfx: batch too long");
@@ -664,14 +674,18 @@ run(int n)
 	if(t & 1)
 		r[t++] = 0;
 	coherence();
+	i = mmiolock();
 	crumb(0x50 | ig.seq<<8 & 0x7FFFFF00);
 	ig.mmio[Rtail] = (t*4) % Ringsz;
 	crumb(1<<31|0x50);
+	mmiounlock(i);
 	ig.slotseq[ig.slot] = ig.seq;
 	ig.pend[ig.slot] = 1;
 	ig.slot = (ig.slot + 1) % Nslot;
 	igfxclkup();
 	memsyncall = 1;
+	if(gputest & 32)
+		gpuidle();
 }
 
 static int
