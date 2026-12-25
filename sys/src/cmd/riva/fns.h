@@ -122,6 +122,7 @@ void	fullout(Window*);
 void	fullquit(Window*);
 void	fullresize(Window*);
 void	spaceleave(int);
+Window*	spacewin(int);
 void	wfullscreen(Window*);
 void	waitdrawn(Window*, Image*);
 int	desksoloed(Window*);

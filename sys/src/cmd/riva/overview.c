@@ -357,7 +357,7 @@ rowlayout(void)
 }
 
 /* the fullscreen window of space d, nil if d is a desktop */
-static Window*
+Window*
 spacewin(int d)
 {
 	Window *w;

@@ -326,7 +326,9 @@ desktop; on a desktop on the bar, to the whole desktop and onto
 that desktop; on a fullscreen space or the
 .B +
 on the bar, fullscreen, covering the screen, bar and all; on the
-window itself, when it is fullscreen, back where it was.
+window itself or its space, when it is fullscreen, back where it was.
+A fullscreen window can be picked by a click on its space on the bar;
+given a size, it comes to the desktop shown.
 A click instead of a sweep for
 .B New
 sizes the new window the same way, a click on a window giving only

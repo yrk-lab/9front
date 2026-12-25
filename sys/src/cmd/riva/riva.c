@@ -1996,10 +1996,12 @@ pointat(int wait, int *d)
 	w = nil;
 	e = -1;
 	if(mouse->buttons == menubut){
-		if(d != nil)
-			e = deskunder(mouse->xy);
-		if(e < 0)
+		e = deskunder(mouse->xy);
+		/* the bar may be down over a fullscreen window: not that */
+		if(e < 0 && !barunder(mouse->xy))
 			w = wpointto(mouse->xy);
+		if(d == nil)
+			e = -1;
 	}
 	if(wait){
 		while(mouse->buttons){
@@ -2037,17 +2039,13 @@ pointto(int wait)
 void
 delete(void)
 {
-	Window *w, *v;
+	Window *w;
 	int d, i, n;
 
 	w = pointat(TRUE, &d);
-	if(d >= 0 && deskfrom[d] != 0){
-		for(i=0; i<nwindow && w == nil; i++){
-			v = window[i];
-			if(!v->deleted && v->fullscreen && v->desk == d && onmon(v))
-				w = v;
-		}
-	}else if(d >= 0){
+	if(d >= 0 && deskfrom[d] != 0)
+		w = spacewin(d);
+	else if(d >= 0){
 		n = 0;
 		for(i=0; i<ndesk; i++)
 			if(deskfrom[i] == 0)
@@ -2136,6 +2134,8 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 			return Pnone;
 		*d = e;
 		*r = deskr;
+		if(w != nil && w->fullscreen && w->desk == e)
+			return Prestore;
 		return deskfrom[e] != 0? Pspace : Pdesk;
 	}
 	if(barplus(p)){
@@ -2176,7 +2176,11 @@ sizeto(Window *w, Point p)
 		return;
 	}
 	if(k == Prestore){
-		wfullscreen(w);
+		setmon(w->mon);
+		if(w->desk != curdesk)
+			spaceleave(w->desk);
+		else
+			wfullscreen(w);
 		return;
 	}
 	if(w->fullscreen){
@@ -2232,15 +2236,19 @@ newwin(void)
  * Resize: the window clicked, then its new size swept, or clicked:
  * on another window, its size; on the backdrop, the desktop's; on
  * a desktop on the bar, that and on that desktop; on a fullscreen
- * space or the bar's +, fullscreen; on itself fullscreen, back
+ * space or the bar's +, fullscreen; on itself fullscreen, back.
+ * A click on a fullscreen space on the bar picks its window
  */
 void
 resize(void)
 {
 	Window *w;
 	Image *i;
+	int d;
 
-	w = pointto(TRUE);
+	w = pointat(TRUE, &d);
+	if(d >= 0)
+		w = spacewin(d);
 	if(w == nil)
 		return;
 	incref(w);
