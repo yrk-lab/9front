@@ -118,7 +118,8 @@ hwdraw(Memdrawparam *par)
 	if(mask && mask->data->bdata == xgdata.bdata)
 		swcursoravoid(par->mr);
 
-	if(gpudraw != nil && src != nil && mask != nil && gpudraw(par))
+	/* a buffer's clear has no mask (membufcopy) */
+	if(gpudraw != nil && src != nil && (mask != nil || par->mask == nil) && gpudraw(par))
 		return 1;
 	return 0;
 }
