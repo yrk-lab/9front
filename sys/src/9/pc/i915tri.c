@@ -36,6 +36,7 @@
 #include "screen.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int gpuleft(char*);
 extern int (*gpudraw)(Memdrawparam*);
 extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern int hwaccel;
@@ -2811,16 +2812,16 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	case DoutS:
 		/* blends of the target only; memdraw's depth writes under them are left to it */
 		if(p->mode & Zwrite)
-			return 0;
+			return gpuleft("depth");
 		break;
 	default:
-		return 0;
+		return gpuleft("drawop");
 	}
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
-		return 0;
+		return gpuleft("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
 	|| !memapart(dst->data))
-		return 0;
+		return gpuleft("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -2834,9 +2835,9 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	plain = (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
 	if(c.m.repl){
 		if(!rectinrect(reach(p), src->clipr))
-			return 0;
+			return gpuleft("src");
 	}else if(!rectinrect(src->r, src->clipr))
-		return 0;
+		return gpuleft("src");
 	if(plain){
 		if(zof(src->data) != nil)
 			memsync(src, src->r, Mread);
@@ -2846,9 +2847,9 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.tw = c.m.th = 1;
 	}else{
 		if((c.texfmt = texfmt(src->chan, &c.rgba)) < 0)
-			return 0;
+			return gpuleft("src");
 		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
-			return 0;
+			return gpuleft("size");
 		c.m.tex = 1;
 		c.m.tw = Dx(src->r);
 		c.m.th = Dy(src->r);
@@ -2856,7 +2857,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.by = p->sp.y - src->r.min.y;
 		c.texpitch = src->width*sizeof(ulong);
 		if(c.texpitch > Maxpitch)
-			return 0;
+			return gpuleft("size");
 	}
 
 	/* the target's origin: where the depth buffer lines up with dst */
@@ -2866,10 +2867,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	c.rth = Dy(dst->r);
 	if(zb != nil){
 		if((z = getz(zb)) == nil)
-			return 0;
+			return gpuleft("depth");
 		c.m.o = subpt(zb->r.min, zoff);
 		if(c.m.o.x < dst->r.min.x || c.m.o.y < dst->r.min.y)
-			return 0;
+			return gpuleft("depth");
 		c.rtw = Dx(zb->r);
 		c.rth = Dy(zb->r);
 		if(c.rtw > dst->r.max.x - c.m.o.x)
@@ -2883,7 +2884,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	c.xo = (a & (Rtalign-1))/4;
 	if(c.rtw <= 0 || c.rth <= 0 || c.rtw + c.xo > Maxside || c.rth > Maxside
 	|| c.rtpitch > Maxpitch || c.rtpitch & 3)
-		return 0;
+		return gpuleft("size");
 	c.dr = rectsubpt(r, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
 		return 1;
@@ -2894,7 +2895,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	if(p->op == SoverD && z != nil && (p->mode & Zwrite))
 		switch(discards(src, p->v, p->n, plain, c.m.srgba)){
 		case Kadd:
-			return 0;	/* left to memdraw */
+			return gpuleft("depth");
 		case Kkill:
 			c.alphatest = 1;
 			break;
@@ -3105,7 +3106,7 @@ i915yuv(Memyuvparam *par, Rectangle r)
 	ny = Dy(r);
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
 	|| !memapart(dst->data))
-		return 0;
+		return gpuleft("dst");
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;
 	c.m.tex = 1;
@@ -3118,7 +3119,7 @@ i915yuv(Memyuvparam *par, Rectangle r)
 	a = (uintptr)byteaddr(dst, dst->r.min);
 	c.xo = (a & (Rtalign-1))/4;
 	if(c.rtw + c.xo > Maxside || c.rth > Maxside || c.rtpitch > Maxpitch)
-		return 0;
+		return gpuleft("size");
 	c.dr = rectsubpt(r, c.m.o);
 
 	im[0] = par->y;
@@ -3250,8 +3251,10 @@ i915yuvgo(Memyuvparam *par, Rectangle r)
 {
 	if(!may2d())
 		return 0;
-	if(on())
+	if(on()){
+		gpuleft("memory");
 		return i915yuv(par, r);
+	}
 	return otheryuv != nil ? otheryuv(par, r) : 0;
 }
 
@@ -3286,6 +3289,7 @@ i915go(Memtriparam *p, Rectangle r, Point zoff)
 	ig.call++;
 	if((h = gethw(p->dst->data)) != nil)
 		h->tri = 1;
+	gpuleft("memory");	/* unless it says otherwise */
 	return i915tri(p, r, zoff);
 }
 

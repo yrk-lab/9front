@@ -13,6 +13,7 @@ draw \- screen graphics
 .BI /dev/draw/ n /refresh
 .BI /dev/draw/ n /vblank
 .BI /dev/draw/ n /video
+.BI /dev/draw/ n /drawstats
 
 .ft L
 #include <u.h>
@@ -81,8 +82,9 @@ to access the
 .BR colormap ,
 .BR refresh ,
 .BR vblank ,
+.BR video ,
 and
-.B video
+.B drawstats
 files associated with the connection.
 .PP
 Via the 
@@ -257,8 +259,9 @@ The channel type is one of
 .BR CGrey ,
 .BR CAlpha ,
 .BR CMap ,
+.BR CIgnore ,
 and
-.BR CIgnore .
+.BR CBuf .
 See
 .IR image (6).
 .IP
@@ -409,6 +412,117 @@ Free the resources associated with the image
 Free the screen with the specified
 .IR id .
 Windows on the screen must be freed separately.
+.HP
+.B G
+.IR dstid [4]
+.IR zid [4]
+.IR progid [4]
+.IR mode [4]
+.IR vid [4]
+.IR iid [4]
+.IR base [4]
+.IR first [4]
+.IR ni [4]
+.IR ns [1]
+.IR ns *( srcid [4]
+.IR how [4])
+.br
+Draw the
+.IR ni /3
+triangles of
+.I ni
+vertices that lie in buffers into image
+.IR dstid ,
+as
+.I drawtris
+does (see
+.IR draw (2)),
+with the depth buffer
+.I zid
+(0 for none), as in
+.BR T .
+A buffer is an image allocated by
+.B b
+with the channel
+.BR BUF8 ,
+its left edge and its width multiples of 4,
+and filled by
+.BR y .
+.I Vid
+is the vertex buffer: each of its rows is a vertex, 28 bytes wide:
+.IR x ,
+.IR y ,
+.IR z ,
+.IR q ,
+.IR u ,
+.I v
+and
+.IR c ,
+4 bytes each, little-endian,
+with the values and limits they have in
+.BR T ,
+except that
+.I u
+and
+.I v
+are in the coordinates of the source.
+.I Iid
+is the index buffer, whose bytes, row after row,
+are 2-byte little-endian numbers.
+The vertices drawn are the rows whose numbers, counted from 0, are
+.I base
+plus each of the
+.I ni
+indices from number
+.I first
+on.
+If
+.I iid
+is 0 there are no indices, and they are the
+.I ni
+rows from
+.IB base + first
+on.
+.I Mode
+is as in
+.BR T ,
+without
+.BR Tsmooth .
+.I Ns
+sources follow, each an image and how it is sampled:
+.BR Tsmooth ,
+.B Tclampu
+and
+.BR Tclampv .
+.I Progid
+must be 0 and
+.I ns
+1; other values are reserved for programs.
+The whole message is checked before anything is drawn.
+If
+.I ni
+is 0,
+.I vid
+and
+.I iid
+may be 0 too, and nothing is drawn;
+a client can so find out what the server knows.
+The errors, besides those of
+.BR T ,
+are
+.L "bad vertex buffer"
+.RI ( vid
+or
+.I iid
+is not a buffer of the right shape),
+.L "bad vertex index"
+(an index or a vertex past the end of its buffer),
+.LR "bad vertex count" ,
+.LR "bad program" ,
+.LR "bad source count" ,
+.L "bad source mode"
+and
+.LR "bad drawop" .
 .HP
 .B i
 .IR id [4]
@@ -1129,6 +1243,42 @@ See
 .I waitvblank
 in
 .IR graphics (2).
+.PP
+The
+.B drawstats
+file is read-only.
+It counts the client's
+.BR T ,
+.B V
+and
+.B G
+messages by what drew them,
+to find out why a program is slow.
+Each line is a message, a word and a count, such as
+.IP
+.EX
+G gpu 4312
+G drawop 7
+.EE
+.PP
+.B Gpu
+means that the graphics processor drew all of the message.
+Any other word says why the processor drew it, or a part of it:
+.B engine
+(there is no graphics processor, or its use is off),
+.BR drawop ,
+.BR dst ,
+.BR src ,
+.B depth
+or
+.B program
+(one that it cannot do),
+.B size
+(too large, or too small to be worth it),
+or
+.BR memory .
+Lines with a count of 0 are left out,
+and a reader should skip words it does not know.
 .PP
 The
 .B video

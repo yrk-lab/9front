@@ -280,6 +280,34 @@ direct(Memyuvparam *par, Rectangle clipr)
 	free(buf);
 }
 
+/* s, at the origin, over r of dst with an op memimagedraw does not know */
+static void
+strip(Memimage *dst, Rectangle r, Memimage *s, int op)
+{
+	Memtriparam t;
+	Vertex v[6];
+	int i, k, x, y;
+
+	memset(v, 0, sizeof v);
+	for(i=0; i<6; i++){
+		k = "\0\1\2\2\1\3"[i];
+		x = (k&1)*Dx(r);
+		y = (k>>1)*Dy(r);
+		v[i].xy = Pt((r.min.x+x)<<4, (r.min.y+y)<<4);
+		v[i].uv = Pt(x<<16, y<<16);
+		v[i].q = 1;
+		v[i].c = ~0;
+	}
+	memset(&t, 0, sizeof t);
+	t.dst = dst;
+	t.src = s;
+	t.v = v;
+	t.n = nelem(v);
+	t.op = op;
+	t.r = r;
+	_memtridraw(&t, r, ZP);
+}
+
 /*
  * Draw the part clipr of the picture. par->r is where all of par->sr
  * goes in par->dst, which is not a layer. Any dst but a plain 32-bit
@@ -290,7 +318,7 @@ _memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
 	Memyuvparam sp;
 	Memimage *s;
-	Rectangle r;
+	Rectangle r, dr;
 	int dy;
 
 	if(_memyuvdirect(par)){
@@ -312,7 +340,11 @@ _memyuvdraw(Memyuvparam *par, Rectangle clipr)
 		r.max.y = dy;
 		memsync(s, r, Mover);
 		direct(&sp, r);
-		memimagedraw(par->dst, Rect(clipr.min.x, clipr.min.y, clipr.max.x, clipr.min.y+dy), s, ZP, nil, ZP, par->op);
+		dr = Rect(clipr.min.x, clipr.min.y, clipr.max.x, clipr.min.y+dy);
+		if(par->op >= Ncomp)
+			strip(par->dst, dr, s, par->op);
+		else
+			memimagedraw(par->dst, dr, s, ZP, nil, ZP, par->op);
 		clipr.min.y += dy;
 		sp.r = rectsubpt(sp.r, Pt(0, dy));
 	}

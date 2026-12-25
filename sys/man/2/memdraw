@@ -502,6 +502,12 @@ is the area being drawn.
 .I Memtriangles
 computes depth and color exactly; perspective texture coordinates
 are exact at most 16 pixels apart and within \(14 texel between.
+Its
+.I mode
+also takes
+.B Tclampu
+and
+.BR Tclampv .
 .PP
 .I Memyuv
 is

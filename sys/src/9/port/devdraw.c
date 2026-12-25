@@ -27,6 +27,7 @@ enum
 	Qrefresh,
 	Qvblank,
 	Qvideo,
+	Qstats,
 };
 
 /*
@@ -45,6 +46,17 @@ enum
 #define	IOUNIT		(64*1024)
 
 #define	Vmsgsz		32	/* the parts of a video message but parameters and data */
+
+enum
+{
+	/* the messages that drawstats counts */
+	ST,
+	SV,
+	SG,
+	Nstat,
+
+	Nwhy	= 9,	/* whynames */
+};
 
 typedef struct Client Client;
 typedef struct Draw Draw;
@@ -85,6 +97,7 @@ struct Client
 	int		infoid;
 	int		op;
 	ulong		nflush;		/* 'v's so far */
+	ulong		stats[Nstat][Nwhy];	/* who drew its 'T', 'V' and 'G' */
 };
 
 struct Refresh
@@ -210,6 +223,10 @@ static	char Enamed[] = 	"image already has name";
 static	char Ewrongname[] = 	"wrong name for image";
 static	char Emisbuf[] =	"misused buffer";
 static	char Ebaddepth[] =	"bad depth image";
+static	char Ebadop[] =	"bad drawop";
+static	char Ebadvertex[] =	"bad vertex";
+static	char Ebadvbuf[] =	"bad vertex buffer";
+static	char Ebadvindex[] =	"bad vertex index";
 
 static void
 dlock(void)
@@ -334,6 +351,10 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case 5:
 		q.path = path|Qvideo;
 		devdir(c, q, "video", 0, eve, 0600, dp);
+		break;
+	case 6:
+		q.path = path|Qstats;
+		devdir(c, q, "drawstats", 0, eve, 0400, dp);
 		break;
 	default:
 		return -1;
@@ -1727,6 +1748,18 @@ drawclientop(Client *cl)
 	return op;
 }
 
+/* for the messages that refuse a Drawop they do not know */
+static int
+drawtriop(Client *cl)
+{
+	int op;
+
+	op = drawclientop(cl);
+	if(op < 0 || op >= Ndrawop)
+		error(Ebadop);
+	return op;
+}
+
 Client*
 drawclientofpath(ulong path)
 {
@@ -1779,6 +1812,67 @@ nobuf(Memimage *a, Memimage *b)
 		error(Emisbuf);
 }
 
+/*
+ * Who drew each call of 'T', 'V' and 'G': a GPU, or memdraw and why.
+ * A driver that leaves a call says why with gpuleft; every driver
+ * uses these words. A call drawn in pieces, for the parts of a
+ * window, is a GPU's if all of them are.
+ */
+static char *whynames[Nwhy] = {
+	"gpu",
+	"engine",	/* none, or off */
+	"drawop",
+	"dst",
+	"src",
+	"depth",
+	"program",
+	"size",
+	"memory",
+};
+static int gpuwhy, callwhy;
+
+int
+gpuleft(char *why)
+{
+	int i;
+
+	for(i=1; i<Nwhy; i++)
+		if(strcmp(whynames[i], why) == 0)
+			gpuwhy = i;
+	return 0;
+}
+
+/* a piece of a call was offered to the GPU, which drew it or not */
+static void
+countpiece(int drew)
+{
+	if(!drew)
+		callwhy = gpuwhy;
+	else if(callwhy < 0)
+		callwhy = 0;
+}
+
+static void
+countcall(Client *client, int msg)
+{
+	if(callwhy >= 0)
+		client->stats[msg][callwhy]++;
+}
+
+static void
+drawstats(Client *cl, char *p, int n)
+{
+	char *e;
+	int i, j;
+
+	e = p+n;
+	*p = 0;
+	for(i=0; i<Nstat; i++)
+		for(j=0; j<Nwhy; j++)
+			if(cl->stats[i][j] != 0)
+				p = seprint(p, e, "%c %s %lud\n", "TVG"[i], whynames[j], cl->stats[i][j]);
+}
+
 /* a mask that lets every pixel through */
 static int
 isopaque(Memimage *m)
@@ -1828,7 +1922,7 @@ drawvertices(uchar *p, uchar *e, Vertex *v, int nv)
 				break;
 			default:
 				if(b != 0xF0)
-					error("bad vertex");
+					error(Ebadvertex);
 				x = (u32int)p[0]<<24 | p[1]<<16 | p[2]<<8 | p[3];
 				f[j] = x;
 				p += 4;
@@ -1846,9 +1940,127 @@ drawvertices(uchar *p, uchar *e, Vertex *v, int nv)
 		v[i].c = f[6];
 		/* x and y in [-2^30, 2^30) */
 		if(f[0]+(1<<30) >= 1U<<31 || f[1]+(1<<30) >= 1U<<31 || f[3] == 0)
-			error("bad vertex");
+			error(Ebadvertex);
 	}
 	return p;
+}
+
+/* zb must cover area, what the vertices of a 'T' or 'G' draw of dst */
+static void
+checkdepth(Memimage *dst, Memimage *zb, Rectangle area)
+{
+	/* the depth buffer is anchored at dst->r.min */
+	if(zb != nil && !rectinrect(rectaddpt(area, subpt(zb->r.min, dst->r.min)), zb->r))
+		error(Ebaddepth);
+}
+
+static void
+checkzbuf(Memimage *zb)
+{
+	if(zb != nil && (!isbuf(zb) || zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != ZAUTO))
+		error(Ebaddepth);
+}
+
+/* the vertices of a 'G' */
+typedef struct Gverts Gverts;
+struct Gverts
+{
+	uchar	*v;	/* the vertex buffer's bytes */
+	uchar	*i;	/* the indices', or nil */
+	ulong	nv;	/* vertices in v */
+	ulong	base;
+	ulong	first;
+};
+
+/* the bytes of a u8 image whose rows, n wide if n is not 0, have no padding */
+static uchar*
+bufbytes(Memimage *b, int n)
+{
+	if(b->chan != BUF8 || b->layer != nil || (b->r.min.x&3) != 0 || (Dx(b->r)&3) != 0
+	|| n != 0 && Dx(b->r) != n)
+		error(Ebadvbuf);
+	memsync(b, b->r, Mread);
+	return byteaddr(b, b->r.min);
+}
+
+/* n vertices from the k'th of the message on, checked */
+static void
+gvertices(Gverts *g, ulong k, Vertex *v, int n)
+{
+	uvlong i;
+	uchar *p;
+
+	for(; n>0; n--, k++, v++){
+		i = (uvlong)g->first + k;
+		if(g->i != nil){
+			p = g->i + 2*i;
+			i = p[0] | p[1]<<8;
+		}
+		i += g->base;
+		if(i >= g->nv)
+			error(Ebadvindex);
+		p = g->v + i*Vertexsize;
+		v->xy.x = BGLONG(p);
+		v->xy.y = BGLONG(p+4);
+		v->z = BGLONG(p+8);
+		v->q = BGLONG(p+12);
+		v->uv.x = BGLONG(p+16);
+		v->uv.y = BGLONG(p+20);
+		v->c = BGLONG(p+24);
+		if((u32int)v->xy.x+(1<<30) >= 1U<<31 || (u32int)v->xy.y+(1<<30) >= 1U<<31 || v->q == 0)
+			error(Ebadvertex);
+	}
+}
+
+/*
+ * The ni/3 triangles of 'G', Maxgv vertices at a time: all of them
+ * are checked before any is drawn.
+ */
+enum
+{
+	Maxgv	= 3*4096,
+};
+
+static void
+drawbuffers(int dstid, Memimage *dst, Memimage *zb, Memimage *src, Gverts *g, ulong ni, ulong mode, int op)
+{
+	Vertex *v, box[2];
+	Rectangle area;
+	ulong k;
+	int i, n;
+
+	v = malloc((ni < Maxgv ? ni : Maxgv)*sizeof(Vertex));
+	if(v == nil)
+		error(Enomem);
+	if(waserror()){
+		free(v);
+		nexterror();
+	}
+	memset(box, 0, sizeof box);
+	for(k=0; k<ni; k+=n){
+		n = ni-k < Maxgv ? ni-k : Maxgv;
+		gvertices(g, k, v, n);
+		if(k == 0)
+			box[0] = box[1] = v[0];
+		for(i=0; i<n; i++){
+			if(v[i].xy.x < box[0].xy.x) box[0].xy.x = v[i].xy.x;
+			if(v[i].xy.y < box[0].xy.y) box[0].xy.y = v[i].xy.y;
+			if(v[i].xy.x > box[1].xy.x) box[1].xy.x = v[i].xy.x;
+			if(v[i].xy.y > box[1].xy.y) box[1].xy.y = v[i].xy.y;
+		}
+	}
+	if(memtriarea(dst, box, 2, &area)){
+		checkdepth(dst, zb, area);
+		for(k=0; k<ni; k+=n){
+			n = ni-k < Maxgv ? ni-k : Maxgv;
+			if(ni > Maxgv)
+				gvertices(g, k, v, n);
+			memltriangles(dst, zb, src, ZP, v, n, mode, op);
+		}
+		dstflush(dstid, dst, area);
+	}
+	poperror();
+	free(v);
 }
 
 Point
@@ -2048,6 +2260,7 @@ drawopen(Chan *c, int omode)
 	case Qdata:
 	case Qrefresh:
 	case Qvblank:
+	case Qstats:
 		cl = drawclient(c);
 		incref(&cl->r);
 		break;
@@ -2757,6 +2970,15 @@ drawread(Chan *c, void *a, long n, vlong off)
 		nexterror();
 	}
 	switch(QID(c->qid)){
+	case Qstats:
+		p = malloc(Nstat*Nwhy*32);
+		if(p == nil)
+			error(Enomem);
+		drawstats(cl, (char*)p, Nstat*Nwhy*32);
+		n = readstr(offset, a, n, (char*)p);
+		free(p);
+		break;
+
 	case Qctl:
 		if(n < 12*12)
 			error(Eshortread);
@@ -3290,7 +3512,19 @@ int (*gputri)(Memtriparam*, Rectangle, Point);
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
-	if(gputri != nil && gputri(par, clipr, zoff))
+	int drew;
+
+	/* no driver clamps yet */
+	gpuleft("engine");
+	drew = 0;
+	if(gputri != nil){
+		if(par->mode & (Tclampu|Tclampv))
+			gpuleft("src");
+		else
+			drew = gputri(par, clipr, zoff);
+	}
+	countpiece(drew);
+	if(drew)
 		return;
 	memtrisync(par, clipr, zoff);
 	if(!inbands(par, nil, clipr, zoff))
@@ -3306,6 +3540,9 @@ memyuvdraw(Memyuvparam *par, Rectangle clipr)
 {
 	static Memdrawparam avoid;
 
+	gpuleft("engine");
+	if(gpuyuv != nil && !_memyuvdirect(par))
+		gpuleft("dst");
 	if(gpuyuv != nil && _memyuvdirect(par)){
 		/* keep a software cursor out of the way, as memyuvsync does */
 		avoid.dst = par->dst;
@@ -3313,13 +3550,83 @@ memyuvdraw(Memyuvparam *par, Rectangle clipr)
 		hwdraw(&avoid);
 		if(gpuyuv(par, clipr)){
 			gpuyuvs++;
+			countpiece(1);
 			return;
 		}
 	}
+	countpiece(0);
 	memyuvsync(par, clipr);
 	/* the others go through memimagedraw, for one process at a time */
 	if(!_memyuvdirect(par) || !inbands(nil, par, clipr, ZP))
 		_memyuvdraw(par, clipr);
+}
+
+/*
+ * 'G' dstid[4] zid[4] progid[4] mode[4] vid[4] iid[4] base[4]
+ * first[4] ni[4] ns[1] ns*(srcid[4] how[4]); returns its length.
+ */
+static int
+drawtrismesg(Client *client, uchar *a, int n)
+{
+	enum { Hdr = 1+9*4+1 };
+	Memimage *dst, *zb, *src, *vb, *ib;
+	Gverts g;
+	ulong mode, how, ni;
+	int dstid, ns, op, w;
+
+	if(n < Hdr || n < Hdr + 8*a[Hdr-1])
+		error(Eshortdraw);
+	ns = a[Hdr-1];
+	dstid = BGLONG(a+1);
+	dst = drawimage(client, dstid);
+	zb = vb = ib = nil;
+	if(BGLONG(a+5) != 0)
+		zb = drawimage(client, BGLONG(a+5));
+	mode = BGLONG(a+13);
+	if(BGLONG(a+17) != 0)
+		vb = drawimage(client, BGLONG(a+17));
+	if(BGLONG(a+21) != 0)
+		ib = drawimage(client, BGLONG(a+21));
+	g.base = BGLONG(a+25);
+	g.first = BGLONG(a+29);
+	ni = BGLONG(a+33);
+	if(BGLONG(a+9) != 0)
+		error("bad program");
+	if(ns != 1)
+		error("bad source count");
+	src = drawimage(client, BGLONG(a+Hdr));
+	how = BGLONG(a+Hdr+4);
+	op = drawtriop(client);
+	if(ni%3 != 0)
+		error("bad vertex count");
+	if((mode&~(Tmodemask&~Tsmooth)) != 0 || (mode&Cullmask) == Cullmask)
+		error("bad triangle mode");
+	if((how&~Thowmask) != 0)
+		error("bad source mode");
+	nobuf(dst, src);
+	checkzbuf(zb);
+	g.v = g.i = nil;
+	g.nv = 0;
+	if(vb != nil){
+		g.v = bufbytes(vb, Vertexsize);
+		g.nv = Dy(vb->r);
+	}
+	w = 0;
+	if(ib != nil){
+		g.i = bufbytes(ib, 0);
+		w = Dx(ib->r)/2;
+	}
+	if(ni != 0){
+		if(vb == nil)
+			error(Ebadvbuf);
+		if(ib != nil && (uvlong)g.first + ni > (uvlong)w*Dy(ib->r)
+		|| ib == nil && (uvlong)g.base + g.first + ni > g.nv)
+			error(Ebadvindex);
+		callwhy = -1;
+		drawbuffers(dstid, dst, zb, src, &g, ni, mode|how, op);
+		countcall(client, SG);
+	}
+	return Hdr + 8*ns;
 }
 
 void
@@ -3794,8 +4101,7 @@ drawmesg(Client *client, void *av, int n)
 			if((mode&~Tmodemask) != 0 || (mode&Cullmask) == Cullmask)
 				error("bad triangle mode");
 			nobuf(dst, src);
-			if(zb != nil && (!isbuf(zb) || zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != ZAUTO))
-				error(Ebaddepth);
+			checkzbuf(zb);
 			/* decode and check it all before drawing */
 			vp = malloc((ni ? ni : 1)*sizeof(Vertex));
 			if(vp == nil)
@@ -3805,17 +4111,23 @@ drawmesg(Client *client, void *av, int n)
 				nexterror();
 			}
 			u = drawvertices(a+m, a+n, vp, ni);
-			op = drawclientop(client);
+			op = drawtriop(client);
+			callwhy = -1;
 			if(memtriarea(dst, vp, ni, &r)){
-				/* the depth buffer is anchored at dst->r.min */
-				if(zb != nil && !rectinrect(rectaddpt(r, subpt(zb->r.min, dst->r.min)), zb->r))
-					error(Ebaddepth);
+				checkdepth(dst, zb, r);
 				memltriangles(dst, zb, src, sp, vp, ni, mode, op);
 				dstflush(dstid, dst, r);
 			}
+			countcall(client, ST);
 			poperror();
 			free(vp);
 			m = u-a;
+			continue;
+
+		/* triangles from buffers: 'G' dstid[4] zid[4] progid[4] mode[4] vid[4] iid[4] base[4] first[4] ni[4] ns[1] ns*(srcid[4] how[4]) */
+		case 'G':
+			printmesg(fmt="LLLLLLLLLb", a, 0);
+			m = drawtrismesg(client, a, n);
 			continue;
 
 		/* read: 'r' id[4] R[4*4] */
@@ -4056,12 +4368,14 @@ drawmesg(Client *client, void *av, int n)
 				error("bad video planes");
 			if((mode&~Yflagmask) != 0)
 				error("bad video flags");
-			op = drawclientop(client);
+			op = drawtriop(client);
 			if(r.min.x >= r.max.x || r.min.y >= r.max.y)
 				continue;
 			if(clipr.min.x >= clipr.max.x || clipr.min.y >= clipr.max.y)
 				error("bad video source");
+			callwhy = -1;
 			memlyuv(dst, r, i, src, mask, clipr, mode, op);
+			countcall(client, SV);
 			dstflush(dstid, dst, r);
 			continue;
 

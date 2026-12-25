@@ -32,6 +32,7 @@
 #include "screen.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int gpuleft(char*);
 extern int (*gpudraw)(Memdrawparam*);
 extern int (*gpuyuv)(Memyuvparam*, Rectangle);
 extern int hwaccel;
@@ -2378,12 +2379,12 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(dq.n != 0)
 		dqflush();
 	if(p->op != S && p->op != SoverD)
-		return 0;
+		return gpuleft("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
-		return 0;
+		return gpuleft("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
 	|| !memapart(dst->data))
-		return 0;
+		return gpuleft("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -2398,9 +2399,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	plain = (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
 	if(c.m.repl){
 		if(!rectinrect(reach(p), src->clipr))
-			return 0;
+			return gpuleft("src");
 	}else if(!rectinrect(src->r, src->clipr))
-		return 0;
+		return gpuleft("src");
 	if(plain){
 		/* a 1×1 colour the GPU does not draw on: no need to wait (memsync) */
 		if(zof(src->data) != nil)
@@ -2411,9 +2412,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.tw = c.m.th = 1;
 	}else{
 		if((c.texfmt = texfmt(src->chan, c.sw)) < 0)
-			return 0;
+			return gpuleft("src");
 		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
-			return 0;
+			return gpuleft("size");
 		c.m.tex = 1;
 		c.m.tw = Dx(src->r);
 		c.m.th = Dy(src->r);
@@ -2429,10 +2430,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.rth = Dy(dst->r);
 	if(zb != nil){
 		if((z = getz(zb)) == nil)
-			return 0;
+			return gpuleft("depth");
 		c.m.o = subpt(zb->r.min, zoff);
 		if(c.m.o.x < dst->r.min.x || c.m.o.y < dst->r.min.y)
-			return 0;
+			return gpuleft("depth");
 		c.rtw = Dx(zb->r);
 		c.rth = Dy(zb->r);
 		if(c.rtw > dst->r.max.x - c.m.o.x)
@@ -2442,7 +2443,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.zbits = z->bpp == 2 ? 16 : 24;
 	}
 	if(c.rtw > Maxrt || c.rth > Maxrt || c.rtw <= 0 || c.rth <= 0)
-		return 0;
+		return gpuleft("size");
 	c.dr = rectsubpt(r, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
 		return 1;
@@ -2458,10 +2459,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(p->op == SoverD && z != nil && (p->mode & Zwrite))
 		switch(discards(src, p->v, p->n, plain, c.m.srgba)){
 		case Kadd:
-			return 0;	/* left to memdraw, for now */
+			return gpuleft("depth");	/* for now */
 		case Kkill:
 			if((p->mode & Zalways) != Zless && (p->mode & Zalways) != (Zless|Zequal))
-				return 0;
+				return gpuleft("depth");
 			c.zdiscard = 1;
 			break;
 		}
@@ -2605,7 +2606,7 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	ny = Dy(r);
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
 	|| !memapart(dst->data))
-		return 0;
+		return gpuleft("dst");
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;
 	c.disjoint = 1;
@@ -2616,7 +2617,7 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);
 	if(c.rtw > Maxrt || c.rth > Maxrt)
-		return 0;
+		return gpuleft("size");
 	c.dr = rectsubpt(r, c.m.o);
 	if((hd = gethw(dst->data)) == nil)
 		return 0;
@@ -2853,6 +2854,7 @@ igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 	igfxon();
 	if(ig.init < 0)
 		return othertri != nil ? othertri(p, r, zoff) : 0;
+	gpuleft("memory");	/* unless it says otherwise */
 	return igfxtri(p, r, zoff);
 }
 
@@ -2861,8 +2863,10 @@ igfxyuvgo(Memyuvparam *par, Rectangle r)
 {
 	if(!may2d())
 		return 0;
-	if(igfxon())
+	if(igfxon()){
+		gpuleft("memory");
 		return igfxyuv(par, r);
+	}
 	return otheryuv != nil ? otheryuv(par, r) : 0;
 }
 

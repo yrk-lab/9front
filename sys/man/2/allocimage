@@ -145,6 +145,13 @@ an opaque mask and the same channel;
 fills them with its low bits, so
 .B 0xFFFFFFFF
 clears a depth buffer to farthest.
+Buffers for
+.I drawtris
+are images of channel
+.BR BUF8 ,
+.B u8
+as a string, whose pixels are plain bytes.
+They can be loaded, read, freed and named, but not drawn.
 .PP
 Colors are specified by 32-bit numbers comprising,
 from most to least significant byte,

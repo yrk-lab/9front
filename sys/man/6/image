@@ -90,9 +90,11 @@ for alpha,
 for color-mapped,
 .B k
 for greyscale,
-and
 .B x
-for ``don't care'')
+for ``don't care'',
+and
+.B u
+for bytes that are not colors)
 followed by a number of bits per pixel.
 The sum of the channel bits per pixel is the
 depth of the image, which must be either 
@@ -102,6 +104,9 @@ one of any channel but
 .BR x .
 An image must have either a greyscale channel; a color mapped channel;
 or red, green, and blue channels.
+The exception is
+.BR u8 ,
+a buffer of plain bytes, which has no other channel.
 If the alpha channel is present, it must be at least as deep as any other channel.
 .PP
 The channel string defines the format of the pixels in the file,

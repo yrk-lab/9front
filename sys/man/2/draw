@@ -1,7 +1,7 @@
 .TH DRAW 2
 .SH NAME
 Image, draw, drawop, gendraw, gendrawop, drawreplxy, drawrepl,
-replclipr, line, poly, fillpoly, triangles, trianglesop, bezier, bezspline, fillbezier,
+replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, bezier, bezspline, fillbezier,
 fillbezspline, ellipse, fillellipse, arc, fillarc, icossin, icossin2,
 border, mkwarp, affinewarp, affinewarpop, genaffinewarp,
 genaffinewarpop, yuvdraw, yuvdrawop, string, stringn, runestring, runestringn, stringbg,
@@ -65,6 +65,10 @@ typedef enum
 	DxorS	= DoutS|SoutD,	/* == SxorD */
 .sp 0.1
 	Ncomp = 12,
+.sp 0.1
+	SmulD	= 12,	/* multiply */
+	SscreenD	= 13,	/* screen */
+	Ndrawop,
 } Drawop;
 .PB
 .PD 0
@@ -118,6 +122,17 @@ int	triangles(Image *dst, Image *zbuf, Image *src, Point sp,
 .PB
 int	trianglesop(Image *dst, Image *zbuf, Image *src, Point sp,
 		Vertex *v, int n, ulong mode, Drawop op)
+.PB
+typedef struct Drawsrc {
+	Image	*i;
+	ulong	how;	/* Tsmooth|Tclampu|Tclampv */
+} Drawsrc;
+.PB
+int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
+		Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n,
+		Drawsrc *src, int nsrc, Drawop op)
+.PB
+uchar*	putvertex(uchar *p, Vertex *v)
 .PB
 int	bezier(Image *dst, Point p0, Point p1, Point p2, Point p3,
 		int end0, int end1, int radius, Image *src, Point sp)
@@ -365,6 +380,19 @@ The extended forms are named by adding an
 .RB - op
 suffix to the basic form.
 Only the basic forms are listed below.
+.PP
+Two operators are not Porter-Duff's, and are for
+.IR triangles ,
+.I drawtris
+and
+.I yuvdraw
+alone:
+.B SmulD
+multiplies the source and the destination, channel by channel,
+where the source is opaque, and leaves the destination where it is
+transparent;
+.B SscreenD
+does the same to their complements, which lightens.
 .TP
 .BI draw( dst\fP,\fP\ r\fP,\fP\ src\fP,\fP\ mask\fP,\fP\ p )
 .I Draw
@@ -731,6 +759,95 @@ calling
 with
 .I n
 = 0, which draws nothing, and flushing again.
+.TP
+.PD 0
+\f5drawtris(\f2dst\fP, \f2zbuf\fP, \f2prog\fP, \f2mode\fP,
+.TP
+\h'4n'\f2vbuf\fP, \f2ibuf\fP, \f2base\fP, \f2first\fP, \f2n\fP, \f2src\fP, \f2nsrc\fP, \f2op\fP)
+.PD
+.I Drawtris
+draws the
+.IR n /3
+triangles of
+.I n
+vertices that the server already has,
+by the rules of
+.IR triangles .
+.I Vbuf
+is an image of channel
+.B BUF8
+that is
+.B Vertexsize
+bytes wide, with a vertex in each row, as
+.I putvertex
+writes it.
+.I Ibuf
+is another, of any width, or nil.
+Its bytes, row after row, are 2-byte little-endian indices;
+the vertices drawn are those numbered
+.I base
+plus each of the
+.I n
+indices from number
+.I first
+on.
+Without
+.I ibuf
+they are the
+.I n
+vertices from
+.I base+first
+on.
+The left edge and the width of a buffer are multiples of 4.
+It is filled with
+.I loadimage
+(see
+.IR allocimage (2))
+and can be drawn from any number of times.
+.IP
+.I Src
+is the texture and how it is sampled.
+A vertex's
+.B uv
+is a point in the texture's own coordinates; there is no
+.IR sp .
+.B Tsmooth
+belongs here, not in
+.IR mode .
+.B Tclampu
+and
+.B Tclampv
+continue the texels at the edges of
+.IB src ->i->r
+outside it, horizontally and vertically,
+where otherwise a replicated image repeats and any other
+is transparent.
+.I Prog
+must be nil and
+.I nsrc
+1; other values are reserved.
+.IP
+.I Drawtris
+returns \-1 if the message cannot be made.
+The server's errors, for a vertex or index that is not in its buffer
+among others, come with the next flush.
+A client can find out if a server has
+.I drawtris
+as with
+.IR triangles ;
+the buffers may be nil if
+.I n
+is 0.
+.TP
+\f5putvertex(\f2p\fP, \f2v\fP)
+.I Putvertex
+writes
+.I v
+at
+.I p
+as a row of a vertex buffer,
+.B Vertexsize
+bytes, and returns a pointer to the byte after it.
 .TP
 \f5bezier(\f2dst\fP, \f2a\fP, \f2b\fP, \f2c\fP, \f2d\fP, \f2end0\fP, \f2end1\fP, \f2thick\fP, \f2src\fP, \f2sp\fP)
 .I Bezier

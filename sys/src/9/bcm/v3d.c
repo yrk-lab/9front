@@ -33,6 +33,7 @@
 #include "../port/video.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int gpuleft(char*);
 extern int (*gpudraw)(Memdrawparam*);	/* screen.c */
 extern void (*gpuflush)(void);		/* devdraw.c */
 extern int (*gpuyuv)(Memyuvparam*, Rectangle);
@@ -1940,7 +1941,7 @@ nogo(char *why)
 {
 	v3d.nogo = why;
 	v3d.nrefused++;
-	return 0;
+	return gpuleft(why);
 }
 
 static int
@@ -1963,13 +1964,13 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(dq.n != 0)
 		dqflush();	/* queued draws come first */
 	if(p->op != S && p->op != SoverD)
-		return nogo("op");
+		return nogo("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
-		return nogo("buffer");
+		return nogo("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
-		return nogo("chan");
+		return nogo("dst");
 	if(!memapart(dst->data))
-		return nogo("small");
+		return nogo("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -1977,7 +1978,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(!(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
 		/* a texture: memdraw's fast case of one, only */
 		if((tb = texture(&c, p)) == nil)
-			return nogo("texture");
+			return nogo("src");
 		c.srgba = 0xFFFFFFFF;
 		if(src->data->hw != nil)
 			memsync(src, src->r, Mread);
@@ -2001,7 +2002,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	 * pixels: other widths come out sheared, and run past the image
 	 */
 	if(c.fw % 4 != 0)
-		return nogo("width");
+		return nogo("size");
 	fb = byteaddr(dst, c.o);
 	/* in RAM, or the screen */
 	fbb = inram(fb, (ulong)c.fw*c.fh*4) ? bus(fb)
@@ -2012,14 +2013,14 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(dst->data->allocd && dst->data->base != nil
 	&& fb + (ulong)c.fw*c.fh*4 > (uchar*)dst->data->base
 		+ poolmsize(imagmem, dst->data->base))
-		return nogo("bounds");
+		return nogo("memory");
 	dr = rectsubpt(r, c.o);
 	if(!rectclip(&dr, Rect(0, 0, c.fw, c.fh)))
 		return 1;
 	c.clip = insetrect(dr, -Margin);
 
 	if(gpuidle() < 0)
-		return nogo("hung");
+		return nogo("engine");
 	z = nil;
 	if(zb != nil){
 		if((z = getz(zb, addpt(c.o, zoff), c.fw, c.fh)) == nil)
@@ -2539,7 +2540,7 @@ v3dyuv(Memyuvparam *par, Rectangle clipr)
 		dqflush();	/* queued draws come first */
 	memset(&c, 0, sizeof c);
 	if((fbb = dqframe(par->dst, &c)) == 0)
-		return nogo("video");
+		return nogo("dst");
 	im[0] = par->y;
 	im[1] = par->u;
 	im[2] = par->v;
@@ -2547,16 +2548,16 @@ v3dyuv(Memyuvparam *par, Rectangle clipr)
 		if(Dx(im[i]->r) > 0xFFFF || Dy(im[i]->r) > 0xFFFF
 		|| im[i]->data->hw != nil || !inram(byteaddr(im[i], im[i]->r.min),
 				(ulong)Dy(im[i]->r)*im[i]->width*4))
-			return nogo("video planes");
+			return nogo("src");
 	dr = rectsubpt(clipr, c.o);
 	if(!rectinrect(dr, Rect(0, 0, c.fw, c.fh)))
-		return nogo("video");
+		return nogo("dst");
 	t = malloc(2*(nx > ny ? nx : ny)*sizeof *t);
 	if(t == nil)
 		return 0;
 	if(gpuidle() < 0){
 		free(t);
-		return nogo("hung");
+		return nogo("engine");
 	}
 
 	s = v3d.mem + v3d.slot*Slotsize;

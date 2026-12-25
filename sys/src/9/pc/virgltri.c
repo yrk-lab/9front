@@ -17,6 +17,7 @@
 #include "virgl.h"
 
 extern int (*gpudraw)(Memdrawparam*);
+extern int gpuleft(char*);
 extern int hwaccel;
 
 enum {
@@ -1625,29 +1626,34 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	zb = p->zbuf;
 	src = p->src;
 	if((src->flags|dst->flags)&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
-		return 0;
+		return gpuleft("dst");
+	if(p->op >= Ncomp)	/* SmulD, SscreenD */
+		return gpuleft("drawop");
 	if(!vgready())
-		return 0;
+		return gpuleft("engine");
+	gpuleft("memory");	/* unless it says otherwise */
 	pflush();
-	if((cf = colorfmt(dst->chan, &alpha)) == 0 || (sf = colorfmt(src->chan, &salpha)) == 0)
-		return 0;
+	if((cf = colorfmt(dst->chan, &alpha)) == 0)
+		return gpuleft("dst");
+	if((sf = colorfmt(src->chan, &salpha)) == 0)
+		return gpuleft("src");
 	if(src->data == dst->data)
-		return 0;	/* read while drawn: memdraw's order */
+		return gpuleft("src");	/* read while drawn: memdraw's order */
 	zf = zbpp = 0;
 	if(zb != nil && (zf = depthfmt(zb->chan, &zbpp)) == 0)
-		return 0;
+		return gpuleft("depth");
 	if(!rectclip(&r, p->r))
 		return 1;
 	if(Dx(dst->r) > Vmax || Dy(dst->r) > Vmax || Dx(src->r) > Vmax || Dy(src->r) > Vmax
 	|| zb != nil && (Dx(zb->r) > Vmax || Dy(zb->r) > Vmax))
-		return 0;
+		return gpuleft("size");
 	/* the sampler's path alone (§5.3) */
 	m.repl = (src->flags&Frepl) != 0;
 	if(m.repl){
 		if(!rectinrect(reach(p), src->clipr))
-			return 0;
+			return gpuleft("src");
 	}else if(!salpha || !rectinrect(src->r, src->clipr))
-		return 0;
+		return gpuleft("src");
 
 	vg.busy = 1;
 	ct = getimg(dst, cf, VBrender|VBsampler, 4);

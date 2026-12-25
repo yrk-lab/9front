@@ -5,7 +5,7 @@
 #include "tri.h"
 
 /*
- * Triangles ('T', draw3d doc/protocol.md §4, §5) in software.
+ * Triangles ('T', 'G', draw3d doc/protocol.md §4, §5) in software.
  * Each interpolated value is a ratio P/den, P linear in the pixel.
  * It is stepped from pixel to pixel as an exact floor quotient and
  * remainder (draw3d doc/m2.md), so coverage, z, c and affine u, v
@@ -140,6 +140,12 @@ wrap(vlong a, int n)	/* a mod n in [0, n) */
 	return a < 0 ? a+n : a;
 }
 
+static vlong
+clamp(vlong a, vlong lo, vlong hi)	/* into [lo, hi) */
+{
+	return a < lo ? lo : a >= hi ? hi-1 : a;
+}
+
 /* memdraw's CALC11 and CALC12: a·v/255 rounded to nearest */
 static u32int
 calc11(u32int a, u32int v)
@@ -214,9 +220,15 @@ composite(int op, u32int s, u32int d)
 			return s;
 		fs = 255; fd = 255-sa;
 		break;
+	case SmulD:	fs = 0; fd = 255-sa; break;	/* fs, fd per channel below */
+	case SscreenD:	fs = 255; fd = 0; break;
 	}
 	r = 0;
 	for(k=24; k>=0; k-=8){
+		if(op == SmulD)
+			fs = d>>k & 0xFF;
+		else if(op == SscreenD)
+			fd = 255 - (s>>k & 0xFF);
 		x = calc12(fs, s>>k & 0xFF, fd, d>>k & 0xFF);
 		if(x > 255)
 			x = 255;
@@ -322,7 +334,8 @@ putrgba(Memimage *i, Point p, u32int v)
 /*
  * The texel at sp + (x, y), as draw does it (§5.3): the point must
  * lie in clipr; a replicated src repeats src->r over the plane, any
- * other src is 0 outside src->r.
+ * other src is 0 outside src->r, but where the mode has Tclampu or
+ * Tclampv src->r's edge goes on instead.
  */
 static u32int
 texel(Tri *t, vlong x, vlong y)
@@ -337,6 +350,10 @@ texel(Tri *t, vlong x, vlong y)
 		 */
 		x += t->sx;
 		y += t->sy;
+		if(t->mode&Tclampu)
+			x = clamp(x, 0, t->sw);
+		if(t->mode&Tclampv)
+			y = clamp(y, 0, t->sh);
 		if(t->smask){
 			x &= t->sw-1;
 			y &= t->sh-1;
@@ -348,11 +365,10 @@ texel(Tri *t, vlong x, vlong y)
 	x += t->sp.x;
 	y += t->sp.y;
 	r = &s->r;
-	if(t->smask){
-		x = r->min.x + ((x - r->min.x) & (Dx(*r)-1));
-		y = r->min.y + ((y - r->min.y) & (Dy(*r)-1));
-		return fromfmt(t->sfmt, getle(byteaddr(s, Pt(x, y))));
-	}
+	if(t->mode&Tclampu)
+		x = clamp(x, r->min.x, r->max.x);
+	if(t->mode&Tclampv)
+		y = clamp(y, r->min.y, r->max.y);
 	if(!t->sall){
 		r = &s->clipr;
 		if(x < r->min.x || x >= r->max.x || y < r->min.y || y >= r->max.y)
@@ -399,7 +415,7 @@ sample(Tri *t, vlong u, vlong v)
 	fy = v & (Frac-1);
 	gx = Frac - fx;
 	gy = Frac - fy;
-	if(t->smask){
+	if(t->smask && !(t->mode&(Tclampu|Tclampv))){
 		/* the four texels of a replicated power-of-2 src, addressed once */
 		x0 = (i + t->sx) & (t->sw-1);
 		x1 = (x0 + 1) & (t->sw-1);
@@ -1380,6 +1396,9 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	t.sall = rectinrect(reach, s->clipr);
 	t.smask = t.sall && (s->flags&Frepl) && t.sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
 	t.sfast = t.sfmt != Fgen && (t.smask || !(s->flags&Frepl));
+	/* an edge that goes on is src->r's: k below must be all of it */
+	if((t.mode&(Tclampu|Tclampv)) && !rectinrect(s->r, s->clipr))
+		t.sfast = 0;
 	if(t.sfast){
 		k = s->r;
 		if(!t.smask && !rectclip(&k, s->clipr))
