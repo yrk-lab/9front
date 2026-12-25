@@ -727,6 +727,8 @@ vsync(Memimage *m, Rectangle r, int mode)
 	Rectangle d;
 	int gen;
 
+	if(m == nil)
+		return;		/* the host has pixels of its own: blocks may move */
 	v = m->data->hw;
 	if(pb.n > 0 && pb.v == v)
 		pflush();
@@ -774,12 +776,13 @@ vsync(Memimage *m, Rectangle r, int mode)
 }
 
 /* memfreehook */
-static void
+static int
 freed(Memdata *md)
 {
 	if(pb.v == md->hw)
 		pb.n = 0;	/* not drawn: no one will see it */
 	dropimg(md->hw);
+	return 0;
 }
 
 /* before the host reads or writes v: what the CPU changed goes there */

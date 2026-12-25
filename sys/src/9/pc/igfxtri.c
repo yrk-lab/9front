@@ -89,6 +89,7 @@ enum {
 
 	Ringsz	= 4096,
 	Seqno	= 0x30,		/* the status page's dword the ring stores to */
+	Scratch	= 0x40,		/* its eight bytes for writes nothing reads */
 	Tstamp	= 0x400,	/* the status page's timestamps, start and end, 16 bytes a slot */
 	Tsns	= 80,		/* ns a timestamp tick: Gen6 counts at 12.5 MHz */
 
@@ -475,7 +476,7 @@ gaddr(Gmap **o, uchar *a, ulong n)
 static void
 gstamp(Gmap *m)
 {
-	if(m != nil && (int)(m->seq - ig.seq) > 0)
+	if(m != nil)
 		m->seq = ig.seq;
 }
 
@@ -668,14 +669,17 @@ run(int n)
 	r[t++] = 0x31<<23 | 2<<6;	/* MI_BATCH_BUFFER_START, in the GTT */
 	r[t++] = Batch;
 	/*
-	 * The head passes MI_BATCH_BUFFER_START before the batch is
-	 * done; a store after it comes after the batch's stalls.
+	 * Flush the target and depth to memory, and only then store the
+	 * batch's number: the flush's own post-sync write, as i915 does.
+	 * A store after the flush may be seen before the last pixels are
+	 * written.
 	 */
-	r[t++] = 0x21<<23 | 1;		/* MI_STORE_DWORD_INDEX */
-	r[t++] = Seqno*4;
+	r[t++] = 0x7a000003;		/* PIPE_CONTROL */
+	r[t++] = 1<<20 | 1<<14 | 1<<12 | 1<<1 | 1<<0;
+	r[t++] = (Hws + Seqno*4) | 1<<2;	/* global GTT */
 	r[t++] = ig.seq;
-	if(t & 1)
-		r[t++] = 0;
+	r[t++] = 0;
+	r[t++] = 0;			/* the tail is on 8 bytes */
 	coherence();
 	ig.mmio[Rtail] = (t*4) % Ringsz;
 	ig.slotseq[ig.slot] = ig.seq;
@@ -1235,6 +1239,9 @@ getz(Memimage *zb)
 	return z;
 }
 
+static int	seqdone(ulong);
+static void	drophw(Memdata*);
+
 /* memsynchook: memdraw is about to touch r of i */
 static void
 igfxsync(Memimage *i, Rectangle r, int mode)
@@ -1246,6 +1253,7 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	if(i == nil){		/* the image pool may move blocks */
 		gpuidle();
 		igfxbltwait();
+		memreap(seqdone, drophw);
 		return;
 	}
 	if(ishwimage(i))
@@ -1276,16 +1284,21 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
+/* s's batch is done, or the engine is off */
+static int
+seqdone(ulong s)
+{
+	return ig.init <= 0 || (int)(((u32int*)gpage(Hws))[Seqno] - (u32int)s) >= 0;
+}
+
+/* the GPU is done with md, and md is about to go */
 static void
-igfxfreed(Memdata *md)
+drophw(Memdata *md)
 {
 	Hw *h;
 	Zcopy *z;
 
-	if(dq.n != 0)
-		dqtouch(md, Mwrite);
 	h = md->hw;
-	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1298,6 +1311,25 @@ igfxfreed(Memdata *md)
 		free(z);
 	}
 	free(h);
+}
+
+/* memfreehook: 1 if the pixels are still used and freed later */
+static int
+igfxfreed(Memdata *md)
+{
+	Hw *h;
+
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
+	memreap(seqdone, drophw);
+	h = md->hw;
+	if(h != nil && md->allocd && !seqdone(h->seq)){
+		memkeep(md, h->seq);
+		return 1;
+	}
+	hwwait(h);
+	drophw(md);
+	return 0;
 }
 
 /*
@@ -1437,7 +1469,8 @@ dqadd(Memdrawparam *par)
 		return 0;
 	if(mask->chan != GREY8 || (mask->flags & Frepl) != 0)
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	if(mask->data == dst->data || Dx(mask->r) > Maxside || Dy(mask->r) > Maxside
 	|| Dx(dst->r) > Maxrt || Dy(dst->r) > Maxrt)
@@ -1975,11 +2008,13 @@ mkbatch(Call *c, int n)
 	/*
 	 * The CPU wrote the images: drop what the GPU holds of them
 	 * (its render and depth caches keep lines across batches), and
-	 * the windows' GTT entries changed.
+	 * the windows' GTT entries changed. Dropping the translations
+	 * needs a post-sync write, as i915's gen6_emit_flush_rcs has it.
 	 */
 	b[i++] = 0x7a000003;
-	b[i++] = 1<<20 | 1<<18 | 1<<12 | 1<<11 | 1<<10 | 1<<4 | 1<<3 | 1<<2 | 1<<0;
-	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	b[i++] = 1<<20 | 1<<18 | 1<<14 | 1<<12 | 1<<11 | 1<<10 | 1<<4 | 1<<3 | 1<<2 | 1<<0;
+	b[i++] = (Hws + Scratch*4) | 1<<2;
+	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x69040000;		/* PIPELINE_SELECT 3D */
 	b[i++] = 0x680b0001;		/* 3DSTATE_VF_STATISTICS */
 	b[i++] = 0x790d0001;		/* 3DSTATE_MULTISAMPLE: one sample, centre */
@@ -2124,10 +2159,7 @@ mkbatch(Call *c, int n)
 	b[i++] = 3<<14;
 	b[i++] = (Hws + Tstamp + 16*ig.slot + 8) | 1<<2;
 	b[i++] = 0; b[i++] = 0;
-	b[i++] = 0x7a000003;		/* flush the target and depth to memory */
-	b[i++] = 1<<20 | 1<<12 | 1<<1 | 1<<0;
-	b[i++] = 0; b[i++] = 0; b[i++] = 0;
-	b[i++] = 0x05000000;		/* MI_BATCH_BUFFER_END */
+	b[i++] = 0x05000000;		/* MI_BATCH_BUFFER_END; run's flush follows */
 	b[i++] = 0;
 	return i;
 }
@@ -2347,7 +2379,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
+	|| !memapart(dst->data))
 		return 0;
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -2568,7 +2601,8 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	dst = par->dst;
 	nx = Dx(r);
 	ny = Dy(r);
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
+	|| !memapart(dst->data))
 		return 0;
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;

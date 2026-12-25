@@ -1108,7 +1108,9 @@ run(void)
 }
 
 static void	i915sync(Memimage*, Rectangle, int);
-static void	i915freed(Memdata*);
+static int	i915freed(Memdata*);
+static int	seqdone(ulong);
+static void	drophw(Memdata*);
 static int	i915draw(Memdrawparam*);
 static int	i915first(Memdrawparam*);
 static int	i915tri(Memtriparam*, Rectangle, Point);
@@ -1483,7 +1485,7 @@ getz(Memimage *zb)
 	z->zero = zb->zero;
 	z->width = zb->width;
 	z->pitch = ((Dx(zb->r) + Rtalign/4)*bpp + 63) & ~63;
-	z->size = z->pitch*Dy(zb->r);
+	z->size = (z->pitch*Dy(zb->r) + 127) & ~127;	/* as memapart */
 	if(z->size > ig.ghi - ig.glo || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
 		free(z);
 		return nil;
@@ -1510,6 +1512,7 @@ i915sync(Memimage *i, Rectangle r, int mode)
 		while(ig.glist != nil)
 			gpudrop(ig.glist);
 		needsync();
+		memreap(seqdone, drophw);
 		return;
 	}
 	if(ishwimage(i) && waitseq(ig.scrseq) < 0)
@@ -1546,16 +1549,21 @@ i915sync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
+/* s's batch is done, or the engine is off */
+static int
+seqdone(ulong s)
+{
+	return ig.init <= 0 || (int)(ig.hws[Seqno] - (u32int)s) >= 0;
+}
+
+/* the GPU is done with md, and md is about to go */
 static void
-i915freed(Memdata *md)
+drophw(Memdata *md)
 {
 	Hw *h;
 	Zcopy *z;
 
-	if(dq.n != 0)
-		dqtouch(md, Mwrite);
 	h = md->hw;
-	hwwait(h);
 	md->hw = nil;
 	if(h == nil)
 		return;
@@ -1569,6 +1577,25 @@ i915freed(Memdata *md)
 		free(z);
 	}
 	free(h);
+}
+
+/* memfreehook: 1 if the pixels are still used and freed later */
+static int
+i915freed(Memdata *md)
+{
+	Hw *h;
+
+	if(dq.n != 0)
+		dqtouch(md, Mwrite);
+	memreap(seqdone, drophw);
+	h = md->hw;
+	if(h != nil && md->allocd && !seqdone(h->seq)){
+		memkeep(md, h->seq);
+		return 1;
+	}
+	hwwait(h);
+	drophw(md);
+	return 0;
 }
 
 /*
@@ -1663,7 +1690,8 @@ dqadd(Memdrawparam *par)
 		return 0;
 	if(mask->chan != GREY8 || (mask->flags & Frepl) != 0)
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags & Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	if(mask->data == dst->data || Dx(mask->r) > Maxside || Dy(mask->r) > Maxside
 	|| mask->width*sizeof(ulong) > Maxpitch
@@ -1789,7 +1817,7 @@ i915draw(Memdrawparam *par)
 	}
 	m = Simplesrc|Simplemask|Fullmask;
 	if(hwaccel && ig.init > 0 && h != nil && z == nil && !ishwimage(dst)
-	&& dst->depth == 32 && dst->width*sizeof(ulong) < 0x8000
+	&& dst->depth == 32 && dst->width*sizeof(ulong) < 0x8000 && memapart(dst->data)
 	&& par->op == S && (par->state & m) == m
 	&& Dx(par->r)*Dy(par->r) >= Minblt && (h->tri || h->ngpu != 0)){
 		if(dq.n != 0)
@@ -2788,7 +2816,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return 0;
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
+	|| !memapart(dst->data))
 		return 0;
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -3072,7 +3101,8 @@ i915yuv(Memyuvparam *par, Rectangle r)
 	dst = par->dst;
 	nx = Dx(r);
 	ny = Dy(r);
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || nx*ny < Mindraw
+	|| !memapart(dst->data))
 		return 0;
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;

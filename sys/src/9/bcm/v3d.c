@@ -117,6 +117,7 @@ static struct {
 	uchar	*mem;		/* Nslot slots */
 	int	slot;		/* the slot the next call goes in */
 	int	busy;		/* a call is in flight */
+	ulong	seq;		/* its number, or the last one's */
 	uvlong	t0;		/* when it started, µs */
 	Lock	busylock;
 	uvlong	t0ns;		/* when it started, for gpubusy */
@@ -1194,6 +1195,30 @@ getz(Memimage *zb, Point o, int fw, int fh)
 	return z;
 }
 
+/* call s is done, and what it drew out of the caches */
+static int
+calldone(ulong s)
+{
+	if(v3d.busy && v3d.seq == s){
+		if((R(RFC) & 0xFF) == 0)
+			return 0;
+		gpuidle();
+	}
+	return 1;
+}
+
+/* the GPU is done with md, and md is about to go */
+static void
+drophw(Memdata *md)
+{
+	Zcopy *z;
+
+	z = md->hw;
+	md->hw = nil;
+	if(z != nil)
+		zfree(z);
+}
+
 /* memsynchook: memdraw is about to touch r of i */
 static void
 v3dsync(Memimage *i, Rectangle r, int mode)
@@ -1210,8 +1235,10 @@ v3dsync(Memimage *i, Rectangle r, int mode)
 	|| i->data == dq.src.data)))
 		dqflush();
 	gpuidle();		/* the call in flight may touch i */
-	if(i == nil)		/* allocmemimage: the pool may move blocks */
+	if(i == nil){		/* allocmemimage: the pool may move blocks */
+		memreap(calldone, drophw);
 		return;
+	}
 	z = i->data->hw;
 	if(z == nil || !eqrect(z->r, i->r))
 		return;
@@ -1235,18 +1262,20 @@ v3dsync(Memimage *i, Rectangle r, int mode)
 	}
 }
 
-static void
+/* memfreehook: the call in flight may touch md; 1 if it is freed later */
+static int
 v3dfreed(Memdata *md)
 {
-	Zcopy *z;
-
-	if(dq.n != 0)
+	if(dq.n != 0 && (md == dq.dst.data || md == dq.src.data || md == dq.mask.data))
 		dqflush();
-	gpuidle();		/* the call in flight may touch md */
-	z = md->hw;
-	md->hw = nil;
-	if(z != nil)
-		zfree(z);
+	memreap(calldone, drophw);
+	if(md->allocd && !calldone(v3d.seq)){
+		memkeep(md, v3d.seq);
+		return 1;
+	}
+	gpuidle();
+	drophw(md);
+	return 0;
 }
 
 /* a call, as the GPU gets it */
@@ -1793,6 +1822,7 @@ run(Call *c, Rectangle dr, ulong fb, Zcopy *z, ulong mode, int nshader)
 	v3d.busy = 1;
 	v3d.t0 = fastticks2us(fastticks(nil));
 	v3d.slot = (v3d.slot + 1) % Nslot;
+	v3d.seq++;
 	memsyncall = 1;
 }
 
@@ -1936,6 +1966,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		return nogo("buffer");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data)
 		return nogo("chan");
+	if(!memapart(dst->data))
+		return nogo("small");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -2216,7 +2248,8 @@ dqframe(Memimage *dst, Call *c)
 	uchar *fb;
 	ulong fbb;
 
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags&Fbuf)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 || dst->flags&Fbuf
+	|| !memapart(dst->data))
 		return 0;
 	c->o = dst->r.min;
 	c->fw = dst->width;

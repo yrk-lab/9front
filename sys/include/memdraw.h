@@ -30,6 +30,9 @@ struct Memdata
 	void*	imref;
 	int		allocd;	/* is this malloc'd? */
 	void*	hw;	/* a back end's copy of the pixels (memsync) */
+	Memdata	*next;	/* while a back end keeps it (memkeep) */
+	ulong	seq;	/* the back end's number for its last use */
+	int	apart;	/* allocated with nothing else near the pixels (memapart) */
 };
 
 enum {
@@ -236,10 +239,13 @@ extern void	memyuvsync(Memyuvparam*, Rectangle);
  * before it reads (Mread), reads and writes (Mwrite) or overwrites
  * (Mover) r of an image whose Memdata has hw set; memsynchook then
  * brings the CPU's copy up to date. memfreehook drops the back end's
- * copy when the Memdata is freed. While memsyncall is set (the GPU
- * may still be drawing on any image) both hooks are called for every
- * image, and memsynchook with a nil image before the image pool may
- * move blocks: it must then wait for everything sent.
+ * copy when the Memdata is freed; while the GPU still uses the pixels
+ * it can instead keep an allocd one (memkeep) and return 1. While
+ * memsyncall is set (the GPU may still be drawing on any image) both
+ * hooks are called for every image, and memsynchook with a nil image
+ * before the image pool may move blocks: it must then wait for
+ * everything sent, and free all it kept. A back end draws only on
+ * images memapart allows, as a GPU may write next to the pixels.
  */
 enum
 {
@@ -249,7 +255,11 @@ enum
 };
 extern void	memsync(Memimage*, Rectangle, int);
 extern void	(*memsynchook)(Memimage*, Rectangle, int);
-extern void	(*memfreehook)(Memdata*);
+extern int	(*memfreehook)(Memdata*);
+extern void	memkeep(Memdata*, ulong);
+extern void	memreap(int (*)(ulong), void (*)(Memdata*));
+extern void	freememdata(Memdata*);
+extern int	memapart(Memdata*);
 extern int	memsyncall;
 /*
  * A back end may draw a convex fillpoly or a line's disc end itself
