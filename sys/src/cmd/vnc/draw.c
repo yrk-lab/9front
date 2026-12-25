@@ -31,6 +31,8 @@ static	Image	*winimage;	/* for windows of another format than chan */
 static	Rectangle	view;	/* where fb is in the window, when scaled */
 static	int	updating;	/* an update is arriving */
 static	int	wantfull;	/* ask for everything after it */
+static	int	waitfull;	/* asked for everything, nothing came yet */
+static	vlong	asktime;	/* when we last asked */
 static	int	cantri;		/* the draw device can scale */
 static	int	usetri;		/* it does */
 static	Rectangle	asked;	/* what the server keeps us up to date with */
@@ -378,7 +380,29 @@ requestupdate(Vnc *v, int incremental)
 	vncwrchar(v, incremental);
 	vncwrrect(v, r);
 	vncflush(v);
+	asktime = nsec();
+	if(!incremental)
+		waitfull = 1;
 	vncunlock(v);
+}
+
+/*
+ * macOS sometimes sends nothing more, as if it had missed the
+ * last request.  called about once a second to repeat that.
+ */
+void
+askagain(Vnc *v)
+{
+	int quiet, full;
+
+	if(!v->macos)
+		return;
+	vnclock(v);
+	full = waitfull;
+	quiet = !updating && nsec() - asktime > (full ? 5000000000LL : 900000000LL);
+	vncunlock(v);
+	if(quiet)
+		requestupdate(v, !full);
 }
 
 /*
@@ -614,6 +638,7 @@ doupdate(Vnc *v, int n)
 		requestupdate(v, 1);
 	vnclock(v);
 	updating = 1;
+	waitfull = 0;
 	vncunlock(v);
 	for(i = 0; i < n; i++)
 		dorectangle(v);

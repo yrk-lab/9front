@@ -330,5 +330,6 @@ checksnarf(Vnc *v)
 			free(snarf);
 		}
 		vncunlock(v);
+		askagain(v);
 	}
 }

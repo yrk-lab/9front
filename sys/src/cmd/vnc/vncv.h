@@ -6,6 +6,7 @@ extern  void            settranslation(Vnc*);
 /* draw.c */
 extern	void		sendencodings(Vnc*);
 extern	void		requestupdate(Vnc*, int);
+extern	void		askagain(Vnc*);
 extern	int		haveall(Vnc*);
 extern	void		senddim(Vnc*);
 extern	void		initfb(Vnc*);
