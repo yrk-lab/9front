@@ -17,6 +17,58 @@ extern char **cmdlinev;
 extern VgaMode *curmode, textmode;
 extern uintptr fbaddr, fbsz;
 
+/*
+ * vgasize= among a multiboot kernel's arguments, with vesa modes:
+ * start in that mode, as a boot loader sets it, so the kernel's boot
+ * screen is there from its first line.  auto takes the first mode,
+ * the monitor's preferred one; a size with no mode of its own the
+ * largest that fits.
+ */
+static void
+bootvesamode(void)
+{
+	extern VgaMode *modes, *nextmode;
+	extern int vesamode, curhbytes, nexthbytes;
+	VgaMode *m, *best;
+	char *s, *p;
+	int i, w, h;
+
+	if(!vesamode || curmode != &textmode)
+		return;
+	s = nil;
+	for(i = 0; i < cmdlinen; i++)
+		if(strncmp(cmdlinev[i], "vgasize=", 8) == 0)
+			s = cmdlinev[i] + 8;
+	if(s == nil)
+		return;
+	if(strncmp(s, "auto", 4) == 0 && (s[4] == 0 || s[4] == ',')){
+		if(modes == nil)
+			return;
+		w = modes->w;
+		h = modes->h;
+	}else{
+		w = strtol(s, &p, 10);
+		if(*p++ != 'x')
+			return;
+		h = strtol(p, &p, 10);
+	}
+	best = nil;
+	for(m = modes; m != nil; m = m->next){
+		if(m->w > w || m->h > h || chantodepth(m->chan) < 16)
+			continue;
+		if(m->w == w && m->h == h){
+			best = m;
+			break;
+		}
+		if(best == nil || m->w * m->h > best->w * best->h)
+			best = m;
+	}
+	if(best == nil)
+		return;
+	curmode = nextmode = best;
+	curhbytes = nexthbytes = best->hbytes;
+}
+
 static int elf64;
 
 static int
@@ -183,6 +235,7 @@ trymultiboot(void)
 		modp += len + 7 & -8;
 	}
 
+	bootvesamode();
 	if(curmode != nil && curmode != &textmode){
 		int i, o, n;
 		u16int r, g, b;
