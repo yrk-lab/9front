@@ -486,6 +486,7 @@ runcmd(int c)
 	switch(c){
 	case Coverview: case Cprev: case Cnext: case Cnewdesk: case Cfull:
 	case Ccycle: case Ccycleback: case Cdisplays: case Cbardel:
+	case Cvolpanel:	/* it would take the button's release */
 		return;
 	default:
 		if(c >= Cdesk)
@@ -961,6 +962,7 @@ resized(void)
 	Window *cur;
 	static Mon old[Maxmon];
 	Window *w;
+	Mouse mm;
 	Screen *ws;
 
 	if(getwindow(display, Refnone) < 0)
@@ -1023,8 +1025,16 @@ resized(void)
 				memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
 				j = nhidden;
 			}else if(!shown && j == nhidden && nhidden < nelem(hidden)){
-				if(w == input)
+				if(w == input){
+					/* a selection in it ends: it waits for the button, wuncurrent for it */
+					if(mouse->buttons && w->i != nil){
+						mm = *mouse;
+						mm.buttons = 0;
+						mm.xy = addpt(mm.xy, subpt(w->i->r.min, w->screenr.min));
+						send(w->mc.c, &mm);
+					}
 					wuncurrent(w);
+				}
 				hidden[nhidden++] = w;
 				j = nhidden-1;
 			}

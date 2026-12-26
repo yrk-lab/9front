@@ -256,6 +256,9 @@ gesture(Gesture *g)
 		gestdone();
 		return;
 	}
+	/* pressed since it began: as if held from the start */
+	if(mouse->buttons && (gs.state == Gwait || gs.state == Gjump || gs.state == Gvert))
+		gs.state = Gignore;
 	if(gs.state == Gnone || gs.state == Gignore){
 		if(g->phase == 'e')
 			gs.state = Gnone;

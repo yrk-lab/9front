@@ -1193,6 +1193,9 @@ themeto(int th)
 		/* the bar may have grown */
 		if(!v[i]->fullscreen && r.min.y < mon[v[i]->mon].mdeskr.min.y)
 			r = rectaddpt(r, Pt(0, mon[v[i]->mon].mdeskr.min.y-r.min.y));
+		/* busy with the mouse, as in a selection: what it has waiting will draw it */
+		if(v[i]->cctl->n >= v[i]->cctl->s)
+			continue;
 		im = allocwindow(wscreen, r, Refbackup, DNofill);
 		if(im == nil)
 			continue;
