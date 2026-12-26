@@ -172,6 +172,15 @@ Discard all
 device definitions.
 .PD
 .LP
+A
+.B wstat
+that changes nothing (see
+.IR stat (5))
+on a device is passed on to its
+.IR files ,
+so that their drives write out their caches.
+For a mirror, it succeeds if it did on one of them.
+.LP
 If the variable
 .B fsconfig
 is set in

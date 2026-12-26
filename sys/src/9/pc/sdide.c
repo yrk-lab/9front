@@ -1359,6 +1359,8 @@ atagenio(Drive* drive, SDreq *r)
 	return SDok;
 }
 
+static int ataflushcache(Drive*, SDreq*);
+
 static int
 atario(SDreq* r)
 {
@@ -1381,6 +1383,8 @@ atario(SDreq* r)
 		drive->error = 0;
 		if(drive->pkt)
 			status = atapktio(drive, r);
+		else if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91)
+			status = ataflushcache(drive, r);
 		else
 			status = atagenio(drive, r);
 		if(status != SDretry)
@@ -1630,6 +1634,20 @@ atapataio(Drive *d, SDreq *r)
 	}
 	qunlock(ctlr);
 	return SDok;
+}
+
+static int
+ataflushcache(Drive *d, SDreq *r)
+{
+	int proto;
+
+	proto = r->ataproto;
+	r->ataproto = flushcachefis(d, r->cmd);
+	r->write = 0;
+	d->data = nil;
+	r->status = atapataio(d, r);
+	r->ataproto = proto;
+	return r->status;
 }
 
 static int

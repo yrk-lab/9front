@@ -170,6 +170,15 @@ is the standby timer period in seconds.
 must be between 30 and 1200,
 or can be 0 to disable the timer.
 .PP
+Drives keep recent writes in a cache of their own, which is lost
+when the power fails.
+A
+.B wstat
+that changes nothing (see
+.IR stat (5))
+on a partition writes out the cache of the whole drive;
+an error means that the drive did not, or can not.
+.PP
 The
 .B raw
 file is used to execute an arbitrary command on the unit at

@@ -1528,6 +1528,50 @@ sdwrite(Chan* c, void* a, long n, vlong off)
 	return n;
 }
 
+/* have the drive write out its cache */
+static void
+sdflush(SDunit *unit)
+{
+	SDreq *r;
+	int i, ok;
+
+	if(unit->dev->ifc->rio == nil)
+		error(Enoscsi);
+	r = smalloc(sizeof(SDreq));
+	if(waserror()){
+		free(r);
+		nexterror();
+	}
+	ok = 0;
+	for(i = 0; i < 3 && !ok; i++){
+		memset(r, 0, sizeof(SDreq));
+		r->unit = unit;
+		r->cmd[0] = 0x35;	/* synchronize cache */
+		r->clen = 10;
+		r->status = ~0;
+		ok = (*unit->dev->ifc->rio)(r) == SDok && r->status == SDok;
+		if((r->flags & SDvalidsense) == 0)
+			break;
+		switch(r->sense[2] & 0x0F){
+		case 0x00:
+		case 0x01:	/* recovered error */
+			break;
+		case 0x06:	/* unit attention: not done, ask again */
+			ok = 0;
+			break;
+		default:
+			/* a second try may leave out what failed in the first */
+			ok = 0;
+			i = 3;
+			break;
+		}
+	}
+	if(!ok)
+		error("cache flush failed");
+	poperror();
+	free(r);
+}
+
 static int
 sdwstat(Chan* c, uchar* dp, int n)
 {
@@ -1591,6 +1635,22 @@ sdwstat(Chan* c, uchar* dp, int n)
 		error(Eperm);
 	if(!emptystr(d[0].gid) && strcmp(d[0].gid, eve) != 0)
 		error(Eperm);
+	if(TYPE(c->qid) == Qpart && d[0].mode == ~0UL
+	&& emptystr(d[0].uid) && emptystr(d[0].gid)){
+		/* nothing to change: commit what was written, see stat(5) */
+		free(d);
+		poperror();
+		qunlock(&unit->ctl);
+		poperror();
+		if(waserror()){
+			decref(&sdev->r);
+			nexterror();
+		}
+		sdflush(unit);
+		poperror();
+		decref(&sdev->r);
+		return n;
+	}
 	/* committed */
 	if(!emptystr(d[0].uid))
 		kstrdup(&perm->user, d[0].uid);

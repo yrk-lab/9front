@@ -1354,6 +1354,63 @@ Done:
 	return res;
 }
 
+/*
+ * Only the wstat that changes nothing, which asks for what was
+ * written to be committed (see stat(5)): pass it to the inner devices.
+ */
+static int
+mwstat(Chan *c, uchar *dp, int n)
+{
+	int	i, good;
+	Fsdev	*mp;
+	Chan	*mc;
+	Dir	*d;
+
+	if((c->qid.type & QTDIR) || c->qid.path == Qctl)
+		error(Eperm);
+	d = smalloc(sizeof(Dir)+n);
+	if(waserror()){
+		free(d);
+		nexterror();
+	}
+	if(convM2D(dp, n, d, (char*)&d[1]) == 0)
+		error(Eshortstat);
+	if(d->mode != ~0UL || d->atime != ~0 || d->mtime != ~0 || d->length != ~0
+	|| !emptystr(d->name) || !emptystr(d->uid)
+	|| !emptystr(d->gid) || !emptystr(d->muid))
+		error(Eperm);
+	poperror();
+	free(d);
+
+	rlock(&lck);
+	if(waserror()){
+		runlock(&lck);
+		nexterror();
+	}
+	mp = path2dev(c->qid.path);
+	good = 0;
+	for(i = 0; i < mp->ndevs; i++){
+		if(waserror()){
+			print("#k/%s: %s: flush: %s\n", mp->name,
+				mp->inner[i]->iname, up->errstr);
+			/* as for writes, one good copy will do */
+			if(mp->type != Fmirror)
+				nexterror();
+			continue;
+		}
+		if((mc = mp->inner[i]->idev) == nil)
+			error(Egone);
+		devtab[mc->type]->wstat(mc, dp, n);
+		poperror();
+		good++;
+	}
+	if(good == 0)
+		error(Eio);
+	poperror();
+	runlock(&lck);
+	return n;
+}
+
 Dev fsdevtab = {
 	'k',
 	"fs",
@@ -1372,7 +1429,7 @@ Dev fsdevtab = {
 	mwrite,
 	devbwrite,
 	devremove,
-	devwstat,
+	mwstat,
 	devpower,
 	devconfig,
 };

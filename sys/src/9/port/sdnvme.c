@@ -276,6 +276,19 @@ nvmebio(SDunit *u, int lun, int write, void *a, long count, uvlong lba)
 	return p - (uchar*)a;
 }
 
+static void
+nvmeflush(SDunit *u)
+{
+	Ctlr *ctlr;
+	u32int *e;
+	WS ws;
+
+	ctlr = u->dev->ctlr;
+	e = qcmd(&ws, ctlr, 0, 0x00, ctlr->nsid[u->subno], nil, 0);
+	memset(e+10, 0, 6*sizeof(*e));
+	checkstatus(wcmd(&ws, e), "flush");
+}
+
 static int
 nvmerio(SDreq *r)
 {
@@ -284,8 +297,10 @@ nvmerio(SDreq *r)
 	SDunit *u;
 
 	u = r->unit;
-	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91)
+	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91){
+		nvmeflush(u);
 		return sdsetsense(r, SDok, 0, 0, 0);
+	}
 	if((i = sdfakescsi(r)) != SDnostatus)
 		return r->status = i;
 	if((i = sdfakescsirw(r, &lba, &count, &rw)) != SDnostatus)

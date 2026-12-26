@@ -301,6 +301,21 @@ loopbio(SDunit *u, int, int write, void *a, long count, uvlong lba)
 	return n;
 }
 
+static void
+loopflush(SDunit *u)
+{
+	uchar buf[STATFIXLEN];
+	Ctlr *c;
+	Dir d;
+	int n;
+
+	c = u->dev->ctlr;
+	memset(&d, ~0, sizeof(d));
+	d.name = d.uid = d.gid = d.muid = "";
+	n = convD2M(&d, buf, sizeof(buf));
+	devtab[c->c->type]->wstat(c->c, buf, n);
+}
+
 static int
 looprio(SDreq *r)
 {
@@ -310,8 +325,10 @@ looprio(SDreq *r)
 
 	u = r->unit;
 
-	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91)
+	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91){
+		loopflush(u);
 		return sdsetsense(r, SDok, 0, 0, 0);
+	}
 
 	if((i = sdfakescsi(r)) != SDnostatus)
 		return r->status = i;
