@@ -1353,7 +1353,7 @@ in
 The
 .B drawstats
 file is read-only.
-It counts the client's
+It counts the images that changed hands and the client's
 .BR T ,
 .B V
 and
@@ -1383,6 +1383,18 @@ or
 (too large, or too small to be worth it),
 or
 .BR memory .
+The words of
+.B image
+are not of a message.
+They count the images that changed hands between the two:
+.BR tocpu ,
+the processor touched what the graphics processor had drawn since,
+and
+.BR togpu ,
+the graphics processor drew on what the processor had changed since.
+Each time one waits for the other,
+and some drivers convert the pixels.
+.PP
 Lines with a count of 0 are left out,
 and a reader should skip words it does not know.
 .PP

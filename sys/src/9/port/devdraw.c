@@ -98,6 +98,7 @@ struct Client
 	int		op;
 	ulong		nflush;		/* 'v's so far */
 	ulong		stats[Nstat][Nwhy];	/* who drew its 'T', 'V' and 'G' */
+	ulong		tocpu, togpu;	/* images that changed hands (memgpudrew) */
 };
 
 struct Refresh
@@ -1909,6 +1910,10 @@ drawstats(Client *cl, char *p, int n)
 		for(j=0; j<Nwhy; j++)
 			if(cl->stats[i][j] != 0)
 				p = seprint(p, e, "%c %s %lud\n", "TVG"[i], whynames[j], cl->stats[i][j]);
+	if(cl->tocpu != 0)
+		p = seprint(p, e, "image tocpu %lud\n", cl->tocpu);
+	if(cl->togpu != 0)
+		seprint(p, e, "image togpu %lud\n", cl->togpu);
 }
 
 /* a mask that lets every pixel through */
@@ -3210,10 +3215,10 @@ drawread(Chan *c, void *a, long n, vlong off)
 	cl = drawclient(c);
 	switch(QID(c->qid)){
 	case Qstats:
-		p = malloc(Nstat*Nwhy*32);
+		p = malloc((Nstat*Nwhy+2)*32);
 		if(p == nil)
 			error(Enomem);
-		drawstats(cl, (char*)p, Nstat*Nwhy*32);
+		drawstats(cl, (char*)p, (Nstat*Nwhy+2)*32);
 		n = readstr(offset, a, n, (char*)p);
 		free(p);
 		break;
@@ -3335,6 +3340,7 @@ drawwrite(Chan *c, void *a, long n, vlong)
 	char buf[128], *fields[4], *q;
 	Client *cl;
 	int i, m, red, green, blue, x;
+	ulong tocpu, togpu;
 
 	if(c->qid.type & QTDIR)
 		error(Eisdir);
@@ -3393,7 +3399,17 @@ drawwrite(Chan *c, void *a, long n, vlong)
 		break;
 
 	case Qdata:
+		tocpu = memtocpu;
+		togpu = memtogpu;
+		if(waserror()){
+			cl->tocpu += memtocpu - tocpu;
+			cl->togpu += memtogpu - togpu;
+			nexterror();
+		}
 		drawmesg(cl, a, n);
+		poperror();
+		cl->tocpu += memtocpu - tocpu;
+		cl->togpu += memtogpu - togpu;
 		drawwakeall();
 		break;
 
@@ -3760,8 +3776,12 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	if(gputri != nil)
 		drew = gputri(par, clipr, zoff);
 	countpiece(drew);
-	if(drew)
+	if(drew){
+		memgpudrew(par->dst);
+		if(par->zbuf != nil && par->mode & Zwrite)
+			memgpudrew(par->zbuf);
 		return;
+	}
 	memtrisync(par, clipr, zoff);
 	if(!inbands(par, nil, clipr, zoff))
 		_memtridraw(par, clipr, zoff);
@@ -3788,6 +3808,7 @@ memyuvdraw(Memyuvparam *par, Rectangle clipr)
 		if(gpuyuv(par, clipr)){
 			gpuyuvs++;
 			countpiece(1);
+			memgpudrew(par->dst);
 			return;
 		}
 	}

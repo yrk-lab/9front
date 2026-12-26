@@ -70,8 +70,10 @@ membufcopy(Memimage *dst, Rectangle r, Memimage *src, Point sp)
 		par.op = S;
 		par.state = Replsrc|Simplesrc|Fullmask;
 		par.sval = _pixelbits(src, src->r.min);
-		if(hwdraw(&par))
+		if(hwdraw(&par)){
+			memgpudrew(dst);
 			return 0;
+		}
 	}
 	memsync(dst, r, Mover);
 	memsync(src, src->r, Mread);
