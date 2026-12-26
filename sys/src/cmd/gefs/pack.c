@@ -483,6 +483,8 @@ unpacksb(Gefs *fi, char *p0, int sz)
 	fi->blksz = UNPACK32(p);		p += 4;
 	fi->bufspc = UNPACK32(p);		p += 4;
 	fi->narena = UNPACK32(p);		p += 4;
+	if(fi->narena < 1 || fi->narena >= 256)	/* more than anyone needs */
+		error("corrupt superblock: %d arenas", fi->narena);
 	fi->snap.ht = UNPACK32(p);		p += 4;
 	fi->snap.bp.addr = UNPACK64(p);		p += 8;
 	fi->snap.bp.hash = UNPACK64(p);		p += 8;
@@ -510,7 +512,6 @@ unpacksb(Gefs *fi, char *p0, int sz)
 	dh = UNPACK64(p);			p += 8;
 	if(dh != xh)
 		error("corrupt superblock: %llx != %llx", dh, xh);
-	assert(fi->narena < 256);	/* should be more than anyone needs */
 	return p;
 }
 

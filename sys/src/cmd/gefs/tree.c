@@ -27,6 +27,23 @@ struct Path {
 	int	pullsz;	/* size of pulled messages */
 };
 
+/*
+ * Data blocks that the upsert at hand replaces or removes.
+ * They are freed once the new root is in place: if it fails
+ * half way, the old tree still needs them. Protected by mutlk.
+ * Freeing may change the snapshot tree in turn, which has no
+ * data blocks.
+ */
+static Bptr	dead[2*Blksz/Ptrsz];
+static int	ndead;
+
+static void
+deadbp(Bptr bp)
+{
+	assert(ndead < nelem(dead));
+	dead[ndead++] = bp;
+}
+
 #define efreeblk(t, b) do { \
 	if(b != nil) \
 		freeblk(t, b); \
@@ -447,6 +464,19 @@ apply(Kvp *kv, Msg *m, char *buf, int nbuf)
 }
 
 static void
+newpair(Tree *t, int ty, Blk **l, Blk **r)
+{
+	*l = newblk(t, ty);
+	if(waserror()){
+		freeblk(t, *l);
+		dropblk(*l);
+		nexterror();
+	}
+	*r = newblk(t, ty);
+	poperror();
+}
+
+static void
 setb(Blk **dst, Tree *t, Blk *b)
 {
 	if(*dst != nil){
@@ -546,7 +576,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 			|| m.op == Oinsert
 			|| m.op == Odelete){
 				bp = unpackbp(v.v, v.nv);
-				freebp(t, bp);
+				deadbp(bp);
 			}
 			ok = apply(&v, &m, buf, sizeof(buf));
 			goto Copyloop;
@@ -574,7 +604,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 				|| m.op == Oinsert
 				|| m.op == Odelete){
 					bp = unpackbp(v.v, v.nv);
-					freebp(t, bp);
+					deadbp(bp);
 				}
 				p->pullsz += msgsz(&m);
 				ok = apply(&v, &m, buf, sizeof(buf));
@@ -702,8 +732,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 	 * so we want to make a new block.
 	 */
 	b = p->b;
-	l = newblk(t, b->type);
-	r = newblk(t, b->type);
+	newpair(t, b->type, &l, &r);
 	if(waserror()){
 		efreeblk(t, l);
 		efreeblk(t, r);
@@ -750,7 +779,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 			|| m.op == Oinsert
 			|| m.op == Odelete){
 				bp = unpackbp(v.v, v.nv);
-				freebp(t, bp);
+				deadbp(bp);
 			}
 			ok = apply(&v, &m, buf, sizeof(buf));
 			goto Copyloop;
@@ -777,7 +806,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 				|| m.op == Oinsert
 				|| m.op == Odelete){
 					bp = unpackbp(v.v, v.nv);
-					freebp(t, bp);
+					deadbp(bp);
 				}
 				p->pullsz += msgsz(&m);
 				ok = apply(&v, &m, buf, sizeof(buf));
@@ -815,8 +844,7 @@ splitpiv(Tree *t, Path *, Path *p, Path *pp)
 	 * so we want to make a new bp->lock.
 	 */
 	b = p->b;
-	l = newblk(t, b->type);
-	r = newblk(t, b->type);
+	newpair(t, b->type, &l, &r);
 	if(waserror()){
 		efreeblk(t, l);
 		efreeblk(t, r);
@@ -921,8 +949,7 @@ rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 	Blk *d, *l, *r;
 	Msg m;
 
-	l = newblk(t, a->type);
-	r = newblk(t, a->type);
+	newpair(t, a->type, &l, &r);
 	if(waserror()){
 		efreeblk(t, l);
 		efreeblk(t, r);
@@ -1161,6 +1188,9 @@ freepath(Tree *t, Path *path, int npath, int ok)
 		if(ok){
 			if(p->b) freeblk(t, p->b);
 			if(p->s) freeblk(t, p->s);
+		}else{
+			efreeblk(t, p->nl);
+			efreeblk(t, p->nr);
 		}
 		dropblk(p->b);
 		dropblk(p->s);
@@ -1345,6 +1375,8 @@ Again:
 	path[npath].pullsz = 0;
 	npath++;
 
+	if(t != &fs->snap)
+		ndead = 0;
 	rp = flush(t, path, npath);
 	rb = rp->nl;
 
@@ -1375,8 +1407,11 @@ Again:
 	unlock(&t->lk);
 
 	npull += rp->npull;
-	freepath(t, path, npath, 1);
 	poperror();
+	freepath(t, path, npath, 1);
+	if(t != &fs->snap)
+		for(i = 0; i < ndead; i++)
+			freebp(t, dead[i]);
 
 	if(npull != nmsg || degen){
 		tracem("short pull");
