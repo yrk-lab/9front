@@ -4,13 +4,17 @@
  * pci command register through #$/pci.  Changes nothing for good:
  * what it switches it puts back when it ends, notes included.
  *
- *	rmiprobe [-n] [-t seconds] [-p b.d.f] [-a addr]
+ *	rmiprobe [-nq] [-t seconds] [-p b.d.f] [-a addr]
  *
  * With no flags it only asks the pad for its SMBus version and,
  * if it answers, reads its registers; -t then prints what the
  * fingers and the pointing stick do for so long.  The pad is no
  * PS/2 mouse meanwhile: at the end it is reset to be one again,
  * unless -n, so that it can be asked once more.
+ *
+ * -q first asks it over PS/2 what it is, and leaves it quiet, as
+ * Linux does before it uses the SMBus.  The kernel must have left
+ * the PS/2 controller alone: *nokbd=1 in plan9.ini.
  */
 #include <u.h>
 #include <libc.h>
@@ -39,6 +43,16 @@ enum {
 	Slvcmd	= 0x11,
 	Ntfdadd	= 0x14,
 
+	/* PS/2 controller ports */
+	Kdata	= 0x60,
+	Kcmd	= 0x64,		/* status when read */
+		Ready	= 1<<0,
+		Full	= 1<<1,
+		Aux	= 1<<5,	/* the byte is the mouse's */
+	/* its command byte */
+	Kauxint	= 1<<1,
+	Kauxdis	= 1<<5,
+
 	Version	= 0xfd,		/* the command that reads its version */
 	Nmap	= 8,
 };
@@ -63,6 +77,7 @@ ushort	pcicmd;
 int	auxctl;
 int	answered;
 int	noreset;
+int	ccc = -1;	/* PS/2 controller's command byte */
 int	resetaddr = -1;
 int	restored;
 int	irqaddr = -1;
@@ -238,6 +253,220 @@ mousectl(char *s)
 }
 
 void
+dump(char *s, uchar *p, int n)
+{
+	print("%s:", s);
+	while(n-- > 0)
+		print(" %.2ux", *p++);
+	print("\n");
+}
+
+int
+kready(void)
+{
+	int i;
+
+	for(i = 0; i < 500; i++){
+		if((in(Kcmd) & Full) == 0)
+			return 0;
+		sleep(1);
+	}
+	werrstr("PS/2 controller busy");
+	return -1;
+}
+
+/* a byte from the pad; -1 if none comes in ms */
+int
+ps2in(int ms)
+{
+	vlong t;
+
+	t = nsec() + ms*1000000LL;
+	do{
+		if((in(Kcmd) & (Ready|Aux)) == (Ready|Aux))
+			return in(Kdata);
+	}while(nsec() < t);
+	return -1;
+}
+
+int
+ps2out(int v)
+{
+	int c;
+
+	if(kready() < 0)
+		return -1;
+	out(Kcmd, 0xd4);
+	if(kready() < 0)
+		return -1;
+	out(Kdata, v);
+	c = ps2in(500);
+	if(c != 0xfa){
+		werrstr("%.2x to command %.2x", c, v);
+		return -1;
+	}
+	return 0;
+}
+
+int
+ps2arg(int cmd, int arg)
+{
+	if(ps2out(cmd) < 0)
+		return -1;
+	return ps2out(arg);
+}
+
+int
+ps2ccc(int v)
+{
+	if(kready() < 0)
+		return -1;
+	out(Kcmd, 0x60);
+	if(kready() < 0)
+		return -1;
+	out(Kdata, v);
+	return kready();
+}
+
+int
+ps2getccc(void)
+{
+	int i, s, c;
+
+	if(kready() < 0)
+		return -1;
+	/* whatever was typed or moved before */
+	for(i = 0; i < 100 && (in(Kcmd) & Ready); i++){
+		in(Kdata);
+		sleep(1);
+	}
+	out(Kcmd, 0x20);
+	for(i = 0; i < 500; i++){
+		s = in(Kcmd);
+		if(s & Ready){
+			c = in(Kdata);
+			if((s & Aux) == 0)
+				return c;
+		}
+		sleep(1);
+	}
+	werrstr("no command byte");
+	return -1;
+}
+
+/* command, then n bytes of answer */
+int
+ps2ask(int cmd, uchar *p, int n)
+{
+	int i, c;
+
+	if(ps2out(cmd) < 0)
+		return -1;
+	for(i = 0; i < n; i++){
+		if((c = ps2in(500)) < 0){
+			werrstr("%d of %d bytes to command %.2x", i, n, cmd);
+			return -1;
+		}
+		p[i] = c;
+	}
+	return 0;
+}
+
+/* a Synaptics query: its number as four resolutions, then status */
+int
+synquery(int q, uchar *p)
+{
+	int i;
+
+	for(i = 6; i >= 0; i -= 2)
+		if(ps2arg(0xe8, q>>i & 3) < 0)
+			return -1;
+	return ps2ask(0xe9, p, 3);
+}
+
+/*
+ * What the pad says it is.  The queries only read; the reset
+ * before undoes what was set.
+ */
+void
+identify(void)
+{
+	static struct {
+		int	q;
+		char	*name;
+	} qs[] = {
+		0x00,	"identity",
+		0x01,	"modes",
+		0x02,	"capabilities",
+		0x03,	"model",
+		0x08,	"resolution",
+		0x09,	"extended",
+		0x0a,	"firmware",
+		0x0c,	"extended 0c",
+		0x0d,	"largest",
+		0x0f,	"smallest",
+		0x10,	"extended 10",
+	};
+	uchar b[3], cap[3];
+	char name[32];
+	int c, i;
+
+	if((ccc = ps2getccc()) < 0 || ps2ccc(ccc & ~(Kauxint|Kauxdis)) < 0){
+		print("ps/2: %r\n");
+		return;
+	}
+	print("ps/2 command byte %.2x\n", ccc);
+	while(ps2in(50) >= 0)
+		;
+	if(ps2out(0xf5) < 0)
+		print("ps/2 quiet: %r\n");
+	if(ps2out(0xff) < 0)
+		print("ps/2 reset: %r\n");
+	else{
+		/* self test: aa, and its kind */
+		c = ps2in(2000);
+		i = ps2in(200);
+		print("ps/2 reset: %.2x %.2x\n", c, i);
+	}
+	if(ps2ask(0xf2, b, 1) == 0)
+		dump("ps/2 kind", b, 1);
+	if(synquery(0, b) < 0)
+		print("ps/2 identity: %r\n");
+	else if(b[1] == 0x47){
+		print("Synaptics %d.%d\n", b[2] & 15, b[0]);
+		memset(cap, 0, sizeof cap);
+		for(i = 0; i < nelem(qs); i++){
+			snprint(name, sizeof name, "query %.2x %s", qs[i].q, qs[i].name);
+			if(synquery(qs[i].q, b) < 0)
+				print("%s: %r\n", name);
+			else
+				dump(name, b, 3);
+			if(qs[i].q == 0x0c)
+				memmove(cap, b, 3);
+		}
+		print("its SMBus bit: %d\n", cap[1]>>6 & 1);
+	}else
+		dump("no Synaptics", b, 3);
+
+	/* Elan's knock: scaling 1:1 three times, then status */
+	for(i = 0; i < 3; i++)
+		if(ps2out(0xe6) < 0)
+			break;
+	if(ps2ask(0xe9, b, 3) < 0)
+		print("ps/2 e6: %r\n");
+	else
+		dump("status after e6 (Elan: 3c 03 c8 or 00)", b, 3);
+	if(ps2ask(0xe1, b, 2) < 0)
+		print("ps/2 e1: %r\n");
+	else
+		dump("pointing stick", b, 2);
+	while(ps2in(50) >= 0)
+		;
+	if(ps2out(0xf5) < 0)
+		print("ps/2 quiet: %r\n");
+}
+
+void
 restore(void)
 {
 	uchar b[2];
@@ -253,6 +482,11 @@ restore(void)
 		if(resetaddr < 0 || rmiwrite(resetaddr, b, 1) < 0)
 			fprint(2, "pad not reset: %r\n");
 		sleep(1000);
+	}
+	if(ccc >= 0){
+		if(ps2ccc(ccc) < 0)
+			fprint(2, "ps/2 command byte: %r\n");
+	}else if(answered && !noreset){
 		mousectl("ps2intellimouse");
 		mousectl("res 3");
 		mousectl("accelerated");
@@ -261,15 +495,6 @@ restore(void)
 	b[0] = pcicmd;
 	b[1] = pcicmd>>8;
 	pwrite(pci, b, 2, 4);
-}
-
-void
-dump(char *s, uchar *p, int n)
-{
-	print("%s:", s);
-	while(n-- > 0)
-		print(" %.2ux", *p++);
-	print("\n");
 }
 
 /* the page description table: which functions, and where */
@@ -450,7 +675,7 @@ catch(void*, char *s)
 void
 usage(void)
 {
-	fprint(2, "usage: rmiprobe [-n] [-t seconds] [-p bus.dev.fn] [-a addr]\n");
+	fprint(2, "usage: rmiprobe [-nq] [-t seconds] [-p bus.dev.fn] [-a addr]\n");
 	exits("usage");
 }
 
@@ -459,12 +684,16 @@ main(int argc, char **argv)
 {
 	char *dev, path[64];
 	uchar b[64];
-	int secs, v, size, nth, ob, i, nq;
+	int secs, v, size, nth, ob, i, nq, quiet;
 	Fn *f1, *f3, *f12, *f;
 
 	dev = "0.31.4";
 	secs = 0;
+	quiet = 0;
 	ARGBEGIN{
+	case 'q':
+		quiet = 1;
+		break;
 	case 'n':
 		noreset = 1;
 		break;
@@ -509,6 +738,8 @@ main(int argc, char **argv)
 	print("status %.2ux aux %.2ux slave %.2ux %.2ux\n",
 		in(base+Hststs), auxctl, in(base+Slvsts), in(base+Slvcmd));
 
+	if(quiet)
+		identify();
 	for(i = 0; i < 5; i++){
 		if((v = readbyte(Version)) >= 0)
 			break;
