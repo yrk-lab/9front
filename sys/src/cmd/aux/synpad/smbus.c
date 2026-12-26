@@ -181,7 +181,8 @@ smbusalarm(void)
 int
 smbuscpu(void)
 {
-	char buf[8192], *f[8], *l, *e;
+	static char buf[8192];
+	char *f[8], *l, *e;
 	int fd, n, m;
 
 	if(smbusintr < 0 || (fd = open("#P/irqalloc", OREAD)) < 0)
