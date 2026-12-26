@@ -346,6 +346,7 @@ Cursor	whitearrow;
 Cursor	query;
 Cursor	*corners[9];
 Cursor	confirmcursor;
+Cursor	confirm1cursor;
 
 enum	/* colour roles: the theme's (draw.h), then riva's own */
 {
