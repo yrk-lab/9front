@@ -954,6 +954,46 @@ dwrite(Req *req)
 	srvacquire(srv);
 }
 
+/*
+ * Only the wstat that changes nothing, which asks for what was
+ * written to be committed (see stat(5)): flush the drive's cache.
+ */
+static void
+dwstat(Req *req)
+{
+	uchar cmd[10];
+	ulong path;
+	Umsc *lun;
+	Srv *srv;
+	Dir *d;
+
+	d = &req->d;
+	path = req->fid->qid.path & 0xFFFF;
+	if(req->fid->qid.path == 0 || path < Qdata
+	|| d->mode != ~0 || d->atime != ~0 || d->mtime != ~0 || d->length != ~0
+	|| d->name[0] || d->uid[0] || d->gid[0] || d->muid[0]){
+		respond(req, "permission denied");
+		return;
+	}
+	lun = ums->lun + (req->fid->qid.path >> 16) - 1;
+	srv = req->srv;
+	srvrelease(srv);
+	qlock(lun);
+	memset(cmd, 0, sizeof(cmd));
+	cmd[0] = ScmdSynccache;
+	lun->cmd.p = cmd;
+	lun->cmd.count = sizeof(cmd);
+	lun->data.p = cmd;
+	lun->data.count = 0;
+	lun->data.write = 1;
+	if(SRrequest(lun) < 0)
+		respond(req, "cache flush failed");
+	else
+		respond(req, nil);
+	qunlock(lun);
+	srvacquire(srv);
+}
+
 static int
 findendpoints(Ums *ums, int proto)
 {
@@ -1085,6 +1125,7 @@ static Srv diskfs = {
 	.read =	 dread,
 	.write = dwrite,
 	.stat =	 dstat,
+	.wstat = dwstat,
 };
 
 void
