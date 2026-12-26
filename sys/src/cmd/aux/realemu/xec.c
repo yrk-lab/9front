@@ -935,12 +935,13 @@ oplfp(Cpu *, Inst *i)
 static void
 opbound(Cpu *cpu, Inst *i)
 {
-	ulong p, s, e;
+	long p, s, e;
 
-	p = ar(i->a1);
-	s = ar(i->a2);
-	e = ar(i->a3);
-	if((p < s) || (p >= e))
+	/* signed, and the upper bound is in range */
+	p = ars(i->a1);
+	s = ars(i->a2);
+	e = ars(i->a3);
+	if((p < s) || (p > e))
 		trap(cpu, EBOUND);
 }
 
