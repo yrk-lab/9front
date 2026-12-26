@@ -177,6 +177,30 @@ smbusalarm(void)
 		alarm(10);
 }
 
+/* the processor that takes the interrupt, or -1 */
+int
+smbuscpu(void)
+{
+	char buf[8192], *f[8], *l, *e;
+	int fd, n, m;
+
+	if(smbusintr < 0 || (fd = open("#P/irqalloc", OREAD)) < 0)
+		return -1;
+	n = readn(fd, buf, sizeof buf-1);
+	close(fd);
+	if(n <= 0)
+		return -1;
+	buf[n] = 0;
+	for(l = buf; l != nil; l = e){
+		if((e = strchr(l, '\n')) != nil)
+			*e++ = 0;
+		m = tokenize(l, f, nelem(f));
+		if(m >= 5 && strcmp(f[4], "mousesmb") == 0)
+			return atoi(f[2]);
+	}
+	return -1;
+}
+
 /* wait for a transfer of n bytes to end; its status, or -1 */
 static int
 ended(int n)

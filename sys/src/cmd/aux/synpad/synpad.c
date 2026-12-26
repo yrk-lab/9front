@@ -576,18 +576,22 @@ note(void*, char *s)
 
 /*
  * Resume at once when the interrupt comes, however busy the
- * machine is.
+ * machine is.  That takes priority, and being wired to the
+ * processor that takes the interrupt: another one, busy, would
+ * look for us only at its next clock tick.
  */
 static void
 priority(void)
 {
 	char s[32];
-	int fd;
+	int fd, cpu;
 
 	snprint(s, sizeof s, "#p/%d/ctl", getpid());
 	if((fd = open(s, OWRITE)) < 0)
 		return;
 	fprint(fd, "fixedpri %d", Pri);
+	if((cpu = smbuscpu()) >= 0)
+		fprint(fd, "wired %d", cpu);
 	close(fd);
 }
 
