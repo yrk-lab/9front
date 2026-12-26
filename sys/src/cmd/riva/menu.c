@@ -354,7 +354,14 @@ Again:
 	&& (abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
 	|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
 		tapped = 1;
-		if(tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur)){
+		/*
+		 * a second tap where the first was puts it away, as a
+		 * button tapped twice: the item there, under the first
+		 * tap, is not picked by it
+		 */
+		if(tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur)
+		&& !(abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
+		|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
 			if(lasti >= 0)
 				paintitem(b, menu, textr, off, lasti, 0, nil, save);
 			lasti = menusel(textr, mc->xy);
