@@ -3825,10 +3825,10 @@ drawtrismesg(Client *client, uchar *a, int n)
 	par.op = drawtriop(client);
 	if(ni%3 != 0)
 		error("bad vertex count");
-	if((mode&~(Tmodemask&~Tsmooth)) != 0 || (mode&Cullmask) == Cullmask)
+	if((mode&~(Gmodemask&~Gsmooth)) != 0 || (mode&Cullmask) == Cullmask)
 		error("bad triangle mode");
 	for(i=0; i<ns; i++)
-		if((how[i]&~Thowmask) != 0 || par.prog == Pyuv && (how[i]&Tmip) != 0)
+		if((how[i]&~Ghowmask) != 0 || par.prog == Pyuv && (how[i]&Gmip) != 0)
 			error("bad source mode");
 	for(i=0; i<ns; i++)
 		nobuf(par.dst, src[i]);
@@ -4344,7 +4344,7 @@ drawmesg(Client *client, void *av, int n)
 			src = drawimage(client, ci);
 			if(ni%3 != 0)
 				error("bad vertex count");
-			if((mode&~Tmodemask) != 0 || (mode&Cullmask) == Cullmask)
+			if((mode&~Gmodemask) != 0 || (mode&Cullmask) == Cullmask)
 				error("bad triangle mode");
 			nobuf(dst, src);
 			checkzbuf(zb);

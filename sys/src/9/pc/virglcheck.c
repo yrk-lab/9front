@@ -168,7 +168,7 @@ timed(int gpu, Memimage *dst, Memimage *zb, Memimage *src, Vertex *v)
 		memfillcolor(dst, DBlack);
 		memsync(zb, zb->r, Mover);
 		memset(byteaddr(zb, zb->r.min), 0xFF, Dy(zb->r)*zb->width*sizeof(u32int));
-		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Tsmooth))
+		if(!tridraw(gpu, dst, zb, src, v, 3*Ntime, Zbuf|Gsmooth))
 			return -1;
 		memsync(dst, Rect(Tside-1, Tside-1, Tside, Tside), Mread);
 		t = fastticks(nil) - t0;

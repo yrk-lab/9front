@@ -4,7 +4,7 @@
 #include <memdraw.h>
 
 /*
- * Mipmaps of an image that 'G' reads with Tmip (draw3d protocol.md
+ * Mipmaps of an image that 'G' reads with Gmip (draw3d protocol.md
  * §10.3): copies at 1/2, 1/4 and so on of its size, down to 1x1. They
  * are kept with its Memdata, and made again when wanted after the
  * image has changed.
@@ -159,7 +159,7 @@ memtrimips(Memtriparam *par)
 		par->mip[i] = nil;
 		s = i == 0 ? par->src : par->more[i-1].i;
 		how = i == 0 ? par->mode : par->more[i-1].how;
-		if((how & Tmip) == 0 || s == nil || s->flags & Fbuf)
+		if((how & Gmip) == 0 || s == nil || s->flags & Fbuf)
 			continue;
 		if(Dx(s->r) == 1 && Dy(s->r) == 1)
 			continue;

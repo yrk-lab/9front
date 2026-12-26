@@ -1947,7 +1947,7 @@ struct Tex
 	int	rgba;		/* as texfmt says */
 	int	grey;		/* the texel's value for all four channels */
 	int	smooth;
-	int	lod;		/* levels past the first (Tmip) */
+	int	lod;		/* levels past the first (Gmip) */
 };
 
 typedef struct Map Map;
@@ -2108,7 +2108,7 @@ tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
 	if(o == 0)
 		return 0;
-	front = (mode&Tcw) ? o > 0 : o < 0;
+	front = (mode&Gcw) ? o > 0 : o < 0;
 	cull = mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return 0;
@@ -2271,8 +2271,8 @@ texture(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, Rectangle k)
 	}
 
 	repl = (s->flags&Frepl) != 0;
-	t->au = how&Tclampu ? Texclampedge : repl ? Texwrap : Texclampborder;
-	t->av = how&Tclampv ? Texclampedge : repl ? Texwrap : Texclampborder;
+	t->au = how&Gclampu ? Texclampedge : repl ? Texwrap : Texclampborder;
+	t->av = how&Gclampv ? Texclampedge : repl ? Texwrap : Texclampborder;
 	if(t->au != Texwrap){
 		k.min.x = s->r.min.x;
 		k.max.x = s->r.max.x;
@@ -2294,7 +2294,7 @@ texture(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, Rectangle k)
 	t->ith = 1.0/t->th;
 	t->bx = sp.x - s->r.min.x;
 	t->by = sp.y - s->r.min.y;
-	t->smooth = (how&Tsmooth) != 0;
+	t->smooth = (how&Gsmooth) != 0;
 	return nil;
 }
 

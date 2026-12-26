@@ -85,7 +85,7 @@ struct Tex
 {
 	Memimage	*src;
 	Point	sp;
-	u32int	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
+	u32int	how;	/* Gsmooth, Gclampu, Gclampv, Gmip */
 	int	halfu, halfv;	/* 1: a chroma plane half as wide, high */
 	vlong	ou, ov;	/* its corner in u, v, which halving leaves */
 	int	sfmt;
@@ -405,8 +405,8 @@ putrgba(Memimage *i, Point p, u32int v)
 /*
  * The texel at sp + (x, y), as draw does it (§5.3): the point must
  * lie in clipr; a replicated src repeats src->r over the plane, any
- * other src is 0 outside src->r, but where the mode has Tclampu or
- * Tclampv src->r's edge goes on instead.
+ * other src is 0 outside src->r, but where the mode has Gclampu or
+ * Gclampv src->r's edge goes on instead.
  */
 static u32int
 texel(Tex *t, vlong x, vlong y)
@@ -421,9 +421,9 @@ texel(Tex *t, vlong x, vlong y)
 		 */
 		x += t->sx;
 		y += t->sy;
-		if(t->how&Tclampu)
+		if(t->how&Gclampu)
 			x = clamp(x, 0, t->sw);
-		if(t->how&Tclampv)
+		if(t->how&Gclampv)
 			y = clamp(y, 0, t->sh);
 		if(t->smask){
 			x &= t->sw-1;
@@ -441,9 +441,9 @@ texel(Tex *t, vlong x, vlong y)
 	x += t->sp.x;
 	y += t->sp.y;
 	r = &s->r;
-	if(t->how&Tclampu)
+	if(t->how&Gclampu)
 		x = clamp(x, r->min.x, r->max.x);
-	if(t->how&Tclampv)
+	if(t->how&Gclampv)
 		y = clamp(y, r->min.y, r->max.y);
 	if(!t->sall){
 		r = &s->clipr;
@@ -483,7 +483,7 @@ planesample(Tex *t, vlong u, vlong v)
 
 	u = (u - t->ou >> t->halfu) + t->ou;
 	v = (v - t->ov >> t->halfv) + t->ov;
-	if(!(t->how&Tsmooth))
+	if(!(t->how&Gsmooth))
 		return texel(t, u>>16, v>>16) << 16;
 	u -= Frac/2;
 	v -= Frac/2;
@@ -571,7 +571,7 @@ sample(Tex *t, vlong u, vlong v)
 			v = scaled(v, t->level, Dy(t->mip->r), t->sh);
 		}
 	}
-	if(!(t->how&Tsmooth))
+	if(!(t->how&Gsmooth))
 		return texel(t, u>>16, v>>16);
 	u -= Frac/2;
 	v -= Frac/2;
@@ -581,7 +581,7 @@ sample(Tex *t, vlong u, vlong v)
 	fy = v & (Frac-1);
 	gx = Frac - fx;
 	gy = Frac - fy;
-	if(t->smask && !(t->how&(Tclampu|Tclampv))){
+	if(t->smask && !(t->how&(Gclampu|Gclampv))){
 		/* the four texels of a replicated power-of-2 src, addressed once */
 		x0 = (i + t->sx) & (t->sw-1);
 		x1 = (x0 + 1) & (t->sw-1);
@@ -1111,7 +1111,7 @@ samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
 			if(tx->mip != nil && memtriexact)
 				setlevel(tx, levelat(tx, x+i-t->x0, y-t->y0));
 			persp2(st->pu.q, st->pv.q, st->d.q, &u, &v);
-			if(memtriexact && !(tx->how&Tsmooth)){
+			if(memtriexact && !(tx->how&Gsmooth)){
 				if(((u+Edge) & (Frac-1)) < 2*Edge)
 					u = exactu(t, tx, x+i, y, u, 0);
 				if(((v+Edge) & (Frac-1)) < 2*Edge)
@@ -1511,7 +1511,7 @@ tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
 	o = edge(&v[0], &v[1], v[2].xy.x, v[2].xy.y);
 	if(o == 0)
 		return;
-	front = (t->mode&Tcw) ? o > 0 : o < 0;
+	front = (t->mode&Gcw) ? o > 0 : o < 0;
 	cull = t->mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return;
@@ -1698,14 +1698,14 @@ _memtripast(Memtriparam *par, int i)
 	if(s->flags & Frepl)
 		return 0;
 	for(axis=0; axis<2; axis++){
-		if(how & (axis == 0 ? Tclampu : Tclampv))
+		if(how & (axis == 0 ? Gclampu : Gclampv))
 			continue;
 		uv = i == 0 ? par->sp : par->more[i-1].sp;
 		lo = axis == 0 ? s->r.min.x - uv.x : s->r.min.y - uv.y;
 		hi = axis == 0 ? s->r.max.x - uv.x : s->r.max.y - uv.y;
-		if((how & Tsmooth) && par->mip[i] != nil)
+		if((how & Gsmooth) && par->mip[i] != nil)
 			return 1;
-		if(how & Tsmooth){
+		if(how & Gsmooth){
 			lo += 0.5 - 1/1024.0;
 			hi -= 0.5 - 1/1024.0;
 		}
@@ -1752,7 +1752,7 @@ _memtripast(Memtriparam *par, int i)
 				a = b;
 				b = t;
 			}
-			if(a < lo || b > hi || exact && b == hi && !(how & Tsmooth))
+			if(a < lo || b > hi || exact && b == hi && !(how & Gsmooth))
 				return 1;
 		}
 	}
@@ -1786,16 +1786,16 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
 
 	t->src = s;
 	t->sp = sp;
-	t->how = how & (Tsmooth|Tclampu|Tclampv);
+	t->how = how & (Gsmooth|Gclampu|Gclampv);
 	t->sfmt = fmt;
 	t->mip = mip;
 	if(mip != nil){
 		x = (vlong)sp.x - s->r.min.x;
 		y = (vlong)sp.y - s->r.min.y;
 		/* any sp repeats, but a clamped axis needs the true place */
-		if((s->flags & Frepl) && (how & Tclampu) == 0)
+		if((s->flags & Frepl) && (how & Gclampu) == 0)
 			x = wrap(x, Dx(s->r));
-		if((s->flags & Frepl) && (how & Tclampv) == 0)
+		if((s->flags & Frepl) && (how & Gclampv) == 0)
 			y = wrap(y, Dy(s->r));
 		/* u, v reach 2^15 texels, so farther is all the same */
 		t->mu = clamp(x, -(1<<17), (1<<17) + Dx(s->r)) << 16;
@@ -1812,7 +1812,7 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
 	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
 	t->sfast = t->sfmt != Fgen && (t->smask || !(s->flags&Frepl));
 	/* an edge that goes on is src->r's: k below must be all of it */
-	if((t->how&(Tclampu|Tclampv)) && !rectinrect(s->r, s->clipr))
+	if((t->how&(Gclampu|Gclampv)) && !rectinrect(s->r, s->clipr))
 		t->sfast = 0;
 	if(t->sfast){
 		k = s->r;

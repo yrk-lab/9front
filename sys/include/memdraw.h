@@ -181,10 +181,10 @@ struct Memtrisrc
 {
 	Memimage	*i;
 	Point	sp;
-	ulong	how;	/* Tsmooth, Tclampu, Tclampv, Tmip */
+	ulong	how;	/* Gsmooth, Gclampu, Gclampv, Gmip */
 };
 
-/* an image at its size and at 1/2, 1/4 and so on, for Tmip */
+/* an image at its size and at 1/2, 1/4 and so on, for Gmip */
 struct Memmips
 {
 	Memimage	*i;	/* all of them, 32 bits a pixel */
