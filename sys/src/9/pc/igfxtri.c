@@ -289,6 +289,10 @@ static int	waitseq(u32int);
  *		instruction caches: the batch's slot has it otherwise, new
  *		code over old
  *	0x2000	40 threads in place of 80
+ *	0x4000	the render sleep states (RC6) off
+ *	0x8000	no blending: wrong pictures
+ *	0x10000	the caches not dropped at a batch's start: wrong pictures now and then
+ *	0x20000	a depth stall after the draw, too
  */
 ulong	igfxtest = 0x80;
 static ulong	testnow;
@@ -314,7 +318,19 @@ static Treg treg[] = {
 	{8, 0x20c0, 1<<7, 0, 1},
 	{0x200, 0x14090, 1<<13, 0, 0},
 	{0x200, 0x4090, 1<<10, 0, 0},
+	{0x4000, 0xa090, 0, ~0, 0},
+	{0x4000, 0xa094, 0, ~0, 0},
 };
+
+/* the power side: sleep control, state, what it is in, awake asked and had, clock control */
+static void
+testpower(void)
+{
+	print("igfxtest: rc %#ux %#ux core %#ux thread %#ux wake %#ux %#ux %#ux rp %#ux fifo %#ux %#ux\n",
+		ig.mmio[0xa090/4], ig.mmio[0xa094/4], ig.mmio[0x138060/4], ig.mmio[0x13805c/4],
+		ig.mmio[Fwake], ig.mmio[0xa188/4], ig.mmio[Fwack], ig.mmio[0xa024/4],
+		ig.mmio[0x120000/4], ig.mmio[0x120008/4]);
+}
 
 /* the engine idle and its ring on */
 static void
@@ -324,6 +340,7 @@ testapply(int fresh)
 	u32int m, v;
 
 	testnow = igfxtest;
+	testpower();
 	print("igfxtest %#lux:", testnow);
 	for(t = treg; t < treg+nelem(treg); t++){
 		if(fresh)
@@ -654,6 +671,7 @@ waitseq(u32int s)
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	print("igfxtest: hang %d with %#lux, %lud s after boot\n", ++nhang, testnow, TK2SEC(MACHP(0)->ticks));
+	testpower();
 	hangdump(ig.mmio[Acthd]);
 	memsyncall = dq.n != 0;
 	t0 = fastticks(nil);
@@ -2284,7 +2302,7 @@ setstate(Call *c)
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
 	s = gpage(State + Sblend);	/* BLEND_STATE, target 0 */
-	if(c->op == SoverD && !c->opaque){
+	if(c->op == SoverD && !c->opaque && (testnow & 0x8000) == 0){
 		s[0] = 1<<31			/* colour blend enable */
 			| 0x01<<20		/* alpha: one */
 			| 0x13<<15		/* + (1 - source alpha)·destination */
@@ -2344,7 +2362,7 @@ mkbatch(Call *c, int n)
 	 * needs a post-sync write, as i915's gen6_emit_flush_rcs has it.
 	 */
 	b[i++] = 0x7a000003;
-	b[i++] = 1<<20 | 1<<18 | 1<<14 | 1<<12 | 1<<11 | 1<<10 | 1<<4 | 1<<3 | 1<<2 | 1<<0;
+	b[i++] = testnow & 0x10000 ? 1<<20 | 1<<14 | 1<<12 | 1<<0 : 1<<20 | 1<<18 | 1<<14 | 1<<12 | 1<<11 | 1<<10 | 1<<4 | 1<<3 | 1<<2 | 1<<0;
 	b[i++] = (Hws + Scratch*4) | 1<<2;
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x69040000;		/* PIPELINE_SELECT 3D */
@@ -2487,6 +2505,15 @@ mkbatch(Call *c, int n)
 	b[i++] = 0x7a000003;		/* PIPE_CONTROL: stall */
 	b[i++] = 1<<20 | 1<<1;
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	if(testnow & 0x20000){
+		b[i++] = 0x7a000003;
+		b[i++] = 3<<14;
+		b[i++] = (Hws + Scratch*4) | 1<<2;
+		b[i++] = 0; b[i++] = 0;
+		b[i++] = 0x7a000003;
+		b[i++] = 1<<13;
+		b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	}
 	b[i++] = 0x7a000003;		/* post-sync, before the flush: the end */
 	b[i++] = 3<<14;
 	b[i++] = (Hws + Tstamp + 16*ig.slot + 8) | 1<<2;
