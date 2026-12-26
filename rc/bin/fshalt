@@ -24,8 +24,8 @@ if(~ $reboot yes && ~ $#* 1){
 # fshalt out of its windows' note groups so as not to go with them;
 # then the boot screen is back, the logo and the console's last lines
 # under it, and all that follows prints there. a riva that no longer
-# answers never takes the write, so it is not waited for
-if(test -e /dev/wsys/ctl && ! ~ $fshaltcons 1){
+# answers is not waited for, so nothing here looks into its files
+if(~ $#wsys 1 && ! ~ $fshaltcons 1 && ps | grep -s ' riva$'){
 	rfork s
 	echo halt >/dev/wsys/ctl &
 	for(i in 1 2 3 4 5 6 7 8 9 10)
