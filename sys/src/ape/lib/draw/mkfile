@@ -30,6 +30,7 @@ OFILES=\
 	freesubfont.$O\
 	genenter.$O\
 	genmenuhit.$O\
+	gesture.$O\
 	getdefont.$O\
 	getsubfont.$O\
 	icossin.$O\
