@@ -269,6 +269,72 @@ fu(float f)
 	return u;
 }
 
+static int	waitseq(u32int);
+
+/*
+ * TEST ONLY: vgactl's igfxtest n, bits of what to change:
+ *	1	MI_MODE: timed vertex dispatch
+ *	2	UCGCTL1, 2: clock gating off for four units
+ *	4	GFX_MODE: translations dropped only when asked
+ *	8	render cache, chicken bits, command order as in i915
+ *	0x10	8 threads always
+ *	0x20	the clock left low
+ *	0x40	one batch at a time
+ *	0x80	3D stays on, however many resets
+ *	0x100	the engine idle before the GTT changes
+ *	0x200	the SNB bits of the memory arbiter, as in i915
+ *	0x400	no depth buffer: tiled all the same, as in Mesa
+ *	0x800	no blit while the 3D engine draws
+ */
+ulong	igfxtest = 0x80;
+static ulong	testnow;
+static int	nhang;
+static ulong	nremap;
+
+typedef struct Treg Treg;
+struct Treg {
+	int	bit;
+	ulong	reg;
+	u32int	set, clr;
+	int	masked;
+	u32int	was;
+};
+static Treg treg[] = {
+	{1, 0x209c, 1<<6, 0, 1},
+	{2, 0x9400, 1<<5|1<<7, 0, 0},
+	{2, 0x9404, 1<<11|1<<12, 0, 0},
+	{4, 0x2520, 1<<13, 0, 1},
+	{8, 0x2120, 0, 1<<0|1<<5, 1},
+	{8, 0x2084, 1<<10, 0, 1},
+	{8, 0x2090, 1<<5, 0, 1},
+	{8, 0x20c0, 1<<7, 0, 1},
+	{0x200, 0x14090, 1<<13, 0, 0},
+	{0x200, 0x4090, 1<<10, 0, 0},
+};
+
+/* the engine idle and its ring on */
+static void
+testapply(int fresh)
+{
+	Treg *t;
+	u32int m, v;
+
+	testnow = igfxtest;
+	print("igfxtest %#lux:", testnow);
+	for(t = treg; t < treg+nelem(treg); t++){
+		if(fresh)
+			t->was = ig.mmio[t->reg/4];
+		m = t->set | t->clr;
+		v = testnow & t->bit ? t->set : t->was & m;
+		if(t->masked)
+			ig.mmio[t->reg/4] = m<<16 | v;
+		else
+			ig.mmio[t->reg/4] = ig.mmio[t->reg/4] & ~m | v;
+		print(" %lux %ux>%ux", t->reg, t->was, ig.mmio[t->reg/4]);
+	}
+	print("\n");
+}
+
 /*
  * GTT entries for the kernel pages of [p, e), from graphics address
  * ga: the physical page, its bits 39:32 in bits 11:4, bits 2:1 2 for
@@ -360,69 +426,6 @@ gttfill(void)
 
 static int	waitseq(u32int);
 
-/*
- * TEST ONLY: vgactl's igfxtest n, bits of what to change:
- *	1	MI_MODE: timed vertex dispatch
- *	2	UCGCTL1, 2: clock gating off for four units
- *	4	GFX_MODE: translations dropped only when asked
- *	8	render cache, chicken bits, command order as in i915
- *	0x10	8 threads always
- *	0x20	the clock left low
- *	0x40	one batch at a time
- *	0x80	3D stays on, however many resets
- *	0x100	the engine idle before the GTT changes
- *	0x200	the SNB bits of the memory arbiter, as in i915
- *	0x400	no depth buffer: tiled all the same, as in Mesa
- *	0x800	no blit while the 3D engine draws
- */
-ulong	igfxtest = 0x80;
-static ulong	testnow;
-static int	nhang;
-static ulong	nremap;
-
-typedef struct Treg Treg;
-struct Treg {
-	int	bit;
-	ulong	reg;
-	u32int	set, clr;
-	int	masked;
-	u32int	was;
-};
-static Treg treg[] = {
-	{1, 0x209c, 1<<6, 0, 1},
-	{2, 0x9400, 1<<5|1<<7, 0, 0},
-	{2, 0x9404, 1<<11|1<<12, 0, 0},
-	{4, 0x2520, 1<<13, 0, 1},
-	{8, 0x2120, 0, 1<<0|1<<5, 1},
-	{8, 0x2084, 1<<10, 0, 1},
-	{8, 0x2090, 1<<5, 0, 1},
-	{8, 0x20c0, 1<<7, 0, 1},
-	{0x200, 0x14090, 1<<13, 0, 0},
-	{0x200, 0x4090, 1<<10, 0, 0},
-};
-
-/* the engine idle and its ring on */
-static void
-testapply(int fresh)
-{
-	Treg *t;
-	u32int m, v;
-
-	testnow = igfxtest;
-	print("igfxtest %#lux:", testnow);
-	for(t = treg; t < treg+nelem(treg); t++){
-		if(fresh)
-			t->was = ig.mmio[t->reg/4];
-		m = t->set | t->clr;
-		v = testnow & t->bit ? t->set : t->was & m;
-		if(t->masked)
-			ig.mmio[t->reg/4] = m<<16 | v;
-		else
-			ig.mmio[t->reg/4] = ig.mmio[t->reg/4] & ~m | v;
-		print(" %lux %ux>%ux", t->reg, t->was, ig.mmio[t->reg/4]);
-	}
-	print("\n");
-}
 static void	hangdump(u32int);
 int	igfxbltpending(void);
 void	igfxbltwait(void);
