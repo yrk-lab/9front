@@ -4,12 +4,13 @@
  * pci command register through #$/pci.  Changes nothing for good:
  * what it switches it puts back when it ends, notes included.
  *
- *	rmiprobe [-t seconds] [-p b.d.f] [-a addr]
+ *	rmiprobe [-n] [-t seconds] [-p b.d.f] [-a addr]
  *
  * With no flags it only asks the pad for its SMBus version and,
  * if it answers, reads its registers; -t then prints what the
  * fingers and the pointing stick do for so long.  The pad is no
- * PS/2 mouse meanwhile: at the end it is reset to be one again.
+ * PS/2 mouse meanwhile: at the end it is reset to be one again,
+ * unless -n, so that it can be asked once more.
  */
 #include <u.h>
 #include <libc.h>
@@ -61,6 +62,7 @@ int	base;
 ushort	pcicmd;
 int	auxctl;
 int	answered;
+int	noreset;
 int	resetaddr = -1;
 int	restored;
 int	irqaddr = -1;
@@ -245,7 +247,7 @@ restore(void)
 	restored = 1;
 	if(irqaddr >= 0)
 		rmiwrite(irqaddr, &irqmask, 1);
-	if(answered){
+	if(answered && !noreset){
 		/* reset the pad: back to PS/2 */
 		b[0] = 1;
 		if(resetaddr < 0 || rmiwrite(resetaddr, b, 1) < 0)
@@ -448,7 +450,7 @@ catch(void*, char *s)
 void
 usage(void)
 {
-	fprint(2, "usage: rmiprobe [-t seconds] [-p bus.dev.fn] [-a addr]\n");
+	fprint(2, "usage: rmiprobe [-n] [-t seconds] [-p bus.dev.fn] [-a addr]\n");
 	exits("usage");
 }
 
@@ -463,6 +465,9 @@ main(int argc, char **argv)
 	dev = "0.31.4";
 	secs = 0;
 	ARGBEGIN{
+	case 'n':
+		noreset = 1;
+		break;
 	case 't':
 		secs = atoi(EARGF(usage()));
 		break;
