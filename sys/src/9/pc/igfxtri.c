@@ -353,6 +353,63 @@ gttfill(void)
 }
 
 static int	waitseq(u32int);
+
+/*
+ * TEST ONLY: vgactl's igfxtest n, bits of what to change:
+ *	1	MI_MODE: timed vertex dispatch
+ *	2	UCGCTL1, 2: clock gating off for four units
+ *	4	GFX_MODE: translations dropped only when asked
+ *	8	render cache, chicken bits, command order as in i915
+ *	0x10	8 threads always
+ *	0x20	the clock left low
+ *	0x40	one batch at a time
+ *	0x80	3D stays on, however many resets
+ */
+ulong	igfxtest = 0x80;
+static ulong	testnow;
+static int	nhang;
+
+typedef struct Treg Treg;
+struct Treg {
+	int	bit;
+	ulong	reg;
+	u32int	set, clr;
+	int	masked;
+	u32int	was;
+};
+static Treg treg[] = {
+	{1, 0x209c, 1<<6, 0, 1},
+	{2, 0x9400, 1<<5|1<<7, 0, 0},
+	{2, 0x9404, 1<<11|1<<12, 0, 0},
+	{4, 0x2520, 1<<13, 0, 1},
+	{8, 0x2120, 0, 1<<0|1<<5, 1},
+	{8, 0x2084, 1<<10, 0, 1},
+	{8, 0x2090, 1<<5, 0, 1},
+	{8, 0x20c0, 1<<7, 0, 1},
+};
+
+/* the engine idle and its ring on */
+static void
+testapply(int fresh)
+{
+	Treg *t;
+	u32int m, v;
+
+	testnow = igfxtest;
+	print("igfxtest %#lux:", testnow);
+	for(t = treg; t < treg+nelem(treg); t++){
+		if(fresh)
+			t->was = ig.mmio[t->reg/4];
+		m = t->set | t->clr;
+		v = testnow & t->bit ? t->set : t->was & m;
+		if(t->masked)
+			ig.mmio[t->reg/4] = m<<16 | v;
+		else
+			ig.mmio[t->reg/4] = ig.mmio[t->reg/4] & ~m | v;
+		print(" %lux %ux>%ux", t->reg, t->was, ig.mmio[t->reg/4]);
+	}
+	print("\n");
+}
 static void	hangdump(u32int);
 int	igfxbltpending(void);
 void	igfxbltwait(void);
@@ -576,6 +633,7 @@ waitseq(u32int s)
 	print("igfx: the 3D engine did not finish batch %ud in 2 s: head %#ux tail %#ux acthd %#ux ipehr %#ux eir %#ux\n",
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
+	print("igfxtest: hang %d with %#lux, %lud s after boot\n", ++nhang, testnow, TK2SEC(MACHP(0)->ticks));
 	hangdump(ig.mmio[Acthd]);
 	memsyncall = dq.n != 0;
 	t0 = fastticks(nil);
@@ -588,7 +646,7 @@ waitseq(u32int s)
 		ig.init = -1;
 		return -1;
 	}
-	if(++ig.resets > Maxreset){
+	if(++ig.resets > Maxreset && (igfxtest & 0x80) == 0){
 		print("igfx: 3D off, after %d resets\n", ig.resets-1);
 		ig.init = -1;
 		return -1;
@@ -612,6 +670,14 @@ gpuidle(void)
 		return -1;
 	memsyncall = igfxbltpending() != 0 || dq.n != 0;
 	return 0;
+}
+
+/* TEST ONLY, for vgactl's reading */
+char*
+igfxtestread(char *p, char *e)
+{
+	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d %s\n", igfxtest, (ulong)ig.seq, nhang,
+		ig.init > 0 ? "on" : ig.init < 0 ? "off" : "to start");
 }
 
 /*
@@ -669,6 +735,15 @@ run(int n)
 	if(n*4 > State-Batch)
 		panic("igfx: batch too long");
 	igfxbltwait();		/* the batch may touch the screen */
+	if(testnow != igfxtest){
+		if(waitseq(ig.seq) >= 0)
+			testapply(0);
+	}
+	if(ig.init <= 0){	/* reset just now: count it as sent */
+		ig.seq++;
+		((u32int*)gpage(Hws))[Seqno] = ig.seq;
+		return;
+	}
 	r = gpage(Ring);
 	t = ig.mmio[Rtail]/4;
 	if(t + 8 > Ringsz/4){
@@ -696,8 +771,11 @@ run(int n)
 	ig.slotseq[ig.slot] = ig.seq;
 	ig.pend[ig.slot] = 1;
 	ig.slot = (ig.slot + 1) % Nslot;
-	igfxclkup();
+	if((igfxtest & 0x20) == 0)
+		igfxclkup();
 	memsyncall = 1;
+	if(igfxtest & 0x40)
+		waitseq(ig.seq);
 }
 
 static int
@@ -786,6 +864,12 @@ igfxinit(void)
 	if((ig.mmio[Rctl] & 1) == 0){
 		print("igfx: the render ring did not start\n");
 		return -1;
+	}
+	{
+		static int once;
+
+		testapply(!once);
+		once = 1;
 	}
 	print("igfx: 3D engine on%s\n", ig.swizzle ? ", swizzled tiles" : "");
 	return 1;
@@ -2301,7 +2385,7 @@ mkbatch(Call *c, int n)
 	 * as fast at 8. A call none of whose fragments share a pixel
 	 * (igfxcopy's) has nothing to order and takes every thread.
 	 */
-	b[i++] = ((c->disjoint ? ig.maxthreads : 8)-1)<<25	/* threads */
+	b[i++] = ((c->disjoint && (igfxtest & 0x10) == 0 ? ig.maxthreads : 8)-1)<<25	/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
