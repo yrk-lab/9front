@@ -411,8 +411,8 @@ batparse(char *buf)
 		cap += c;
 		full += fl;
 		design += atoll(f[4]);
-		if(strcmp(f[1], "mWh") != 0)
-			energy = 0;
+		if(strcmp(f[1], "mW") != 0 && strcmp(f[1], "mWh") != 0)
+			energy = 0;	/* aux/acpi says mW for energy units */
 		if(strcmp(f[11], "charging") == 0)
 			batstate = Bcharge;
 		else if((strcmp(f[11], "discharging") == 0 || strcmp(f[11], "critical") == 0)
