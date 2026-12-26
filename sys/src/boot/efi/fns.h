@@ -33,10 +33,13 @@ void print(char *s);
 char *configure(void *f, char *path);
 char *bootkern(void *f);
 char *findconf(char*);
+char *getconf(char*, char*);
+extern int bootquiet;
 
 char *hexfmt(char *s, int i, uvlong a);
 char *decfmt(char *s, int i, ulong a);
 
 uintptr eficall(void *proc, ...);
 void eficonfig(char **cfg);
+void screenconf(char **cfg);
 void memconf(char**);

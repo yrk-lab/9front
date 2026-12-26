@@ -104,6 +104,11 @@ typedef struct {
 	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL;
 
+typedef struct {
+	UINT32		SizeOfEdid;
+	UINT8		*Edid;
+} EFI_EDID_PROTOCOL;
+
 enum {
 	EfiReservedMemoryType,
 	EfiLoaderCode,

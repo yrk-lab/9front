@@ -148,7 +148,6 @@ acpiconf(char **cfg)
 		memmove(s, "*acpi=0x", 8), s += 8;
 		s = hexfmt(s, 0, pa), *s++ = '\n';
 		*s = '\0';
-		print(*cfg);
 		*cfg = s;
 	}
 }
@@ -178,7 +177,151 @@ lowbit(ulong mask)
 	return bit;
 }
 
+static ulong
+decval(char **s)
+{
+	ulong v;
+
+	v = 0;
+	while(**s >= '0' && **s <= '9')
+		v = v*10 + *(*s)++ - '0';
+	return v;
+}
+
+/*
+ * the panel's shape from the gop's edid: the first detailed timing's
+ * size in mm, or else the picture's in cm; 0 if there is none
+ */
+static int
+edidshape(EFI_HANDLE h, ulong *pw, ulong *ph)
+{
+	static EFI_GUID EFI_EDID_ACTIVE_PROTOCOL_GUID = {
+		0xbd8c1056, 0x9f36, 0x44ec,
+		0x92, 0xa8, 0xa6, 0x33,
+		0x7f, 0x81, 0x79, 0x86,
+	};
+	static EFI_GUID EFI_EDID_DISCOVERED_PROTOCOL_GUID = {
+		0x1c0c34f6, 0xd380, 0x41fa,
+		0xa0, 0x49, 0x8a, 0xd0,
+		0x6c, 0x1a, 0x66, 0xaa,
+	};
+	EFI_EDID_PROTOCOL *e;
+	uchar *b;
+
+	e = nil;
+	if(eficall(ST->BootServices->HandleProtocol, h, &EFI_EDID_ACTIVE_PROTOCOL_GUID, &e) || e == nil || e->SizeOfEdid < 128)
+		if(eficall(ST->BootServices->HandleProtocol, h, &EFI_EDID_DISCOVERED_PROTOCOL_GUID, &e) || e == nil || e->SizeOfEdid < 128)
+			return 0;
+	b = e->Edid;
+	if(b == nil || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0)
+		return 0;
+	if(b[54] != 0 || b[55] != 0){
+		/* the preferred mode's own size, as auto asks for */
+		*pw = b[56] | (b[58]&0xF0)<<4;
+		*ph = b[59] | (b[61]&0xF0)<<4;
+		return 2;
+	}
+	*pw = b[21];
+	*ph = b[22];
+	return *pw != 0 && *ph != 0;
+}
+
+/*
+ * vgasize=auto or WxH[xD], as 9boot on a bios does: a gop mode of
+ * that size, set just before the kernel runs, so the kernel's boot
+ * screen is there from its first line; auto takes the size from the
+ * monitor's edid (without one, the firmware's mode stays).  Without a mode of
+ * that size the largest that fits will do, of the panel's shape if
+ * one is, till vga(8) sets the size itself.  A mode not of the
+ * panel's shape, which the panel stretches, gives *bootaspect.
+ */
 static void
+gopmode(EFI_HANDLE h, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, char **cfg)
+{
+	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
+	UINTN size;
+	char buf[64], *s;
+	ulong w, h0, pw, ph, x, y, area, sarea;
+	int i, md, ms, dt;
+
+	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
+		return;
+	pw = ph = 0;
+	dt = edidshape(h, &pw, &ph);
+	if(memcmp(s, "auto", 4) == 0 && (s[4] == 0 || s[4] == ',')){
+		if(dt == 2){
+			w = pw;
+			h0 = ph;
+		}else if(gop->Mode->Info != nil){
+			/* no edid: the firmware's own mode, mostly the panel's */
+			w = gop->Mode->Info->HorizontalResolution;
+			h0 = gop->Mode->Info->VerticalResolution;
+		}else
+			w = h0 = 0xFFFF;
+	}else{
+		w = decval(&s);
+		if(*s++ != 'x')
+			return;
+		h0 = decval(&s);
+	}
+	if(w == 0 || h0 == 0)
+		return;
+	/* bootaspect=w:h, the panel's shape, where neither says it */
+	if((s = getconf("bootaspect=", buf)) != nil){
+		x = decval(&s);
+		if(*s++ == ':' && (y = decval(&s)) != 0 && x != 0){
+			pw = x;
+			ph = y;
+		}
+	}
+	md = ms = -1;
+	area = sarea = 0;
+	for(i=0; i<gop->Mode->MaxMode; i++){
+		info = nil;
+		if(eficall(gop->QueryMode, gop, (UINTN)i, &size, &info) || info == nil)
+			continue;
+		if(info->PixelFormat >= PixelBltOnly)
+			continue;
+		x = info->HorizontalResolution;
+		y = info->VerticalResolution;
+		if(x > w || y > h0)
+			continue;
+		if(x*y > area){
+			area = x*y;
+			md = i;
+		}
+		if(pw != 0 && x*y > sarea && x*ph+x*ph/100 >= y*pw && y*pw+y*pw/100 >= x*ph){
+			sarea = x*y;
+			ms = i;
+		}
+	}
+	/* no edid: the panel's shape is the mode's, the largest that fits */
+	if(pw == 0 && md >= 0 && eficall(gop->QueryMode, gop, (UINTN)md, &size, &info) == 0 && info != nil){
+		pw = info->HorizontalResolution;
+		ph = info->VerticalResolution;
+	}
+	if(ms >= 0 && area != w*h0)	/* not over the very size asked for */
+		md = ms;
+	if(md < 0){
+		print("gop: no mode to fit\n");
+		return;
+	}
+	if(md != gop->Mode->Mode && eficall(gop->SetMode, gop, (UINTN)md))
+		return;
+	info = gop->Mode->Info;
+	x = info->HorizontalResolution;
+	y = info->VerticalResolution;
+	if(pw != 0 && ph != 0 && pw*y != ph*x){
+		s = *cfg;
+		memmove(s, "*bootaspect=", 12), s += 12;
+		s = decfmt(s, 0, pw), *s++ = ':';
+		s = decfmt(s, 0, ph), *s++ = '\n';
+		*s = '\0';
+		*cfg = s;
+	}
+}
+
+void
 screenconf(char **cfg)
 {
 	static EFI_GUID EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID = {
@@ -195,6 +338,8 @@ screenconf(char **cfg)
 	int i, bits, depth;
 	char *s;
 
+	if(findconf("*bootscreen=") != nil)
+		return;
 	Count = 0;
 	Handles = nil;
 	if(eficall(ST->BootServices->LocateHandleBuffer,
@@ -209,9 +354,9 @@ screenconf(char **cfg)
 
 		if(gop == nil)
 			continue;
+		gopmode(Handles[i], gop, cfg);
 		if((info = gop->Mode->Info) == nil)
 			continue;
-
 		switch(info->PixelFormat){
 		default:
 			continue;	/* unsupported */
@@ -284,7 +429,8 @@ Found:
 	s = hexfmt(s, 0, gop->Mode->FrameBufferBase), *s++ = '\n';
 	*s = '\0';
 
-	print(*cfg);
+	if(!bootquiet)
+		print(*cfg);
 	*cfg = s;
 }
 
@@ -293,7 +439,7 @@ eficonfig(char **cfg)
 {
 	/* memconf(cfg); -- must be called right before unload() */
 	acpiconf(cfg);
-	screenconf(cfg);
+	/* screenconf at boot, after plan9.ini's vgasize */
 }
 
 EFI_STATUS

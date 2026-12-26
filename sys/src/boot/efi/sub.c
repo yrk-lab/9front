@@ -157,6 +157,13 @@ timeout(int ms)
 extern char *confaddr;
 static char *confend;
 
+/*
+ * bootquiet=1: plan9.ini's lines, the configuration and the loading
+ * are not shown; errors and the prompt to edit still are, and the
+ * wait for a key after plan9.ini is 0.3 s instead of 1 s
+ */
+int bootquiet;
+
 char*
 findconf(char *s)
 {
@@ -173,7 +180,7 @@ findconf(char *s)
 	return nil;
 }
 
-static char*
+char*
 getconf(char *s, char *buf)
 {
 	char *p, *e;
@@ -254,21 +261,27 @@ Loop:
 			continue;
 		*p++ = 0;
 		delconf(line);
+		if(memcmp("bootquiet", line, 10) == 0)
+			bootquiet = *p == '1';
 		s = confend;
 		memmove(confend, line, n = strlen(line)); confend += n;
 		*confend++ = '=';
 		memmove(confend, p, n = strlen(p)); confend += n;
 		*confend++ = '\n';
 		*confend = 0;
-		print(s);
+		if(f == nil)
+			print(s);
 	}
 	kern = getconf("bootfile=", path);
 
 	if(f != nil){
+		/* the file's lines, after the configuration, as they were read */
+		if(!bootquiet)
+			print(BOOTARGS);
 		close(f);
 		f = nil;
 
-		if(kern != nil && (nowait==0 || timeout(1000)))
+		if(kern != nil && (nowait==0 || timeout(bootquiet ? 300 : 1000)))
 			goto Loop;
 	}
 
@@ -382,7 +395,10 @@ bootkern(void *f)
 	/* stop device */
 	if(stop) (*stop)();
 
-	print("boot\n");
+	if(!bootquiet)
+		print("boot\n");
+	/* the mode vgasize asks for, set while the firmware still can */
+	screenconf(&confend);
 
 	memconf(findconf("*e820=")?nil:&confend);
 	unload();
