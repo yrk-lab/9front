@@ -72,7 +72,7 @@ will set the upper and lower limit for charging a battery. bat is either
 .B "all"
 for all batteries or starts with 0.
 .PP
-On Thinkpads the brightness keys are not reported by the keyboard but
+On Thinkpads since about 2016 the brightness keys are not reported by the keyboard but
 by the embedded controller;
 .I aux/acpi
 reads its events from
@@ -81,6 +81,9 @@ and writes the keys to
 .B /dev/kbdin
 (see
 .IR kbdfs (8)).
+For that it switches the machine to ACPI mode, in which a short press
+of the power button does nothing; holding it still turns the power
+off.
 .SH SOURCE
 .B /sys/src/cmd/aux/acpi.c
 .SH SEE ALSO

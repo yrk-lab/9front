@@ -139,9 +139,9 @@ out:
 
 /*
  * wait for the next event and return its number in hex.  The
- * controller's interrupt goes to the firmware unless the machine is
- * in ACPI mode, which it isn't, so look at the status port, and only
- * while someone reads.
+ * controller's interrupt is a general purpose event of ACPI, which
+ * nothing here takes, so look at the status port, and only while
+ * someone reads.  Outside ACPI mode the firmware gets there first.
  */
 static long
 eceventread(Chan*, void *a, long n, vlong)

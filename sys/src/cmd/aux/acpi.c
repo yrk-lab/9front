@@ -72,6 +72,9 @@ struct FACP {
 
 	ulong slpa;
 	ulong slpb;
+
+	ulong smicmd;
+	int acpienable;
 };
 
 enum {
@@ -81,11 +84,12 @@ enum {
 	Battery,
 	Pmctl,
 
+	SCI_EN = 0x0001,
 	SLP_EN = 0x2000,
 	SLP_TM = 0x1c00,
 };
 
-static int ec, mem, iofd[5], nbats, ntherms, thinkpad;
+static int ec, mem, iofd[5], nbats, ntherms, brightkeys;
 static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
@@ -207,16 +211,16 @@ enumtp(void *dot, void *)
 	if(i >= nelem(compat))
 		return 1;
 
-	thinkpad = 1;
-
 	if((p = amlwalk(dot, "^MHKV")) == nil)
 		return 1;
 	if(amleval(p, "", &r) < 0)
 		return 1;
 
 	switch((uint)amlint(r) >> 8){
-	case 1:
 	case 2:
+		brightkeys = 1;
+		break;
+	case 1:
 		break;
 	default:
 		return 1;
@@ -550,7 +554,37 @@ fswrite(Req *r)
 }
 
 /*
- * Thinkpads report the brightness keys as events of the embedded
+ * Until the system takes over with ACPI mode, the firmware picks up
+ * the embedded controller's events itself.
+ */
+static int
+acpimode(void)
+{
+	uchar b[2];
+	int i;
+
+	if(!facp.ok || facp.pm1aspace != IoSpace)
+		return -1;
+	for(i = 0; i < 100; i++){
+		if(pread(iofd[2], b, 2, facp.pm1a) != 2)
+			return -1;
+		if(b[0] & SCI_EN)
+			return 0;
+		if(i == 0){
+			if(facp.smicmd == 0 || facp.acpienable == 0)
+				return -1;
+			b[0] = facp.acpienable;
+			if(pwrite(iofd[1], b, 1, facp.smicmd) != 1)
+				return -1;
+		}
+		sleep(10);
+	}
+	return -1;
+}
+
+/*
+ * Thinkpads since about 2016 (version 2 of their hot key interface)
+ * report the brightness keys as events of the embedded
  * controller, not as scan codes: make keys of them.
  */
 static void
@@ -565,6 +599,8 @@ ecproc(void *)
 	&& (efd = open("#P/ecevent", OREAD)) < 0)
 		threadexits(nil);
 	if((kfd = open("/dev/kbdin", OWRITE)) < 0)
+		threadexits(nil);
+	if(acpimode() < 0)
 		threadexits(nil);
 	while((n = read(efd, buf, sizeof(buf)-1)) > 0){
 		buf[n] = 0;
@@ -674,6 +710,8 @@ threadmain(int argc, char **argv)
 			amlload(t->data, l);
 		}else if(memcmp("FACP", t->sig, 4) == 0){
 			facp.ok = 1;
+			facp.smicmd = get32(((uchar*)t) + 48);
+			facp.acpienable = *(((uchar*)t) + 52);
 			if(t->rev >= 3) {
 				/* try the ACPI 2.0 method */
 				facp.pm1aspace = *(((uchar*)t) + 172);
@@ -746,7 +784,7 @@ threadmain(int argc, char **argv)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
 
-	if(thinkpad)
+	if(brightkeys)
 		proccreate(ecproc, nil, 8192);
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);
