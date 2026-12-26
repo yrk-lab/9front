@@ -557,6 +557,18 @@ runcmd(int c)
 	}
 }
 
+/* the brightness and power keys: the machine's, whatever is on the screen */
+static int
+machinekey(char *s)
+{
+	Rune r;
+
+	if(*s != 'c')
+		return 0;
+	r = runeat(s+1);
+	return r == Kbrtdn || r == Kbrtup || r == Kpower;
+}
+
 void
 keyboardtap(void*)
 {
@@ -584,7 +596,7 @@ keyboardtap(void*)
 			}
 			if(*s == 'c')
 				scrollstop();
-			if(kbdgrab != nil){
+			if(kbdgrab != nil && (totap == nil || !machinekey(s))){
 				if(nbsendp(kbdgrab, s) != 1)
 					free(s);
 				break;

@@ -76,6 +76,7 @@ struct FACP {
 	ulong smicmd;
 	int acpienable;
 	ulong pm1sts;
+	ulong pm1en;
 };
 
 enum {
@@ -629,7 +630,8 @@ ecproc(void *a)
 
 /*
  * In ACPI mode the power button only sets a status bit: make a key
- * of that too.  A one written clears the bit.
+ * of that too.  A one written clears the bit.  Some machines set it
+ * only while the button is enabled.
  */
 static void
 powerproc(void *a)
@@ -639,6 +641,10 @@ powerproc(void *a)
 
 	threadsetname("powerproc");
 	kfd = (int)(uintptr)a;
+	if(facp.pm1en != facp.pm1sts && pread(iofd[2], b, 2, facp.pm1en) == 2){
+		b[1] |= PWRBTN>>8;
+		pwrite(iofd[2], b, 2, facp.pm1en);
+	}
 	for(first = 1; pread(iofd[2], b, 2, facp.pm1sts) == 2; first = 0){
 		if(b[1] & PWRBTN>>8){
 			b[0] = 0;
@@ -758,6 +764,7 @@ threadmain(int argc, char **argv)
 		}else if(memcmp("FACP", t->sig, 4) == 0){
 			facp.ok = 1;
 			facp.pm1sts = get32(((uchar*)t) + 56);
+			facp.pm1en = facp.pm1sts + *(((uchar*)t) + 88)/2;
 			facp.smicmd = get32(((uchar*)t) + 48);
 			facp.acpienable = *(((uchar*)t) + 52);
 			if(t->rev >= 3) {
