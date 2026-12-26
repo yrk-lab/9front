@@ -44,6 +44,22 @@ isgen8(Pcidev *pci)
 	return 0;
 }
 
+/* those whose panel hangs off a transcoder of its own, eDP, not its pipe's */
+static int
+hasedp(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x0412:	/* Haswell HD Graphics 4600 */
+	case 0x041a:
+	case 0x0a16:	/* Haswell HD Graphics 4400 */
+	case 0x0a06:
+	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * The cursor image's pages. A page in the first megabyte is no good:
  * Sandy Bridge's display was seen to scan the video BIOS there, not
@@ -291,6 +307,14 @@ igfxblank(VGAscr *scr, int blank)
 	case 0x1616:	/* BDW */
 		off = 0xC7204;
 		break;
+
+	case 0x1916:	/* SKL */
+		/* the light alone: a DisplayPort panel without power needs its link trained again */
+		if(blank)
+			scr->mmio[0xC7204/4] &= ~0x4;
+		else
+			scr->mmio[0xC7204/4] |= 0x4;
+		return;
 	}
 
 	/* toggle PP_CONTROL backlight & power state */
@@ -614,7 +638,7 @@ igfxdrawinit(VGAscr *scr)
 	if(mmio == nil)
 		return;
 	clkinit(scr);
-	if(scr->gscreen->depth != 32)
+	if(scr->gscreen->depth != 32 || isgen8(scr->pci))
 		return;
 	start = mmio[Rstart] & ~0xFFF;
 	if((mmio[Rctl] & 0x1FF001) != 1
@@ -698,6 +722,7 @@ igfxcurregs(VGAscr* scr, int pipe)
 	case 0x0a16:	/* Haswell HD Graphics 4400 */
 	case 0x0a06:
 	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
 		if(pipe > 3)
 			return nil;
 		if(pipe == 3)
@@ -798,6 +823,8 @@ igfxcurshow(VGAscr* scr, u32int *r, int i, int on)
 	curon[i] = on;
 	if(on && isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
 		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
+	else if(on && scr->pci->did == 0x1916)	/* 64×64 ARGB; no pipe select */
+		r[CURCTL] = 0x27;
 	else if(on)
 		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
 	else
@@ -839,7 +866,7 @@ static int
 igfxblankleft(Point org)
 {
 	VGAscr *scr;
-	u32int *r;
+	u32int *r, *t;
 	int i, l;
 
 	scr = &vgascreen[0];
@@ -847,12 +874,15 @@ igfxblankleft(Point org)
 		return -1;
 	for(i=0; i<NPIPE && i<3; i++){
 		r = (u32int*)scr->mmio + i*0x1000/4;
-		if((r[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), org))
+		t = r;
+		if((t[0x70008/4] & 1<<31) == 0 && i == 0 && hasedp(scr->pci))
+			t = (u32int*)scr->mmio + 0xF000/4;	/* the panel's, on pipe A */
+		if((t[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), org))
 			continue;
-		l = (r[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
+		l = (t[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
 		l -= r[0x70000/4] & 0x1FFF;		/* PIPExDSL, 0 is the picture's first */
 		if(l <= 0)
-			l += (r[0x6000C/4]>>16 & 0x1FFF) + 1;	/* VTOTAL_x */
+			l += (t[0x6000C/4]>>16 & 0x1FFF) + 1;	/* VTOTAL_x */
 		return l;
 	}
 	return -1;

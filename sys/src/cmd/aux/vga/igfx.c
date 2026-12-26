@@ -28,6 +28,7 @@ enum {
 	TypeSNB,		/* Sandy Bridge (unfinished) */
 	TypeIVB,		/* Ivy Bridge */
 	TypeHSW,		/* Haswell */
+	TypeSKL,		/* Skylake: keeps the firmware's mode */
 };
 
 enum {
@@ -122,12 +123,20 @@ struct Plane {
 
 	Reg	pos;
 	Reg	size;
+
+	/* SKL */
+	Reg	buf;		/* PLANE_BUF_CFG: its share of the display buffer */
+	Reg	wm[8];		/* PLANE_WM: watermarks, by the memory's sleep depth */
 };
 
 struct Curs {
 	Reg	cntr;
 	Reg	base;
 	Reg	pos;
+
+	/* SKL */
+	Reg	buf;
+	Reg	wm[8];
 };
 
 struct Pipe {
@@ -292,6 +301,7 @@ snarftrans(Igfx *igfx, Trans *t, u32int o)
 		t->ln[1] = snarfreg(igfx, o + 0x4c);
 		break;
 	case TypeHSW:
+	case TypeSKL:
 		t->dm[0] = snarfreg(igfx, o + 0x30);
 		t->dn[0] = snarfreg(igfx, o + 0x34);
 		t->lm[0] = snarfreg(igfx, o + 0x40);
@@ -310,6 +320,7 @@ static void
 snarfpipe(Igfx *igfx, int x)
 {
 	u32int o;
+	int i;
 	Pipe *p;
 
 	p = &igfx->pipe[x];
@@ -317,7 +328,7 @@ snarfpipe(Igfx *igfx, int x)
 	o = x == 3 ? 0x6F000 : 0x60000 + x*0x1000;
 	snarftrans(igfx, p, o);
 
-	if(igfx->type != TypeHSW || x != 3)
+	if(x != 3)
 		p->src = snarfreg(igfx, o + 0x0001C);
 
 	switch(igfx->type){
@@ -329,6 +340,22 @@ snarfpipe(Igfx *igfx, int x)
 			p->src = snarfreg(igfx, 0x6001C);
 		}else
 			p->clksel = snarfreg(igfx, 0x46140 + x*4);
+		break;
+	case TypeSKL:
+		p->dpctl = snarfreg(igfx, o + 0x400);	/* TRANS_DDI_FUNC_CTL_x */
+		if(x == 3){
+			switch(p->dpctl.v>>12 & 7){	/* the pipe that feeds it */
+			case 5:
+				x = 1;
+				break;
+			case 6:
+				x = 2;
+				break;
+			default:
+				x = 0;
+			}
+			p->src = snarfreg(igfx, 0x6001C + x*0x1000);
+		}
 		break;
 	case TypeILK:
 	case TypeSNB:
@@ -357,6 +384,26 @@ snarfpipe(Igfx *igfx, int x)
 	case TypeG45:
 		p->dpll = &igfx->dpll[x & 1];
 		break;
+	}
+
+	if(igfx->type == TypeSKL){
+		o = x*0x1000;
+		p->dsp->cntr	= snarfreg(igfx, 0x70180 + o);
+		p->dsp->stride	= snarfreg(igfx, 0x70188 + o);
+		p->dsp->pos	= snarfreg(igfx, 0x7018C + o);
+		p->dsp->size	= snarfreg(igfx, 0x70190 + o);
+		p->dsp->surf	= snarfreg(igfx, 0x7019C + o);
+		p->dsp->tileoff	= snarfreg(igfx, 0x701A4 + o);
+		p->dsp->buf	= snarfreg(igfx, 0x7027C + o);
+		p->cur->cntr	= snarfreg(igfx, 0x70080 + o);
+		p->cur->base	= snarfreg(igfx, 0x70084 + o);
+		p->cur->pos	= snarfreg(igfx, 0x70088 + o);
+		p->cur->buf	= snarfreg(igfx, 0x7017C + o);
+		for(i=0; i<nelem(p->dsp->wm); i++){
+			p->dsp->wm[i] = snarfreg(igfx, 0x70240 + o + 4*i);
+			p->cur->wm[i] = snarfreg(igfx, 0x70140 + o + 4*i);
+		}
+		return;
 	}
 
 	/* display plane */
@@ -404,6 +451,9 @@ devtype(Igfx*igfx)
 	case 0x0412:	/* HD 4600 - 4th Gen Core */
 	case 0x041a:	/* HD 4600 - Xeon E3-1200v3 Core */
 		return TypeHSW;
+	case 0x1916:	/* HD 520 - 6th Gen Core (ULT) */
+		igfx->isult = 1;
+		return TypeSKL;
 	case 0x0166:	/* 3rd Gen Core - ThinkPad X230 */
 	case 0x0152:	/* 2nd/3rd Gen Core - Core-i3 */
 		return TypeIVB;
@@ -472,7 +522,7 @@ dspinfo(Vga *vga, Igfx *igfx)
 	int x, d;
 	Dp *dp;
 
-	if(igfx->adpa.a != 0 && igfx->type != TypeHSW){
+	if(igfx->adpa.a != 0 && igfx->type != TypeHSW && igfx->type != TypeSKL){
 		vga->dspname[PortVGA] = "vga";
 		if(igfx->adpa.v & 1<<31)
 			vga->dspon |= 1<<PortVGA;
@@ -501,7 +551,7 @@ dspinfo(Vga *vga, Igfx *igfx)
 		if(dp->auxctl.a == 0 && vga->edid[x] == nil)
 			continue;
 		vga->dspname[x] = dp->hdmi ? hdminame[d] : dpname[d];
-		if(igfx->type == TypeHSW){
+		if(igfx->type == TypeHSW || igfx->type == TypeSKL){
 			if(dp->bufctl.v & 1<<31)
 				vga->dspon |= 1<<x;
 		}else if((dp->ctl.v & 1<<31) != 0 || d > 0 && (igfx->hdmi[d].ctl.v & 1<<31) != 0)
@@ -656,6 +706,21 @@ snarf(Vga* vga, Ctlr* ctlr)
 
 		goto PCHcommon;
 
+	case TypeSKL:
+		igfx->npipe = 4;	/* A,B,C,eDP */
+
+		/* the panel's port only: B and C need their power wells first */
+		igfx->dp[0].bufctl	= snarfreg(igfx, 0x64000);
+		igfx->dp[0].ctl		= snarfreg(igfx, 0x64040);
+		igfx->dp[0].auxctl	= snarfreg(igfx, 0x64010);
+		for(y=0; y<nelem(igfx->dp[0].auxdat); y++)
+			igfx->dp[0].auxdat[y] = snarfreg(igfx, 0x64014 + 4*y);
+
+		igfx->ppstatus		= snarfreg(igfx, 0xC7200);
+		igfx->ppcontrol		= snarfreg(igfx, 0xC7204);
+		igfx->vgacntrl		= snarfreg(igfx, 0x41000);
+		break;
+
 	PCHcommon:
 		igfx->rawclkfreq	= snarfreg(igfx, 0xC6204);
 
@@ -712,6 +777,9 @@ snarf(Vga* vga, Ctlr* ctlr)
 
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
+
+		if(igfx->type == TypeSKL && x != PortDPA)
+			continue;
 
 		/* on the G45 type, the slots of ports B and C are SDVO's */
 		if(igfx->type == TypeG45 && (x == PortDPB || x == PortDPC)){
@@ -1709,6 +1777,92 @@ mirrormode(Vga *vga, int port, Mode *m, int scale)
 
 static int	samemode(Igfx*);
 
+/*
+ * Skylake: the firmware set the mode (or a kernel before this one
+ * kept it), and only that one can be had: the pipe that shows it
+ * stays as it is.  But the firmware leaves the cursor no part of the
+ * display buffer, and without one it does not show: it gets the last
+ * 32 blocks of the plane's, as many as Linux gives it.  Both take
+ * pixels at the same rate, so the plane's watermarks do for it.
+ */
+enum {
+	Curblocks	= 32,
+	Wmon		= 1<<31,
+};
+
+static void
+initskl(Vga *vga, Ctlr *ctlr)
+{
+	Igfx *igfx;
+	Mode *m;
+	Pipe *p;
+	int i, x, w, h, start, end;
+
+	igfx = vga->private;
+	m = vga->mode;
+	p = nil;
+	for(x=0; x<igfx->npipe; x++)
+		if(igfx->pipe[x].conf.v & 1<<31){
+			if(p != nil)
+				error("%s: more than one display is on\n", ctlr->name);
+			p = &igfx->pipe[x];
+		}
+	if(p == nil)
+		error("%s: no display is on\n", ctlr->name);
+
+	w = (p->src.v>>16 & 0x1FFF) + 1;
+	h = (p->src.v & 0xFFF) + 1;
+	if(m->x != w || m->y != h || vga->virtx != w || vga->virty != h)
+		error("%s: only the firmware's mode, %dx%d, can be set\n", ctlr->name, w, h);
+	if((p->dsp->cntr.v & (1<<31 | 15<<24 | 7<<10)) != (1<<31 | 4<<24)
+	|| (p->dsp->stride.v & 0x3FF)*64 != w*4
+	|| (p->dsp->surf.v & ~0xFFF) != 0 || p->dsp->tileoff.v != 0)
+		error("%s: the firmware's framebuffer is not a plain one\n", ctlr->name);
+
+	/* first and last block */
+	start = p->dsp->buf.v & 0x3FF;
+	end = p->dsp->buf.v>>16 & 0x3FF;
+	if((p->cur->buf.v>>16 & 0x3FF) == 0){
+		p->cur->buf.v = end<<16 | end-Curblocks+1;
+		end -= Curblocks;
+		p->dsp->buf.v = end<<16 | start;
+		for(i=0; i<nelem(p->dsp->wm); i++){
+			if((p->dsp->wm[i].v & 0x3FF) >= Curblocks || (p->dsp->wm[i].v & 0x3FF) > end-start)
+				p->dsp->wm[i].v &= ~Wmon;
+			p->cur->wm[i].v = p->dsp->wm[i].v;
+		}
+		if((p->dsp->wm[0].v & Wmon) == 0)
+			error("%s: no room for the cursor in the display buffer\n", ctlr->name);
+	}
+	p->cur->cntr.v = 0;
+	ctlr->flag |= Finit;
+}
+
+static void
+loadskl(Igfx *igfx)
+{
+	Pipe *p;
+	int i, x;
+
+	for(x=0; x<igfx->npipe; x++){
+		p = &igfx->pipe[x];
+		if((p->conf.v & 1<<31) == 0)
+			continue;
+		/* the cursor off, the plane out of its blocks, then the cursor's */
+		loadreg(igfx, p->cur->cntr);
+		wr(igfx, p->cur->base.a, 0);	/* arm */
+		for(i=0; i<nelem(p->dsp->wm); i++)
+			loadreg(igfx, p->dsp->wm[i]);
+		loadreg(igfx, p->dsp->buf);
+		loadreg(igfx, p->dsp->surf);	/* arm */
+		sleep(50);			/* a frame */
+		for(i=0; i<nelem(p->cur->wm); i++)
+			loadreg(igfx, p->cur->wm[i]);
+		loadreg(igfx, p->cur->buf);
+		wr(igfx, p->cur->base.a, 0);	/* arm */
+	}
+}
+
 static void
 init(Vga* vga, Ctlr* ctlr)
 {
@@ -1722,6 +1876,10 @@ init(Vga* vga, Ctlr* ctlr)
 		error("%s: unsupported color depth %d\n", ctlr->name, m->z);
 
 	igfx = vga->private;
+	if(igfx->type == TypeSKL){
+		initskl(vga, ctlr);
+		return;
+	}
 
 	/* disable vga */
 	igfx->vgacntrl.v |= (1<<31);
@@ -1939,6 +2097,8 @@ show(Vga* vga, Ctlr*)
 	int x;
 
 	igfx = vga->private;
+	if(igfx->type == TypeSKL)
+		return;
 	for(x = 0; x < igfx->npipe; x++){
 		p = &igfx->pipe[x];
 		if((p->conf.v & 1<<31) == 0)
@@ -2421,6 +2581,11 @@ load(Vga* vga, Ctlr* ctlr)
 	int x, y, keep;
 
 	igfx = vga->private;
+	if(igfx->type == TypeSKL){
+		loadskl(igfx);
+		ctlr->flag |= Fload;
+		return;
+	}
 
 	/*
 	 * the mode is set already: leave the pipes and ports on.  Not
@@ -2710,11 +2875,15 @@ dumppipe(Igfx *igfx, int x)
 	dumpreg(name, "leftsurf", p->dsp->leftsurf);
 	dumpreg(name, "pos", p->dsp->pos);
 	dumpreg(name, "size", p->dsp->size);
+	dumpreg(name, "buf", p->dsp->buf);
+	dumpreg(name, "wm0", p->dsp->wm[0]);
 
 	snprint(name, sizeof(name), "%s cur %c", igfx->ctlr->name, 'a'+x);
 	dumpreg(name, "cntr", p->cur->cntr);
 	dumpreg(name, "base", p->cur->base);
 	dumpreg(name, "pos", p->cur->pos);
+	dumpreg(name, "buf", p->cur->buf);
+	dumpreg(name, "wm0", p->cur->wm[0]);
 }
 
 static void
@@ -2874,6 +3043,12 @@ dpauxio(Igfx *igfx, Dp *dp, uchar buf[20], int len)
 		wr(igfx, dp->auxdat[i].a, w);
 	}
 
+	if(igfx->type == TypeSKL){
+		/* no divider; sync pulses: 18 for a fast wake, 32 */
+		w = 1<<30 | 1<<28 | 1<<25 | 17<<5 | 31;
+		goto Send;
+	}
+
 	/* 2X Bit Clock divider */
 	w = ((dp == &igfx->dp[0]) ? igfx->cdclk : (igfx->rawclkfreq.v & 0x3ff)) >> 1;
 	if(w < 1 || w > 0x3fd){
@@ -2883,12 +3058,13 @@ dpauxio(Igfx *igfx, Dp *dp, uchar buf[20], int len)
 
 	/* hack: slow down a bit */
 	w += 2;
-
-	w |= 1<<31;	/* SendBusy */
 	w |= 1<<29;	/* interrupt disabled */
+	w |= 5<<16;	/* precharge time (5*2 = 10µs) */
+
+Send:
+	w |= 1<<31;	/* SendBusy */
 	w |= 3<<26;	/* timeout 1600µs */
 	w |= len<<20;	/* send bytes */
-	w |= 5<<16;	/* precharge time (5*2 = 10µs) */
 	wr(igfx, dp->auxctl.a, w);
 
 	t = 0;
