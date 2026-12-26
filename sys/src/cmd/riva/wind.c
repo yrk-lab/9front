@@ -1501,10 +1501,36 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 			freeimage(i);
 			break;
 		}
+		w->parked = 0;
 		w->screenr = r;
 		wmonfix(w);
 		wclosewin(w);
 		wresize(w, i);
+		wsetcursor(w, FALSE);
+		break;
+	case Parked:
+		/*
+		 * the window moved off the screen, r empty, or back to r,
+		 * as it is: its program is not told and draws on
+		 */
+		if(w->deleted || w->i == nil)
+			break;
+		w->screenr = r;
+		if(!rectXrect(r, view->r)){
+			originwindow(w->i, w->i->r.min, view->r.max);
+			flushimage(display, 1);
+			break;
+		}
+		w->parked = 0;
+		originwindow(w->i, w->i->r.min, r.min);
+		wmonfix(w);
+		topwindow(w->i);
+		wborder(w);
+		bartop();
+		wcomp(w);
+		barchanged();
+		flushimage(display, 1);
+		w->topped = ++topped;
 		wsetcursor(w, FALSE);
 		break;
 	case Topped:
