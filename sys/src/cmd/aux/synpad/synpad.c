@@ -53,6 +53,9 @@ struct Finger
 	int	id;		/* the pad's */
 	int	x;
 	int	y;
+	int	dx;		/* what its first step was off, see track */
+	int	dy;
+	int	fresh;		/* 2: landed now, 1: in the last report */
 	int	seen;		/* in the newest report */
 	vlong	t;		/* when it last was, ms */
 };
@@ -325,10 +328,10 @@ report(void)
 		s->abs = 3;
 		/*
 		 * both in units of the width, as a mm is as many
-		 * steps either way; y goes up
+		 * steps either way, from the middle; y goes up
 		 */
-		s->x = ((vlong)finger[i].x << 31) / (maxx+1);
-		s->y = ((vlong)(maxy - finger[i].y) << 31) / (maxx+1);
+		s->x = ((vlong)(finger[i].x + finger[i].dx - maxx/2) << 31) / (maxx+1);
+		s->y = ((vlong)(maxy/2 - finger[i].y - finger[i].dy) << 31) / (maxx+1);
 		s++;
 	}
 	r.ns = s - r.s;
@@ -344,7 +347,10 @@ dist(Finger *f, int x, int y)
 /*
  * The pad numbers the fingers, but when three swipe fast one may
  * be missing for a report or two and come back as another: give
- * them numbers that last, by where they are.  Returns whether the
+ * them numbers that last, by where they are.  Where a finger is
+ * said to land can be a mm off, and is right from the next report
+ * on: that step is no travel, or a tap would move the pointer.
+ * Returns whether the
  * report is one to pass on, or a finger may still come back.
  */
 static int
@@ -394,10 +400,19 @@ track(uchar *b, vlong now)
 				for(g = finger; g < finger+nelem(finger)-1; g++)
 					if(!g->on)
 						break;
-			g->on = g->seen = 1;
+			if(!g->on){
+				g->on = 1;
+				g->fresh = 2;
+				g->dx = g->dy = 0;
+			}
+			g->seen = 1;
 			of[i] = g;
 		}
 		f = of[i];
+		if(f->fresh > 0 && --f->fresh == 0){
+			f->dx = f->x - x[i];
+			f->dy = f->y - y[i];
+		}
 		f->id = i;
 		f->x = x[i];
 		f->y = y[i];
