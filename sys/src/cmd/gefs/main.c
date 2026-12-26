@@ -189,6 +189,7 @@ initfs(vlong cachesz, int rdonly)
 	aswapl(&fs->rdonly, rdonly);
 	fs->lrurz.l = &fs->lrulk;
 	fs->syncrz.l = &fs->synclk;
+	fs->truncrz.l = &fs->mutlk;
 	fs->bfreerz.l = &fs->bfreelk;
 	fs->noauth = noauth;
 	fs->cmax = cachesz/Blksz;

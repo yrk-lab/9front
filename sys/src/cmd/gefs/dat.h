@@ -433,6 +433,7 @@ struct Arange {
 
 struct Amsg {
 	int	op;
+	Amsg	*next;		/* held by the sweeper */
 	union {
 		/* AOsync, AOhalt: no data */
 		struct {	/* AOsnap */
@@ -600,6 +601,8 @@ struct Gefs {
 	int	noflush;	/* the device can't flush its cache */
 	Along	rdonly;
 	Along	halting;
+	int	sweepfull;	/* the sweeper is out of space */
+	Rendez	truncrz;	/* the mutator, waiting for the sweeper */
 	Along	wrerr;		/* a write was lost: commit no more */
 	int	noauth;
 
@@ -679,7 +682,6 @@ struct Dent {
 	Key;
 	Xdir;
 	Dent	*next;
-	Rendez	truncrz;
 	vlong	up;
 	Along	ref;
 	int	trunc;
