@@ -31,6 +31,19 @@ isgen3(Pcidev *pci)
 	return 0;
 }
 
+/* Gen8 and later (Broadwell, Skylake): entries in the GTT are 64 bits wide */
+static int
+isgen8(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
+	case 0x3185:	/* Gemini Lake UHD 600 */
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * The cursor image's pages. A page in the first megabyte is no good:
  * Sandy Bridge's display was seen to scan the video BIOS there, not
@@ -60,8 +73,10 @@ curbuf(void)
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
-	int i, n;
-	u32int pa, *buf, *gtt, *p, *e;
+	int i, n, wide;
+	uvlong pa, e;
+	void *buf;
+	uchar *gtt;
 
 	if(isgen3(pci)){
 		if((buf = curbuf()) == nil){
@@ -71,16 +86,19 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 		return PADDR(buf);
 	}
 	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
-	gtt = (u32int*)((uchar*)mmio + pci->mem[0].size/2);
-	p = gtt + n;
+	gtt = (uchar*)mmio + pci->mem[0].size/2;
+	wide = isgen8(pci);
+	pa = (wide ? ((uvlong*)gtt)[0] : ((u32int*)gtt)[0]) & ~0xFFFULL;
 
 	/*
 	 * the firmware maps stolen memory linearly into the aperture:
 	 * if that reaches its last 16K, the image can stay there.
 	 */
-	for(i=0; i<4; i++)
-		if((p[i] & 1) == 0 || (p[i] & ~0xFFF) != (gtt[0] & ~0xFFF) + ((n+i)<<12))
+	for(i=0; i<4; i++){
+		e = wide ? ((uvlong*)gtt)[n+i] : ((u32int*)gtt)[n+i];
+		if((e & 1) == 0 || (e & ~0xFFFULL) != pa + ((uvlong)(n+i)<<12))
 			break;
+	}
 	if(i == 4)
 		return (uintptr)n << 12;
 
@@ -89,9 +107,16 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 		print("igfx: no memory for cursor image\n");
 		return 0;
 	}
+	pa = PADDR(buf);
+	if(wide){
+		for(i=0; i<4; i++, pa+=1<<12)
+			((uvlong*)gtt)[n+i] = pa | 1;
+		*(u32int*)((uchar*)mmio + 0x101008) = 1;	/* flush the GTT's TLB */
+		return (uintptr)n << 12;
+	}
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
-	for(e=p+4, pa=PADDR(buf); p<e; p++, pa+=1<<12)
-		*p = pa | 1;
+	for(i=0; i<4; i++, pa+=1<<12)
+		((u32int*)gtt)[n+i] = pa | 1;
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
 	return (uintptr)n << 12;
 }

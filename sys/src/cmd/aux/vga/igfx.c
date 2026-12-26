@@ -2199,20 +2199,63 @@ loadblitring(Igfx *igfx, Mode *m)
 	wr(igfx, 0x2203C, 1);		/* one page, on */
 }
 
+/* Gen8 and later: entries in the GTT are 64 bits wide */
+static int
+widegtt(Igfx *igfx)
+{
+	switch(igfx->pci->did){
+	case 0x1616:
+	case 0x1916:
+	case 0x3185:
+		return 1;
+	}
+	return 0;
+}
+
+static uvlong
+getgtt(Igfx *igfx, int i)
+{
+	uchar *gtt;
+
+	gtt = (uchar*)igfx->mmio + igfx->pci->mem[0].size/2;
+	return widegtt(igfx) ? ((uvlong*)gtt)[i] : ((u32int*)gtt)[i];
+}
+
+static void
+putgtt(Igfx *igfx, int i, uvlong e)
+{
+	uchar *gtt;
+
+	gtt = (uchar*)igfx->mmio + igfx->pci->mem[0].size/2;
+	if(widegtt(igfx))
+		((uvlong*)gtt)[i] = e;
+	else
+		((u32int*)gtt)[i] = e;
+}
+
+static void
+flushgtt(Igfx *igfx)
+{
+	if(widegtt(igfx))
+		wr(igfx, 0x101008, 1);
+	else
+		wr(igfx, 0x2170, 0);	/* flush write buffers */
+}
+
 void
 checkgtt(Igfx *igfx, Mode *m)
 {
 	int fd, c;
 	ulong n;
 	char buf[64], *fl[5];
-	u32int i, j, pa, nilpte, *gtt;
+	u32int i, j;
+	uvlong pa, nilpte;
 
 	if(igfx->mmio == nil)
 		return;
-	gtt = (u32int*)((uchar*)igfx->mmio + igfx->pci->mem[0].size/2);
-	pa = (gtt[0] & ~((1<<12)-1)) + (1<<12) | 1;
+	pa = (getgtt(igfx, 0) & ~0xFFFULL) + (1<<12) | 1;
 	for(i=1; i<64*1024/4-4; i++, pa+=1<<12)
-		if((gtt[i] & ~((1<<11)-1<<1)) != pa)
+		if((getgtt(igfx, i) & ~0xFFEULL) != pa)
 			break;
 	if(i == 1)
 		return;
@@ -2223,15 +2266,15 @@ checkgtt(Igfx *igfx, Mode *m)
 		return;
 
 	/* unmap pages past stolen memory */
-	nilpte = gtt[64*1024/4-5];
-	wr(igfx, 0x2170, 0);	/* flush write buffers */
+	nilpte = getgtt(igfx, 64*1024/4-5);
+	flushgtt(igfx);
 	for(j=i; j<64*1024/4-5; j++){
-		if((gtt[j] & 1) == 0 || (gtt[j] & ~((1<<11)-1<<1)) == pa)
+		if((getgtt(igfx, j) & 1) == 0 || (getgtt(igfx, j) & ~0xFFEULL) == pa)
 			break;
-		pa = gtt[j];
-		gtt[j] = nilpte;
+		pa = getgtt(igfx, j);
+		putgtt(igfx, j, nilpte);
 	}
-	wr(igfx, 0x2170, 0);	/* flush write buffers */
+	flushgtt(igfx);
 
 	trace("%s: mapping %lud additional bytes for requested mode\n", igfx->ctlr->name, n - (i<<12));
 	snprint(buf, sizeof buf, "#g/igfxtra");
@@ -2259,15 +2302,15 @@ checkgtt(Igfx *igfx, Mode *m)
 	close(fd);
 	buf[c-1] = 0;
 	if(getfields(buf, fl, nelem(fl), 0, " ") != nelem(fl)
-	|| (pa = strtoul(fl[4], nil, 16)) == 0){
+	|| (pa = strtoull(fl[4], nil, 16)) == 0){
 		werrstr("invalid physical base address");
 		goto err;
 	}
 	n >>= 12;
-	wr(igfx, 0x2170, 0);	/* flush write buffers */
+	flushgtt(igfx);
 	for(; i<n; i++, pa+=1<<12)
-		gtt[i] = pa | 1;
-	wr(igfx, 0x2170, 0);	/* flush write buffers */
+		putgtt(igfx, i, pa | 1);
+	flushgtt(igfx);
 	return;
 err:
 	trace("%s: checkgtt: %r\n", igfx->ctlr->name);
