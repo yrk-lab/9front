@@ -2077,13 +2077,26 @@ delete(void)
 void
 confirmexit(void)
 {
+	if(confirmclick(3))
+		send(exitchan, nil);
+}
+
+/*
+ * the confirm cursor until a click: 1 if it was of button but
+ * alone, 0 for another button or a key
+ */
+int
+confirmclick(int but)
+{
 	Channel *k;
 	char *s;
-	int ok;
+	int ok, obut;
 	Alt alts[3];
 
+	obut = menubut;
+	menubut = 1<<(but-1);
 	menuing = TRUE;
-	riosetcursor(&confirmcursor);
+	riosetcursor(but == 1? &confirm1cursor : &confirmcursor);
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
 	while(mouse->buttons)
@@ -2121,8 +2134,8 @@ confirmexit(void)
 	chanfree(k);
 	riosetcursor(nil);
 	menuing = FALSE;
-	if(ok)
-		send(exitchan, nil);
+	menubut = obut;
+	return ok;
 }
 
 /*
