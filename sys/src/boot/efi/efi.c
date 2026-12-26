@@ -252,11 +252,13 @@ gopmode(EFI_HANDLE h, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, char **cfg)
 		if(dt == 2){
 			w = pw;
 			h0 = ph;
-		}else if(gop->Mode->Info != nil){
+		}else if(gop->Mode->Info != nil
+		&& gop->Mode->Info->HorizontalResolution > 640
+		&& gop->Mode->Info->VerticalResolution > 480){
 			/* no edid: the firmware's own mode, mostly the panel's */
 			w = gop->Mode->Info->HorizontalResolution;
 			h0 = gop->Mode->Info->VerticalResolution;
-		}else
+		}else	/* or only its 640x480: the largest */
 			w = h0 = 0xFFFF;
 	}else{
 		w = decval(&s);
