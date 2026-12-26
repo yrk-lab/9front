@@ -82,7 +82,10 @@ struct Umsc
 	/* partitions */
 	Part part[Maxparts];
 
+	/* raw's own: data and part requests come between its phases */
 	uchar 	rawcmd[16];
+	long	nrawcmd;
+	int	rawstatus;
 	uchar	phase;
 	char	*inq;
 	Ums	*ums;

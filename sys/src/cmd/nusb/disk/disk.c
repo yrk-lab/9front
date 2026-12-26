@@ -701,6 +701,20 @@ setup(Umsc *lun, Part *p, char *data, int count, vlong offset)
 	return count;
 }
 
+static int
+rawrequest(Umsc *lun, char *data, long count, int write)
+{
+	ScsiPtr c, d;
+
+	c.p = lun->rawcmd;
+	c.count = lun->nrawcmd;
+	c.write = 1;
+	d.p = (uchar*)data;
+	d.count = count;
+	d.write = write;
+	return umsrequest(lun, &c, &d, &lun->rawstatus);
+}
+
 /*
  * Upon SRread/SRwrite errors we assume the medium may have changed,
  * and ask again for the capacity of the media.
@@ -756,10 +770,7 @@ dread(Req *req)
 			respond(req, "phase error");
 			break;
 		case Pdata:
-			lun->data.p = data;
-			lun->data.count = count;
-			lun->data.write = 0;
-			count = umsrequest(lun,&lun->cmd,&lun->data,&lun->status);
+			count = rawrequest(lun, data, count, 0);
 			lun->phase = Pstatus;
 			if(count < 0){
 				lun->lbsize = 0;  /* medium may have changed */
@@ -771,7 +782,7 @@ dread(Req *req)
 			}
 			break;
 		case Pstatus:
-			n = snprint(buf, sizeof buf, "%11.0ud ", lun->status);
+			n = snprint(buf, sizeof buf, "%11.0ud ", lun->rawstatus);
 			if(n < count)
 				count = n;
 			lun->phase = Pcmd;
@@ -865,18 +876,13 @@ dwrite(Req *req)
 				break;
 			}
 			memmove(lun->rawcmd, data, count);
-			lun->cmd.p = lun->rawcmd;
-			lun->cmd.count = count;
-			lun->cmd.write = 1;
+			lun->nrawcmd = count;
 			lun->phase = Pdata;
 			req->ofcall.count = count;
 			respond(req, nil);
 			break;
 		case Pdata:
-			lun->data.p = data;
-			lun->data.count = count;
-			lun->data.write = 1;
-			count = umsrequest(lun,&lun->cmd,&lun->data,&lun->status);
+			count = rawrequest(lun, data, count, 1);
 			lun->phase = Pstatus;
 			if(count < 0){
 				lun->lbsize = 0;  /* medium may have changed */

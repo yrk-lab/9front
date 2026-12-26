@@ -24,7 +24,7 @@ fn showlocaldevs{
 			switch($i){
 			case ctl raw log led smart
 				;
-			case plan9 nvram swap
+			case plan9 *nvram swap
 				echo $p
 			case *
 				showlocaldev $p `{fstype $p}
@@ -40,8 +40,31 @@ fn showlocaldevs{
 	}
 }
 
+# the name of a disk depends on where it is plugged in, so
+# a partition can be given as a pattern, as in /dev/sd*/fs,
+# as long as only one matches.
+fn findpart{
+	part=$1
+	if(~ $1 *'*'*){
+		eval 'part=('$1')'
+		if(! test -e $part(1)){
+			echo no partition matches $1 >[1=2]
+			part=()
+		}
+		if not if(! ~ $#part 1){
+			echo more than one partition matches $1: $part >[1=2]
+			part=()
+		}
+	}
+}
+
 fn configlocal{
 	diskparts
+	if(~ $#nvram 1){
+		findpart $nvram
+		if(~ $#part 1)
+			nvram=$part
+	}
 }
 
 fn bootfs{
@@ -53,6 +76,9 @@ fn connectlocal{
 		echo local method needs an argument
 	}
 	if not {
+		findpart $1
+		~ $#part 1 || fatal cannot find the root file system
+		*=($part $*(2-))
 		if(test -f $1)
 			t=`{fstype $1}
 		if not {

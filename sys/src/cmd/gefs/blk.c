@@ -46,6 +46,35 @@ syncblk(Blk *b)
 	setflag(b, 0, Bdirty);
 }
 
+/*
+ * SYNCHRONIZE CACHE: the drive may still hold in its
+ * cache writes it has said are done, and may write them
+ * in any order.  A drive that refuses is not asked again.
+ */
+void
+flushdev(void)
+{
+	uchar cmd[10];
+	char buf[32];
+	int n;
+
+	if(fs->rawfd < 0)
+		return;
+	memset(cmd, 0, sizeof(cmd));
+	cmd[0] = 0x35;
+	werrstr("bad status");
+	if(write(fs->rawfd, cmd, sizeof(cmd)) == sizeof(cmd)
+	&& write(fs->rawfd, buf, 0) >= 0
+	&& (n = read(fs->rawfd, buf, sizeof(buf)-1)) > 0){
+		buf[n] = 0;
+		if(atoi(buf) == 0)
+			return;
+	}
+	fprint(2, "gefs: drive cache is not flushed: %r\n");
+	close(fs->rawfd);
+	fs->rawfd = -1;
+}
+
 static void
 readblk(Blk *b, Bptr bp, int flg, uintptr)
 {
