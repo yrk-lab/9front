@@ -2096,7 +2096,7 @@ confirmclick(int but)
 	obut = menubut;
 	menubut = 1<<(but-1);
 	menuing = TRUE;
-	riosetcursor(&confirmcursor);
+	riosetcursor(but == 1? &confirm1cursor : &confirmcursor);
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
 	while(mouse->buttons)
