@@ -131,10 +131,7 @@ tapproc(void *a)
 		sleep(t);
 		qlock(g);
 	}
-	if(g->on)
-		fprint(g->fd, "m%11d %11d %11d", 0, 0, 0);
 	qunlock(g);
-	close(g->fd);
 	free(g);
 }
 
@@ -147,9 +144,8 @@ tapstart(Fingers *f)
 	if((g = f->tap) == nil){
 		g = emallocz(sizeof(Tap), 1);
 		g->r.l = g;
-		g->fd = open("/dev/mousein", OWRITE);
-		if(g->fd < 0 || proccreate(tapproc, g, Stack) < 0){
-			close(g->fd);
+		g->fd = openmousein(f);
+		if(proccreate(tapproc, g, Stack) < 0){
 			free(g);
 			return 0;
 		}
@@ -192,6 +188,9 @@ touchend(Fingers *f)
 	}
 	if(f->tap != nil){
 		qlock(f->tap);
+		if(f->tap->on)
+			fprint(f->tap->fd, "m%11d %11d %11d", 0, 0, 0);
+		f->tap->on = 0;
 		f->tap->die = 1;
 		rwakeup(&f->tap->r);
 		qunlock(f->tap);
