@@ -298,6 +298,9 @@ static int	waitseq(u32int);
  *	0x100000	that Y-tiled, 0x200000 X-tiled
  *	0x400000	that not in the last-level cache
  *	0x800000	go on after a page fault, as in i915 (GAB_CTL bit 8)
+ *	0x1000000	no power event masked (PMINTRMSK): i915 has "hard hangs on
+ *		looping batchbuffer" with GEN6_PM_UP_EI_EXPIRED masked
+ *	0x2000000	the hardware's own count of busy time off (RP_CONTROL)
  */
 ulong	igfxtest = 0x80;
 static ulong	testnow;
@@ -324,6 +327,8 @@ static Treg treg[] = {
 	{0x200, 0x14090, 1<<13, 0, 0},
 	{0x200, 0x4090, 1<<10, 0, 0},
 	{0x800000, 0x24000, 1<<8, 0, 0},
+	{0x1000000, 0xa168, 0, ~0, 0},
+	{0x2000000, 0xa024, 0, ~0, 0},
 	{0x4000, 0xa090, 0, ~0, 0},
 	{0x4000, 0xa094, 0, ~0, 0},
 };
@@ -336,9 +341,12 @@ testpower(void)
 		ig.mmio[0xa090/4], ig.mmio[0xa094/4], ig.mmio[0x138060/4], ig.mmio[0x13805c/4],
 		ig.mmio[Fwake], ig.mmio[0xa188/4], ig.mmio[Fwack], ig.mmio[0xa024/4],
 		ig.mmio[0x120000/4], ig.mmio[0x120008/4]);
-	print("igfxtest: error %#ux done %#ux fault %#ux gab %#ux ecochk %#ux arb %#ux mbctl %#ux snpcr %#ux\n",
+	print("igfxtest: error %#ux done %#ux fault %#ux gab %#ux ecochk %#ux arb %#ux mbctl %#ux snpcr %#ux"
+		" pmmask %#ux upei %#ux downei %#ux pmimr %#ux pmiir %#ux pmier %#ux limits %#ux\n",
 		ig.mmio[0x40a0/4], ig.mmio[0x40b0/4], ig.mmio[0x4094/4], ig.mmio[0x24000/4],
-		ig.mmio[0x4090/4], ig.mmio[Arbmode], ig.mmio[0x907c/4], ig.mmio[0x900c/4]);
+		ig.mmio[0x4090/4], ig.mmio[Arbmode], ig.mmio[0x907c/4], ig.mmio[0x900c/4],
+		ig.mmio[0xa168/4], ig.mmio[0xa068/4], ig.mmio[0xa06c/4], ig.mmio[0x44024/4], ig.mmio[0x44028/4], ig.mmio[0x4402c/4],
+		ig.mmio[0xa014/4]);
 }
 
 enum {
