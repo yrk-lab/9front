@@ -86,6 +86,7 @@ vgaeventread(void *a, long n)
 
 enum {
 	CMactualsize,
+	CMbrightness,
 	CMdrawinit,
 	CMhwaccel,
 	CMhwblank,
@@ -107,6 +108,7 @@ enum {
 
 static Cmdtab vgactlmsg[] = {
 	CMactualsize,	"actualsize",	2,
+	CMbrightness,	"brightness",	2,
 	CMdrawinit,	"drawinit",	1,
 	CMhwaccel,	"hwaccel",	2,
 	CMhwdraw,	"hwdraw",	2,
@@ -292,6 +294,8 @@ vgaread(Chan* c, void* a, long n, vlong off)
 				blitbusy != nil ? blitbusy() : 0,
 				videodev != nil ? videodev->busy : 0);
 		p = seprint(p, e, "hwblank %s\n", hwblank ? "on" : "off");
+		if(scr->brightness != nil)
+			p = seprint(p, e, "brightness %d\n", scr->brightness(scr, 0));
 		p = seprint(p, e, "addr p 0x%.8llux v %#p size %#ux\n",
 			scr->paddr, scr->vaddr, scr->apsize);
 		p = seprint(p, e, "softscreen %s\n", scr->softscreen ? "on" : "off");
@@ -382,6 +386,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 				scr->fill = nil;
 				scr->scroll = nil;
 				scr->blank = nil;
+				scr->brightness = nil;
 				hwblank = 0;
 				hwaccel = 0;
 				qunlock(&drawlock);
@@ -623,6 +628,15 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			gpu2d = 0;
 		else
 			break;
+		return;
+
+	case CMbrightness:
+		if(scr->brightness == nil)
+			error("no brightness control");
+		z = strtoul(cb->f[1], &p, 0);
+		if(*p || z < 1 || z > 100)
+			error(Ebadarg);
+		scr->brightness(scr, z);
 		return;
 
 	case CMhwblank:

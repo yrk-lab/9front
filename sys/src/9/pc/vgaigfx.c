@@ -31,6 +31,35 @@ isgen3(Pcidev *pci)
 	return 0;
 }
 
+/* Gen8 and later (Broadwell, Skylake): entries in the GTT are 64 bits wide */
+static int
+isgen8(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
+	case 0x3185:	/* Gemini Lake UHD 600 */
+		return 1;
+	}
+	return 0;
+}
+
+/* those whose panel hangs off a transcoder of its own, eDP, not its pipe's */
+static int
+hasedp(Pcidev *pci)
+{
+	switch(pci->did){
+	case 0x0412:	/* Haswell HD Graphics 4600 */
+	case 0x041a:
+	case 0x0a16:	/* Haswell HD Graphics 4400 */
+	case 0x0a06:
+	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * The cursor image's pages. A page in the first megabyte is no good:
  * Sandy Bridge's display was seen to scan the video BIOS there, not
@@ -60,8 +89,10 @@ curbuf(void)
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
-	int i, n;
-	u32int pa, *buf, *gtt, *p, *e;
+	int i, n, wide;
+	uvlong pa, e;
+	void *buf;
+	uchar *gtt;
 
 	if(isgen3(pci)){
 		if((buf = curbuf()) == nil){
@@ -71,16 +102,19 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 		return PADDR(buf);
 	}
 	n = (apsize > 128*MB ? 128*1024 : apsize/1024) / 4 - 4;
-	gtt = (u32int*)((uchar*)mmio + pci->mem[0].size/2);
-	p = gtt + n;
+	gtt = (uchar*)mmio + pci->mem[0].size/2;
+	wide = isgen8(pci);
+	pa = (wide ? ((uvlong*)gtt)[0] : ((u32int*)gtt)[0]) & ~0xFFFULL;
 
 	/*
 	 * the firmware maps stolen memory linearly into the aperture:
 	 * if that reaches its last 16K, the image can stay there.
 	 */
-	for(i=0; i<4; i++)
-		if((p[i] & 1) == 0 || (p[i] & ~0xFFF) != (gtt[0] & ~0xFFF) + ((n+i)<<12))
+	for(i=0; i<4; i++){
+		e = wide ? ((uvlong*)gtt)[n+i] : ((u32int*)gtt)[n+i];
+		if((e & 1) == 0 || (e & ~0xFFFULL) != pa + ((uvlong)(n+i)<<12))
 			break;
+	}
 	if(i == 4)
 		return (uintptr)n << 12;
 
@@ -89,9 +123,16 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 		print("igfx: no memory for cursor image\n");
 		return 0;
 	}
+	pa = PADDR(buf);
+	if(wide){
+		for(i=0; i<4; i++, pa+=1<<12)
+			((uvlong*)gtt)[n+i] = pa | 1;
+		*(u32int*)((uchar*)mmio + 0x101008) = 1;	/* flush the GTT's TLB */
+		return (uintptr)n << 12;
+	}
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
-	for(e=p+4, pa=PADDR(buf); p<e; p++, pa+=1<<12)
-		*p = pa | 1;
+	for(i=0; i<4; i++, pa+=1<<12)
+		((u32int*)gtt)[n+i] = pa | 1;
 	*(u32int*)((uchar*)mmio + 0x2170) = 0;	/* flush write buffers */
 	return (uintptr)n << 12;
 }
@@ -266,6 +307,14 @@ igfxblank(VGAscr *scr, int blank)
 	case 0x1616:	/* BDW */
 		off = 0xC7204;
 		break;
+
+	case 0x1916:	/* SKL */
+		/* the light alone: a DisplayPort panel without power needs its link trained again */
+		if(blank)
+			scr->mmio[0xC7204/4] &= ~0x4;
+		else
+			scr->mmio[0xC7204/4] |= 0x4;
+		return;
 	}
 
 	/* toggle PP_CONTROL backlight & power state */
@@ -273,6 +322,23 @@ igfxblank(VGAscr *scr, int blank)
 		scr->mmio[off/4] &= ~0x5;
 	else
 		scr->mmio[off/4] |= 0x5;
+}
+
+/* the panel's light is pulsed by the PCH: the period and how much of it is lit */
+static int
+igfxbrightness(VGAscr *scr, int pct)
+{
+	u32int v, max;
+
+	v = scr->mmio[0xC8254/4];
+	max = v>>16;
+	if(max == 0)
+		return 0;
+	if(pct > 0){
+		v = max<<16 | (max*pct + 50)/100;
+		scr->mmio[0xC8254/4] = v;
+	}
+	return ((v & 0xFFFF)*100 + max/2) / max;
 }
 
 enum {
@@ -301,7 +367,7 @@ enum {
 static struct {
 	u32int	*mmio;
 	int	lo, hi;		/* RPn, RP0 */
-	int	up;		/* RP0 asked for */
+	int	fast;		/* RP0 asked for */
 	int	used;		/* something sent since the last tick */
 } clk;
 
@@ -312,8 +378,8 @@ igfxclkup(void)
 	if(clk.mmio == nil)
 		return;
 	clk.used = 1;
-	if(!clk.up){
-		clk.up = 1;
+	if(!clk.fast){
+		clk.fast = 1;
 		clk.mmio[Rpnswreq] = clk.hi<<25;
 	}
 }
@@ -321,8 +387,8 @@ igfxclkup(void)
 static void
 clktick(void)
 {
-	if(clk.up && !clk.used){
-		clk.up = 0;
+	if(clk.fast && !clk.used){
+		clk.fast = 0;
 		clk.mmio[Rpnswreq] = clk.lo<<25;
 	}
 	clk.used = 0;
@@ -581,6 +647,8 @@ igfxdrawinit(VGAscr *scr)
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
+	if(scr->mmio != nil && scr->pci->did == 0x1916)
+		scr->brightness = igfxbrightness;
 	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
 		return;
 
@@ -589,7 +657,7 @@ igfxdrawinit(VGAscr *scr)
 	if(mmio == nil)
 		return;
 	clkinit(scr);
-	if(scr->gscreen->depth != 32)
+	if(scr->gscreen->depth != 32 || isgen8(scr->pci))
 		return;
 	start = mmio[Rstart] & ~0xFFF;
 	if((mmio[Rctl] & 0x1FF001) != 1
@@ -673,6 +741,7 @@ igfxcurregs(VGAscr* scr, int pipe)
 	case 0x0a16:	/* Haswell HD Graphics 4400 */
 	case 0x0a06:
 	case 0x1616:	/* Broadwell HD 5500 */
+	case 0x1916:	/* Skylake HD 520 */
 		if(pipe > 3)
 			return nil;
 		if(pipe == 3)
@@ -773,6 +842,8 @@ igfxcurshow(VGAscr* scr, u32int *r, int i, int on)
 	curon[i] = on;
 	if(on && isgen3(scr->pci))	/* 64×64 ARGB: seen to work, unlike AND/XOR */
 		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 0x3F)) | (i<<28) | 0x27;
+	else if(on && scr->pci->did == 0x1916)	/* 64×64 ARGB; no pipe select */
+		r[CURCTL] = 0x27;
 	else if(on)
 		r[CURCTL] = (r[CURCTL] & ~(3<<28 | 1<<5)) | (i<<28) | 7;
 	else
@@ -814,7 +885,7 @@ static int
 igfxblankleft(Point org)
 {
 	VGAscr *scr;
-	u32int *r;
+	u32int *r, *t;
 	int i, l;
 
 	scr = &vgascreen[0];
@@ -822,12 +893,15 @@ igfxblankleft(Point org)
 		return -1;
 	for(i=0; i<NPIPE && i<3; i++){
 		r = (u32int*)scr->mmio + i*0x1000/4;
-		if((r[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), org))
+		t = r;
+		if((t[0x70008/4] & 1<<31) == 0 && i == 0 && hasedp(scr->pci))
+			t = (u32int*)scr->mmio + 0xF000/4;	/* the panel's, on pipe A */
+		if((t[0x70008/4] & 1<<31) == 0 || !eqpt(igfxplaneorg(scr, i), org))
 			continue;
-		l = (r[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
+		l = (t[0x60010/4] & 0x1FFF) + 1;	/* VBLANK_x's start */
 		l -= r[0x70000/4] & 0x1FFF;		/* PIPExDSL, 0 is the picture's first */
 		if(l <= 0)
-			l += (r[0x6000C/4]>>16 & 0x1FFF) + 1;	/* VTOTAL_x */
+			l += (t[0x6000C/4]>>16 & 0x1FFF) + 1;	/* VTOTAL_x */
 		return l;
 	}
 	return -1;
