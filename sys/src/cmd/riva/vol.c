@@ -19,11 +19,14 @@
  * the level to go back to; the keys come here through the item's
  * file, so keys and mouse share it.  /dev/volume is read at start, on
  * a change and when the panel opens, never polled.
+ *
+ * The brightness keys show the panel's light in the same place.
  */
 
 enum
 {
 	Step	= 3,
+	Lightstep	= 5,
 	Showms	= 1500,	/* the level shown after a change */
 	Barht	= 10,	/* the level bar, its contour included */
 };
@@ -35,6 +38,7 @@ static int	vol[2];		/* the level, or the one to go back to when muted */
 static int	muted;
 static Rectangle	volr;	/* on the bar */
 static Image	*volshown;	/* the level under the item */
+static int	light;	/* the panel's, percent, as last set or read */
 static Channel	*volc;	/* chan(ulong): a show, for voltimer */
 static vlong	voluntil;	/* when it goes, ms: Showms after the last change */
 
@@ -240,7 +244,7 @@ static Image*	voloff(void);
  * colour up to the level, dimmed when muted
  */
 static void
-volbar(Image *c, Rectangle r, int dim)
+volbar(Image *c, Rectangle r, int level, int dim)
 {
 	Image *off;
 	int y;
@@ -252,18 +256,18 @@ volbar(Image *c, Rectangle r, int dim)
 	contour(c, r, 3, off != nil? off : role[DBackalt]);
 	freeimage(off);
 	r = insetrect(r, 2);
-	r.max.x = r.min.x + Dx(r)*vollevel()/100;
+	r.max.x = r.min.x + Dx(r)*level/100;
 	draw(c, r, role[dim? DTextdim : DText], nil, ZP);
 }
 
-/* the panel's frame under the item, w wide and h high */
+/* the panel's frame under the item, or at the bar's end if there is none, w wide and h high */
 static Rectangle
 volframe(int w, int h)
 {
 	Rectangle r;
 
 	r = Rect(0, 0, w, h);
-	r = rectaddpt(r, Pt(volr.max.x-Dx(r), curmon->r.min.y+barheight+4));
+	r = rectaddpt(r, Pt((Dx(volr) > 0? volr.max.x : curmon->r.max.x)-Dx(r), curmon->r.min.y+barheight+4));
 	if(r.max.x > curmon->r.max.x-4)
 		r = rectaddpt(r, Pt(curmon->r.max.x-4-r.max.x, 0));
 	if(r.min.x < curmon->r.min.x)
@@ -279,9 +283,9 @@ voloff(void)
 		mixcol(rolecol(DBackalt), rolecol(DTextdim), 2, 5));
 }
 
-/* the level under the item: Volume, the level or muted, the bar */
+/* a level under the item: what it is, the level or muted, the bar */
 static void
-volshowdraw(void)
+levelshow(char *name, int level, int muted)
 {
 	Rectangle r;
 	char buf[16];
@@ -297,15 +301,18 @@ volshowdraw(void)
 	draw(volshown, r, role[DBackalt], nil, ZP);
 	contour(volshown, r, 8, role[DBackalt]);
 	y = r.min.y+6+4;
-	string(volshown, Pt(r.min.x+16, y), role[DText], ZP, font, "Volume");
+	string(volshown, Pt(r.min.x+16, y), role[DText], ZP, font, name);
 	if(muted)
 		snprint(buf, sizeof buf, "muted");
 	else
-		snprint(buf, sizeof buf, "%d%%", vollevel());
+		snprint(buf, sizeof buf, "%d%%", level);
 	string(volshown, Pt(r.max.x-16-stringwidth(font, buf), y), role[DTextdim], ZP, font, buf);
 	y += font->height+8;
-	volbar(volshown, Rect(r.min.x+16, y, r.max.x-16, y+8), muted);
+	volbar(volshown, Rect(r.min.x+16, y, r.max.x-16, y+8), level, muted);
 	flushimage(display, 1);
+	voluntil = nsec()/1000000 + Showms;
+	if(volc != nil)
+		nbsendul(volc, 1);
 }
 
 /* the level under the item, gone Showms after the last change */
@@ -314,10 +321,7 @@ volshow(void)
 {
 	if(!volok || Dx(volr) == 0)
 		return;
-	volshowdraw();
-	voluntil = nsec()/1000000 + Showms;
-	if(volc != nil)
-		nbsendul(volc, 1);
+	levelshow("Volume", vollevel(), muted);
 }
 
 /* the level shown gone, from the mouse thread */
@@ -433,7 +437,7 @@ voldrawpanel(Vpanel *p)
 	string(p->c, Pt(p->lbar.min.x, y), role[DText], ZP, font, "Sound");
 	snprint(buf, sizeof buf, "%d%%", vollevel());
 	string(p->c, Pt(p->sound.max.x-8-stringwidth(font, buf), y), role[DTextdim], ZP, font, buf);
-	volbar(p->c, p->lbar, muted);
+	volbar(p->c, p->lbar, vollevel(), muted);
 
 	y = p->mute.min.y+4;
 	string(p->c, Pt(r.min.x+16, y), role[DText], ZP, font, "Mute");
@@ -651,4 +655,87 @@ volshowcmd(void)
 {
 	volshow();
 	barchanged();
+}
+
+/*
+ * the light of the built-in panel, vgactl's brightness, where the
+ * display's driver sets it: 0 if it doesn't, or can't from here
+ */
+static int
+lightget(int fd)
+{
+	char buf[2048], *p;
+	int n;
+
+	if((n = pread(fd, buf, sizeof buf-1, 0)) <= 0)
+		return 0;
+	buf[n] = 0;
+	if((p = strstr(buf, "\nbrightness ")) == nil)
+		return 0;
+	return atoi(p+12);
+}
+
+static int
+lightopen(int mode)
+{
+	int fd;
+
+	if((fd = open("/dev/vgactl", mode)) < 0)
+		fd = open("#v/vgactl", mode);
+	return fd;
+}
+
+/* the item's file: percent */
+char*
+lightread(void)
+{
+	int fd, n;
+
+	n = 0;
+	if((fd = lightopen(OREAD)) >= 0){
+		n = lightget(fd);
+		close(fd);
+	}
+	return n > 0? smprint("%d\n", n) : smprint("none\n");
+}
+
+/* up [n], down [n] or set n, shown as the volume is */
+char*
+lightwrite(char **f, int nf)
+{
+	int fd, n, v;
+
+	n = nf > 1? atoi(f[1]) : Lightstep;
+	if((fd = lightopen(ORDWR)) < 0 || (v = lightget(fd)) == 0){
+		close(fd);
+		return "no brightness control";
+	}
+	if(strcmp(f[0], "up") == 0)
+		v += n;
+	else if(strcmp(f[0], "down") == 0)
+		v -= n;
+	else if(strcmp(f[0], "set") == 0 && nf == 2)
+		v = n;
+	else{
+		close(fd);
+		return "bad brightness control";
+	}
+	if(v < 1)
+		v = 1;
+	if(v > 100)
+		v = 100;
+	n = fprint(fd, "brightness %d", v);
+	close(fd);
+	if(n < 0)
+		return "can't set the brightness";
+	light = v;
+	nbsendul(cmdc, Clightshow);
+	return nil;
+}
+
+/* from the mouse thread, after a write */
+void
+lightshow(void)
+{
+	levelshow("Brightness", light, 0);
 }

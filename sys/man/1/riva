@@ -536,6 +536,7 @@ writes it.
 The bar's items are files too: each is a directory in
 .BR /dev/wsys/bar ,
 .BR battery ,
+.BR brightness ,
 .BR clock ,
 .BR layout ,
 .BR load ,
@@ -547,6 +548,7 @@ holding a
 .B ctl
 file.
 Reading it gives the item's state: the battery's percentage, the
+percentage of the built-in panel's light, the
 date as
 .IR date (1)
 prints it and under it
@@ -560,11 +562,11 @@ theme's name, the volume as
 .BR master ),
 its two sides and
 .B muted
-if it is, and the wifi network; the battery, volume and wifi read
+if it is, and the wifi network; the battery, brightness, volume and wifi read
 empty or
 .B none
 when there is none.
-Writing changes the five that can change, and the bar follows:
+Writing changes those that can change, and the bar follows:
 .TP
 .BR long ", " short
 to
@@ -614,6 +616,21 @@ in
 sends the volume keys here when there is the file.
 On the speaker, button 1 opens the panel, button 2 mutes and the
 wheel steps it.
+.TP
+.BI up " \fR[\fPn\fR]\fP, " down " \fR[\fPn\fR]\fP, " set " n"
+to
+.BR brightness/ctl :
+the built-in panel's light, as
+.B brightness
+in
+.IR vga (3),
+by
+.I n
+percent (5 if left out) or to
+.IR n ;
+each change shows it where the volume's shows.
+.I Shortcuts
+sends the brightness keys here.
 .PP
 These are not kept from one run to the next; a
 .I riostart

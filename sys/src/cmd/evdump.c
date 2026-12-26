@@ -39,6 +39,7 @@ k2s(Rune r)
 	case Kmute: return "Kmute";
 	case Kbrtdn: return "Kbrtdn";
 	case Kbrtup: return "Kbrtup";
+	case Kpower: return "Kpower";
 	case Kack: return "Kack";
 	case Kalt: return "Kalt";
 	case Kaltgr: return "Kaltgr";

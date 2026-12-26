@@ -525,6 +525,9 @@ runcmd(int c)
 	case Cvolshow:
 		volshowcmd();
 		break;
+	case Clightshow:
+		lightshow();
+		break;
 	case Cvolhide:
 		volhide();
 		break;

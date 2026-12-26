@@ -82,8 +82,14 @@ and writes the keys to
 (see
 .IR kbdfs (8)).
 For that it switches the machine to ACPI mode, in which a short press
-of the power button does nothing; holding it still turns the power
-off.
+of the power button no longer turns the power off, and makes a key of
+that press too, for which
+.I shortcuts
+in
+.IR reform (1)
+runs
+.IR fshalt (8).
+Holding the button still turns the power off.
 .SH SOURCE
 .B /sys/src/cmd/aux/acpi.c
 .SH SEE ALSO

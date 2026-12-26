@@ -53,6 +53,7 @@ enum {
 	Kmute=	KF|0x27,	/* (un)mute */
 	Kbrtdn=	KF|0x28,	/* brightness decrement */
 	Kbrtup=	KF|0x29,	/* brightness increment */
+	Kpower=	KF|0x2A,	/* power button */
 
 	Ksoh=	0x01,
 	Kstx=	0x02,

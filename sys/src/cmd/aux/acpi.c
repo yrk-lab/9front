@@ -75,6 +75,7 @@ struct FACP {
 
 	ulong smicmd;
 	int acpienable;
+	ulong pm1sts;
 };
 
 enum {
@@ -84,6 +85,7 @@ enum {
 	Battery,
 	Pmctl,
 
+	PWRBTN = 0x0100,
 	SCI_EN = 0x0001,
 	SLP_EN = 0x2000,
 	SLP_TM = 0x1c00,
@@ -582,45 +584,90 @@ acpimode(void)
 	return -1;
 }
 
-/*
- * Thinkpads since about 2016 (version 2 of their hot key interface)
- * report the brightness keys as events of the embedded
- * controller, not as scan codes: make keys of them.
- */
 static void
-ecproc(void *)
+sendkey(int fd, Rune r)
 {
 	char buf[16];
-	int efd, kfd, n;
-	Rune r;
+	int n;
+
+	/* down and up */
+	n = snprint(buf, sizeof(buf), "r%C", r) + 1;
+	write(fd, buf, n);
+	buf[0] = 'R';
+	write(fd, buf, n);
+}
+
+/*
+ * Thinkpads since about 2016 (version 2 of their hot key interface)
+ * report the brightness keys as events of the embedded controller,
+ * not as scan codes: make keys of them.
+ */
+static void
+ecproc(void *a)
+{
+	char buf[16];
+	int fd, kfd, n;
 
 	threadsetname("ecproc");
-	if((efd = open("/dev/ecevent", OREAD)) < 0
-	&& (efd = open("#P/ecevent", OREAD)) < 0)
+	kfd = (int)(uintptr)a;
+	if((fd = open("/dev/ecevent", OREAD)) < 0
+	&& (fd = open("#P/ecevent", OREAD)) < 0)
 		threadexits(nil);
-	if((kfd = open("/dev/kbdin", OWRITE)) < 0)
-		threadexits(nil);
-	if(acpimode() < 0)
-		threadexits(nil);
-	while((n = read(efd, buf, sizeof(buf)-1)) > 0){
+	while((n = read(fd, buf, sizeof(buf)-1)) > 0){
 		buf[n] = 0;
 		switch(strtol(buf, nil, 16)){
 		case 0x14:
-			r = Kbrtup;
+			sendkey(kfd, Kbrtup);
 			break;
 		case 0x15:
-			r = Kbrtdn;
+			sendkey(kfd, Kbrtdn);
 			break;
-		default:
-			continue;
 		}
-		/* down and up */
-		n = snprint(buf, sizeof(buf), "r%C", r) + 1;
-		write(kfd, buf, n);
-		buf[0] = 'R';
-		write(kfd, buf, n);
 	}
 	threadexits(nil);
+}
+
+/*
+ * In ACPI mode the power button only sets a status bit: make a key
+ * of that too.  A one written clears the bit.
+ */
+static void
+powerproc(void *a)
+{
+	uchar b[2];
+	int kfd, first;
+
+	threadsetname("powerproc");
+	kfd = (int)(uintptr)a;
+	for(first = 1; pread(iofd[2], b, 2, facp.pm1sts) == 2; first = 0){
+		if(b[1] & PWRBTN>>8){
+			b[0] = 0;
+			b[1] = PWRBTN>>8;
+			if(pwrite(iofd[2], b, 2, facp.pm1sts) != 2)
+				break;
+			/* what was there at the start is an old press */
+			if(!first)
+				sendkey(kfd, Kpower);
+		}
+		sleep(250);
+	}
+	threadexits(nil);
+}
+
+static void
+buttons(void)
+{
+	int fd;
+
+	if((fd = open("/dev/kbdin", OWRITE)) < 0)
+		return;
+	if(acpimode() < 0){
+		close(fd);
+		return;
+	}
+	proccreate(ecproc, (void*)(uintptr)fd, 8192);
+	if(facp.pm1sts != 0)
+		proccreate(powerproc, (void*)(uintptr)fd, 8192);
 }
 
 static void
@@ -710,6 +757,7 @@ threadmain(int argc, char **argv)
 			amlload(t->data, l);
 		}else if(memcmp("FACP", t->sig, 4) == 0){
 			facp.ok = 1;
+			facp.pm1sts = get32(((uchar*)t) + 56);
 			facp.smicmd = get32(((uchar*)t) + 48);
 			facp.acpienable = *(((uchar*)t) + 52);
 			if(t->rev >= 3) {
@@ -785,7 +833,7 @@ threadmain(int argc, char **argv)
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
 
 	if(brightkeys)
-		proccreate(ecproc, nil, 8192);
+		buttons();
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);
 	threadexits(nil);
