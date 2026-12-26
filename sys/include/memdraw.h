@@ -38,6 +38,7 @@ struct Memdata
 	ulong	seq;	/* the back end's number for its last use */
 	int	apart;	/* allocated with nothing else near the pixels (memapart) */
 	Memmips	*mips;	/* smaller copies of the pixels, if ever wanted */
+	int	newest;	/* who changed the pixels last (memgpudrew) */
 };
 
 enum {
@@ -352,6 +353,8 @@ extern void	memreap(int (*)(ulong), void (*)(Memdata*));
 extern void	freememdata(Memdata*);
 extern int	memapart(Memdata*);
 extern int	memsyncall;
+extern void	memgpudrew(Memimage*);
+extern ulong	memtocpu, memtogpu;
 /*
  * A back end may draw a convex fillpoly or a line's disc end itself
  * (into an image whose Memdata has hw set): 1 if it did.

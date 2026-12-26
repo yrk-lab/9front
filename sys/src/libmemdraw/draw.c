@@ -177,8 +177,10 @@ memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask
 	 * There could be an if around this checking to see if dst is in video memory.
 	 */
 	memchanged(dst);
-	if(hwdraw(&par))
+	if(hwdraw(&par)){
+		memgpudrew(dst);
 		return;
+	}
 	memsync(dst, r, Mwrite);
 	memsync(src, par.sr, Mread);
 	memsync(mask, par.mr, Mread);

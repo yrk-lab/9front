@@ -155,6 +155,7 @@ allocmemimage(Rectangle r, ulong chan)
 	md->hw = nil;
 	md->next = nil;
 	md->mips = nil;
+	md->newest = 0;
 	md->apart = apart;
 	md->base = imagalloc(Hdr+nw*sizeof(ulong));
 	if(md->base == nil){

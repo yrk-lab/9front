@@ -2509,6 +2509,20 @@ whide(Window *w)
 		return 0;
 	incref(w);
 	wuncurrent(w);
+	if(w->fullscreen && w->i != nil && Dx(w->screenr) > 0 && Dx(w->screenr) == Dx(w->i->r)
+	&& Dy(w->screenr) == Dy(w->i->r)){
+		/*
+		 * a fullscreen window, as a game or a video, goes off the
+		 * screen as it is, and comes back so: its program, not told,
+		 * draws on and has nothing to draw again
+		 */
+		w->parked = 1;
+		w->parkr = w->screenr;
+		hidden[nhidden++] = w;
+		wsendctlmesg(w, Parked, ZR, nil);
+		wclose(w);
+		return 1;
+	}
 	i = allocimage(display, w->screenr, w->i->chan, 0, DNofill);
 	if(i!=nil){
 		/* its picture kept while away */
@@ -2575,6 +2589,14 @@ wback(Window *w, int cur)
 	incref(w);
 	if(cur)
 		wcurrent(w);
+	if(w->parked && eqrect(w->i->r, w->parkr)){
+		/* back where it was, as it was */
+		--nhidden;
+		memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
+		wsendctlmesg(w, Parked, w->parkr, nil);
+		wclose(w);
+		return 1;
+	}
 	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
 	if(i!=nil){
 		/* back with the picture it had, before its program redraws */

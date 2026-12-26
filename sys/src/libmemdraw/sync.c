@@ -22,9 +22,49 @@ memchanged(Memimage *i)
 		i->data->mips->old = 1;
 }
 
+/*
+ * How often an image changed hands: memdraw touched what a GPU had
+ * drawn since memdraw last did, or a GPU drew on what memdraw had
+ * changed since. Each has one wait for the other, and has a back end
+ * that keeps its own copy of the pixels convert them. An image all
+ * drawn over isn't read first, and doesn't count.
+ */
+ulong	memtocpu, memtogpu;
+
+enum {
+	Nboth,		/* the same for both */
+	Ncpu,
+	Ngpu,
+};
+
+/* a GPU drew on i */
+void
+memgpudrew(Memimage *i)
+{
+	if(i->data->newest == Ncpu)
+		memtogpu++;
+	i->data->newest = Ngpu;
+}
+
+static void
+cputouch(Memimage *i, Rectangle r, int mode)
+{
+	Memdata *md;
+
+	md = i->data;
+	if(md->newest == Ngpu && !(mode == Mover && rectinrect(i->r, r)))
+		memtocpu++;
+	if(mode != Mread)
+		md->newest = Ncpu;
+	else if(md->newest == Ngpu)
+		md->newest = Nboth;
+}
+
 void
 memsync(Memimage *i, Rectangle r, int mode)
 {
+	if(i != nil && mode != Mwait)
+		cputouch(i, r, mode);
 	if(i != nil && (mode == Mwrite || mode == Mover))
 		memchanged(i);
 	if(i != nil && (i->data->hw != nil || memsyncall) && memsynchook != nil)

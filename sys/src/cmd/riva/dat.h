@@ -81,6 +81,7 @@ enum	/* control messages */
 	Deleted,
 	Exited,
 	Relit,		/* draw the border again: the focus animation */
+	Parked,		/* a fullscreen window moved off the screen and back, its image kept */
 };
 
 struct Wctlmesg
@@ -215,6 +216,8 @@ struct Window
 	uchar		noliveresize;	/* resized by an outline, not live (wctl) */
 	uchar		soloed;		/* hidden to leave the current window alone */
 	uchar		fullscreen;
+	uchar		parked;		/* away off the screen, its image kept: not redrawn */
+	Rectangle		parkr;		/* where it was, parked */
 	Rectangle		normr;		/* where it was before fullscreen */
 	int			lit;		/* focus animation: frame, 0 when none */
 	int			litt;		/* when it was lit, ms */

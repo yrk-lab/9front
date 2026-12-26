@@ -1185,6 +1185,8 @@ themeto(int th)
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && Dx(window[i]->screenr) > 0)
 			v[n++] = window[i];
+		else
+			window[i]->parked = 0;	/* to be drawn anew once back */
 	qsort(v, n, sizeof v[0], wtopcmp);
 	for(i=0; i<n; i++){
 		r = v[i]->screenr;
