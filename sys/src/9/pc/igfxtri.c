@@ -305,9 +305,15 @@ gttwrite(ulong ga, uintptr p, uintptr e)
 	u32int *g;
 	uvlong pa;
 
+	if((igfxtest & 0x100) && ig.init > 0)
+		waitseq(ig.seq);
+	nremap++;
 	g = ig.gtt + ga/BY2PG;
 	for(p &= ~(uintptr)(BY2PG-1); p < e; p += BY2PG){
 		pa = PADDR(p);
+		if(pa < MiB || pa == 0x20050000 || pa == 0x20110000 || pa == 0x20130000
+		|| pa == 0x20138000 || pa == 0x40004000)
+			print("igfxtest: page %#llux, at %#lux, is one the GPU can't use\n", pa, ga);
 		*g++ = gttent(pa);
 	}
 	USED(*(g-1));	/* posted: read one back */
@@ -364,10 +370,15 @@ static int	waitseq(u32int);
  *	0x20	the clock left low
  *	0x40	one batch at a time
  *	0x80	3D stays on, however many resets
+ *	0x100	the engine idle before the GTT changes
+ *	0x200	the SNB bits of the memory arbiter, as in i915
+ *	0x400	no depth buffer: tiled all the same, as in Mesa
+ *	0x800	no blit while the 3D engine draws
  */
 ulong	igfxtest = 0x80;
 static ulong	testnow;
 static int	nhang;
+static ulong	nremap;
 
 typedef struct Treg Treg;
 struct Treg {
@@ -386,6 +397,8 @@ static Treg treg[] = {
 	{8, 0x2084, 1<<10, 0, 1},
 	{8, 0x2090, 1<<5, 0, 1},
 	{8, 0x20c0, 1<<7, 0, 1},
+	{0x200, 0x14090, 1<<13, 0, 0},
+	{0x200, 0x4090, 1<<10, 0, 0},
 };
 
 /* the engine idle and its ring on */
@@ -672,11 +685,19 @@ gpuidle(void)
 	return 0;
 }
 
+/* TEST ONLY, before a blit */
+void
+igfxtestblt(void)
+{
+	if((igfxtest & 0x800) && ig.init > 0)
+		waitseq(ig.seq);
+}
+
 /* TEST ONLY, for vgactl's reading */
 char*
 igfxtestread(char *p, char *e)
 {
-	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d %s\n", igfxtest, (ulong)ig.seq, nhang,
+	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d remaps %lud %s\n", igfxtest, (ulong)ig.seq, nhang, nremap,
 		ig.init > 0 ? "on" : ig.init < 0 ? "off" : "to start");
 }
 
@@ -2339,7 +2360,7 @@ mkbatch(Call *c, int n)
 		b[i++] = (c->rth-1)<<19 | (c->rtw-1)<<6;
 		b[i++] = 0; b[i++] = 0; b[i++] = 0;
 	}else{
-		b[i++] = 7<<29 | 1<<18;		/* SURFTYPE_NULL */
+		b[i++] = 7<<29 | 1<<18 | (igfxtest & 0x400 ? 3<<26 : 0);		/* SURFTYPE_NULL */
 		b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
 	}
 	b[i++] = 0x79100000;		/* 3DSTATE_CLEAR_PARAMS */

@@ -478,12 +478,15 @@ bltstore(u32int *ring, int t, ulong ga, u32int v)
 	return t;
 }
 
+void	igfxtestblt(void);
+
 static int
 igfxblt(VGAscr *scr, u32int *cmd, int n)
 {
 	u32int *mmio, *ring, *s;
 	int i, t, k;
 
+	igfxtestblt();
 	mmio = (u32int*)scr->mmio;
 	ring = (u32int*)((uchar*)scr->vaddr + (mmio[Rstart] & ~0xFFF));
 	k = bq.slot;
