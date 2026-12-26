@@ -514,6 +514,20 @@ drawcol(Well *w, int x, int y0, int y1)
 }
 
 /*
+ * the name the font was asked for, $font: font->name is the file
+ * opened, already at the dpi's size, which openfont would scale again
+ */
+static char*
+basefont(void)
+{
+	static char *b;
+
+	if(b == nil && (b = getenv("font")) == nil)
+		b = font->name != nil? strdup(font->name) : "";
+	return b;
+}
+
+/*
  * the font w's watermark fits in, padding round it: the font, a
  * smaller one, or nil, the name then left out, never cut
  */
@@ -528,14 +542,17 @@ markfont(Well *w, char *name)
 		return font;
 	if(!tried){
 		tried = 1;
-		/* the font's name with its size halved: .../12a/... or ...12.font */
-		snprint(buf, sizeof buf, "%s", font->name);
+		/*
+		 * the font's name with its size halved: .../12a/... or
+		 * ...12.font; $font's, as openfont scales it for the dpi
+		 */
+		snprint(buf, sizeof buf, "%s", basefont());
 		for(s = buf+strlen(buf); s > buf && !isdigit(s[-1]); s--)
 			;
 		for(e = s; s > buf && isdigit(s[-1]); s--)
 			;
 		if(s < e && atoi(s) >= 12){
-			snprint(buf+(s-buf), sizeof buf-(s-buf), "%d%s", atoi(s)*2/3, font->name+(e-buf));
+			snprint(buf+(s-buf), sizeof buf-(s-buf), "%d%s", atoi(s)*2/3, basefont()+(e-buf));
 			small = openfont(display, buf);
 		}
 	}
@@ -550,13 +567,14 @@ boldfont(void)
 {
 	static Font *f;
 	static int tried;
-	char *s, *p;
+	char *s, *p, *b;
 
 	if(tried)
 		return f != nil? f : font;
 	tried = 1;
-	if(font->name != nil && (p = strstr(font->name, "/GoRegular/")) != nil){
-		s = smprint("%.*s/GoBold/%s", (int)(p-font->name), font->name, p+11);
+	b = basefont();
+	if((p = strstr(b, "/GoRegular/")) != nil){
+		s = smprint("%.*s/GoBold/%s", (int)(p-b), b, p+11);
 		if(s != nil)
 			f = openfont(display, s);
 		free(s);
