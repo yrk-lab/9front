@@ -49,7 +49,7 @@ struct Tap
 {
 	QLock;
 	Rendez	r;
-	int	fd;		/* its own mousein */
+	int	fd;		/* the mousein that pressed it: another can't let go */
 	int	on;
 	int	die;
 	vlong	t0;		/* when the finger left, ns */
