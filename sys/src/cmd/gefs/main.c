@@ -14,7 +14,6 @@ int	grow;
 int	debug;
 int	stdio;
 int	noauth;
-int	nproc;
 int	permissive;
 int	usereserve;
 int	checkonly;
@@ -327,7 +326,7 @@ void
 main(int argc, char **argv)
 {
 	int i, srvfd, rdonly, ctlfd, nann;
-	char *s, *e, *ann[16];
+	char *e, *ann[16];
 	vlong v, memsz;
 	Conn *c;
 
@@ -426,18 +425,6 @@ main(int argc, char **argv)
 	fmtinstall('F', fcallfmt);
 	fmtinstall('Q', Qconv);
 
-	if((s = getenv("NPROC")) != nil)
-		nproc = atoi(s);
-	free(s);
-
-	/*
-	 * too few procs, we can't parallelize io,
-	 * too many, we suffer lock contention
-	 */
-	if(nproc < 2)
-		nproc = 2;
-	if(nproc > 8)
-		nproc = 8;
 	if(ream){
 		reamfs(dev);
 		exits(nil);
@@ -463,7 +450,11 @@ main(int argc, char **argv)
 	 * for ssds, it doesn't help much.
 	 */
 	fs->nsyncers = 1;
-	fs->nreaders = nproc/2;
+	/*
+	 * readers mostly wait for the disk, so
+	 * even one cpu has a use for several.
+	 */
+	fs->nreaders = 4;
 	if(fs->nsyncers > fs->narena)
 		fs->nsyncers = fs->narena;
 	for(i = 0; i < fs->nsyncers; i++)

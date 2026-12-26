@@ -2435,14 +2435,23 @@ fsread(Fmsg *m)
 	r.count = 0;
 	r.data = nil;
 	r.data = rbuf;
-	if(f->dent->qid.type & QTAUTH)
-		authread(f, &r, r.data, m->count);
-	else if(f->dent->qid.path == Qdump)
+	if((f->dent->qid.type & QTAUTH) || f->dent->qid.path == Qstatus){
+		/* these keep state in the fid */
+		wlock(f);
+		if(waserror()){
+			wunlock(f);
+			nexterror();
+		}
+		if(f->dent->qid.type & QTAUTH)
+			authread(f, &r, r.data, m->count);
+		else
+			readstatus(m, f, &r);
+		wunlock(f);
+		poperror();
+	}else if(f->dent->qid.path == Qdump)
 		readsnap(m, f, &r);
 	else if(f->dent->qid.type & QTDIR)
 		readdir(m, f, &r);
-	else if(f->dent->qid.path == Qstatus)
-		readstatus(m, f, &r);
 	else
 		readfile(m, f, &r);
 	putfid(f);
@@ -2713,7 +2722,11 @@ runfs(int, void *pc)
 		/* reads */
 		case Tattach:	chsend(fs->rdchan[h], m);	break;
 		case Twalk:	chsend(fs->rdchan[h], m);	break;
-		case Tread:	chsend(fs->rdchan[h], m);	break;
+		case Tread:
+			/* the kernel reads ahead: spread one file's reads */
+			h = (ihash(m->fid) + (uvlong)m->offset/Max9p) % fs->nreaders;
+			chsend(fs->rdchan[h], m);
+			break;
 		case Tstat:	chsend(fs->rdchan[h], m);	break;
 
 		/* both */
