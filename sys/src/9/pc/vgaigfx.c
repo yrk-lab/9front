@@ -367,7 +367,7 @@ enum {
 static struct {
 	u32int	*mmio;
 	int	lo, hi;		/* RPn, RP0 */
-	int	up;		/* RP0 asked for */
+	int	fast;		/* RP0 asked for */
 	int	used;		/* something sent since the last tick */
 } clk;
 
@@ -378,8 +378,8 @@ igfxclkup(void)
 	if(clk.mmio == nil)
 		return;
 	clk.used = 1;
-	if(!clk.up){
-		clk.up = 1;
+	if(!clk.fast){
+		clk.fast = 1;
 		clk.mmio[Rpnswreq] = clk.hi<<25;
 	}
 }
@@ -387,8 +387,8 @@ igfxclkup(void)
 static void
 clktick(void)
 {
-	if(clk.up && !clk.used){
-		clk.up = 0;
+	if(clk.fast && !clk.used){
+		clk.fast = 0;
 		clk.mmio[Rpnswreq] = clk.lo<<25;
 	}
 	clk.used = 0;
