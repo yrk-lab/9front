@@ -1,6 +1,7 @@
 /*
  * The SMBus controller of Intel's chipsets, from user space: its
- * ports through #P/iob, its pci configuration through #$/pci.
+ * ports through #P/iob, its pci configuration through #$/pci,
+ * its interrupts through mousewait (see mouse(3)), if there is one.
  * The memory modules are on this bus too: speak to no address
  * that isn't known to be the device meant.
  */
@@ -24,6 +25,7 @@ enum {
 		Inuse	= 1<<6,
 		Done	= 1<<7,
 	Hstcnt	= 0x02,
+		Intren	= 1<<0,
 		Kill	= 1<<1,
 		Bytedata= 2<<2,
 		Block	= 5<<2,
@@ -43,6 +45,11 @@ static int	pci = -1;
 static int	base;
 static int	auxctl;
 static uchar	pcicmd[2];
+
+int	smbusintr = -1;		/* mousewait, or -1: poll */
+static int	status;		/* what it said of transfers */
+static int	notified;	/* and of the pad */
+static int	waiting;	/* the alarm is for that */
 
 static int
 in(int port)
@@ -116,6 +123,7 @@ smbusinit(void)
 	if(pwrite(pci, c, 2, Pcicmd) != 2)
 		return -1;
 	auxctl = in(Auxctl);
+	smbusintr = open("/dev/mousewait", OREAD);
 	return 0;
 }
 
@@ -124,11 +132,80 @@ smbusend(void)
 {
 	if(iob < 0)
 		return;
+	close(smbusintr);
+	smbusintr = -1;
 	out(Auxctl, auxctl);
 	pwrite(pci, pcicmd, 2, Pcicmd);
 	close(iob);
 	close(pci);
 	iob = pci = -1;
+}
+
+/*
+ * Wait for an interrupt, at most ms if that isn't 0; -1 if there
+ * was none.  The alarm may go off before the read begins, so it
+ * is set again until the read is over: see smbusalarm.
+ */
+int
+smbuswait(int ms)
+{
+	char buf[32], *p;
+	int n;
+
+	if(ms > 0){
+		waiting = 1;
+		alarm(ms);
+	}
+	n = read(smbusintr, buf, sizeof buf-1);
+	if(ms > 0){
+		waiting = 0;
+		alarm(0);
+	}
+	if(n <= 0)
+		return -1;
+	buf[n] = 0;
+	status |= strtol(buf, &p, 10);
+	notified |= strtol(p, nil, 10);
+	return 0;
+}
+
+/* the alarm went off */
+void
+smbusalarm(void)
+{
+	if(waiting)
+		alarm(10);
+}
+
+/* wait for a transfer of n bytes to end; its status, or -1 */
+static int
+ended(int n)
+{
+	int i, s;
+
+	if(smbusintr >= 0){
+		while((status & (Errs|Intr)) == 0)
+			if(smbuswait(50) < 0)
+				break;
+		if(status & (Errs|Intr))
+			return status;
+		s = in(Hststs);
+		if((s & (Errs|Intr)) == 0)
+			return -1;
+		/* done, and nobody said so: poll from now on */
+		close(smbusintr);
+		smbusintr = -1;
+		return s;
+	}
+	/* a byte takes 90 µs, with 4 before the data */
+	if((n+4)*90/1000 > 0)
+		sleep((n+4)*90/1000);
+	for(i = 0; i < 20000; i++){
+		s = in(Hststs);
+		if((s & Busy) == 0 && (s & (Errs|Intr)))
+			return s;
+	}
+	return -1;
 }
 
 /* start what is set up, n bytes of data, and wait for its end */
@@ -137,26 +214,25 @@ run(int cnt, int n)
 {
 	int i, s;
 
+	/* it says it is done a little before it is */
 	s = in(Hststs);
+	for(i = 0; i < 100 && (s & Busy); i++)
+		s = in(Hststs);
 	if(s & Busy){
 		werrstr("SMBus busy, status %.2ux", s);
 		return -1;
 	}
 	out(Hststs, s & (Done|Errs|Intr));
-	out(Hstcnt, cnt|Start);
-	/* a byte takes 90 µs, with 4 before the data */
-	if((n+4)*90/1000 > 0)
-		sleep((n+4)*90/1000);
-	for(i = 0; i < 20000; i++){
+	status = 0;
+	out(Hstcnt, cnt|Start | (smbusintr >= 0 ? Intren : 0));
+	if((s = ended(n)) < 0){
 		s = in(Hststs);
-		if((s & Busy) == 0 && (s & (Errs|Intr)))
-			break;
-	}
-	if(i == 20000){
 		out(Hstcnt, Kill);
 		sleep(2);
 		out(Hstcnt, 0);
 		out(Hststs, Inuse|Done|Errs|Intr);
+		if(smbusintr >= 0)
+			smbuswait(1);	/* the end may have come just now */
 		werrstr("SMBus timeout, status %.2ux", s);
 		return -1;
 	}
@@ -230,6 +306,13 @@ smbusread(int addr, int cmd, uchar *p, int n)
 int
 smbusnotified(void)
 {
+	int n;
+
+	if(smbusintr >= 0){
+		n = notified;
+		notified = 0;
+		return n;
+	}
 	if((in(Slvsts) & Notify) == 0)
 		return 0;
 	out(Slvsts, Notify);

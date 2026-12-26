@@ -22,6 +22,7 @@ typedef struct Mntrah	Mntrah;
 typedef struct Mntrpc	Mntrpc;
 typedef struct Mnt	Mnt;
 typedef struct Mhead	Mhead;
+typedef struct Mousewait Mousewait;
 typedef struct Mindex	Mindex;
 typedef struct Note	Note;
 typedef struct Page	Page;
@@ -828,6 +829,13 @@ enum
 	READSTR =	8000,		/* temporary buffer size for device reads */
 };
 
+/* the interrupt of a mouse that a user program drives */
+struct Mousewait
+{
+	void	(*enable)(void);
+	void	(*disable)(void);
+};
+
 extern	Conf	conf;
 extern	char*	conffile;
 extern	int	cpuserver;
@@ -840,6 +848,7 @@ extern	int	nsyscall;
 extern	Palloc	palloc;
 extern	int	panicking;
 extern	int	consdump;
+extern	Mousewait*	mousewait;
 extern	Queue*	serialoq;
 extern	char*	statename[];
 extern	Image*	swapimage;

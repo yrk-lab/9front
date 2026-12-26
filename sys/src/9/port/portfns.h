@@ -211,6 +211,7 @@ void		mmuswitch(Proc*, int);
 Chan*		mntattach(Chan*, Chan*, char*, int);
 Chan*		mntauth(Chan*, char*);
 int		mntversion(Chan*, char*, int, int);
+void		mouseattention(int, int);
 void		mouseresize(void);
 void		mountfree(Mount*);
 ulong		ms2tk(ulong);

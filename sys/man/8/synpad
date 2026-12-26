@@ -63,4 +63,9 @@ if(aux/synpad)
 .SH BUGS
 Pads that give their fingers by RMI4's function 12 rather than 11 are not known.
 .PP
-The pad is asked for news every few milliseconds, not by an interrupt.
+Where
+.B mousewait
+(see
+.IR mouse (3))
+can't be opened or gives no interrupts, the pad is asked for news
+every few milliseconds instead, and lags on a busy machine.

@@ -34,6 +34,7 @@ enum {
 
 	Stack	= 32*1024,
 	Hold	= 20,		/* ms a swiping finger may be missing */
+	Pri	= 13,		/* above other programs, as nusb/kb */
 };
 
 typedef struct Fn Fn;
@@ -430,6 +431,18 @@ track(uchar *b, vlong now)
 	return !held;
 }
 
+/* may one still come back? */
+static int
+missing(void)
+{
+	Finger *f;
+
+	for(f = finger; f < finger+nelem(finger); f++)
+		if(f->on && !f->seen)
+			return 1;
+	return 0;
+}
+
 /* those that were missing have not come back */
 static int
 expire(vlong now)
@@ -544,21 +557,46 @@ note(void*, char *s)
 {
 	if(strncmp(s, "sys:", 4) == 0)
 		return 0;
+	if(strcmp(s, "alarm") == 0){
+		smbusalarm();
+		return 1;
+	}
 	quit = 1;
 	return 1;
 }
 
 /*
- * Nothing but the pad's attention bit is looked at while it is
- * let alone, if it is known to set that.
+ * Resume at once when the interrupt comes, however busy the
+ * machine is.
+ */
+static void
+priority(void)
+{
+	char s[32];
+	int fd;
+
+	snprint(s, sizeof s, "#p/%d/ctl", getpid());
+	if((fd = open(s, OWRITE)) < 0)
+		return;
+	fprint(fd, "fixedpri %d", Pri);
+	close(fd);
+}
+
+/*
+ * With interrupts, read the pad when it asks for it, till it has
+ * no more; and look again soon if a finger may yet come back.
+ * Without, nothing but the pad's attention bit is looked at while
+ * it is let alone, if it is known to set that.
  */
 static void
 loop(void*)
 {
-	int fails, starts, notes, noted, r;
+	int fails, starts, notes, noted, more, r;
 	vlong now, last, looked;
 
 	threadnotify(note, 1);
+	priority();
+	more = 1;
 	fails = starts = notes = 0;
 	last = looked = 0;
 	while(!quit){
@@ -567,7 +605,12 @@ loop(void*)
 		notes += noted;
 		if(expire(now) > 0)
 			report();
-		if(!noted && notes > 0 && now - last > 100 && now - looked < 200){
+		if(smbusintr >= 0){
+			if(!noted && !more){
+				smbuswait(missing() ? 5 : 0);
+				continue;
+			}
+		}else if(!noted && notes > 0 && now - last > 100 && now - looked < 200){
 			sleep(5);
 			continue;
 		}
@@ -579,9 +622,12 @@ loop(void*)
 				starts = 0;
 			if(r > 0)
 				last = now;
-			sleep(now - last < 1000 ? 3 : 10);
+			more = r > 0;
+			if(smbusintr < 0)
+				sleep(now - last < 1000 ? 3 : 10);
 			continue;
 		}
+		more = 1;
 		/* now and then it doesn't answer, busy */
 		if(debug)
 			fprint(2, "%lld %r\n", now);

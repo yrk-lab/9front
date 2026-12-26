@@ -89,6 +89,18 @@ static Cmdtab mousectlmsg[] =
 
 Mouseinfo	mouse;
 
+/* what a user program that drives the mouse waits for */
+Mousewait	*mousewait;
+static struct
+{
+	Lock;
+	QLock	rl;		/* one reader at a time */
+	Rendez	r;
+	int	open;
+	int	status;		/* of the transfers since the last read */
+	int	attention;	/* the mouse has something to say */
+} attn;
+
 /* where absolute 'a' input lands; empty: the whole screen */
 static Rectangle	absrect;
 
@@ -102,6 +114,7 @@ enum{
 	Qmouse,
 	Qmousein,
 	Qmousectl,
+	Qmousewait,
 };
 
 static Dirtab mousedir[]={
@@ -110,6 +123,7 @@ static Dirtab mousedir[]={
 	"mouse",	{Qmouse},	0,			0666,
 	"mousein",	{Qmousein},	0,			0660,
 	"mousectl",	{Qmousectl},	0,			0220,
+	"mousewait",	{Qmousewait},	0,			0400,
 };
 
 static uchar buttonmap[8] = {
@@ -186,6 +200,23 @@ mousestat(Chan *c, uchar *db, int n)
 	return devstat(c, db, n, mousedir, nelem(mousedir), mousedevgen);
 }
 
+/* called at interrupt time */
+void
+mouseattention(int status, int attention)
+{
+	ilock(&attn);
+	attn.status |= status;
+	attn.attention |= attention;
+	iunlock(&attn);
+	wakeup(&attn.r);
+}
+
+static int
+attndone(void*)
+{
+	return attn.status != 0 || attn.attention != 0;
+}
+
 static Chan*
 mouseopen(Chan *c, int omode)
 {
@@ -203,6 +234,21 @@ mouseopen(Chan *c, int omode)
 		c->aux = malloc(sizeof(Mousestate));
 		if(c->aux == nil)
 			error(Enomem);
+		break;
+	case Qmousewait:
+		if(!iseve())
+			error(Eperm);
+		if(mousewait == nil)
+			error("no mouse to wait for");
+		if(tas(&attn.open) != 0)
+			error(Einuse);
+		if(waserror()){
+			attn.open = 0;
+			nexterror();
+		}
+		attn.status = attn.attention = 0;
+		(*mousewait->enable)();
+		poperror();
 		break;
 	case Qmouse:
 		if(tas(&mouse.open) != 0)
@@ -235,6 +281,10 @@ mouseclose(Chan *c)
 		free(c->aux);	/* Mousestate */
 		c->aux = nil;
 		return;
+	case Qmousewait:
+		(*mousewait->disable)();
+		attn.open = 0;
+		return;
 	case Qmouse:
 		mouse.gestures = 0;
 		mouse.open = 0;
@@ -257,13 +307,30 @@ mouseread(Chan *c, void *va, long n, vlong off)
 	Cursor curs;
 	Mousestate m;
 	Gesture g;
-	int b;
+	int b, status, attention;
 	char t;
 
 	p = va;
 	switch((ulong)c->qid.path){
 	case Qdir:
 		return devdirread(c, va, n, mousedir, nelem(mousedir), mousedevgen);
+
+	case Qmousewait:
+		eqlock(&attn.rl);
+		if(waserror()){
+			qunlock(&attn.rl);
+			nexterror();
+		}
+		sleep(&attn.r, attndone, nil);
+		poperror();
+		ilock(&attn);
+		status = attn.status;
+		attention = attn.attention;
+		attn.status = attn.attention = 0;
+		iunlock(&attn);
+		qunlock(&attn.rl);
+		snprint(buf, sizeof(buf), "%d %d\n", status, attention);
+		return readstr(0, va, n, buf);
 
 	case Qcursor:
 		if(offset != 0)
