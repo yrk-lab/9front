@@ -126,6 +126,36 @@ togglemute(void)
 	}
 }
 
+/*
+ * the panel's light by d percent: /dev/light, or where there is none
+ * the display driver's brightness, which takes 1 to 100
+ */
+static void
+steplight(int d)
+{
+	char b[1024], *p;
+	int f, n;
+
+	if(light >= 0){
+		fprint(light, "lcd %+d", d);
+		return;
+	}
+	if((f = open("/dev/vgactl", ORDWR)) < 0 && (f = open("#v/vgactl", ORDWR)) < 0)
+		return;
+	if((n = pread(f, b, sizeof(b)-1, 0)) > 0){
+		b[n] = 0;
+		if((p = strstr(b, "\nbrightness ")) != nil){
+			n = atoi(p+12) + d;
+			if(n < 1)
+				n = 1;
+			if(n > 100)
+				n = 100;
+			fprint(f, "brightness %d", n);
+		}
+	}
+	close(f);
+}
+
 static void
 process(char *s)
 {
@@ -148,9 +178,9 @@ process(char *s)
 
 		if(skip = (*s == 'c')){
 			if(r == Kbrtdn)
-				fprint(light, "lcd %+d", -lightstep);
+				steplight(-lightstep);
 			else if(r == Kbrtup)
-				fprint(light, "lcd %+d", lightstep);
+				steplight(lightstep);
 			else if(r == Kmute)
 				togglemute();
 			else if(r == Ksbwd)

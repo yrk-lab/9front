@@ -4,6 +4,7 @@
 #include <thread.h>
 #include <9p.h>
 #include <aml.h>
+#include <keyboard.h>
 
 typedef struct Batstat Batstat;
 typedef struct Bat Bat;
@@ -84,7 +85,7 @@ enum {
 	SLP_TM = 0x1c00,
 };
 
-static int ec, mem, iofd[5], nbats, ntherms;
+static int ec, mem, iofd[5], nbats, ntherms, thinkpad;
 static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
@@ -205,6 +206,8 @@ enumtp(void *dot, void *)
 
 	if(i >= nelem(compat))
 		return 1;
+
+	thinkpad = 1;
 
 	if((p = amlwalk(dot, "^MHKV")) == nil)
 		return 1;
@@ -546,6 +549,44 @@ fswrite(Req *r)
 	respond(r, nil);
 }
 
+/*
+ * Thinkpads report the brightness keys as events of the embedded
+ * controller, not as scan codes: make keys of them.
+ */
+static void
+ecproc(void *)
+{
+	char buf[16];
+	int efd, kfd, n;
+	Rune r;
+
+	threadsetname("ecproc");
+	if((efd = open("/dev/ecevent", OREAD)) < 0
+	&& (efd = open("#P/ecevent", OREAD)) < 0)
+		threadexits(nil);
+	if((kfd = open("/dev/kbdin", OWRITE)) < 0)
+		threadexits(nil);
+	while((n = read(efd, buf, sizeof(buf)-1)) > 0){
+		buf[n] = 0;
+		switch(strtol(buf, nil, 16)){
+		case 0x14:
+			r = Kbrtup;
+			break;
+		case 0x15:
+			r = Kbrtdn;
+			break;
+		default:
+			continue;
+		}
+		/* down and up */
+		n = snprint(buf, sizeof(buf), "r%C", r) + 1;
+		write(kfd, buf, n);
+		buf[0] = 'R';
+		write(kfd, buf, n);
+	}
+	threadexits(nil);
+}
+
 static void
 usage(void)
 {
@@ -704,6 +745,9 @@ threadmain(int argc, char **argv)
 	if(ntherms > 0)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
+
+	if(thinkpad)
+		proccreate(ecproc, nil, 8192);
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);
 	threadexits(nil);
