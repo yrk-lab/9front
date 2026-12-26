@@ -357,6 +357,7 @@ static uchar	*priv;
 static ulong	privga;
 static ulong	npriv;
 static void	testpriv(void);
+static void	testheat(void);
 
 /* the engine idle and its ring on */
 static void
@@ -367,6 +368,7 @@ testapply(int fresh)
 
 	testnow = igfxtest;
 	testpower();
+	testheat();
 	print("igfxtest %#lux:", testnow);
 	for(t = treg; t < treg+nelem(treg); t++){
 		if(fresh)
@@ -692,6 +694,113 @@ engreset(void)
 	return (ig.mmio[Gdrst] & 1<<1) != 0 ? -1 : 0;
 }
 
+/* TEST ONLY: did batch s end within us microseconds? */
+static int
+pokewait(u32int s, ulong us, char *what)
+{
+	u32int *h;
+	uvlong t0, t;
+
+	h = gpage(Hws);
+	t0 = fastticks(nil);
+	do{
+		if((int)(h[Seqno] - s) >= 0){
+			print("igfxtest: FREED by %s, after %llud us\n", what, fastticks2us(fastticks(nil) - t0));
+			return 1;
+		}
+		t = fastticks2us(fastticks(nil) - t0);
+		if(islo())
+			sched();
+	}while(t < us);
+	return 0;
+}
+
+/* TEST ONLY: the units still busy, ten times over 100 ms, a line only when they change */
+static void
+pokeunits(void)
+{
+	int i;
+	u32int a, b, p, h, a0, b0, p0, h0;
+
+	a0 = b0 = p0 = h0 = 0;
+	for(i = 0; i < 10; i++){
+		a = ig.mmio[Instdone];
+		b = ig.mmio[Instdone1];
+		p = ig.mmio[Instps];
+		h = ig.mmio[Acthd];
+		if(i == 0 || a != a0 || b != b0 || p != p0 || h != h0)
+			print("igfxtest: units %d: %#ux %#ux %#ux acthd %#ux\n", i, a, b, p, h);
+		a0 = a; b0 = b; p0 = p; h0 = h;
+		microdelay(10000);
+	}
+}
+
+/* TEST ONLY: heat and power limits, in the log bits since last read */
+static void
+testheat(void)
+{
+	vlong c, p;
+
+	c = p = 0;
+	rdmsr(0x19c, &c);	/* IA32_THERM_STATUS */
+	rdmsr(0x1b1, &p);	/* IA32_PACKAGE_THERM_STATUS */
+	print("igfxtest: heat core %#llux package %#llux perf %#ux cap %#ux asked %#ux at %#ux\n",
+		c, p, ig.mmio[0x145948/4], ig.mmio[0x145998/4], ig.mmio[Rpnswreq], ig.mmio[Rpstat1]);
+	wrmsr(0x19c, 0);
+	wrmsr(0x1b1, 0);
+}
+
+/*
+ * TEST ONLY: the engine stands in batch s. Try one thing after the
+ * other and see whether one makes it go on: which tells what it
+ * waits for. 1 if one did.
+ */
+static int
+testpoke(u32int s)
+{
+	int i;
+
+	pokeunits();
+	testheat();
+	if(pokewait(s, 5000000, "waiting"))
+		return 1;
+	pokeunits();
+	testpower();
+	if(pokewait(s, 200000, "reading registers"))
+		return 1;
+	ig.mmio[Gttflush] = 1;
+	USED(ig.mmio[Gttflush]);
+	if(pokewait(s, 200000, "a GTT flush"))
+		return 1;
+	wbinvd();
+	if(pokewait(s, 200000, "wbinvd"))
+		return 1;
+	ig.mmio[Rpnswreq] = (ig.mmio[0x145998/4] & 0xFF)<<25;
+	if(pokewait(s, 200000, "the top clock"))
+		return 1;
+	ig.mmio[Rpnswreq] = (ig.mmio[0x145998/4]>>16 & 0xFF)<<25;
+	if(pokewait(s, 200000, "the low clock"))
+		return 1;
+	ig.mmio[Fwake] = 0;
+	USED(ig.mmio[Fwake]);
+	i = pokewait(s, 200000, "letting it sleep");
+	ig.mmio[Fwake] = 1;
+	USED(ig.mmio[Fwake]);
+	if(i || pokewait(s, 200000, "waking it"))
+		return 1;
+	ig.mmio[0xa090/4] = 0;
+	ig.mmio[0xa094/4] = 0;
+	ig.mmio[0xa024/4] = 0;
+	if(pokewait(s, 200000, "sleep and busy control off"))
+		return 1;
+	ig.mmio[Instpm] = (Tlbinval|Syncflush)<<16 | Tlbinval | Syncflush;
+	if(pokewait(s, 200000, "a TLB invalidation"))
+		return 1;
+	pokeunits();
+	print("igfxtest: nothing freed it\n");
+	return 0;
+}
+
 /*
  * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s.
  * Then the engine is reset, the batches in flight count as done (what
@@ -730,7 +839,11 @@ waitseq(u32int s)
 		s, ig.mmio[Rhead], ig.mmio[Rtail], ig.mmio[Acthd], ig.mmio[Ipehr], ig.mmio[Eir]);
 	print("igfx: last done %ud, last sent %ud, hws %#ux\n", h[Seqno], ig.seq, ig.mmio[Hwspga]);
 	print("igfxtest: hang %d with %#lux, %lud s after boot\n", ++nhang, testnow, TK2SEC(MACHP(0)->ticks));
-	testpower();
+	i = testpoke(s);
+	if(i){
+		testapply(0);
+		return waitseq(s);
+	}
 	hangdump(ig.mmio[Acthd]);
 	memsyncall = dq.n != 0;
 	t0 = fastticks(nil);
