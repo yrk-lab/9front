@@ -185,7 +185,8 @@ label will be the label used to mutate the new branch.
 .B sync
 Write dirty blocks in memory to the disk.
 The write will not return until all data that was in flight
-when the sync was issued has been written to disk.
+when the sync was issued has been written to disk,
+and fails if it was not.
 .TP
 .B users
 Attempt to reload the user ids from

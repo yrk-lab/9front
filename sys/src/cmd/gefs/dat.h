@@ -38,6 +38,11 @@ enum {
 	Blksz	= (1ULL<<Lgblk),
 
 	Nrefbuf	= 1024,			/* number of ref incs before syncing */
+
+	/* shifts: the part of the reserve to leave alone */
+	Dipdel	= 1,			/* deleting */
+	Dipsave	= 3,			/* saving */
+
 	Nfidtab	= 1024,			/* number of fit hash entries */
 	Nflushtab = 1024,		/* flush table size */
 	Ndtab	= 1024,			/* number of dir tab entries */
@@ -165,7 +170,6 @@ extern char Esrch[];
 extern char Eexist[];
 extern char Emode[];
 extern char Efull[];
-extern char Estuffed[];
 extern char Eauth[];
 extern char Elength[];
 extern char Eperm[];
@@ -415,6 +419,7 @@ struct Dlist {
 
 struct Errctx {
 	long	tid;
+	int	dip;	/* how far this proc may use the reserve */
 	char	err[128];
 	jmp_buf	errlab[Estacksz];
 	int	nerrlab;
@@ -428,6 +433,7 @@ struct Arange {
 
 struct Amsg {
 	int	op;
+	Amsg	*next;		/* held by the sweeper */
 	union {
 		/* AOsync, AOhalt: no data */
 		struct {	/* AOsnap */
@@ -592,8 +598,12 @@ struct Gefs {
 	Syncq	syncq[32];
 
 	int	fd;
-	int	rawfd;
+	int	noflush;	/* the device can't flush its cache */
 	Along	rdonly;
+	Along	halting;
+	int	sweepfull;	/* the sweeper is out of space */
+	Rendez	truncrz;	/* the mutator, waiting for the sweeper */
+	Along	wrerr;		/* a write was lost: commit no more */
 	int	noauth;
 
 	/* user list */
@@ -672,7 +682,6 @@ struct Dent {
 	Key;
 	Xdir;
 	Dent	*next;
-	Rendez	truncrz;
 	vlong	up;
 	Along	ref;
 	int	trunc;

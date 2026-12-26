@@ -20,7 +20,6 @@ char Esrch[]	= "directory entry not found";
 char Eexist[]	= "create/wstat -- file exists";
 char Emode[]	= "open/create -- unknown mode";
 char Efull[]	= "file system full";
-char Estuffed[]	= "emergency blocks exhausted";
 char Eauth[]	= "authentication failed";
 char Elength[]	= "name too long";
 char Eperm[]	= "permission denied";

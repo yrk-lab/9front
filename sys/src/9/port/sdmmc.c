@@ -726,12 +726,36 @@ mmcbio(SDunit *unit, int lun, int write, void *data, long nb, uvlong bno)
 	return (b - bno) * len;
 }
 
+/*
+ * The cache of an MMC (4.5 up) is off after a reset and we leave it
+ * so, but the firmware may have turned it on.
+ */
+static void
+mmcflush(SDunit *unit)
+{
+	Card *card = unit->dev->ctlr;
+
+	eqlock(card);
+	if(waserror()){
+		qunlock(card);
+		nexterror();
+	}
+	if(card->ismmc && card->specver >= 450 && card->ext_csd[33] & 1)
+		mmcswitch(card, 3<<24 | 32<<16 | 1<<8);
+	qunlock(card);
+	poperror();
+}
+
 static int
 mmcrio(SDreq *r)
 {
 	int i, rw, count;
 	uvlong lba;
 
+	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91){
+		mmcflush(r->unit);
+		return sdsetsense(r, SDok, 0, 0, 0);
+	}
 	if((i = sdfakescsi(r)) != SDnostatus)
 		return r->status = i;
 	if((i = sdfakescsirw(r, &lba, &count, &rw)) != SDnostatus)

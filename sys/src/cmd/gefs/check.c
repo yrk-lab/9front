@@ -151,7 +151,7 @@ Skip:
 }
 
 static int
-checklog(int fd, Bptr hd, Bptr tl)
+checklog(int fd, Bptr hd, Bptr tl, int tlflg)
 {
 	Bptr pb, bp, nb;
 	Blk *b;
@@ -163,7 +163,7 @@ checklog(int fd, Bptr hd, Bptr tl)
 			return 0;
 		}
 		pb = bp;
-		b = getblk(bp, 0);
+		b = getblk(bp, (bp.addr == tl.addr) ? tlflg : 0);
 		nb = b->logp;
 		dropblk(b);
 		poperror();
@@ -200,7 +200,8 @@ checkfree(int fd)
 			}
 			r = n;
 		}
-		if(!checklog(fd, a->loghd, Zb)){
+		/* the end may be a partial write, see checktail() */
+		if(!checklog(fd, a->loghd, a->logtl->bp, GBnochk)){
 			fprint(fd, "arena %d: broken freelist\n", i);
 			ok = 0;
 		}
@@ -218,7 +219,7 @@ checkdlist(int fd)
 	int ok;
 
 	ok = 1;
-	if(!checklog(fd, fs->snapdl.hd, fs->snapdl.tl)){
+	if(!checklog(fd, fs->snapdl.hd, fs->snapdl.tl, 0)){
 		fprint(fd, "bad snap dlist (%B, %B): %s\n", fs->snapdl.hd, fs->snapdl.tl, errmsg());
 		ok = 0;
 	}
@@ -229,7 +230,7 @@ checkdlist(int fd)
 		if(!btnext(&s, &s.kv))
 			break;
 		kv2dlist(&s.kv, &dl);
-		if(!checklog(fd, dl.hd, dl.tl)){
+		if(!checklog(fd, dl.hd, dl.tl, 0)){
 			fprint(fd, "bad dlist %P: %s\n", &s.kv, errmsg());
 			ok = 0;
 		}

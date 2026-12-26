@@ -36,6 +36,11 @@ enum {
 	TypSCSI	= 8,
 };
 
+/* TypBlk features */
+enum {
+	Fflush	= 1<<9,		/* has a cache, takes flush requests */
+};
+
 /* status flags */
 enum {
 	Acknowledge = 1,
@@ -116,6 +121,7 @@ struct Vdev
 
 	uvlong	port;
 	ulong	feat[2];
+	int	flush;
 
 	int	nqueue;
 	Vqueue	*queue[16];
@@ -265,7 +271,8 @@ Baddev:
 		vout32(&cfg, Vconf_drvfeat, vd->feat[1] & 1);
 
 		vout32(&cfg, Vconf_drvfeatsel, 0);
-		vout32(&cfg, Vconf_drvfeat, 0);
+		vd->flush = typ == TypBlk && (vd->feat[0] & Fflush) != 0;
+		vout32(&cfg, Vconf_drvfeat, vd->flush ? Fflush : 0);
 
 		vout8(&cfg, Vconf_status, vin8(&cfg, Vconf_status) | FeaturesOk);
 
@@ -574,7 +581,8 @@ viorio(SDreq *r)
 	if(vd->typ == TypSCSI)
 		return vioscsireq(r);
 	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91){
-		if(vioblkreq(vd, 4, nil, 0, 0, 0) != 0)
+		/* without Fflush, the device has no cache to flush */
+		if(vd->flush && vioblkreq(vd, 4, nil, 0, 0, 0) != 0)
 			return sdsetsense(r, SDcheck, 3, 0xc, 2);
 		return sdsetsense(r, SDok, 0, 0, 0);
 	}

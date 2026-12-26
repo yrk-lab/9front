@@ -16,6 +16,21 @@ rangecmp(Avl *a, Avl *b)
 	return 0;
 }
 
+/* replaces a header or superblock that is damaged or old */
+static Blk*
+copyblk(Blk *g, vlong addr)
+{
+	Blk *b;
+
+	b = cachepluck();
+	memcpy(b->buf, g->buf, sizeof(b->buf));
+	b->type = g->type;
+	b->bp = (Bptr){addr, -1, -1};
+	b->data = b->buf + (g->data - g->buf);
+	finalize(b);
+	return b;
+}
+
 void
 loadarena(Arena *a, Bptr hd)
 {
@@ -34,14 +49,11 @@ loadarena(Arena *a, Bptr hd)
 	if(h0 == nil || h1 == nil)
 		fprint(2, "using fallback arena header %B\n", b->bp);
 
-
-	/* otherwise, we could have crashed mid-pass, just load the blocks */
-	bp = hd;
+	/* otherwise, we could have crashed mid-pass: see repair() */
 	if(h0 == nil)
-		h0 = getblk(bp, GBnochk);
-	bp.addr += Blksz;
+		h0 = copyblk(b, hd.addr);
 	if(h1 == nil)
-		h1 = getblk(bp, GBnochk);
+		h1 = copyblk(b, hd.addr + Blksz);
 
 	unpackarena(a, b->data, Arenasz);
 	if((a->free = avlcreate(rangecmp)) == nil)
@@ -57,10 +69,65 @@ loadarena(Arena *a, Bptr hd)
 	a->used = a->size;
 }
 
+static Blk*
+loadsb(vlong addr)
+{
+	Blk *b;
+
+	if((b = getblk((Bptr){addr, -1, -1}, GBnochk|GBtry)) == nil){
+		fprint(2, "unable to read superblock at %llx: %s\n", addr, errmsg());
+		return nil;
+	}
+	if(waserror()){
+		fprint(2, "unable to load superblock at %llx: %s\n", addr, errmsg());
+		cachedel(addr);
+		dropblk(b);
+		return nil;
+	}
+	unpacksb(fs, b->buf, Blksz);
+	poperror();
+	return b;
+}
+
+/*
+ * A crash in the middle of a sync leaves one copy of the arena
+ * headers and superblock behind the other. The next sync begins
+ * with the first copy, so both have to be good by then, or a
+ * second crash leaves none.
+ */
+static void
+repair(void)
+{
+	Arena *a;
+	int i, n;
+
+	n = 0;
+	for(i = 0; i < fs->narena; i++){
+		a = &fs->arenas[i];
+		if(checkflag(a->h0, Bdirty, 0)){
+			syncblk(a->h0);
+			n++;
+		}
+		if(checkflag(a->h1, Bdirty, 0)){
+			syncblk(a->h1);
+			n++;
+		}
+	}
+	if(n > 0)
+		flushdev();
+	if(checkflag(fs->sb0, Bdirty, 0))
+		syncblk(fs->sb0);
+	else if(checkflag(fs->sb1, Bdirty, 0))
+		syncblk(fs->sb1);
+	else if(n == 0)
+		return;
+	flushdev();
+	fprint(2, "repaired headers after a crash\n");
+}
+
 void
 loadfs(char *dev)
 {
-	Bptr bhd, btl;
 	Mount *dump;
 	Arena *a;
 	Tree *t;
@@ -88,21 +155,19 @@ loadfs(char *dev)
 	eb = d->length;
 	free(d);
 	eb = eb - (eb%Blksz) - Blksz;
-	bhd = (Bptr){0, -1, -1};
-	btl = (Bptr){eb, -1, -1};
-	fs->sb0 = getblk(bhd, GBnochk);
-	fs->sb1 = getblk(btl, GBnochk);
-	if(!waserror()){
-		unpacksb(fs, fs->sb0->buf, Blksz);
-		poperror();
-	}else{
-		fprint(2, "unable to load primary superblock: %s\n", errmsg());
-		if(waserror()){
-			fprint(2, "unable to load primary superblock: %s\n", errmsg());
-			exits("corrupt");
+	if((fs->sb0 = loadsb(0)) != nil){
+		fs->sb1 = getblk((Bptr){eb, -1, -1}, GBnochk|GBtry);
+		if(fs->sb1 != nil && memcmp(fs->sb0->buf, fs->sb1->buf, Blksz) != 0){
+			cachedel(eb);
+			dropblk(fs->sb1);
+			fs->sb1 = nil;
 		}
-		unpacksb(fs, fs->sb1->buf, Blksz);
-		poperror();
+		if(fs->sb1 == nil)
+			fs->sb1 = copyblk(fs->sb0, eb);
+	}else{
+		if((fs->sb1 = loadsb(eb)) == nil)
+			exits("corrupt");
+		fs->sb0 = copyblk(fs->sb1, 0);
 	}
 
 	if((fs->arenas = calloc(fs->narena, sizeof(Arena))) == nil)
@@ -125,6 +190,10 @@ loadfs(char *dev)
 	for(i = 0; i < fs->narena; i++){
 		a = &fs->arenas[i];
 		loadlog(a, a->loghd);
+	}
+	if(!checkonly && !agetl(&fs->rdonly)){
+		probeflush();
+		repair();
 	}
 
 	if((t = opensnap("adm", nil)) == nil)

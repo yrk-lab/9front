@@ -189,9 +189,9 @@ initfs(vlong cachesz, int rdonly)
 	aswapl(&fs->rdonly, rdonly);
 	fs->lrurz.l = &fs->lrulk;
 	fs->syncrz.l = &fs->synclk;
+	fs->truncrz.l = &fs->mutlk;
 	fs->bfreerz.l = &fs->bfreelk;
 	fs->noauth = noauth;
-	fs->rawfd = -1;
 	fs->cmax = cachesz/Blksz;
 	if(fs->cmax > (1<<30))
 		sysfatal("cache too big");
@@ -314,21 +314,6 @@ runannounce(int, void *arg)
 		}
 	}
 	close(actl);
-}
-
-static void
-openraw(char *dev)
-{
-	char *p, *raw;
-
-	if((p = strrchr(dev, '/')) == nil)
-		return;
-	if((raw = smprint("%.*s/raw", (int)(p-dev), dev)) == nil)
-		sysfatal("smprint: %r");
-	fs->rawfd = open(raw, ORDWR|OCEXEC);
-	if(fs->rawfd < 0)
-		fprint(2, "gefs: drive cache is not flushed: %r\n");
-	free(raw);
 }
 
 static void
@@ -458,7 +443,6 @@ main(int argc, char **argv)
 		exits(nil);
 	}
 	loadfs(dev);
-	openraw(dev);
 	if(grow){
 		growfs(dev);
 		exits(nil);

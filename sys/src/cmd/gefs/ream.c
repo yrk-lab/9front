@@ -361,12 +361,14 @@ reamfs(char *dev)
 	 * Finally, write back the superblock and backup
 	 * superblock.
 	 */
+	probeflush();
 	packsb(sb0->buf, Blksz, fs);
 	packsb(sb1->buf, Blksz, fs);
 	finalize(sb0);
 	finalize(sb1);
 	syncblk(sb0);
 	syncblk(sb1);
+	flushdev();
 	dropblk(sb0);
 	dropblk(sb1);
 	free(mnt);
@@ -419,20 +421,20 @@ growfs(char *dev)
 	}
 	fs->narena = narena;
 	packsb(fs->sb0->buf, Blksz, fs);
-	finalize(fs->sb0);
-	syncblk(fs->sb0);
+	packsb(fs->sb1->buf, Blksz, fs);
 	/*
-	 * We're being a bit tricksy here: because we're on a bigger
-	 * partition, we don't know where the end is; just load the
-	 * first block, and patch the address in to the right place
-	 * when we write it back.
+	 * The second superblock goes at the new end, and has to be
+	 * there before the first one, in case that gets spoiled.
 	 */
 	eb = d->length;
 	eb = eb - (eb%Blksz) - Blksz;
-	fs->sb0->bp = (Bptr){eb, -1, -1};
-	packsb(fs->sb0->buf, Blksz, fs);
+	fs->sb1->bp = (Bptr){eb, -1, -1};
+	finalize(fs->sb1);
+	syncblk(fs->sb1);
+	flushdev();
 	finalize(fs->sb0);
 	syncblk(fs->sb0);
+	flushdev();
 	free(d);
 	poperror();
 }

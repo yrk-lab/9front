@@ -8,7 +8,7 @@
 #include "fns.h"
 
 static vlong	blkalloc_lk(Arena*, int);
-static vlong	blkalloc(int, uint, int);
+static vlong	blkalloc(int, uint, int, int);
 static void	blkdealloc_lk(Arena*, vlong);
 static Blk*	initblk(Blk*, vlong, vlong, int);
 static void	readblk(Blk*, Bptr, int, uintptr);
@@ -41,38 +41,45 @@ syncblk(Blk *b)
 	bassert(b, checkflag(b, Bfinal, 0));
 	bassert(b, b->bp.addr >= 0);
 	tracex("syncblk", b->bp, b->type, -1);
-	if(pwrite(fs->fd, b->buf, Blksz, b->bp.addr) != Blksz)
+	if(pwrite(fs->fd, b->buf, Blksz, b->bp.addr) != Blksz){
+		aswapl(&fs->wrerr, 1);
 		broke("%B %s: %r", b->bp, Eio);
+	}
 	setflag(b, 0, Bdirty);
 }
 
 /*
- * SYNCHRONIZE CACHE: the drive may still hold in its
- * cache writes it has said are done, and may write them
- * in any order.  A drive that refuses is not asked again.
+ * The drive may hold in its cache writes that it has said
+ * are done, and may write them in any order.  A wstat that
+ * changes nothing asks for them to be committed; see stat(5).
+ * If that fails, what was written since the last flush may
+ * be gone, and asking again doesn't bring it back.
  */
 void
 flushdev(void)
 {
-	uchar cmd[10];
-	char buf[32];
-	int n;
+	Dir d;
 
-	if(fs->rawfd < 0)
+	if(fs->noflush)
 		return;
-	memset(cmd, 0, sizeof(cmd));
-	cmd[0] = 0x35;
-	werrstr("bad status");
-	if(write(fs->rawfd, cmd, sizeof(cmd)) == sizeof(cmd)
-	&& write(fs->rawfd, buf, 0) >= 0
-	&& (n = read(fs->rawfd, buf, sizeof(buf)-1)) > 0){
-		buf[n] = 0;
-		if(atoi(buf) == 0)
-			return;
+	nulldir(&d);
+	if(dirfwstat(fs->fd, &d) == -1){
+		aswapl(&fs->wrerr, 1);
+		broke("flush: %r");
 	}
-	fprint(2, "gefs: drive cache is not flushed: %r\n");
-	close(fs->rawfd);
-	fs->rawfd = -1;
+}
+
+/* some devices can't flush: say so once, and do without */
+void
+probeflush(void)
+{
+	Dir d;
+
+	nulldir(&d);
+	if(dirfwstat(fs->fd, &d) == -1){
+		fprint(2, "gefs: drive cache is not flushed: %r\n");
+		fs->noflush = 1;
+	}
 }
 
 static void
@@ -359,6 +366,33 @@ logappend(Arena *a, vlong off, vlong len, int op)
 	}
 }
 
+/*
+ * The end of the log is appended to in place.  If the power
+ * fails during that write, some of the block's sectors may be
+ * old and some new, but both hold the same entries up to the
+ * last commit, which is all we need.
+ */
+static void
+checktail(Blk *b)
+{
+	int i, op;
+	vlong ent;
+
+	if(b->type != Tlog || b->logsz < 0 || b->logsz > Logspc)
+		error("%s: log %B", Ecorrupt, b->bp);
+	if(bufhash(b->data, b->logsz) == b->logh)
+		return;
+	for(i = 0; i < b->logsz; i += (op >= Log2wide) ? 16 : 8){
+		ent = UNPACK64(b->data + i);
+		op = ent & 0xff;
+		if(op == LogSync && ent >> 8 == agetv(&fs->qgen)){
+			fprint(2, "log %B: partial write, using the committed part\n", b->bp);
+			return;
+		}
+	}
+	error("%s: log %B", Ecorrupt, b->bp);
+}
+
 void
 loadlog(Arena *a, Bptr bp)
 {
@@ -374,7 +408,8 @@ loadlog(Arena *a, Bptr bp)
 	while(1){
 		bassert(b, checkflag(b, Bstatic, Bcached));
 		holdblk(b);
-		readblk(b, bp, 0, getcallerpc(&a));
+		readblk(b, bp, GBnochk, getcallerpc(&a));
+		checktail(b);
 		dprint("\tload %B chain %B\n", bp, b->logp);
 		a->nlog++;
 		for(i = 0; i < b->logsz; i += n){
@@ -439,7 +474,7 @@ flushlog(Arena *a)
 	syncblk(a->logtl);
 }
 
-void
+int
 compresslog(Arena *a)
 {
 	int i, nr, nblks, nlog;
@@ -478,6 +513,12 @@ compresslog(Arena *a)
 	if(waserror()){
 		free(blks);
 		nexterror();
+	}
+	/* not now: the old log will do until there is space */
+	if(a->size - a->used <= (nblks + 2)*Blksz){
+		poperror();
+		free(blks);
+		return 0;
 	}
 	for(i = 0; i < nblks; i++){
 		blks[i] = blkalloc_lk(a, 1);
@@ -525,6 +566,7 @@ compresslog(Arena *a)
 		blkdealloc_lk(a, blks[i]);
 	poperror();
 	free(blks);
+	return 1;
 }
 
 int
@@ -550,10 +592,8 @@ blkalloc_lk(Arena *a, int seq)
 		r = (Arange*)avlmin(a->free);
 	else
 		r = (Arange*)avlmax(a->free);
-	if(!usereserve && a->size - a->used <= a->reserve)
-		return -1;
 	if(r == nil)
-		broke(Estuffed);
+		return -1;
 
 	/*
 	 * A bit of sleight of hand here:
@@ -589,13 +629,15 @@ blkdealloc_lk(Arena *a, vlong b)
 }
 
 static vlong
-blkalloc(int ty, uint hint, int seq)
+blkalloc(int ty, uint hint, int seq, int dip)
 {
 	Arena *a;
 	vlong b;
 	int tries;
 
 	tries = 0;
+	if(usereserve)
+		dip = Dipsave;
 Again:
 	a = pickarena(ty, hint, tries);
 	/*
@@ -616,7 +658,15 @@ Again:
 		qunlock(a);
 		nexterror();
 	}
-	b = blkalloc_lk(a, seq);
+	/*
+	 * a full disk must still be able to delete files,
+	 * which may use half of the reserve, and to save,
+	 * which may use most of it, as does the snapshot
+	 * tree. The rest is for the log.
+	 */
+	b = -1;
+	if(a->size - a->used > a->reserve>>dip)
+		b = blkalloc_lk(a, seq);
 	if(b == -1){
 		qunlock(a);
 		poperror();
@@ -677,7 +727,7 @@ newdblk(Tree *t, vlong hint, int seq)
 	vlong bp;
 	Blk *b;
 
-	bp = blkalloc(Tdat, hint, seq);
+	bp = blkalloc(Tdat, hint, seq, (*errctx)->dip);
 	b = cachepluck();
 	initblk(b, bp, t->memgen, Tdat);
 	b->alloced = getcallerpc(&t);
@@ -691,7 +741,7 @@ newblk(Tree *t, int ty)
 	vlong bp;
 	Blk *b;
 
-	bp = blkalloc(ty, 0, 0);
+	bp = blkalloc(ty, 0, 0, t == &fs->snap ? Dipsave : (*errctx)->dip);
 	b = cachepluck();
 	initblk(b, bp, t->memgen, ty);
 	b->alloced = getcallerpc(&t);
@@ -997,10 +1047,17 @@ Again:
 void
 enqueue(Blk *b)
 {
+	bassert(b, checkflag(b, Bdirty, Bqueued|Bstatic));
+	requeue(b);
+}
+
+/* for a block that may be in the queue or on its way to disk already */
+void
+requeue(Blk *b)
+{
 	Arena *a;
 	Qent qe;
 
-	bassert(b, checkflag(b, Bdirty, Bqueued|Bstatic));
 	bassert(b, b->bp.addr >= 0);
 	finalize(b);
 	if(checkflag(b, 0, Bcached)){
@@ -1116,10 +1173,14 @@ runsync(int, void *p)
 	Qent qe;
 
 	q = p;
-	if(waserror()){
+	/*
+	 * After an error, nothing more is committed, but
+	 * others wait for the queue: keep emptying it.
+	 */
+	while(waserror()){
 		aincl(&fs->rdonly, 1);
+		aswapl(&fs->wrerr, 1);
 		fprint(2, "error syncing: %s\n", errmsg());
-		return;
 	}
 	while(1){
 		qe = qpop(q);
@@ -1132,10 +1193,17 @@ runsync(int, void *p)
 			 * write/reuse ordering.
 			 */
 			assert(qe.b == nil);
+			if(agetl(&fs->wrerr))
+				break;
 			a = getarena(qe.bp.addr);
 			qlock(a);
+			if(waserror()){
+				qunlock(a);
+				nexterror();
+			}
 			blkdealloc_lk(a, qe.bp.addr);
 			qunlock(a);
+			poperror();
 			break;
 		case Qfence:
 			tracev("qfence", qe.qgen);
@@ -1146,7 +1214,7 @@ runsync(int, void *p)
 			break;
 		case Qwrite:
 			tracex("qsyncb", qe.bp, qe.qgen, -1);
-			if(checkflag(qe.b, Bfreed, Bstatic) == 0)
+			if(checkflag(qe.b, Bfreed, Bstatic) == 0 && !agetl(&fs->wrerr))
 				syncblk(qe.b);
 			dropblk(qe.b);
 			break;

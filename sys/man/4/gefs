@@ -121,6 +121,36 @@ Read and write protocol messages on standard file descriptors zero and one.
 Set the size of the trace buffer in megabytes.
 If set to 0, no debug traces are recorded.
 By default, 16 megabytes of trace buffer are kept.
+.SS "Power failures"
+Changes are saved every five seconds,
+at a
+.B sync
+or
+.B halt
+command (see
+.IR gefs (8)),
+and when a program asks for it with a
+.B wstat
+that changes nothing (see
+.IR stat (5)).
+A crash or a loss of power loses only what came after the last save.
+What it left half done is repaired at the next start.
+.PP
+This depends on the drive writing out its cache when it is told to.
+.I Gefs
+prints a warning when it can't have
+.I file
+do so (see
+.IR sd (3)).
+.PP
+When a write to the disk fails,
+.I gefs
+saves nothing more and turns read-only,
+leaving the disk as it was at the last save.
+.PP
+A twentieth of the disk is held back for deleting files and saving.
+Deleting files that a snapshot also holds does not make space;
+deleting the snapshot does.
 .SH EXAMPLES
 .PP
 Mount snapshots

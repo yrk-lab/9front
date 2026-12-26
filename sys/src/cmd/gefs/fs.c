@@ -56,8 +56,11 @@ amtrunc(int op, Fid *f, Dent *de, vlong lo)
 	/* rclose can't error, so it preallocs */
 	if(op == AOrclose)
 		am = f->rclose;
-	else
+	else{
+		if(fs->sweepfull)
+			error(Efull);
 		am = emalloc(sizeof(Amsg), 1);
+	}
 	if(de != nil)
 		aincl(&de->ref, 1);
 	aincl(&f->mnt->ref, 1);
@@ -97,6 +100,8 @@ wrwait(void)
 	aincv(&fs->qgen, 1);
 	while(fs->syncing != 0)
 		rsleep(&fs->syncrz);
+	if(agetl(&fs->wrerr))
+		error(Eio);
 	flushdev();
 	tracev("flushed", agetv(&fs->qgen));
 }
@@ -116,6 +121,8 @@ sync(void)
 		qunlock(&fs->synclk);
 		nexterror();
 	}
+	if(agetl(&fs->wrerr))
+		error(Eio);
 
 	/*
 	 * Wait for data that we're syncing to hit disk
@@ -208,20 +215,23 @@ sync(void)
 	 * set of block headers, so if we crash, we can
 	 * use the loaded block headers; the footers will
 	 * get synced after so that we can use them next
-	 * time around.
+	 * time around. The second superblock must not be
+	 * in flight with the first: a crash could spoil
+	 * both.
          */
 	tracem("supers");
 	enqueue(fs->sb0);
-	enqueue(fs->sb1);
 	wrbarrier();
 	wrwait();
 
 	/*
-	 * pass 3: sync block footers; if we crash here,
-	 *  the block headers are consistent, and we can
-	 *  use them.
+	 * pass 3: sync block footers and the second
+	 *  superblock; if we crash here, the block headers
+	 *  and the first superblock are consistent, and we
+	 *  can use them.
          */
 	tracem("arenas1");
+	enqueue(fs->sb1);
 	for(i = 0; i < fs->narena; i++)
 		enqueue(fs->arenas[i].h1);
 
@@ -579,7 +589,6 @@ getdent(Mount *mnt, vlong pqid, Xdir *d)
 	de->up = pqid;
 	de->qid = d->qid;
 	de->length = d->length;
-	de->truncrz.l = &fs->mutlk;
 	e = packdkey(de->buf, sizeof(de->buf), pqid, d->name);
 	de->k = de->buf;
 	de->nk = e - de->buf;
@@ -768,28 +777,53 @@ getmount(char *name)
 	return mnt;
 }
 
-void
-clunkmount(Mount *mnt)
+/*
+ * Forgets an unused mount, unless it has changes that sync
+ * hasn't saved. Caller must hold mountlk.
+ */
+static void
+dropmount(Mount *mnt)
 {
 	Mount *p, **pp;
 
+	if((mnt->flag & Lmut) && ((Tree*)agetp(&mnt->root))->dirty)
+		return;
+	pp = nil;
+	for(p = agetp(&fs->mounts); p != nil; p = p->next){
+		if(p == mnt)
+			break;
+		pp = &p->next;
+	}
+	assert(p != nil);
+	if(pp == nil)
+		aswapp(&fs->mounts, p->next);
+	else
+		*pp = p->next;
+	limbo(DFmnt, p);
+}
+
+void
+clunkmount(Mount *mnt)
+{
 	if(mnt == nil)
 		return;
 	qlock(&fs->mountlk);
-	if(aincl(&mnt->ref, -1) == 0
-	&& !((mnt->flag & Lmut) && ((Tree*)agetp(&mnt->root))->dirty)){
-		pp = nil;
-		for(p = agetp(&fs->mounts); p != nil; p = p->next){
-			if(p == mnt)
-				break;
-			pp = &p->next;
-		}
-		assert(p != nil);
-		if(pp == nil)
-			aswapp(&fs->mounts, p->next);
-		else
-			*pp = p->next;
-		limbo(DFmnt, p);
+	if(aincl(&mnt->ref, -1) == 0)
+		dropmount(mnt);
+	qunlock(&fs->mountlk);
+}
+
+/* forgets the unused mounts that were kept for sync to save */
+static void
+reapmounts(void)
+{
+	Mount *mnt, *n;
+
+	qlock(&fs->mountlk);
+	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = n){
+		n = mnt->next;
+		if(agetl(&mnt->ref) == 0)
+			dropmount(mnt);
 	}
 	qunlock(&fs->mountlk);
 }
@@ -1591,6 +1625,22 @@ fsstat(Fmsg *m)
 	respond(m, &r);
 }
 
+/*
+ * Waits until the sweeper has cleared what was truncated.
+ * Only the mutator calls this, with mutlk held. It must not
+ * wait for a sweeper that is out of space: deleting a snapshot
+ * may be the only way to get some, and needs the mutator.
+ */
+static void
+truncwait(Dent *de)
+{
+	while(de->trunc != 0){
+		if(fs->sweepfull)
+			error(Efull);
+		rsleep(&fs->truncrz);
+	}
+}
+
 static void
 fswstat(Fmsg *m, Amsg **ao)
 {
@@ -1659,8 +1709,7 @@ fswstat(Fmsg *m, Amsg **ao)
 			error(Ewstatl);
 		if(d.length != de->length){
 			if(d.length > de->length){
-				while(de->trunc != 0)
-					rsleep(&de->truncrz);
+				truncwait(de);
 			}
 			if(d.length < de->length){
 				*ao = amtrunc(AOclear, f, de, d.length);
@@ -2011,17 +2060,19 @@ fsremove(Fmsg *m, Amsg **ao)
 
 	wlock(f);
 	clunkfid(m->conn, f, ao);
-	if(agetl(&fs->rdonly))
-		error(Erdonly);
-	while(f->dent->trunc)
-		rsleep(&f->dent->truncrz);
-	wlock(f->dent);
 	if(waserror()){
-		wunlock(f->dent);
 		wunlock(f);
 		putfid(f);
 		freeamsg(*ao);
 		*ao = nil;
+		nexterror();
+	}
+	if(agetl(&fs->rdonly))
+		error(Erdonly);
+	truncwait(f->dent);
+	wlock(f->dent);
+	if(waserror()){
+		wunlock(f->dent);
 		nexterror();
 	}
 	if(!f->permit && f->dent->qid.path & Qmagic)
@@ -2071,6 +2122,7 @@ fsremove(Fmsg *m, Amsg **ao)
 	wunlock(f);
 	putfid(f);
 	poperror();
+	poperror();
 
 	r.type = Rremove;
 	respond(m, &r);
@@ -2094,8 +2146,7 @@ fsopen(Fmsg *m, Amsg **ao)
 		nexterror();
 	}
 	if(m->mode & OTRUNC)
-		while(f->dent->trunc != 0)
-			rsleep(&f->dent->truncrz);
+		truncwait(f->dent);
 	wlock(f->dent);
 	if(waserror()){
 		wunlock(f->dent);
@@ -2134,7 +2185,9 @@ fsopen(Fmsg *m, Amsg **ao)
 			nexterror();
 		}
 	}
-	if((m->mode & OTRUNC) && !(f->dent->mode & DMAPPEND)){
+	/* a full disk must not get in the way of writing to ctl */
+	if((m->mode & OTRUNC) && !(f->dent->mode & DMAPPEND)
+	&& !(f->dent->qid.path & Qmagic)){
 		wlock(f->dent);
 		if(waserror()){
 			wunlock(f->dent);
@@ -2143,10 +2196,6 @@ fsopen(Fmsg *m, Amsg **ao)
 			nexterror();
 		}
 		*ao = amtrunc(AOclear, f, f->dent, 0);
-		f->dent->muid = f->uid;
-		f->dent->qid.vers++;
-		f->dent->trunc++;
-		f->dent->length = 0;
 
 		mb.op = Owstat;
 		p = buf;
@@ -2159,6 +2208,10 @@ fsopen(Fmsg *m, Amsg **ao)
 		mb.nv = p - buf;
 
 		upsert(f->mnt, &mb, 1);
+		f->dent->muid = f->uid;
+		f->dent->qid.vers++;
+		f->dent->trunc++;
+		f->dent->length = 0;
 		wunlock(f->dent);
 		poperror();
 	}
@@ -2440,13 +2493,15 @@ fswrite(Fmsg *m)
 	if(agetl(&fs->rdonly))
 		error(Erdonly);
 	wlock(f);
-	while(f->dent->trunc != 0)
-		rsleep(&f->dent->truncrz);
+	if(waserror()){
+		wunlock(f);
+		putfid(f);
+		nexterror();
+	}
+	truncwait(f->dent);
 	wlock(f->dent);
 	if(waserror()){
 		wunlock(f->dent);
-		wunlock(f);
-		putfid(f);
 		nexterror();
 	}
 	if(!(f->mode & DMWRITE))
@@ -2513,7 +2568,8 @@ fswrite(Fmsg *m)
 
 	wunlock(f->dent);
 	wunlock(f);
-	putfid(f);	
+	putfid(f);
+	poperror();
 	poperror();
 
  	respond(m, &r);
@@ -2735,6 +2791,9 @@ runmutate(int, void *)
 			break;
 		qlock(&fs->mutlk);
 		fs->snap.dirty = 1;
+		(*errctx)->dip = 0;
+		if(m->type == Tremove || m->type == Topen)	/* open truncates */
+			(*errctx)->dip = Dipdel;
 		if(waserror())
 			rerror(m, "%s", errmsg());
 		else {
@@ -2916,8 +2975,10 @@ drainsyncq(void)
 {
 	int n;
 
-	if(waserror())
-		sysfatal("halt failed: %s\n", errmsg());
+	if(waserror()){
+		fprint(2, "halt failed: %s\n", errmsg());
+		return;
+	}
 	while(1){
 		/*
 		 * we need to cycle through the limbo lists to
@@ -2957,6 +3018,7 @@ runadm(int id, void *)
 	halting = 0;
 	if((oldhd = calloc(fs->narena, sizeof(Bptr))) == nil)
 		sysfatal("malloc log heads");
+	(*errctx)->dip = Dipsave;
 	while(1){
 		if((am = chrecv(fs->admchan)) == nil){
 			if(halting++ == 1){
@@ -2984,6 +3046,7 @@ runadm(int id, void *)
 			if(halting)
 				goto Next;
 			if(!agetl(&fs->rdonly)){
+				aincl(&fs->halting, 1);
 				chsend(fs->wrchan, nil);
 				halting++;
 				goto Next;
@@ -2998,8 +3061,14 @@ runadm(int id, void *)
 				fprint(2, "sync error: %s\n", errmsg());
 				nexterror();
 			}
-			if(!fs->snap.dirty || agetl(&fs->rdonly))
+			if(!fs->snap.dirty)
 				goto Syncout;
+			if(agetl(&fs->rdonly)){
+				/* don't let on that it was saved */
+				if(am->m != nil)
+					error(Erdonly);
+				goto Syncout;
+			}
 			for(i = 0; i < fs->narena; i++){
 				a = &fs->arenas[i];
 				oldhd[i].addr = -1;
@@ -3018,7 +3087,8 @@ runadm(int id, void *)
 						qunlock(a);
 						nexterror();
 					}
-					compresslog(a);
+					if(!compresslog(a))
+						oldhd[i].addr = -1;
 					epochend(id);
 					poperror();
 				}
@@ -3027,6 +3097,7 @@ runadm(int id, void *)
 			}
 
 			sync();	/* oldhd blocks leaked on error() */
+			reapmounts();
 
 			for(i = 0; i < fs->narena; i++){
 				for(bp = oldhd[i]; bp.addr != -1; bp = nb){
@@ -3106,21 +3177,41 @@ Next:
 
 }
 
+static void
+swept(Amsg *am)
+{
+	if(am->op == AOclear && am->dent != nil){
+		qlock(&fs->mutlk);
+		am->dent->trunc--;
+		rwakeup(&fs->truncrz);
+		qunlock(&fs->mutlk);
+	}
+}
+
 void
 runsweep(int, void*)
 {
 	char buf[Kvmax];
 	Msg mb[Kvmax/Offksz];
-	int nm;
+	int nm, ntry, done;
 	vlong off;
-	Amsg *am;
+	Amsg *am, *a, *held, **tl;
 
+	ntry = 0;
+	done = 0;
+	held = nil;
+	tl = &held;
+	(*errctx)->dip = Dipdel;
 	while(1){
-		if((am = chrecv(fs->swchan)) == nil)
+		if((am = held) != nil){
+			if((held = am->next) == nil)
+				tl = &held;
+		}else if(done || (am = chrecv(fs->swchan)) == nil)
 			break;
 		assert(am->m == nil);
 		if(waserror()){
 			fprint(2, "sweep error: %s\n", errmsg());
+			swept(am);	/* the mutator may be waiting */
 			freeamsg(am);
 			continue;
 		}
@@ -3169,29 +3260,43 @@ runsweep(int, void*)
 Again:
 					qlock(&fs->mutlk);
 					if(waserror()){
+						if(strcmp(errmsg(), Efull) == 0){
+							fs->sweepfull = 1;
+							rwakeup(&fs->truncrz);
+						}
 						qunlock(&fs->mutlk);
 						if(strcmp(errmsg(), Efull) != 0){
 							/* not sure what to do here */
 							aincl(&fs->rdonly, 1);
 							nexterror();
 						}
+						/* snapshots may hold it all: don't wait forever */
+						if(agetl(&fs->halting) && ntry++ >= 10)
+							nexterror();
+						/* the mutator must not block on a full channel */
+						while(!done && agetl(&fs->swchan->count) > 0){
+							if((*tl = chrecv(fs->swchan)) == nil)
+								done = 1;
+							else
+								tl = &(*tl)->next;
+						}
+						/* what was freed can be used after a sync */
 						fprint(2, "waiting for sweep...\n");
-						sleep(5000);
+						a = emalloc(sizeof(Amsg), 1);
+						a->op = AOsync;
+						chsend(fs->admchan, a);
+						sleep(1000);
 						goto Again;
 					}
 					upsert(am->mnt, mb, nm);
+					fs->sweepfull = 0;
 					qunlock(&fs->mutlk);
 					poperror();
 					epochclean();
 					nm = 0;
 				}
 			}
-			if(am->op == AOclear && am->dent != nil){
-				qlock(&fs->mutlk);
-				am->dent->trunc--;
-				rwakeup(&am->dent->truncrz);
-				qunlock(&fs->mutlk);
-			}
+			swept(am);
 			break;
 		default:
 			abort();
