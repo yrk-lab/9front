@@ -47,6 +47,8 @@ struct Vmode
 
 static Vbe *vbe;
 
+static void *getmem(Vbe*, int, int);
+
 static int dspcon;	/* connected displays bitmask */
 static int dspact;	/* active displays bitmask */
 static int (*setscale)(Vbe*, char*);
@@ -488,6 +490,7 @@ Vbe*
 mkvbe(void)
 {
 	Vbe *vbe;
+	uchar *p;
 
 	vbe = alloc(sizeof(Vbe));
 	if((vbe->rmfd = open("/dev/realmode", ORDWR)) < 0)
@@ -497,6 +500,10 @@ mkvbe(void)
 	vbe->mem = alloc(MemSize);
 	vbe->isvalid = alloc(MemSize/PageSize);
 	vbe->modebuf = alloc(PageSize);
+	/* after a UEFI boot int 10h may lead nowhere */
+	p = getmem(vbe, 0x10*4, 0);
+	if(LONG(p) == 0)
+		error("no video bios\n");
 	fixbios(vbe);
 	return vbe;
 }
