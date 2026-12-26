@@ -114,6 +114,13 @@ Simulate a framebuffer at address \fIaddr\fR of the specified size and channel f
 Simulate a VESA-compatible PCI graphics adapter, initially in text mode.
 The guest can use VESA functions to switch the mode to one of those listed, which are assigned consecutive mode numbers starting with \fL0x120\fR.
 The first mode is indicated as the preferred mode of the monitor.
+A kernel loaded directly that has
+.B vgasize=
+among its arguments, or in a plan9.ini given as its first module,
+starts in that mode, as a boot loader would set
+it:
+.B auto
+for the first, a size for its mode or else the largest that fits.
 .PP
 The
 .B -c
