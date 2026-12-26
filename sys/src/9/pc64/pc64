@@ -85,6 +85,7 @@ link
 	loopbackmedium
 	netdevmedium
 #	pcmciamodem
+	mousesmb	pci
 	usbuhci		pci
 	usbohci		pci
 	usbehci		pci usbehcipc

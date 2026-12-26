@@ -1,0 +1,71 @@
+.TH SYNPAD 8
+.SH NAME
+aux/synpad \- a laptop's touch pad with all its fingers
+.SH SYNOPSIS
+.B aux/synpad
+[
+.B -d
+]
+.SH DESCRIPTION
+.I Synpad
+drives the Synaptics touch pad of a laptop on which it is a PS/2 mouse
+that is also on the SMBus of an Intel chipset.
+It writes
+.B off
+to
+.B /dev/mousectl
+(see
+.IR mouse (3)),
+so the pad stops being a PS/2 mouse, then reads the fingers, the buttons
+and the pointing stick from the SMBus in the background
+and writes them to
+.BR /dev/mousein .
+.PP
+The pad then works like a USB touch pad.
+One finger moves the pointer.
+A tap is a click of button 1, a tap with two fingers button 3
+and with three button 2; pressing the pad down is
+the same, by how many fingers are on it, for as long as it is held.
+A finger that lands again just after a tap drags, with button 1 held
+until it leaves.
+Two fingers scroll, three or more make a gesture for the window system.
+The pointing stick and its three buttons work as before.
+.PP
+If there is no such pad, or when
+.I synpad
+is killed, the PS/2 mouse is set up again as
+.BR ps2intellimouse .
+.PP
+With
+.B -d
+it stays in the foreground and prints what it finds and reads.
+.SH EXAMPLES
+Start it from
+.BR /cfg/$sysname/termrc ,
+and have
+.B screenrc
+set up the PS/2 mouse only if it fails:
+.IP
+.EX
+if(! test -f /dev/mousectl)
+	bind -a '#m' /dev
+if(aux/synpad)
+	mouseport=none
+.EE
+.SH SOURCE
+.B /sys/src/cmd/aux/synpad
+.br
+.B /sys/src/cmd/nusb/kb/touch.c
+.SH SEE ALSO
+.IR mouse (3),
+.IR mouse (8),
+.IR nusb (4)
+.SH BUGS
+Pads that give their fingers by RMI4's function 12 rather than 11 are not known.
+.PP
+Where
+.B mousewait
+(see
+.IR mouse (3))
+can't be opened or gives no interrupts, the pad is asked for news
+every few milliseconds instead, and lags on a busy machine.

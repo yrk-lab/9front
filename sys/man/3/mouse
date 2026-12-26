@@ -8,6 +8,7 @@ mouse, cursor \- kernel mouse interface
 .B /dev/mouse
 .B /dev/mousein
 .B /dev/mousectl
+.B /dev/mousewait
 .B /dev/cursor
 .fi
 .SH DESCRIPTION
@@ -150,6 +151,19 @@ and
 .I dy
 in pixels, as a pad gives them.
 .PP
+The
+.B mousewait
+file is for a program that drives a touch pad on another bus,
+the SMBus of an Intel chipset, and wants its interrupts.
+The host owner may open it, once at a time;
+that fails if there is no such bus.
+A read blocks until there was an interrupt since the last,
+and returns two decimal numbers:
+the controller's host status bits for the transfers that ended,
+if they were started with their interrupt enabled,
+and 1 if a device on the bus wants attention, else 0.
+Both are cleared in the controller.
+.PP
 Writing to the
 .B mousectl
 file configures and controls the mouse.
@@ -173,6 +187,14 @@ is equivalent to a write of
 .B ps2
 followed by a write of
 .BR intellimouse .
+.TP
+.B off
+keeps a PS2 mouse from sending, till the next
+.B ps2
+or
+.BR ps2intellimouse .
+A touch pad then answers on another bus: see
+.IR synpad (8).
 .TP
 .B "accelerated\fI [n]\fP"
 turns on mouse acceleration.

@@ -71,7 +71,8 @@ DIRS=\
 	kbdfs\
 	na\
 	vga\
-	realemu
+	realemu\
+	synpad
 
 all:V:	$DIRS
 
