@@ -245,12 +245,20 @@ gesture(Gesture *g)
 	switch(g->phase){
 	case 'b':
 		gestdone();
-		gs.state = Gwait;
+		/*
+		 * a button held, as in a selection, belongs to the window
+		 * that has it: switching desktops under it would wait on
+		 * that window as it waits on the mouse
+		 */
+		gs.state = mouse->buttons? Gignore : Gwait;
 		return;
 	case 'c':
 		gestdone();
 		return;
 	}
+	/* pressed since it began: as if held from the start */
+	if(mouse->buttons && (gs.state == Gwait || gs.state == Gjump || gs.state == Gvert))
+		gs.state = Gignore;
 	if(gs.state == Gnone || gs.state == Gignore){
 		if(g->phase == 'e')
 			gs.state = Gnone;
