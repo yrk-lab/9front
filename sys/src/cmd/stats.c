@@ -25,6 +25,7 @@ struct Graph
 	Image		*overtmp;
 	uvlong		hiwater;
 	uvlong		last, lastmax;	/* the newest value, for its label */
+	uvlong		fullmax;	/* its max as read, not rounded for the scale */
 };
 
 enum
@@ -400,6 +401,8 @@ valstr(Graph *g, char *buf, int n)
 {
 	if(g->newvalue == tempval)
 		snprint(buf, n, "%llud°C", g->last);
+	else if(g->fullmax > 0)
+		snprint(buf, n, "%llud%%", g->last*100/(g->hiwater > g->fullmax? g->hiwater : g->fullmax));
 	else if(g->lastmax > 0)
 		snprint(buf, n, "%llud%%", g->last*100/g->lastmax);
 	else
@@ -952,6 +955,7 @@ updatemach(Machine *m)
 		g->newvalue(m, &v, &vmax, 0);
 		if(vmax == 0)
 			vmax = 1;
+		g->fullmax = vmax;
 		vmax = roundvmax(vmax);
 		g->update(g, v, vmax);
 	}

@@ -133,7 +133,7 @@ static int	batmw = -1;	/* the draw, mW, -1 unknown */
 static int	bathealth = -1;	/* full charge of the design, percent */
 static Rectangle	batr;
 
-static void	batparse(char*);
+static int	batparse(char*);
 static void	popwait(Rectangle);
 
 /*
@@ -358,56 +358,95 @@ sample(int ncpu)
 	battery = -1;
 	if(readfile("/mnt/acpi/battery", buf, sizeof buf) != nil
 	|| readfile("/dev/battery", buf, sizeof buf) != nil){
-		n = strtol(buf, &p, 10);
-		if(p != buf && n >= 0 && n <= 100)
-			battery = n;
-		batparse(buf);
+		battery = batparse(buf);
 		push(Gbattery, battery<0? 0 : battery, 100);
 	}
 }
 
 /*
- * aux/acpi's battery line: percent, unit, capacity, last full,
- * design, warning, low, mV, voltage, design voltage, time to go
- * as hh:mm:ss, state, charge start and stop.  Whatever is missing
- * stays unknown; /dev/battery has the percent alone.
+ * aux/acpi's battery lines, one a battery: percent, unit, capacity,
+ * last full, design, warning, low, mV, voltage, design voltage,
+ * time to go as hh:mm:ss, state, charge start and stop.  All of
+ * them make one battery, as stats(1) adds them up: the charge of
+ * the full charge, and the time at the rate they draw together.
+ * Whatever is missing stays unknown; /dev/battery has the percent,
+ * capacity and full charge, or the percent alone.  The percent, -1
+ * for none.
  */
-static void
+static int
 batparse(char *buf)
 {
-	char *f[16], *e;
-	int nf, cap, full, design, h, m, s, secs;
+	char *f[16], *l, *nl, *e;
+	int nf, n, pct, h, m, s, secs, energy, states;
+	vlong cap, full, design, rate, c, fl;
 
-	batstate = Bdischarge;
+	batstate = Bmains;
 	batmins = batmw = bathealth = -1;
-	if((e = strchr(buf, '\n')) != nil)
-		*e = 0;
-	nf = tokenize(buf, f, nelem(f));
-	if(nf < 12)
-		return;
-	cap = atoi(f[2]);
-	full = atoi(f[3]);
-	design = atoi(f[4]);
+	pct = -1;
+	n = 0;
+	energy = 1;
+	states = 0;
+	cap = full = design = rate = 0;
+	for(l = buf; l != nil && *l != 0; l = nl){
+		if((nl = strchr(l, '\n')) != nil)
+			*nl++ = 0;
+		nf = tokenize(l, f, nelem(f));
+		if(nf < 1)
+			continue;
+		if(n++ == 0){
+			pct = strtol(f[0], &e, 10);
+			if(e == f[0] || pct < 0 || pct > 100)
+				pct = -1;
+		}
+		if(nf < 3)
+			continue;
+		if(nf < 12){	/* percent, capacity, full charge */
+			cap += atoll(f[1]);
+			full += atoll(f[2]);
+			continue;
+		}
+		states = 1;
+		c = atoll(f[2]);
+		fl = atoll(f[3]);
+		cap += c;
+		full += fl;
+		design += atoll(f[4]);
+		if(strcmp(f[1], "mW") != 0 && strcmp(f[1], "mWh") != 0)
+			energy = 0;	/* aux/acpi says mW for energy units */
+		if(strcmp(f[11], "charging") == 0)
+			batstate = Bcharge;
+		else if((strcmp(f[11], "discharging") == 0 || strcmp(f[11], "critical") == 0)
+		&& batstate != Bcharge)
+			batstate = Bdischarge;
+		/* its rate from its time: to empty, or to full charging */
+		h = strtol(f[10], &e, 10);
+		if(*e != ':')
+			continue;
+		m = strtol(e+1, &e, 10);
+		if(*e != ':')
+			continue;
+		s = strtol(e+1, &e, 10);
+		secs = h*3600+m*60+s;
+		if(secs > 0)
+			rate += (strcmp(f[11], "charging") == 0? fl-c : c)*3600/secs;
+	}
+	if(n == 0)
+		return -1;
+	if(full > 0){
+		pct = cap*100/full;
+		if(pct > 100)
+			pct = 100;
+	}
+	if(!states)
+		batstate = Bdischarge;	/* as before: not known */
 	if(design > 0 && full > 0)
 		bathealth = full*100/design;
-	if(strcmp(f[11], "charging") == 0)
-		batstate = Bcharge;
-	else if(strcmp(f[11], "discharging") != 0 && strcmp(f[11], "critical") != 0)
-		batstate = Bmains;
-	h = strtol(f[10], &e, 10);
-	if(*e != ':')
-		return;
-	m = strtol(e+1, &e, 10);
-	if(*e != ':')
-		return;
-	s = strtol(e+1, &e, 10);
-	secs = h*3600+m*60+s;
-	if(secs <= 0)
-		return;
-	batmins = secs/60;
-	/* the rate the time was worked out from, if the unit is energy */
-	if(strcmp(f[1], "mWh") == 0)
-		batmw = (vlong)(batstate == Bcharge? full-cap : cap)*3600/secs;
+	if(rate > 0 && batstate != Bmains){
+		batmins = (batstate == Bcharge? full-cap : cap)*60/rate;
+		if(energy)
+			batmw = rate;
+	}
+	return pct;
 }
 
 /*
