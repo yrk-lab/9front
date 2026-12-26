@@ -269,11 +269,13 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 			devdir(c, q, "#i", 0, eve, 0500, dp);
 			break;
 		case Q3rd:
+			dlock();
 			cl = drawclientofpath(c->qid.path);
 			if(cl == nil)
 				strcpy(up->genbuf, "??");
 			else
 				sprint(up->genbuf, "%d", cl->clientid);
+			dunlock();
 			mkqid(&q, Q2nd, 0, QTDIR);
 			devdir(c, q, up->genbuf, 0, eve, 0500, dp);
 			break;
@@ -314,15 +316,20 @@ drawgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 			devdir(c, q, "new", 0, eve, 0666, dp);
 			return 1;
 		}
+		dlock();
 		if(s <= sdraw.nclient){
 			cl = sdraw.client[s-1];
-			if(cl == nil)
+			if(cl == nil){
+				dunlock();
 				return 0;
+			}
 			sprint(up->genbuf, "%d", cl->clientid);
+			dunlock();
 			mkqid(&q, (s<<QSHIFT)|Q3rd, 0, QTDIR);
 			devdir(c, q, up->genbuf, 0, eve, 0555, dp);
 			return 1;
 		}
+		dunlock();
 		return -1;
 	}
 
@@ -1770,6 +1777,10 @@ drawtriop(Client *cl)
 	return op;
 }
 
+/*
+ * With drawlock held, as for drawclient: to make room for one more
+ * client, drawnewclient frees the array that this reads.
+ */
 Client*
 drawclientofpath(ulong path)
 {
@@ -1795,6 +1806,23 @@ drawclient(Chan *c)
 	if(client == nil)
 		error(Enoclient);
 	return client;
+}
+
+/*
+ * drawclient for one without drawlock.  The client is not freed while
+ * c is open.
+ */
+static Client*
+openclient(Chan *c)
+{
+	Client *cl;
+
+	dlock();
+	cl = drawclientofpath(c->qid.path);
+	dunlock();
+	if(cl == nil)
+		error(Enoclient);
+	return cl;
 }
 
 Memimage*
@@ -3160,8 +3188,8 @@ drawread(Chan *c, void *a, long n, vlong off)
 	if(QID(c->qid) == Qwinname)
 		return readstr(off, a, n, screenname);
 
-	cl = drawclient(c);
 	if(QID(c->qid) == Qvblank){
+		cl = openclient(c);
 		vbready();
 		vblank(clientvb(cl), &msc, &ust);
 		snprint(buf, sizeof buf, "msc %llud ust %lld shown %lud held %d\n",
@@ -3179,6 +3207,7 @@ drawread(Chan *c, void *a, long n, vlong off)
 		dunlock();
 		nexterror();
 	}
+	cl = drawclient(c);
 	switch(QID(c->qid)){
 	case Qstats:
 		p = malloc(Nstat*Nwhy*32);
@@ -3312,15 +3341,15 @@ drawwrite(Chan *c, void *a, long n, vlong)
 	/* a kernel dump has the screen: nothing drawn over it */
 	if(consdump)
 		error("kernel dump on the screen");
-	cl = drawclient(c);
 	if(QID(c->qid) == Qvideo)
-		return videowrite(cl, c->aux, a, n);
+		return videowrite(openclient(c), c->aux, a, n);
 	dlock();
 	if(waserror()){
 		drawwakeall();
 		dunlock();
 		nexterror();
 	}
+	cl = drawclient(c);
 	switch(QID(c->qid)){
 	case Qctl:
 		if(n != 4)
