@@ -293,6 +293,11 @@ static int	waitseq(u32int);
  *	0x8000	no blending: wrong pictures
  *	0x10000	the caches not dropped at a batch's start: wrong pictures now and then
  *	0x20000	a depth stall after the draw, too
+ *	0x40000	blending as source times one plus target times zero
+ *	0x80000	draw to memory of its own, not the image: nothing seen
+ *	0x100000	that Y-tiled, 0x200000 X-tiled
+ *	0x400000	that not in the last-level cache
+ *	0x800000	go on after a page fault, as in i915 (GAB_CTL bit 8)
  */
 ulong	igfxtest = 0x80;
 static ulong	testnow;
@@ -318,6 +323,7 @@ static Treg treg[] = {
 	{8, 0x20c0, 1<<7, 0, 1},
 	{0x200, 0x14090, 1<<13, 0, 0},
 	{0x200, 0x4090, 1<<10, 0, 0},
+	{0x800000, 0x24000, 1<<8, 0, 0},
 	{0x4000, 0xa090, 0, ~0, 0},
 	{0x4000, 0xa094, 0, ~0, 0},
 };
@@ -330,7 +336,19 @@ testpower(void)
 		ig.mmio[0xa090/4], ig.mmio[0xa094/4], ig.mmio[0x138060/4], ig.mmio[0x13805c/4],
 		ig.mmio[Fwake], ig.mmio[0xa188/4], ig.mmio[Fwack], ig.mmio[0xa024/4],
 		ig.mmio[0x120000/4], ig.mmio[0x120008/4]);
+	print("igfxtest: error %#ux done %#ux fault %#ux gab %#ux ecochk %#ux arb %#ux mbctl %#ux snpcr %#ux\n",
+		ig.mmio[0x40a0/4], ig.mmio[0x40b0/4], ig.mmio[0x4094/4], ig.mmio[0x24000/4],
+		ig.mmio[0x4090/4], ig.mmio[Arbmode], ig.mmio[0x907c/4], ig.mmio[0x900c/4]);
 }
+
+enum {
+	Privsz	= 8<<20,
+	Privbits	= 0x80000|0x100000|0x200000|0x400000,
+};
+static uchar	*priv;
+static ulong	privga;
+static ulong	npriv;
+static void	testpriv(void);
 
 /* the engine idle and its ring on */
 static void
@@ -354,6 +372,8 @@ testapply(int fresh)
 		print(" %lux %ux>%ux", t->reg, t->was, ig.mmio[t->reg/4]);
 	}
 	print("\n");
+	if(testnow & Privbits)
+		testpriv();
 }
 
 /*
@@ -443,6 +463,37 @@ gttfill(void)
 	ig.mmio[Gttflush] = 1;
 	USED(ig.mmio[Gttflush]);
 	return 0;
+}
+
+/* the test's own target, at the top of the space, mapped anew each time */
+static void
+testpriv(void)
+{
+	ulong i;
+	u32int e;
+
+	if(priv == nil){
+		if(ig.ghi - ig.glo < Gmapmin+Privsz
+		|| (priv = mallocalign(Privsz, BY2PG, 0, 0)) == nil){
+			print("igfxtest: no memory for a target\n");
+			return;
+		}
+	}
+	if(privga == 0){
+		print("igfxtest: no space for a target\n");
+		return;
+	}
+	for(i = 0; i < Privsz/BY2PG; i++){
+		e = gttent(PADDR(priv + i*BY2PG));
+		if(testnow & 0x400000)
+			e = e & ~(3<<1) | 1<<1;
+		ig.gtt[privga/BY2PG + i] = e;
+	}
+	USED(ig.gtt[privga/BY2PG]);
+	ig.mmio[Gttflush] = 1;
+	USED(ig.mmio[Gttflush]);
+	tlbinval();
+	print("igfxtest: a target at %#lux, entry %#ux\n", privga, ig.gtt[privga/BY2PG]);
 }
 
 static int	waitseq(u32int);
@@ -722,7 +773,7 @@ igfxtestblt(void)
 char*
 igfxtestread(char *p, char *e)
 {
-	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d remaps %lud %s\n", igfxtest, (ulong)ig.seq, nhang, nremap,
+	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d remaps %lud own %lud %s\n", igfxtest, (ulong)ig.seq, nhang, nremap, npriv,
 		ig.init > 0 ? "on" : ig.init < 0 ? "off" : "to start");
 }
 
@@ -895,6 +946,10 @@ igfxinit(void)
 		if(ig.ghi - ig.glo >= Gmapmin+Vidsz){
 			ig.ghi -= Vidsz;
 			ig.vid = ig.ghi;
+		}
+		if(ig.ghi - ig.glo >= Gmapmin+Privsz){	/* TEST ONLY */
+			ig.ghi -= Privsz;
+			privga = ig.ghi;
 		}
 	}
 	ig.mmio[Hwspga] = Hws;
@@ -2282,6 +2337,17 @@ setstate(Call *c)
 		s[1] = c->rtga;
 		s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
 		s[3] = (c->rtpitch-1)<<3;	/* linear */
+		i = (c->rtpitch + 511) & ~511;
+		if((testnow & Privbits) && priv != nil && privga != 0
+		&& i*((c->rth + 31) & ~31) <= Privsz){
+			s[1] = privga;
+			s[3] = (i-1)<<3;
+			if(testnow & 0x100000)
+				s[3] |= 3;
+			else if(testnow & 0x200000)
+				s[3] |= 2;
+			npriv++;
+		}
 	}
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
@@ -2308,6 +2374,8 @@ setstate(Call *c)
 			| 0x13<<15		/* + (1 - source alpha)·destination */
 			| 0x01<<5		/* colour: one, premultiplied */
 			| 0x13;			/* + (1 - source alpha)·destination */
+		if(testnow & 0x40000)
+			s[0] = 1<<31 | 0x01<<20 | 0x11<<15 | 0x01<<5 | 0x11;
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
 	if(c->zonly)
