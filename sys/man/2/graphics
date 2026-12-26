@@ -146,7 +146,7 @@ struct Display
 is the screen's resolution in dots per inch as the draw device
 gives it, or
 .B DefaultDPI
-(133) when it gives none, and
+(112) when it gives none, and
 .B dpi
 that for the window: the same, but on a screen extended over several
 monitors as the dpi of the monitor its middle is on is to the first's
@@ -170,7 +170,7 @@ to the window's dpi, as
 is to
 .BR DefaultDPI ,
 up or down, so it measures the same on every monitor:
-13 pixels at 133 dpi is 11 at 112 and 15 at 157.
+13 pixels at 112 dpi is 18 at 157 and 26 at 224.
 .I Scaledpi
 does it for another dpi than the window's.
 .PP

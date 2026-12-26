@@ -511,7 +511,7 @@ extern Image*	thememix(Display*, ulong, int, int);
 
 enum
 {
-	DefaultDPI	= 133,	/* as plan9port: sizes are given at this dpi */
+	DefaultDPI	= 112,	/* sizes are given at this dpi (plan9port: 133) */
 	Subrgb	= 1,	/* the order of a monitor's stripes, from the left */
 	Subbgr	= 2,
 };
