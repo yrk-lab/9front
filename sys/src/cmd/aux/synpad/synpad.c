@@ -507,7 +507,7 @@ service(void)
 {
 	static int todo;	/* what it said it has, still to be read */
 	uchar st[2], b[3+5*Maxfinger], q[2*Maxstick], g;
-	int new, v;
+	int new, v, n, m;
 	vlong now;
 
 	if(get(f01.data, st, 2) < 0)
@@ -535,7 +535,16 @@ service(void)
 		click = v;
 	}
 	if(todo & f11.irq){
-		if(get(f11.data, b, (nfinger+3)/4 + 5*nfinger) < 0)
+		/* one or two fingers' take half the time of all of them */
+		n = (nfinger+3)/4;
+		m = 5*2;
+		if(nfinger <= 2)
+			m = 5*nfinger;
+		if(get(f11.data, b, n+m) < 0)
+			return -1;
+		if((b[0] & 0xf0) != 0 || n > 1 && b[1] != 0)
+			m = 5*nfinger;
+		if(m > 5*2 && get(f11.data, b, n+m) < 0)
 			return -1;
 		todo &= ~f11.irq;
 		if(track(b, now))
@@ -673,6 +682,7 @@ threadmain(int argc, char **argv)
 
 	fingers.minfd = -1;
 	fingers.pad = 1;
+	fingers.still = (1<<30)/250;	/* a tap wobbles by less */
 	if(smbusinit() < 0){
 		fprint(2, "%s: %r\n", argv0);
 		threadexitsall("smbus");

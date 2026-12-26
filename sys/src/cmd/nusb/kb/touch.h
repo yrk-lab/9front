@@ -13,6 +13,7 @@ struct Fingers
 {
 	int	minfd;		/* mousein, -1 until it is needed */
 	int	pad;		/* they move the pointer relatively */
+	int	still;		/* a pad's: travel before a landed finger moves, 0 for the usual */
 	Touch	*touch;		/* what they are doing */
 	Fling	*fling;		/* scrolling on after they left */
 	Tap	*tap;		/* a pad's tap, that may become a drag */
@@ -94,7 +95,7 @@ struct Touch
 	int	travel;	/* pointer travel since the first finger came */
 	vlong	rx;	/* pointer motion not yet sent, pad units * Padpx */
 	vlong	ry;
-	int	pdx;	/* the last travel, to smooth the next */
+	int	pdx;	/* travel held back, to smooth the next */
 	int	pdy;
 	vlong	tc;	/* when the click last went down or up, ms */
 	int	fid;	/* the finger dragging while clicked, -1 if none yet */

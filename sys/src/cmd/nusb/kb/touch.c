@@ -22,6 +22,7 @@ enum {
 	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
 	Twobble	= (1<<30)/320,	/* a clicked finger's wobble, 0.25 mm */
 	Tfreeze	= 120,		/* ms the pointer stays after a click goes down or up */
+	Tfast	= (1<<30)/200,	/* travel a report that needs no smoothing */
 	Padpx	= 900,		/* pixels for the pad's width, slowly moved */
 };
 
@@ -515,15 +516,21 @@ static void
 padmove(Fingers *f, Touch *t, int dx, int dy)
 {
 	vlong px, py;
-	int a, v, g;
+	int hx, hy, v, g;
 
-	/* the mean of two reports' travel steadies a finger */
-	a = dx;
-	dx = (dx + t->pdx) / 2;
-	t->pdx = a;
-	a = dy;
-	dy = (dy + t->pdy) / 2;
-	t->pdy = a;
+	/*
+	 * half of a slow finger's travel waits for the next report,
+	 * which steadies it; a fast one's would only come late
+	 */
+	hx = hy = 0;
+	if(abs(dx) + abs(dy) < Tfast){
+		hx = dx/2;
+		hy = dy/2;
+	}
+	dx += t->pdx - hx;
+	dy += t->pdy - hy;
+	t->pdx = hx;
+	t->pdy = hy;
 
 	/*
 	 * faster fingers go further, up to 4 times at 14 pixels a
@@ -727,7 +734,7 @@ touchpad(Fingers *f, Slots *p)
 	}
 	if(t->most == 1){
 		/* a landing finger wobbles: keep still till it means to move */
-		if(t->travel >= Tstill)
+		if(t->travel >= (f->still != 0 ? f->still : Tstill))
 			padmove(f, t, dx, dy);
 		return;
 	}
