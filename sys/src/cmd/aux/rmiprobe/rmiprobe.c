@@ -190,7 +190,7 @@ blockread(int cmd, uchar *p, int n)
 	return m < n ? m : n;
 }
 
-/* the pad has 8 windows onto its registers; get one for addr */
+/* the pad has 8 windows onto its registers; get one for addr; -n: n bytes, to write */
 int
 window(int addr, int n)
 {
@@ -203,7 +203,7 @@ window(int addr, int n)
 	i = nextmap++ % Nmap;
 	b[0] = addr;
 	b[1] = addr>>8;
-	b[2] = n > 0 ? n : 0;
+	b[2] = n > 0 ? n : -n;
 	b[3] = n < 0;		/* for writing */
 	map[i].n = 0;
 	if(blockwrite(0x80+i, b, 4) < 0)
@@ -236,7 +236,7 @@ rmiwrite(int addr, uchar *p, int n)
 {
 	int w;
 
-	if((w = window(addr, -1)) < 0)
+	if((w = window(addr, -n)) < 0)
 		return -1;
 	return blockwrite(w, p, n);
 }
