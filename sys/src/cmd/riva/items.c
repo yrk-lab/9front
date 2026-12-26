@@ -11,7 +11,8 @@
 #include "fns.h"
 
 /*
- * The bar's items left of the clock, right to left: the battery and
+ * The bar's items left of the clock, right to left: the power
+ * button, the battery and
  * a wifi mark (each only if there is one), the keyboard layout,
  * and little load graphs, which button 3 adds and drops with the
  * menu of stats(1).  A proc samples them every second.  The clock's
@@ -165,6 +166,7 @@ static int	layout;
 static Rectangle	layoutr;
 
 static Rectangle	clockr;
+static Rectangle	powr;
 
 char*
 readfile(char *f, char *buf, int n)
@@ -1083,6 +1085,120 @@ batmask(int h, int pc, int state, Image **bolt)
 	return m;
 }
 
+/*
+ * the power button's mask, for a bar h high: as drawn on a bar 29
+ * high, a ring of radius 6, 1.5 wide, open 40 degrees either side
+ * of the top, its ends round; a stroke as wide from above the ring
+ * down to 1.5 above its middle; the middle 0.75 below the bar's
+ */
+static Image*
+powermask(int h)
+{
+	static struct { int h; Image *m; } mask[Maxmon];
+	static int next;
+	Image *m;
+	uchar *buf;
+	double s, t, rr, ga, cx, cy, dx, dy, l, d, e, ex, ey, ly;
+	int i, w, x, y;
+
+	for(i=0; i<nelem(mask); i++)
+		if(mask[i].m != nil && mask[i].h == h)
+			return mask[i].m;
+	s = h/29.0;
+	t = 0.75*s;
+	rr = 6*s;
+	ga = 40*PI/180;
+	ex = rr*sin(ga);
+	ey = -rr*cos(ga);
+	w = 2*(rr+t) + 2.5;
+	cx = w/2.0;
+	cy = h/2.0 + 0.75*s;
+	buf = emalloc(w*h);
+	for(y=0; y<h; y++)
+		for(x=0; x<w; x++){
+			dx = x+0.5 - cx;
+			dy = y+0.5 - cy;
+			l = sqrt(dx*dx + dy*dy);
+			/* the ring, or past its ends in the gap */
+			if(fabs(atan2(dx, -dy)) > ga)
+				d = fabs(l - rr) - t;
+			else
+				d = sqrt((fabs(dx)-ex)*(fabs(dx)-ex) + (dy-ey)*(dy-ey)) - t;
+			/* the stroke */
+			ly = dy;
+			if(ly < -rr-0.5*s)
+				ly = -rr-0.5*s;
+			if(ly > -1.5*s)
+				ly = -1.5*s;
+			e = sqrt(dx*dx + (dy-ly)*(dy-ly)) - t;
+			if(e < d)
+				d = e;
+			buf[y*w+x] = cover(d)*255 + 0.5;
+		}
+	m = allocimage(display, Rect(0, 0, w, h), GREY8, 0, DBlack);
+	if(m != nil)
+		loadimage(m, m->r, buf, w*h);
+	free(buf);
+	i = next++ % nelem(mask);
+	freeimage(mask[i].m);
+	mask[i].h = h;
+	mask[i].m = m;
+	return m;
+}
+
+/*
+ * the power button's menu: off, restart, and a fast restart into
+ * the kernel file of the one running, /$objtype/ and its name, if
+ * there is one to run.  Each asks first as Exit does, with
+ * button 1; then fshalt(8) takes riva down and does it.
+ */
+static void
+powermenu(void)
+{
+	static char *str[4];
+	static Menu menu = { str };
+	char k[128], cmd[160], *b, *o, *p;
+	int n, i;
+
+	n = 0;
+	str[n++] = "off";
+	str[n++] = "restart";
+	k[0] = 0;
+	b = getenv("bootfile");
+	if((o = getenv("objtype")) == nil)
+		o = getenv("cputype");
+	if(b != nil && o != nil){
+		p = b;
+		for(i=0; b[i]; i++)
+			if(b[i] == '/' || b[i] == '!')
+				p = b+i+1;
+		snprint(k, sizeof k, "/%s/%s", o, p);
+		/* fshalt -r of a file that will not run leaves a dead machine */
+		if(*p != 0 && strchr(k, '\'') == nil && access(k, AEXEC) == 0)
+			str[n++] = "fast restart";
+		else
+			k[0] = 0;
+	}
+	free(b);
+	free(o);
+	str[n] = nil;
+	i = rmenuhit(1, mousectl, &menu, wscreen, 0);
+	if(i < 0 || !confirmclick(1))
+		return;
+	switch(i){
+	case 0:
+		strcpy(cmd, "fshalt");
+		break;
+	case 1:
+		strcpy(cmd, "fshalt -r");
+		break;
+	default:
+		snprint(cmd, sizeof cmd, "fshalt -r '%s'", k);
+		break;
+	}
+	proccreate(initcmd, estrdup(cmd), STACK);
+}
+
 /* the battery's panel under its item, in a menu's frame */
 static void
 batterypanel(void)
@@ -1284,6 +1400,13 @@ drawitems(Image *b, int x, int, Rectangle clock)
 	Image *col, *m, *bolt;
 
 	clockr = clock;
+	/* the power button, nearest the clock */
+	if((m = powermask(Dy(bar->r))) != nil){
+		r = rectaddpt(m->r, Pt(x-Dx(m->r), bar->r.min.y));
+		draw(b, r, role[DTextdim], m, ZP);
+		powr = Rect(r.min.x-4, bar->r.min.y, r.max.x+4, bar->r.max.y);
+		x = r.min.x - 14;
+	}
 	if(battery >= 0){
 		/* low: the fill and the number red, on the battery only */
 		col = role[battery < 15 && batstate == Bdischarge? DAlert : DTextdim];
@@ -1503,6 +1626,11 @@ itemclick(Mouse *m)
 {
 	int i;
 
+	if(ptinrect(m->xy, powr)){
+		if(m->buttons & 1)
+			powermenu();
+		return 1;
+	}
 	if(battery >= 0 && ptinrect(m->xy, batr)){
 		if(m->buttons & 1)
 			batterypanel();

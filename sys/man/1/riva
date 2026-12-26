@@ -156,8 +156,8 @@ down take it away.
 .PP
 A status bar along the top of the screen shows the overview mark, a
 miniature of each desktop and the current window's label, and,
-from the right, a sun and moon switch, the date and time, the
-battery
+from the right, a sun and moon switch, the date and time, a power
+button, the battery
 .RB ( /mnt/acpi/battery
 or
 .BR /dev/battery ,
@@ -166,6 +166,24 @@ in the bar's
 .B wifi
 file, below), the keyboard layout and small load graphs, each with
 its name faint behind it and its oldest part fading.
+Button 1 on the power button is a menu of
+.BR off ,
+.B restart
+and, when the running kernel's file is in
+.BI / $objtype
+(by the name in
+.BR $bootfile )
+and may be run,
+.BR "fast restart" ;
+each asks first as
+.B Exit
+does, here with button 1, then runs
+.IR fshalt (8),
+.BR "fshalt -r" ,
+or
+.B fshalt -r
+with that file, which starts it without the firmware and the boot
+loader.
 Button 1 on the date drops a month calendar under it; a click
 elsewhere or Escape takes it away.
 Button 2 on it shows the time alone, or the date again.

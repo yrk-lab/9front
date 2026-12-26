@@ -23,6 +23,8 @@ void *emalloc(uint);
 char *estrdup(char*);
 void	button3menu(void);
 void	menuwith(int);
+int	confirmclick(int);
+void	initcmd(void*);
 void	button2menu(Window*);
 void	cvttorunes(char*, int, Rune*, int*, int*, int*);
 /* was (byte*,int)	runetobyte(Rune*, int); */
