@@ -477,6 +477,20 @@ runcmd(int c)
 {
 	int i, m;
 
+	/*
+	 * a button held, as in a selection, belongs to the window that
+	 * has it: a switch of desktops or windows under it would wait on
+	 * that window as it waits on the mouse
+	 */
+	if(mouse->buttons)
+	switch(c){
+	case Coverview: case Cprev: case Cnext: case Cnewdesk: case Cfull:
+	case Ccycle: case Ccycleback: case Cdisplays: case Cbardel:
+		return;
+	default:
+		if(c >= Cdesk)
+			return;
+	}
 	switch(c){
 	case Coverview:
 		overview();
