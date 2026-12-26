@@ -118,6 +118,7 @@ struct VGAscr {
 	int	(*fill)(VGAscr*, Rectangle, ulong);
 	int	(*scroll)(VGAscr*, Rectangle, Rectangle);
 	void	(*blank)(VGAscr*, int);
+	int	(*brightness)(VGAscr*, int);	/* the panel's light, percent: set if > 0; returns it */
 	ulong	id;	/* internal identifier for driver use */
 	int	softscreen;
 	int	tilt;

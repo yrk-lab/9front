@@ -292,6 +292,16 @@ enable or disable the use of DPMS blanking
 (see
 .IR mouse (3)).
 .TP
+.BI brightness " n"
+Set the light of a built-in panel to
+.I n
+percent, from 1 to 100.
+Reading
+.B vgactl
+shows it where the driver can set it, as
+.B igfx
+can on Skylake.
+.TP
 .BI linear " size align"
 Use a linear screen aperture of size
 .I size

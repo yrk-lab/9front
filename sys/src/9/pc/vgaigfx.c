@@ -324,6 +324,23 @@ igfxblank(VGAscr *scr, int blank)
 		scr->mmio[off/4] |= 0x5;
 }
 
+/* the panel's light is pulsed by the PCH: the period and how much of it is lit */
+static int
+igfxbrightness(VGAscr *scr, int pct)
+{
+	u32int v, max;
+
+	v = scr->mmio[0xC8254/4];
+	max = v>>16;
+	if(max == 0)
+		return 0;
+	if(pct > 0){
+		v = max<<16 | (max*pct + 50)/100;
+		scr->mmio[0xC8254/4] = v;
+	}
+	return ((v & 0xFFFF)*100 + max/2) / max;
+}
+
 enum {
 	/* blitter command streamer ring buffer (BCS_RINGBUF) */
 	Rtail	= 0x22030/4,
@@ -630,6 +647,8 @@ igfxdrawinit(VGAscr *scr)
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
+	if(scr->mmio != nil && scr->pci->did == 0x1916)
+		scr->brightness = igfxbrightness;
 	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
 		return;
 
