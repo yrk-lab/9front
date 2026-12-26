@@ -356,6 +356,9 @@ enum {
 static uchar	*priv;
 static ulong	privga;
 static ulong	npriv;
+/* waits' looks at the clock: gone back, by the most, before the wait's start (a false alarm before), on another processor */
+static ulong	nback, nwrap, nmoved;
+static vlong	maxback;
 static void	testpriv(void);
 static void	testheat(void);
 
@@ -818,18 +821,34 @@ static int
 waitseq(u32int s)
 {
 	u32int *h;
-	uvlong t0;
-	int i;
+	uvlong t0, t1;
+	vlong d;
+	int i, m0;
 
 	if(ig.init < 0)
 		return -1;
 	h = gpage(Hws);
 	t0 = fastticks(nil);
+	t1 = t0;
+	m0 = m->machno;
 	for(i = 0;; i++){
 		if((int)(h[Seqno] - s) >= 0)
 			return 0;
 		if((i & 1023) == 1023){
-			if(fastticks2us(fastticks(nil) - t0) > 2000000)	/* 2 s */
+			d = fastticks(nil) - t0;
+			if((vlong)(t0 + d - t1) < 0){	/* since the last look */
+				nback++;
+				if((vlong)(t1 - t0) - d > maxback)
+					maxback = (vlong)(t1 - t0) - d;
+			}
+			t1 = t0 + d;
+			if(m->machno != m0){
+				nmoved++;
+				m0 = m->machno;
+			}
+			if(d < 0)
+				nwrap++;
+			else if(fastticks2us(d) > 2000000)	/* 2 s */
 				break;
 			if(islo())
 				sched();
@@ -894,7 +913,8 @@ igfxtestblt(void)
 char*
 igfxtestread(char *p, char *e)
 {
-	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d remaps %lud own %lud %s\n", igfxtest, (ulong)ig.seq, nhang, nremap, npriv,
+	return seprint(p, e, "igfxtest %#lux batches %lud hangs %d remaps %lud own %lud moved %lud back %lud max %lld wrap %lud %s\n", igfxtest, (ulong)ig.seq, nhang, nremap, npriv,
+		nmoved, nback, maxback, nwrap,
 		ig.init > 0 ? "on" : ig.init < 0 ? "off" : "to start");
 }
 

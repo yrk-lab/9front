@@ -234,9 +234,9 @@ vidwait(Video *v, int)
 	if(!s->busy)
 		return;
 	bad = 0;
-	t0 = fastticks(nil);
+	t0 = fastticks(nil) + us2fastticks(2000000);	/* 2 s; signed, as in igfxtri's waitseq */
 	while(!done(s)){
-		if(fastticks2us(fastticks(nil) - t0) > 2000000){	/* 2 s */
+		if((vlong)(fastticks(nil) - t0) > 0){
 			qlock(&vd);
 			if(!done(s)){
 				hang(s);
