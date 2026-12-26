@@ -34,24 +34,17 @@ readfile(char *name)
 }
 
 /*
- * a size in pixels at DefaultDPI, for dpi: for the screen's scaled as
- * plan9port does, only up, and then as dpi is to the screen's, so it
- * measures the same on each of its monitors
+ * a size in pixels at DefaultDPI, for dpi: as dpi is to DefaultDPI,
+ * up or down, so it measures the same on every monitor
  */
 int
 scaledpi(Display *d, int n, int dpi)
 {
-	int base, up;
 	vlong v;
 
-	if(d == nil || d->basedpi <= 0 || dpi <= 0)
+	if(d == nil || dpi <= 0 || dpi == DefaultDPI)
 		return n;
-	base = d->basedpi;
-	up = base > DefaultDPI? base : DefaultDPI;
-	if(up == DefaultDPI && dpi == base)
-		return n;
-	v = (vlong)DefaultDPI*base;
-	v = ((vlong)n*up*dpi + v/2) / v;
+	v = ((vlong)n*dpi + DefaultDPI/2) / DefaultDPI;
 	if(v == 0 && n > 0)
 		return 1;
 	return v;

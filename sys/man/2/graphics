@@ -165,16 +165,12 @@ reads all three again.
 .I Scalesize
 scales a size in pixels meant for
 .B DefaultDPI
-to the window's dpi: to
-.BR basedpi ,
-unchanged if that is
-.B DefaultDPI
-or less, and then by
+to the window's dpi, as
 .B dpi
-over
-.BR basedpi ,
-so what is 13 pixels on a first monitor of 112 dpi is 11 on a second
-of 94, and measures the same.
+is to
+.BR DefaultDPI ,
+up or down, so it measures the same on every monitor:
+13 pixels at 133 dpi is 11 at 112 and 15 at 157.
 .I Scaledpi
 does it for another dpi than the window's.
 .PP
