@@ -1047,10 +1047,17 @@ Again:
 void
 enqueue(Blk *b)
 {
+	bassert(b, checkflag(b, Bdirty, Bqueued|Bstatic));
+	requeue(b);
+}
+
+/* for a block that may be in the queue or on its way to disk already */
+void
+requeue(Blk *b)
+{
 	Arena *a;
 	Qent qe;
 
-	bassert(b, checkflag(b, Bdirty, Bqueued|Bstatic));
 	bassert(b, b->bp.addr >= 0);
 	finalize(b);
 	if(checkflag(b, 0, Bcached)){

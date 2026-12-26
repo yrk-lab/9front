@@ -60,6 +60,7 @@ void	syncblk(Blk*);
 void	flushdev(void);
 void	probeflush(void);
 void	enqueue(Blk*);
+void	requeue(Blk*);
 void	epochstart(int);
 void	epochend(int);
 int	epochclean(void);

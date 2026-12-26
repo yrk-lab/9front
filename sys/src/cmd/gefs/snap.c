@@ -221,11 +221,13 @@ splicedl(Dlist *d, Dlist *m)
 		b->logp = m->hd;
 		d->tl = m->tl;
 		assert(d->hd.addr != m->hd.addr);
-		/* dlflush writes the tail, so we shouldn't */
-		if(b != d->ins){
-			finalize(b);
-			syncblk(b);
-		}
+		/*
+		 * dlflush writes the tail, so we shouldn't.
+		 * It may be on its way to disk without this
+		 * change, so it has to go through the queue.
+		 */
+		if(b != d->ins)
+			requeue(b);
 		dropblk(b);
 	}
 }
