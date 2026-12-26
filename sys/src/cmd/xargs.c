@@ -32,7 +32,9 @@ main(int argc, char **argv)
 	} ARGEND;
 	if(argc < 1)
 		usage();
-	
+	if(lines < 1 || procs < 1)
+		usage();
+
 	nargv = malloc(sizeof(char *) * (argc + lines + 1));
 	if(nargv == nil)
 		sysfatal("malloc: %r");

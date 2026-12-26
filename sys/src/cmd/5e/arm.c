@@ -381,7 +381,7 @@ multiply(u32int instr)
 	Rs = P->R + ((instr >> 8) & 15);
 	Rn = P->R + ((instr >> 12) & 15);
 	Rd = P->R + ((instr >> 16) & 15);
-	if(Rd == Rm || Rm == P->R + 15 || Rs == P->R + 15 || Rn == P->R + 15 || Rd == P->R + 15)
+	if(Rm == P->R + 15 || Rs == P->R + 15 || Rn == P->R + 15 || Rd == P->R + 15)
 		invalid(instr);
 	res = *Rm * *Rs;
 	if(instr & (1<<21))

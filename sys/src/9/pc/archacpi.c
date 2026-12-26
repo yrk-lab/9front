@@ -98,8 +98,12 @@ memcheck(uintptr pa, long len)
 		cm = &conf.mem[i];
 		if(cm->npage == 0)
 			continue;
-		if(pe >= cm->base && pa <= cm->base + cm->npage*BY2PG - 1)
+		if(pe >= cm->base && pa <= cm->base + cm->npage*BY2PG - 1){
+			/* the difference would not fit a long */
+			if(pa >= cm->base)
+				return 0;
 			return cm->base - pa;
+		}
 	}
 	return len;
 }
