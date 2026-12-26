@@ -30,8 +30,14 @@ case 9fat esp pidos dos
 	}
 	if not
 		status=()
-case dump other
-	mount -C /srv/boot /n/$1 $1
+case other
+	# may be a gefs of its own
+	if(test -e /srv/gefs.other)
+		mount -C /srv/gefs.other /n/other other
+	if not
+		mount -C /srv/boot /n/other other
+case dump
+	mount -C /srv/boot /n/dump dump
 case sources
 	srv -nqC tcp!9p.io sources /n/sources
 case sourcesdump
