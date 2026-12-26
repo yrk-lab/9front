@@ -3317,6 +3317,11 @@ snarfdpedid(Igfx *igfx, Dp *dp, int addr)
 	if(dp->dpcd[0] == 0)	/* nothing there, dont try to get edid */
 		return nil;
 
+	/* start at byte 0: some panels go on from where the last read ended */
+	buf[0] = 0;
+	if(dpauxtra(igfx, dp, CmdMot|CmdWrite, addr, buf, 1) < 0)
+		return nil;
+
 	if(dpauxtra(igfx, dp, CmdMot|CmdRead, addr, nil, 0) < 0)
 		return nil;
 
