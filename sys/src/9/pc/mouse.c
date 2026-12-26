@@ -44,6 +44,7 @@ static int resolution;
 static int accelerated;
 static int mousehwaccel;
 static int synaptic;
+static int ps2off;	/* kept from sending: it is driven otherwise */
 static volatile int disabletouch;
 static char mouseport[5];
 
@@ -53,6 +54,7 @@ enum
 	CMhwaccel,
 	CMintellimouse,
 	CMlinear,
+	CMoff,
 	CMps2,
 	CMps2intellimouse,
 	CMres,
@@ -68,6 +70,7 @@ static Cmdtab mousectlmsg[] =
 	CMhwaccel,		"hwaccel",		2,
 	CMintellimouse,		"intellimouse",		1,
 	CMlinear,		"linear",		1,
+	CMoff,			"off",			1,
 	CMps2,			"ps2",			1,
 	CMps2intellimouse,	"ps2intellimouse",	1,
 	CMres,			"res",			0,
@@ -457,6 +460,8 @@ setstream(int on)
 {
 	int i;
 
+	if(ps2off)
+		on = 0;
 	switch(mousetype){
 	case MousePS2:
 		/*
@@ -527,7 +532,13 @@ mousectl(Cmdbuf *cb)
 		setlinear();
 		setstream(1);
 		break;
+	case CMoff:
+		ps2off = 1;
+		ps2mouse();
+		setstream(0);
+		break;
 	case CMps2:
+		ps2off = 0;
 		intellimouse = 0;
 		ps2mouse();
 		setstream(1);
@@ -548,6 +559,7 @@ mousectl(Cmdbuf *cb)
 		i8042auxcmd(0xF4);
 		break;
 	case CMps2intellimouse:
+		ps2off = 0;
 		ps2mouse();
 		setintellimouse();
 		setstream(1);

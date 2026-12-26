@@ -1,0 +1,14 @@
+</$objtype/mkfile
+
+BIN=/$objtype/bin/aux
+
+TARG=synpad
+OFILES=synpad.$O smbus.$O touch.$O
+HFILES=smbus.h ../../nusb/kb/touch.h
+
+</sys/src/cmd/mkone
+CFLAGS=$CFLAGS -I../../nusb/kb
+
+# what the fingers do is the usb pads' too
+touch.$O:	../../nusb/kb/touch.c
+	$CC $CFLAGS -o $target ../../nusb/kb/touch.c

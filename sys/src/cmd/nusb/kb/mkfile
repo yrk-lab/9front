@@ -1,10 +1,14 @@
 </$objtype/mkfile
 
 TARG=kb
-OFILES=kb.$O
+OFILES=\
+	kb.$O\
+	touch.$O\
+
 HFILES=\
 	../lib/usb.h\
 	hid.h\
+	touch.h\
 
 LIB=../lib/usb.a$O
 
