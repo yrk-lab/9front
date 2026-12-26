@@ -549,6 +549,8 @@ engreset(void)
  * time. Hangs farther apart start the count again. The engine is
  * reset before it is left off, so that a kernel booted after (fshalt
  * -r) finds the ring idle and can take it.
+ * The process may move to another processor, whose fastticks can be
+ * behind: the time left is signed.
  * The batches in flight may touch any image, and memsyncall has
  * memdraw call igfxsync, which waits, before it touches one.
  */
@@ -562,12 +564,12 @@ waitseq(u32int s)
 	if(ig.init < 0)
 		return -1;
 	h = gpage(Hws);
-	t0 = fastticks(nil);
+	t0 = fastticks(nil) + us2fastticks(2000000);	/* 2 s */
 	for(i = 0;; i++){
 		if((int)(h[Seqno] - s) >= 0)
 			return 0;
 		if((i & 1023) == 1023){
-			if(fastticks2us(fastticks(nil) - t0) > 2000000)	/* 2 s */
+			if((vlong)(fastticks(nil) - t0) > 0)
 				break;
 			if(islo())
 				sched();
