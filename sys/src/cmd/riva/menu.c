@@ -175,6 +175,53 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn,
 	drawscroll(b, scrollr, r, role[DBackalt], lit? Lit : Dimmed);
 }
 
+/*
+ * a menu left up by a tap: the next button down, 1; or Escape, 0,
+ * which puts it away as a tap elsewhere does
+ */
+static int
+tapwait(Mousectl *mc)
+{
+	Channel *k, *ok;
+	char *s;
+	Rune ch;
+	int r;
+	Alt alts[3];
+
+	ok = kbdgrab;
+	k = chancreate(sizeof(char*), 16);
+	kbdgrab = k;
+	alts[0].c = mc->c;
+	alts[0].v = &mc->Mouse;
+	alts[0].op = CHANRCV;
+	alts[1].c = k;
+	alts[1].v = &s;
+	alts[1].op = CHANRCV;
+	alts[2].op = CHANEND;
+	r = 1;
+	for(;;){
+		flushimage(display, 1);
+		if(alt(alts) == 1){
+			ch = 0;
+			if(*s == 'c')
+				chartorune(&ch, s+1);
+			free(s);
+			if(ch == Kesc){
+				r = 0;
+				break;
+			}
+			continue;
+		}
+		if(mc->buttons != 0)
+			break;
+	}
+	kbdgrab = ok;
+	while(nbrecv(k, &s) > 0)
+		free(s);
+	chanfree(k);
+	return r;
+}
+
 int
 rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
@@ -307,10 +354,7 @@ Again:
 	&& (abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
 	|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
 		tapped = 1;
-		do
-			readmouse(mc);
-		while(mc->buttons == 0);
-		if(mc->buttons == 1 && ptinrect(mc->xy, menur)){
+		if(tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur)){
 			if(lasti >= 0)
 				paintitem(b, menu, textr, off, lasti, 0, nil, save);
 			lasti = menusel(textr, mc->xy);
