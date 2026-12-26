@@ -596,6 +596,37 @@ priority(void)
 }
 
 /*
+ * If the driver's proc dies the pad would be dead, and the stick
+ * with it: see to it that they are a PS/2 mouse again then.
+ */
+static void
+watchproc(void *a)
+{
+	char s[32], buf[256];
+	int fd, n;
+
+	threadsetname("watchproc");
+	threadnotify(note, 1);
+	snprint(s, sizeof s, "#p/%d/status", (int)(uintptr)a);
+	for(;;){
+		sleep(2000);
+		n = -1;
+		if((fd = open(s, OREAD)) >= 0){
+			n = read(fd, buf, sizeof buf-1);
+			close(fd);
+		}
+		if(n > 0){
+			buf[n] = 0;
+			if(strstr(buf, "Broken") == nil)
+				continue;
+		}
+		mousectl("ps2intellimouse");
+		mousectl("reset");
+		threadexitsall("driver died");
+	}
+}
+
+/*
  * With interrupts, read the pad when it asks for it, till it has
  * no more; and look again soon if a finger may yet come back.
  * Without, nothing but the pad's attention bit is looked at while
@@ -608,6 +639,7 @@ loop(void*)
 	vlong now, last, looked;
 
 	threadnotify(note, 1);
+	proccreate(watchproc, (void*)getpid(), Stack);
 	priority();
 	more = 1;
 	fails = starts = notes = 0;
