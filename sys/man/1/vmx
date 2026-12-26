@@ -116,7 +116,8 @@ The guest can use VESA functions to switch the mode to one of those listed, whic
 The first mode is indicated as the preferred mode of the monitor.
 A kernel loaded directly that has
 .B vgasize=
-among its arguments starts in that mode, as a boot loader would set
+among its arguments, or in a plan9.ini given as its first module,
+starts in that mode, as a boot loader would set
 it:
 .B auto
 for the first, a size for its mode or else the largest that fits.
