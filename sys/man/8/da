@@ -1,9 +1,11 @@
 .TH DA 8
 .SH NAME
-da \- assembler for draw programs
+da \- assembler and disassembler for draw programs
 .SH SYNOPSIS
 .B aux/da
 [
+.B -d
+] [
 .I file
 ]
 .SH DESCRIPTION
@@ -20,6 +22,22 @@ and writes its bytes, in the format of
 to standard output.
 It makes the checks that the draw device makes,
 and reports what the device would refuse, with the line.
+.PP
+With
+.B -d
+it does the opposite: it reads the bytes and writes a text
+that gives the same bytes again.
+The bytes hold no names, so fields are called
+.BR f0 ,
+.B f1
+and so on, constants
+.BR c0 ,
+sources
+.BR s0 ,
+temps
+.BR t0 ,
+and the args are one array,
+.BR a .
 .PP
 Nothing else reads the text.
 .IR Dc (8)

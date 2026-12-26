@@ -8,6 +8,7 @@
  * da: turns the text of a program into the bytes that 'B' takes
  * (drawprog(6)).
  *	da [file] > out
+ * and with -d back into text, from which da makes the same bytes.
  * A client's mkfile runs it and makes the bytes part of the binary, on
  * Plan 9 with aux/data2s. Nothing else reads the text.
  */
@@ -428,7 +429,7 @@ assemble(char *s)
 }
 
 static char*
-readall(int fd)
+readall(int fd, long *len)
 {
 	char *s;
 	long n, k;
@@ -443,7 +444,140 @@ readall(int fd)
 		n += k;
 	}while(k > 0);
 	s[n] = 0;
+	*len = n;
 	return s;
+}
+
+/* the shortest text that reads back as the same number */
+static char*
+realtext(u32int u)
+{
+	static char buf[32];
+	union { float f; u32int u; } x;
+	int n;
+
+	x.u = u;
+	if(u == 0x80000000)
+		return "-0";
+	for(n = 6; n < 9; n++){
+		sprint(buf, "%.*g", n, x.f);
+		if(real(buf) == u)
+			return buf;
+	}
+	sprint(buf, "%.9g", x.f);
+	return buf;
+}
+
+static void
+printresult(int part, u32int w)
+{
+	int k;
+
+	switch(DFILE(w)){
+	case Rtemp:
+		print(" t%d", REG(w));
+		break;
+	case Rpos:
+		print(" position");
+		break;
+	case Raddr:
+		print(" addr");
+		break;
+	case Rout:
+		if(part == 0)
+			print(" out%d", REG(w));
+		else
+			print(" out");
+		break;
+	}
+	if(DMASK(w) != 0xF)
+		print(".");
+	for(k = 0; k < 4 && DMASK(w) != 0xF; k++)
+		if(DMASK(w) & 1<<k)
+			print("%c", swiz[k]);
+}
+
+static void
+printoperand(int part, u32int w)
+{
+	int k, n;
+
+	print(w & Oneg ? "-" : "");
+	switch(SFILE(w)){
+	case Rtemp:
+		print("t%d", REG(w));
+		break;
+	case Rin:
+		print("%s%d", part == 0 ? "f" : "in", REG(w));
+		break;
+	case Rarg:
+		if(w & Orel)
+			print("a[addr.%c+%d]", swiz[SADDR(w)], REG(w));
+		else
+			print("a[%d]", REG(w));
+		break;
+	case Rconst:
+		print("c%d", REG(w));
+		break;
+	}
+	if((w>>4 & 0xFF) == Straight)
+		return;
+	/* the last one repeats */
+	for(n = 4; n > 1 && SORDER(w, n-1) == SORDER(w, n-2); n--)
+		;
+	print(".");
+	for(k = 0; k < n; k++)
+		print("%c", swiz[SORDER(w, k)]);
+}
+
+static void
+disassemble(uchar *b, long n)
+{
+	static char *types[Nftype] = { "f32", "fix", "rgba" };
+	char err[ERRMAX];
+	u32int *w;
+	Memprog *p;
+	int i, k, op, part, where;
+
+	if((p = allocmemprog(b, n, err, &where)) == nil)
+		fatal("%s", err);
+	print("row %d\n", p->n[Hvsize]);
+	for(i = 0; i < p->n[Hfield]; i++){
+		k = p->field[i]>>16 & 0xFF;
+		print("field f%d %d %s", i, p->field[i] & 0xFFFF, types[k]);
+		if(k != Fcolour)
+			print(" %d", p->field[i]>>24);
+		print("\n");
+	}
+	if(p->n[Harg] > 0)
+		print("arg a %d\n", p->n[Harg]);
+	for(i = 0; i < p->n[Hconst]; i++){
+		print("const c%d", i);
+		for(k = 0; k < 4; k++)
+			print(" %s", realtext(p->konst[4*i+k]));
+		print("\n");
+	}
+	for(i = 0; p->n[Hpix] > 0 && i < p->n[Hsrc]; i++)
+		print("source s%d\n", i);
+	for(part = 0; part < 2; part++){
+		if(p->n[Hvert+part] > 0)
+			print("\n%s\n", part == 0 ? "vertex" : "pixel");
+		w = p->ins[part];
+		for(i = 0; i < p->n[Hvert+part]; i++, w += Pins){
+			op = OP(w[0]);
+			print("\t%s", _opinfo[op].name);
+			if(op != Okil)
+				printresult(part, w[0]);
+			for(k = 0; k < _opinfo[op].nsrc; k++){
+				print(k == 0 && op == Okil ? " " : ", ");
+				printoperand(part, w[1+k]);
+			}
+			if(op == Otex)
+				print(", s%d", w[1+k]);
+			print("\n");
+		}
+	}
+	freememprog(p);
 }
 
 void
@@ -452,11 +586,19 @@ main(int argc, char **argv)
 	u32int *out;
 	uchar *b;
 	char err[ERRMAX];
-	int fd, n, i, k, where;
+	char *text;
+	long len;
+	int fd, n, i, k, where, dflag;
 
 	fd = 0;
+	dflag = 0;
+	if(argc > 1 && strcmp(argv[1], "-d") == 0){
+		dflag = 1;
+		argc--;
+		argv++;
+	}
 	if(argc > 2 || argc == 2 && argv[1][0] == '-'){
-		fprint(2, "usage: da [file]\n");
+		fprint(2, "usage: da [-d] [file]\n");
 		exits("usage");
 	}
 	if(argc == 2){
@@ -465,7 +607,12 @@ main(int argc, char **argv)
 		if(fd < 0)
 			sysfatal("%s: %r", fname);
 	}
-	assemble(readall(fd));
+	text = readall(fd, &len);
+	if(dflag){
+		disassemble((uchar*)text, len);
+		exits(nil);
+	}
+	assemble(text);
 	hdr[Hmagic] = Pmagic;
 	if(hdr[Hvsize] == 0)
 		fatal("no row: how many bytes is a vertex?");
