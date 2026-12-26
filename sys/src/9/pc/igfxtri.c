@@ -285,6 +285,10 @@ static int	waitseq(u32int);
  *	0x200	the SNB bits of the memory arbiter, as in i915
  *	0x400	no depth buffer: tiled all the same, as in Mesa
  *	0x800	no blit while the 3D engine draws
+ *	0x1000	a shader's code stays where it is once written, for the
+ *		instruction caches: the batch's slot has it otherwise, new
+ *		code over old
+ *	0x2000	40 threads in place of 80
  */
 ulong	igfxtest = 0x80;
 static ulong	testnow;
@@ -2210,6 +2214,40 @@ sampler(u32int *s, int how, int wrapu, int wrapv, int lod)
 		s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
 }
 
+/*
+ * TEST ONLY: the code of k, 2K, in the first slot's state from 0x2000
+ * on: where it is already, or in the next free place. Its offset from
+ * that state.
+ */
+enum {
+	Kernsz	= 2048,
+	Nkern	= (0x10000-0x2000)/Kernsz,
+};
+static int	nkern;
+static ulong	curkern;
+static ulong	kernfull;
+
+static ulong
+keepkern(u32int *k)
+{
+	int i;
+	uchar *a;
+
+	a = (uchar*)gpage(Gbase + 0x10000 + 0x2000);
+	for(i = 0; i < nkern; i++)
+		if(memcmp(a + i*Kernsz, k, Kernsz) == 0)
+			return 0x2000 + i*Kernsz;
+	if(nkern == Nkern){
+		waitseq(ig.seq);
+		nkern = 0;
+		kernfull++;
+	}
+	i = nkern++;
+	memmove(a + i*Kernsz, k, Kernsz);
+	print("igfxtest: kernel %d, full %lud times\n", i, kernfull);
+	return 0x2000 + i*Kernsz;
+}
+
 /* the state of a call, and its kernel */
 static void
 setstate(Call *c)
@@ -2262,10 +2300,14 @@ setstate(Call *c)
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
+	if(testnow & 0x1000)
+		memset(gpage(State + Skern), 0, Kernsz);
 	if(c->yuv)
 		mkyuvkernel(gpage(State + Skern), c->mat);
 	else
 		mkkernel(gpage(State + Skern), c);
+	if(testnow & 0x1000)
+		curkern = keepkern(gpage(State + Skern));
 }
 
 /* each slot's last call and its vertices, for hangdump */
@@ -2316,7 +2358,7 @@ mkbatch(Call *c, int n)
 	b[i++] = State | 1;		/* surface */
 	b[i++] = State | 1;		/* dynamic */
 	b[i++] = State | 1;		/* indirect */
-	b[i++] = State | 1;		/* instruction */
+	b[i++] = (testnow & 0x1000 ? Gbase+0x10000 : State) | 1;		/* instruction */
 	b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001;
 	b[i++] = 0x61020000;		/* STATE_SIP */
 	b[i++] = 0;
@@ -2394,7 +2436,7 @@ mkbatch(Call *c, int n)
 	b[i++] = c->gouraud ? 0 : 1;	/* constant interpolation of c when flat */
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x78140007;		/* 3DSTATE_WM */
-	b[i++] = Skern;
+	b[i++] = testnow & 0x1000 ? curkern : Skern;
 	b[i++] = (c->m.tex ? 1<<27 : 0)	/* samplers 1-4 */
 		| (2 + c->ns)<<18;	/* binding table entries */
 	b[i++] = 0;			/* no scratch */
@@ -2409,7 +2451,7 @@ mkbatch(Call *c, int n)
 	 * as fast at 8. A call none of whose fragments share a pixel
 	 * (igfxcopy's) has nothing to order and takes every thread.
 	 */
-	b[i++] = ((c->disjoint && (igfxtest & 0x10) == 0 ? ig.maxthreads : 8)-1)<<25	/* threads */
+	b[i++] = ((c->disjoint && (igfxtest & 0x10) == 0 ? (igfxtest & 0x2000 ? 40 : ig.maxthreads) : 8)-1)<<25	/* threads */
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
