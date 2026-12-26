@@ -175,6 +175,9 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn,
 	drawscroll(b, scrollr, r, role[DBackalt], lit? Lit : Dimmed);
 }
 
+/* where a second tap puts a tapped menu away, as on the button that opened it */
+Rectangle	menuaway;
+
 /*
  * a menu left up by a tap: the next button down, 1; or Escape, 0,
  * which puts it away as a tap elsewhere does
@@ -360,6 +363,7 @@ Again:
 		 * tap, is not picked by it
 		 */
 		if(tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur)
+		&& !ptinrect(mc->xy, menuaway)
 		&& !(abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
 		|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
 			if(lasti >= 0)

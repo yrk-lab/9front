@@ -1182,7 +1182,10 @@ powermenu(void)
 	free(b);
 	free(o);
 	str[n] = nil;
+	/* a second tap anywhere on the button puts the menu away, off under it or not */
+	menuaway = powr;
 	i = rmenuhit(1, mousectl, &menu, wscreen, 0);
+	menuaway = ZR;
 	if(i < 0 || !confirmclick(1))
 		return;
 	switch(i){

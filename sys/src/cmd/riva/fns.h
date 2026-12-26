@@ -112,6 +112,7 @@ int	bartexty(void);
 void	chip(Image*, Rectangle);
 int	ishidden(Window*);
 int	rmenuhit(int, Mousectl*, Menu*, Screen*, int);
+extern Rectangle	menuaway;
 char*	shortlabel(char*);
 int	wtopcmp(void*, void*);
 Window*	pointto(int);
