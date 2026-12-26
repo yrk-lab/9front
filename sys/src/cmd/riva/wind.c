@@ -1516,7 +1516,9 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		if(w->deleted || w->i == nil)
 			break;
 		w->screenr = r;
+		w->wctlready = 1;
 		if(!rectXrect(r, view->r)){
+			w->parked = 1;
 			originwindow(w->i, w->i->r.min, view->r.max);
 			flushimage(display, 1);
 			break;
