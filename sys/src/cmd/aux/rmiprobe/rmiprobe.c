@@ -4,7 +4,7 @@
  * pci command register through #$/pci.  Changes nothing for good:
  * what it switches it puts back when it ends, notes included.
  *
- *	rmiprobe [-nq] [-t seconds] [-p b.d.f] [-a addr]
+ *	rmiprobe [-nq] [-c bytes] [-t seconds] [-p b.d.f] [-a addr]
  *
  * With no flags it only asks the pad for its SMBus version and,
  * if it answers, reads its registers; -t then prints what the
@@ -15,6 +15,7 @@
  * -q first asks it over PS/2 what it is, and leaves it quiet, as
  * Linux does before it uses the SMBus.  The kernel must have left
  * the PS/2 controller alone: *nokbd=1 in plan9.ini.
+ * -c ff,f5 only sends it those bytes, to see what it needs.
  */
 #include <u.h>
 #include <libc.h>
@@ -382,6 +383,33 @@ synquery(int q, uchar *p)
 		if(ps2arg(0xe8, q>>i & 3) < 0)
 			return -1;
 	return ps2ask(0xe9, p, 3);
+}
+
+/* send the pad these bytes, show what it says besides fa */
+void
+command(char *s)
+{
+	int c, v;
+
+	if((ccc = ps2getccc()) < 0 || ps2ccc(ccc & ~(Kauxint|Kauxdis)) < 0){
+		print("ps/2: %r\n");
+		return;
+	}
+	while(ps2in(50) >= 0)
+		;
+	while(*s){
+		v = strtol(s, &s, 16);
+		if(*s == ',')
+			s++;
+		else if(*s)
+			sysfatal("bad bytes: %s", s);
+		print("ps/2 %.2x:", v);
+		if(ps2out(v) < 0)
+			print(" %r");
+		while((c = ps2in(v == 0xff ? 1000 : 20)) >= 0)
+			print(" %.2x", c);
+		print("\n");
+	}
 }
 
 /*
@@ -758,14 +786,14 @@ catch(void*, char *s)
 void
 usage(void)
 {
-	fprint(2, "usage: rmiprobe [-nq] [-t seconds] [-p bus.dev.fn] [-a addr]\n");
+	fprint(2, "usage: rmiprobe [-nq] [-c bytes] [-t seconds] [-p bus.dev.fn] [-a addr]\n");
 	exits("usage");
 }
 
 void
 main(int argc, char **argv)
 {
-	char *dev, path[64];
+	char *dev, *bytes, path[64];
 	uchar b[64];
 	int secs, v, size, nth, ob, i, nq, quiet;
 	Fn *f1, *f3, *f11, *f12, *f30;
@@ -774,7 +802,11 @@ main(int argc, char **argv)
 	dev = "0.31.4";
 	secs = 0;
 	quiet = 0;
+	bytes = nil;
 	ARGBEGIN{
+	case 'c':
+		bytes = EARGF(usage());
+		break;
 	case 'q':
 		quiet = 1;
 		break;
@@ -824,6 +856,8 @@ main(int argc, char **argv)
 
 	if(quiet)
 		identify();
+	if(bytes != nil)
+		command(bytes);
 	for(i = 0; i < 5; i++){
 		if((v = readbyte(Version)) >= 0)
 			break;
