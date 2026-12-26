@@ -664,6 +664,89 @@ watch(int secs, Fn *f1, Fn *f12, int objs, int nobjs, Fn *f3, int nq)
 		polls, n, notes, in(base+Ntfdadd)>>1);
 }
 
+/*
+ * Fingers as function 11 gives them: two bits of state each, then
+ * five bytes: x and y but their low four bits, those, width, pressure.
+ * The stick's PS/2 bytes come through function 3, once it is told to
+ * stream; the buttons are function 30's pins, 0 when pressed.
+ */
+void
+watch11(int secs, Fn *f1, Fn *f11, int nf, Fn *f3, int nq, Fn *f30)
+{
+	uchar st[2], b[3+10*5], q[64], g[4], og[4], mask, *p;
+	vlong t0, t;
+	int i, polls, notes, n, ns, now, was;
+
+	if(rmiread(f1->ctl+1, &irqmask, 1) < 0){
+		print("irq mask: %r\n");
+		return;
+	}
+	irqaddr = f1->ctl+1;
+	mask = irqmask | ((1<<f11->nirq)-1)<<f11->irq;
+	if(f3 != nil)
+		mask |= 1<<f3->irq;
+	if(f30 != nil)
+		mask |= 1<<f30->irq;
+	print("irq mask %.2ux, now %.2ux\n", irqmask, mask);
+	if(rmiwrite(irqaddr, &mask, 1) < 0)
+		print("irq mask: %r\n");
+	if(f3 != nil){
+		q[0] = 0xf4;
+		if(rmiwrite(f3->data, q, 1) < 0)
+			print("stick on: %r\n");
+	}
+	memset(og, 0xff, sizeof og);
+	print("touch the pad: %d seconds\n", secs);
+	polls = notes = n = ns = was = 0;
+	t0 = nsec();
+	while((t = nsec()-t0) < secs*1000000000LL){
+		polls++;
+		if(in(base+Slvsts) & Notify){
+			notes++;
+			out(base+Slvsts, Notify);
+		}
+		if(rmiread(f1->data, st, 2) < 0){
+			print("status: %r\n");
+			sleep(100);
+			continue;
+		}
+		if(st[1] >> f11->irq & (1<<f11->nirq)-1){
+			n++;
+			if(rmiread(f11->data, b, (nf+3)/4+nf*5) < 0){
+				print("fingers: %r\n");
+				continue;
+			}
+			print("%lld fingers", t/1000000);
+			p = b+(nf+3)/4;
+			for(i = now = 0; i < nf; i++, p += 5)
+				if(b[i/4]>>2*(i%4) & 3){
+					now++;
+					print("  %d:%d %d,%d z%d %dx%d", i, b[i/4]>>2*(i%4) & 3,
+						p[0]<<4|p[2]&15, p[1]<<4|p[2]>>4, p[4], p[3]&15, p[3]>>4);
+				}
+			if(now > was)
+				was = now;
+			print("\n");
+		}
+		if(f3 != nil && (st[1] & 1<<f3->irq) && rmiread(f3->data+2, q, 2*nq) == 0){
+			ns++;
+			print("%lld stick", t/1000000);
+			for(i = 0; i < 2*nq; i += 2)
+				if(q[i] & 1)
+					print(" %.2ux", q[i+1]);
+			print("\n");
+		}
+		if(f30 != nil && (st[1] & 1<<f30->irq) && rmiread(f30->data, g, 2) == 0
+		&& memcmp(g, og, 2) != 0){
+			memmove(og, g, 2);
+			print("%lld buttons %.2ux %.2ux\n", t/1000000, g[0], g[1]);
+		}
+		sleep(2);
+	}
+	print("%d polls, %d finger reports, most fingers %d, %d stick reports, %d host notifies, last from %.2ux\n",
+		polls, n, was, ns, notes, in(base+Ntfdadd)>>1);
+}
+
 int
 catch(void*, char *s)
 {
@@ -685,7 +768,8 @@ main(int argc, char **argv)
 	char *dev, path[64];
 	uchar b[64];
 	int secs, v, size, nth, ob, i, nq, quiet;
-	Fn *f1, *f3, *f12, *f;
+	Fn *f1, *f3, *f11, *f12, *f30;
+	Fn *f;
 
 	dev = "0.31.4";
 	secs = 0;
@@ -774,12 +858,29 @@ main(int argc, char **argv)
 			nq = b[0] & 15;
 		}
 	}
-	if((f = fn(0x30)) != nil && rmiread(f->query, b, 2) == 0)
-		dump("F30 query", b, 2);
+	if((f30 = fn(0x30)) != nil){
+		if(rmiread(f30->query, b, 2) == 0)
+			dump("F30 query", b, 2);
+		if(rmiread(f30->ctl, b, 14) == 0)
+			dump("F30 control", b, 14);
+		if(rmiread(f30->data, b, 2) == 0)
+			dump("F30 data", b, 2);
+	}
 	if((f = fn(0x3a)) != nil && rmiread(f->query, b, 2) == 0)
 		dump("F3A query", b, 2);
-	if((f = fn(0x11)) != nil && rmiread(f->query, b, 12) == 0)
-		dump("F11 query", b, 12);
+	if((f11 = fn(0x11)) != nil && rmiread(f11->query, b, 16) == 0){
+		dump("F11 query", b, 16);
+		v = b[1] & 7;
+		v = v == 5 ? 10 : v+1;
+		print("fingers %d, absolute %d\n", v, b[1]>>4 & 1);
+		if(rmiread(f11->ctl, b, 12) == 0){
+			dump("F11 control", b, 12);
+			print("largest %d,%d\n", b[6]|(b[7]&15)<<8, b[8]|(b[9]&15)<<8);
+		}
+		if(secs > 0)
+			watch11(secs, f1, f11, v, f3, nq, f30);
+		exits(nil);
+	}
 	if((f12 = fn(0x12)) == nil)
 		exits("no F12");
 	if(rmiread(f12->query, b, 1) == 0)
