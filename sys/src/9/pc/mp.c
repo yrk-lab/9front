@@ -132,11 +132,17 @@ mpintrinit(Aintr *intr, int vno)
 uvlong
 tscticks(uvlong *hz)
 {
+	uvlong t;
+
 	if(hz != nil)
 		*hz = m->cpuhz;
 
-	cycles(&m->tscticks);	/* Uses the rdtsc instruction */
-	return m->tscticks;
+	/*
+	 * Not by way of m: moved to another processor in between, the
+	 * process would read the time that one last looked.
+	 */
+	cycles(&t);	/* Uses the rdtsc instruction */
+	return t;
 }
 
 void
