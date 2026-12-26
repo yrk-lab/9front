@@ -17,6 +17,7 @@ enum {
 
 	/* pads */
 	Ttap	= 250,		/* ms a tap may last */
+	Tdrag	= 200,		/* ms after a tap in which a finger lands to drag */
 	Tslop	= (1<<30)/50,	/* travel a tap may have */
 	Tstill	= (1<<30)/100,	/* travel before a landed finger moves */
 	Twobble	= (1<<30)/320,	/* a clicked finger's wobble, 0.25 mm */
@@ -105,17 +106,96 @@ flingproc(void *a)
 	free(g);
 }
 
+static void
+tapproc(void *a)
+{
+	Tap *g = a;
+	vlong t;
+
+	threadsetname("tapproc");
+	threadnotify(notmine, 1);
+	qlock(g);
+	while(!g->die){
+		if(!g->on){
+			rsleep(&g->r);
+			continue;
+		}
+		t = Tdrag - (nsec() - g->t0) / 1000000;
+		if(t <= 0 || t > Tdrag){	/* or the clock was set */
+			g->on = 0;
+			fprint(g->fd, "m%11d %11d %11d", 0, 0, 0);
+			continue;
+		}
+		qunlock(g);
+		sleep(t);
+		qlock(g);
+	}
+	if(g->on)
+		fprint(g->fd, "m%11d %11d %11d", 0, 0, 0);
+	qunlock(g);
+	close(g->fd);
+	free(g);
+}
+
+/* button 1 is down for a tap: let go of it later; 0 if that can't be */
+static int
+tapstart(Fingers *f)
+{
+	Tap *g;
+
+	if((g = f->tap) == nil){
+		g = emallocz(sizeof(Tap), 1);
+		g->r.l = g;
+		g->fd = open("/dev/mousein", OWRITE);
+		if(g->fd < 0 || proccreate(tapproc, g, Stack) < 0){
+			close(g->fd);
+			free(g);
+			return 0;
+		}
+		f->tap = g;
+	}
+	qlock(g);
+	g->t0 = nsec();
+	g->on = 1;
+	rwakeup(&g->r);
+	qunlock(g);
+	return 1;
+}
+
+/* is button 1 still down for a tap?  Then letting go is up to the caller */
+static int
+taptake(Fingers *f)
+{
+	Tap *g;
+	int on;
+
+	if((g = f->tap) == nil)
+		return 0;
+	qlock(g);
+	on = g->on;
+	g->on = 0;
+	qunlock(g);
+	return on;
+}
+
 /* its fingers are no more */
 void
-flingend(Fingers *f)
+touchend(Fingers *f)
 {
-	if(f->fling == nil)
-		return;
-	qlock(f->fling);
-	f->fling->die = 1;
-	rwakeup(&f->fling->r);
-	qunlock(f->fling);
-	f->fling = nil;
+	if(f->fling != nil){
+		qlock(f->fling);
+		f->fling->die = 1;
+		rwakeup(&f->fling->r);
+		qunlock(f->fling);
+		f->fling = nil;
+	}
+	if(f->tap != nil){
+		qlock(f->tap);
+		f->tap->die = 1;
+		rwakeup(&f->tap->r);
+		qunlock(f->tap);
+		f->tap = nil;
+	}
 }
 
 /* a finger landed: stop where it is */
@@ -487,7 +567,10 @@ hyst(int *h, int v)
  * One finger points; a tap is button 1, a tap with two fingers
  * button 3, with three button 2.  The pad's own click is button
  * 1, 3 or 2 the same way, by the fingers down when it clicks,
- * and while it is held any finger drags.  Two fingers scroll;
+ * and while it is held any finger drags.  A finger landing within
+ * Tdrag of a tap drags too: the tap's button 1 stays down that
+ * long, so it is one press and not a click before it, which
+ * would make it a double click.  Two fingers scroll;
  * three or more make a gesture for the desktop, as on a
  * touch screen.
  */
@@ -550,6 +633,8 @@ touchpad(Fingers *f, Slots *p)
 			gesture(f, t, 'c');
 		scrollend(f, t, 'c', now);
 		t->g = -1;
+		if(taptake(f) || t->b != 0)
+			mousein(f, 'm', 0, 0, 0);
 		t->b = n >= 3 ? 2 : n == 2 ? 4 : 1;
 		mousein(f, 'm', 0, 0, t->b);
 	}else if(!click && t->click){
@@ -603,12 +688,15 @@ touchpad(Fingers *f, Slots *p)
 		if(t->g > 0)
 			gesture(f, t, 'e');
 		scrollend(f, t, 'e', now);
-		if(t->b == 0 && t->g == 0 && !t->scrolled && !t->caught
+		if(t->b != 0)
+			mousein(f, 'm', 0, 0, 0);
+		if(t->g == 0 && !t->scrolled && !t->caught
 		&& now - t->t0 < Ttap && t->travel < Tslop){
 			/* a tap */
 			i = t->most >= 3 ? 2 : t->most == 2 ? 4 : 1;
 			mousein(f, 'm', 0, 0, i);
-			mousein(f, 'm', 0, 0, 0);
+			if(i != 1 || !tapstart(f))
+				mousein(f, 'm', 0, 0, 0);
 		}
 		memset(t, 0, sizeof(*t));
 		return;
@@ -617,9 +705,15 @@ touchpad(Fingers *f, Slots *p)
 		t->down = 1;
 		t->t0 = now;
 		flingstop(f, t);
+		t->b = taptake(f);
 	}
 	if(n > t->most)
 		t->most = n;
+	if(t->most > 1 && t->b != 0){
+		/* not to drag, then */
+		t->b = 0;
+		mousein(f, 'm', 0, 0, 0);
+	}
 	if(t->travel < Tslop)
 		t->travel += d;
 

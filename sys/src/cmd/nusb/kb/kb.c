@@ -418,7 +418,7 @@ hdfatal(Hiddev *f, char *sts)
 		fprint(2, "%s: exiting\n", argv0);
 	if(f->repeatc != nil)
 		sendul(f->repeatc, Diemsg);
-	flingend(f);
+	touchend(f);
 	hdfree(f);
 	threadexits(sts);
 }

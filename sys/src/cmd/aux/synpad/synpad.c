@@ -289,6 +289,7 @@ padstart(void)
 static void
 padend(void)
 {
+	touchend(&fingers);
 	/* it is gone from the bus before it says yes to this */
 	if(f01.irq != 0)
 		put(f01.cmd, Reset);

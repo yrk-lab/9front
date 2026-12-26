@@ -26,6 +26,8 @@ One finger moves the pointer.
 A tap is a click of button 1, a tap with two fingers button 3
 and with three button 2; pressing the pad down is
 the same, by how many fingers are on it, for as long as it is held.
+A finger that lands again just after a tap drags, with button 1 held
+until it leaves.
 Two fingers scroll, three or more make a gesture for the window system.
 The pointing stick and its three buttons work as before.
 .PP
@@ -37,9 +39,19 @@ is killed, the PS/2 mouse is set up again as
 With
 .B -d
 it stays in the foreground and prints what it finds and reads.
-.PP
-Start it after the PS/2 mouse, for example in
-.BR /cfg/$sysname/termrc .
+.SH EXAMPLES
+Start it from
+.BR /cfg/$sysname/termrc ,
+and have
+.B screenrc
+set up the PS/2 mouse only if it fails:
+.IP
+.EX
+if(! test -f /dev/mousectl)
+	bind -a '#m' /dev
+if(aux/synpad)
+	mouseport=none
+.EE
 .SH SOURCE
 .B /sys/src/cmd/aux/synpad
 .br

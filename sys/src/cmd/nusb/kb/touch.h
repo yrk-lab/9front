@@ -5,6 +5,7 @@ typedef struct Fingers Fingers;
 typedef struct Fling Fling;
 typedef struct Slot Slot;
 typedef struct Slots Slots;
+typedef struct Tap Tap;
 typedef struct Touch Touch;
 typedef struct Travel Travel;
 
@@ -14,6 +15,7 @@ struct Fingers
 	int	pad;		/* they move the pointer relatively */
 	Touch	*touch;		/* what they are doing */
 	Fling	*fling;		/* scrolling on after they left */
+	Tap	*tap;		/* a pad's tap, that may become a drag */
 };
 
 /*
@@ -36,6 +38,20 @@ struct Fling
 	double	min;		/* the speed to stop at */
 	vlong	x;		/* the travel last sent */
 	vlong	y;
+};
+
+/*
+ * A finger tapped a pad: button 1 stays down till tapproc lets go
+ * of it, unless a finger lands before that, to drag.
+ */
+struct Tap
+{
+	QLock;
+	Rendez	r;
+	int	fd;		/* its own mousein */
+	int	on;
+	int	die;
+	vlong	t0;		/* when the finger left, ns */
 };
 
 struct Travel
@@ -117,7 +133,7 @@ struct Slots
 extern int	debug;
 
 void*	emallocz(ulong, int);
-void	flingend(Fingers*);
 int	openmousein(Fingers*);
+void	touchend(Fingers*);
 void	touchfatal(Fingers*, char*);	/* the program's own */
 void	touchreport(Fingers*, Slots*);
