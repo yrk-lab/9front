@@ -184,9 +184,10 @@ ended(int n)
 	int i, s;
 
 	if(smbusintr >= 0){
-		while((status & (Errs|Intr)) == 0)
+		/* twice, as a note ends a read even if it has an answer */
+		for(i = 0; i < 2 && (status & (Errs|Intr)) == 0;)
 			if(smbuswait(50) < 0)
-				break;
+				i++;
 		if(status & (Errs|Intr))
 			return status;
 		s = in(Hststs);
