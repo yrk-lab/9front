@@ -791,6 +791,10 @@ snarf(Vga* vga, Ctlr* ctlr)
 		break;
 	}
 
+	/* reading its status took the bus (see gmbuslock): give it back */
+	if((igfx->gmbus[2].v & 1<<15) == 0)
+		wr(igfx, igfx->gmbus[2].a, 1<<15);
+
 	for(x=0; x<igfx->npipe; x++)
 		snarfpipe(igfx, x);
 
