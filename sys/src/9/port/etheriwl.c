@@ -338,6 +338,7 @@ enum {
 enum {
 	/* api[0] */
 	UcodeApiSta	= 1<<30,
+	UcodeApiQuota2	= 1<<6,		/* in api[1] */
 };
 
 /*
@@ -2969,13 +2970,13 @@ setmaccontext(Ether *edev, Ctlr *ctlr, int amr, Wnode *bss)
 	p += 4;
 
 	for(i = 0; i < 4; i++){
-		put16(p, 0x07);		// cw_min
+		put16(p, 0x0f);		// cw_min
 		p += 2;
-		put16(p, 0x0f);		// cw_max
+		put16(p, 0x3ff);	// cw_max
 		p += 2;
 		*p++ = 2;		// aifsn
 		*p++ = (1<<i);		// fifos_mask
-		put16(p, 102*32);	// edca_txop
+		put16(p, 0);		// edca_txop
 		p += 2;
 	}
 	p += 8;
@@ -3154,14 +3155,46 @@ settimeevent(Ctlr *ctlr, int amr, int ival)
 }
 
 
+/*
+ * the smart fifo holds received frames back to save power: for
+ * milliseconds here instead of up to a second.
+ */
+static char*
+setsmartfifo(Ctlr *ctlr, Wnode *bss)
+{
+	/* µs of aging and idle for unicast, a-mpdu, multicast, block-ack, tx response */
+	static ushort full[5*2] = {
+		2016, 320, 2016, 320, 10016, 2016, 2016, 320, 2016, 320,
+	};
+	uchar c[4 + 2*4 + 2*5*2*4], *p;
+	int i, on;
+
+	on = bss != nil && bss->aid != 0;
+	p = c;
+	put32(p, on? 1: 3);		/* full on, or off */
+	p += 4;
+	put32(p, 4096);			/* watermark for long delays */
+	p += 4;
+	put32(p, !on || bss->ht && bss->htcap[4] != 0? 8192: 4096);
+	p += 4;
+	for(i = 0; i < nelem(full); i++, p += 4)
+		put32(p, 1000000);
+	for(i = 0; i < nelem(full); i++, p += 4)
+		put32(p, on? full[i]: (i & 1)? 160: 400);
+	return cmd(ctlr, 209, c, p - c);
+}
+
 static char*
 setbindingquotas(Ctlr *ctlr, int bindid)
 {
-	uchar c[4*(3*4)], *p;
-	int i;
+	uchar c[4*(4*4)], *p;
+	int i, v2;
 
-	if((ctlr->fw->capa[1] & UcodeCapQuota) == 0)
+	/* else the firmware shares out the time itself */
+	if((ctlr->fw->capa[1] & UcodeCapQuota) != 0)
 		return nil;
+
+	v2 = (ctlr->fw->api[1] & UcodeApiQuota2) != 0;
 
 	i = 0;
 	p = c;
@@ -3173,6 +3206,10 @@ setbindingquotas(Ctlr *ctlr, int bindid)
 		p += 4;
 		put32(p, 0);
 		p += 4;
+		if(v2){
+			put32(p, 0);	/* low latency */
+			p += 4;
+		}
 		i++;
 	}
 	for(; i < 4; i++){
@@ -3182,6 +3219,10 @@ setbindingquotas(Ctlr *ctlr, int bindid)
 		p += 4;
 		put32(p, 0);
 		p += 4;
+		if(v2){
+			put32(p, 0);
+			p += 4;
+		}
 	}
 
 	return cmd(ctlr, 44, c, p - c);
@@ -4065,10 +4106,11 @@ rxoff7000(Ether *edev, Ctlr *ctlr)
 		return err;
 	}
 
-	if((err = setbindingquotas(ctlr, -1)) != nil){
-		print("can't disable quotas: %s\n", err);
-		return err;
-	}
+	if(ctlr->bss.id >= 0)
+		if((err = setbindingquotas(ctlr, -1)) != nil){
+			print("can't disable quotas: %s\n", err);
+			return err;
+		}
 	for(i = 0; i < Ntid; i++)
 		if((ctlr->openba & 1<<i) != 0 && ctlr->bss.id >= 0)
 			if((err = setrxba(ctlr, i, -1, 0)) != nil){
@@ -4076,6 +4118,11 @@ rxoff7000(Ether *edev, Ctlr *ctlr)
 				return err;
 			}
 	ctlr->openba = 0;
+	if(ctlr->bss.id >= 0)
+		if((err = setsmartfifo(ctlr, nil)) != nil){
+			print("can't reset smart fifo: %s\n", err);
+			return err;
+		}
 	if((err = delstation(ctlr, &ctlr->bss)) != nil){
 		print("can't remove bss station: %s\n", err);
 		return err;
@@ -4122,10 +4169,6 @@ rxon7000(Ether *edev, Ctlr *ctlr, Wnode *bss)
 	}
 	if((err = setmacpowermode(ctlr, bss)) != nil){
 		print("can't set mac power: %s\n", err);
-		return err;
-	}
-	if((err = setbindingquotas(ctlr, ctlr->aid != 0 ? ctlr->bindid : -1)) != nil){
-		print("can't set binding quotas: %s\n", err);
 		return err;
 	}
 	return nil;
@@ -4285,9 +4328,18 @@ rxon(Ether *edev, Wnode *bss)
 			goto Out;
 		ctlr->lqmcs = -1;
 
-		if(ctlr->family >= 7000)
+		if(ctlr->family >= 7000){
 			if((err = setmaccontext(edev, ctlr, CmdModify, bss)) != nil)
 				goto Out;
+			if((err = setsmartfifo(ctlr, bss)) != nil){
+				print("can't set smart fifo: %s\n", err);
+				goto Out;
+			}
+			if((err = setbindingquotas(ctlr, ctlr->bindid)) != nil){
+				print("can't set binding quotas: %s\n", err);
+				goto Out;
+			}
+		}
 
 		if(bss->ht)
 			for(tid = 0; tid < Ntid; tid++){
