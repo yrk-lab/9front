@@ -396,10 +396,13 @@ enum {
 
 /* flags of a transmit rate */
 enum {
-	TRateMcs	= 1<<0,
-	TRateHt40	= 1<<3,
-	TRateSgi	= 1<<5,
-	TRateAntShift	= 6,
+	/* above the plcp */
+	TRateMcs	= 1<<8,
+	TRateHt40	= 1<<11,
+	TRateVht80	= 2<<11,
+	TRateSgi	= 1<<13,
+	TRateAntShift	= 14,
+	TRateVht	= 1<<26,
 };
 
 /* capabilities in the eeprom */
@@ -613,6 +616,7 @@ struct Ctlr {
 	Wht ht;
 	uchar channels[14+12+11+6+1];	/* those the eeprom allows */
 	uchar pairs[12+1];		/* lower ones of those at 40MHz */
+	uchar quads[6+1];		/* lowest ones of those at 80MHz */
 	int openba;	/* tids with a block-ack session in the card (>= 7000) */
 	u32int stastatus;	/* answer to the last station command (>= 7000) */
 	int lqmcs;	/* the bss station's rate table starts with it; -1 none */
@@ -2390,16 +2394,18 @@ readnvmsect(Ctlr *ctlr, int type, void *data, int len, int off)
 enum {
 	Nvm5Ghz		= 1<<1,
 	NvmHt		= 1<<2,
+	NvmVht		= 1<<3,
 	NvmNomimo	= 1<<5,
 
 	/* of a channel */
 	NvmChanValid	= 1<<0,
 	NvmChan40	= 1<<9,
+	NvmChan80	= 1<<10,
 };
 
 /*
- * the channels the nvm allows and the lower ones of the
- * pairs for 40MHz, from its word of flags for each.
+ * the channels the nvm allows and the lowest ones of the
+ * groups for 40 and 80MHz, from its word of flags for each.
  */
 static char*
 readnvmchannels(Ctlr *ctlr)
@@ -2416,7 +2422,7 @@ readnvmchannels(Ctlr *ctlr)
 		149, 153, 157, 161, 165,
 	};
 	/* the firmware crashes when asked for a length like 94 */
-	uchar buf[128], *l, *p, *q;
+	uchar buf[128], *l, *p, *q, *s;
 	int i, c, n, r, f;
 
 	if(ctlr->family == 7000){
@@ -2433,6 +2439,7 @@ readnvmchannels(Ctlr *ctlr)
 
 	p = ctlr->channels;
 	q = ctlr->pairs;
+	s = ctlr->quads;
 	for(i = 0; i < n; i++){
 		c = l[i];
 		f = get16(buf + 2*i);
@@ -2445,9 +2452,15 @@ readnvmchannels(Ctlr *ctlr)
 			continue;
 		if(f & get16(buf + 2*(i+1)) & NvmChan40)
 			*q++ = c;
+		if(i+3 >= n || (c < 149 ? c-36 : c-149) & 8)
+			continue;
+		f &= get16(buf + 2*(i+1)) & get16(buf + 2*(i+2)) & get16(buf + 2*(i+3));
+		if((f & NvmChanValid) != 0 && (f & NvmChan80) != 0)
+			*s++ = c;
 	}
 	*p = 0;
 	*q = 0;
+	*s = 0;
 	return nil;
 }
 
@@ -2593,6 +2606,7 @@ enum {
 
 	/* >= 7000 family, sizes and density as above */
 	Htsta7000Fat40		= 1<<26,
+	Htsta7000Fat80		= 2<<26,
 	Htsta7000Mimo2		= 1<<28,
 	Htsta7000Drain		= 1<<12,
 	Htsta7000Mask		= 7<<HtstaSizeShift | 7<<HtstaDensityShift | 3<<26 | 3<<28,
@@ -2607,10 +2621,17 @@ htstaflags(Ctlr *ctlr, Wnode *wn)
 		return 0;
 	f = (wn->htcap[2] & 3)<<HtstaSizeShift | (wn->htcap[2]>>2 & 7)<<HtstaDensityShift;
 	if(ctlr->family >= 7000){
-		if(wn->ht40)
+		if(wn->center80)
+			f |= Htsta7000Fat80;
+		else if(wn->ht40)
 			f |= Htsta7000Fat40;
-		if(ctlr->ht.ntx >= 2 && wn->htcap[4] != 0)
+		if(ctlr->ht.ntx >= 2)
+		if(wn->vht ? wifivhtrx(wn, 2) >= 0 : wn->htcap[4] != 0)
 			f |= Htsta7000Mimo2;
+		if(wn->vht){
+			f &= ~(7<<HtstaSizeShift);
+			f |= (get32(wn->vhtcap)>>Vhtampdushift & 7)<<HtstaSizeShift;
+		}
 	} else if(wn->ht40)
 		f |= Htsta40;
 	return f;
@@ -2817,17 +2838,20 @@ txant(Ctlr *ctlr)
 	return ((ant - 1) & ant) ^ ant;
 }
 
-static uint
-htrflags(Ctlr *ctlr, Wnode *wn, int mcs, int sgi)
+/* mcs as in wn->mcs, with the most width the ap and we do */
+static u32int
+htrate(Ctlr *ctlr, Wnode *wn, int mcs, int sgi)
 {
-	uint f;
+	u32int f;
 
-	f = TRateMcs;
-	if(mcs >= 8)
+	f = mcs | (wn->vht ? TRateVht : TRateMcs);
+	if(mcs >= (wn->vht ? 16 : 8))
 		f |= (ctlr->rfcfg.txantmask & 7)<<TRateAntShift;
 	else
 		f |= txant(ctlr)<<TRateAntShift;
-	if(wn->ht40)
+	if(wn->center80)
+		f |= TRateVht80;
+	else if(wn->ht40)
 		f |= TRateHt40;
 	if(sgi && wifihtsgi(ctlr->wifi, wn))
 		f |= TRateSgi;
@@ -2844,7 +2868,7 @@ setlinkq(Ctlr *ctlr, Wnode *wn)
 {
 	uchar c[88], *p;
 	char *err;
-	int i, mcs;
+	int i, mcs, two;
 
 	memset(c, 0, sizeof(c));
 	c[0] = ctlr->bss.id;
@@ -2857,23 +2881,21 @@ setlinkq(Ctlr *ctlr, Wnode *wn)
 	c[15] = 63;			/* most frames in one */
 
 	mcs = wn->mcs;
+	two = wn->vht ? 16 : 8;		/* from there on with two streams */
 	p = c+20;
 	for(i = 0; i < 16; i++, p += 4){
 		if(i > 0 && (i & 1) == 0 && mcs >= 0){
-			if(mcs >= 8 && (i >= 4 || mcs == 8))
-				mcs &= 7;
+			if(mcs >= two && (i >= 4 || mcs == two))
+				mcs -= two;
 			else
 				mcs--;
 		}
-		if(mcs >= 8)
+		if(mcs >= two)
 			c[5] = i+1;	/* entries with two streams */
-		if(mcs >= 0 && i < 14){
-			p[0] = mcs;
-			p[1] = htrflags(ctlr, wn, mcs, i < 2);
-		} else {
-			p[0] = 0xd;
-			p[1] = txant(ctlr)<<TRateAntShift;
-		}
+		if(mcs >= 0 && i < 14)
+			put32(p, htrate(ctlr, wn, mcs, i < 2));
+		else
+			put32(p, 0xd | txant(ctlr)<<TRateAntShift);
 	}
 	if((err = cmd(ctlr, 78, c, sizeof(c))) != nil)
 		return err;
@@ -2900,7 +2922,7 @@ static char*
 setphycontext(Ctlr *ctlr, int amr, Wnode *bss)
 {
 	uchar c[Tcmdsize], *p;
-	int phyid, ht40, n;
+	int phyid, n, width, pos;
 	char *err;
 
 	phyid = ctlr->phyid;
@@ -2913,10 +2935,19 @@ setphycontext(Ctlr *ctlr, int amr, Wnode *bss)
 		amr = CmdModify;
 
 	/* wide and with all antennas only once associated */
-	ht40 = 0;
+	width = 0;			/* 20MHz<<width */
+	pos = 0;
 	n = 1;
 	if(bss != nil && bss->ht){
-		ht40 = bss->ht40;
+		/* we are below (0, 1) or above (4, 5) the middle of the channels */
+		if(bss->vht && bss->center80){
+			width = 2;
+			pos = bss->channel - bss->center80;
+			pos = pos < 0 ? (-pos-2)/4 : 4 + (pos-2)/4;
+		} else if(bss->ht40){
+			width = 1;
+			pos = bss->ht40 < 0 ? 4 : 0;
+		}
 		n = ctlr->ht.nrx;
 	}
 
@@ -2932,8 +2963,8 @@ setphycontext(Ctlr *ctlr, int amr, Wnode *bss)
 
 	*p++ = (ctlr->rxflags & RFlag24Ghz) != 0;
 	*p++ = ctlr->channel;	// channel number
-	*p++ = ht40 != 0;	// channel width (20MHz<<val)
-	*p++ = ht40 < 0? 4: 0;	// we are above the second channel: pos1 above, or below
+	*p++ = width;
+	*p++ = pos;
 
 	put32(p, ctlr->rfcfg.txantmask);
 	p += 4;
@@ -4952,15 +4983,11 @@ Broken:
 	put32(p, 0);
 	p += 4;		/* scratch */
 
-	if(ht){
-		*p++ = ctlr->lqmcs;
-		*p++ = htrflags(ctlr, wn, ctlr->lqmcs, 1);
-	} else {
-		*p++ = ratetab[rate].plcp;
-		*p++ = ratetab[rate].flags | (ant<<6);
-	}
-
-	p += 2;		/* xflags */
+	if(ht)
+		put32(p, htrate(ctlr, wn, ctlr->lqmcs, 1));
+	else
+		put32(p, ratetab[rate].plcp | (ratetab[rate].flags | ant<<6)<<8);
+	p += 4;
 	*p++ = sta->id;	/* station id */
 	*p++ = 0;	/* security */
 	*p++ = 0;	/* linkq */
@@ -5127,6 +5154,10 @@ sethtcaps(Ctlr *ctlr)
 	h->pairs = ctlr->pairs;
 	h->rxba = iwlrxba;
 	h->txba = Naggwin;
+	if(ctlr->family >= 7000 && (ctlr->eeprom.sku & NvmVht) != 0){
+		h->vhtcap = Vhtsgi80 | 4<<Vhtampdushift;
+		h->quads = ctlr->quads;
+	}
 	ctlr->wifi->ht = h;
 }
 

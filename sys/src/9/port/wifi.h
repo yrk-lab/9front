@@ -18,6 +18,10 @@ enum {
 	Htnosmps	= 3<<2,		/* all receive chains always on */
 	Htsgi20		= 1<<5,		/* short guard interval at 20MHz */
 	Htsgi40		= 1<<6,		/* ... and at 40MHz */
+
+	/* of 802.11ac */
+	Vhtsgi80	= 1<<5,
+	Vhtampdushift	= 23,		/* longest a-mpdu: 8k<<n */
 };
 
 /* cipher */
@@ -36,7 +40,7 @@ struct Wkey
 };
 
 /*
- * what a card can do of 802.11n.  a driver that sets wifi->ht
+ * what a card can do of 802.11n and 802.11ac.  a driver that sets wifi->ht
  * must send the data for a node with wn->ht set with wn->mcs,
  * and report each such frame with wifitxdone.
  */
@@ -47,6 +51,10 @@ struct Wht
 	int	nrx;		/* streams received */
 	int	ntx;		/* streams sent */
 	uchar	*pairs;		/* lower channels of the 40MHz ones allowed, 0 terminated */
+
+	/* 802.11ac, at 5GHz */
+	ulong	vhtcap;		/* capability bits above, 0 without it */
+	uchar	*quads;		/* lowest channels of the 80MHz ones allowed, 0 terminated */
 
 	/*
 	 * open a block-ack session for the frames the ap sends with
@@ -139,11 +147,20 @@ struct Wnode
 	uchar	htop[22];	/* HT operation element */
 	int	ht;		/* agreed on in the association */
 	int	ht40;		/* second channel is above (1), below (-1) or not used */
+
+	/* 802.11ac */
+	uchar	hasvhtcap;
+	uchar	hasvhtop;
+	uchar	vhtcap[12];	/* VHT capabilities element */
+	uchar	vhtop[5];	/* VHT operation element */
+	int	vht;		/* agreed on in the association; ht is set too */
+	int	center80;	/* channel number in the middle of the 80MHz, or 0 */
+
 	uint	txseq[Ntid];
 	Rxba	*rxba[Ntid];
 	Txba	txba;
 
-	int	mcs;		/* to send with when ht is set */
+	int	mcs;		/* to send with when ht is set; with vht: streams-1<<4 | mcs */
 	int	mcsidx;		/* mcs as index into the ladder of rates */
 	uint	txtries;	/* since txperiod, updated by wifitxdone */
 	uint	txretries;
@@ -224,6 +241,7 @@ void wifitxdone(Wifi*, Block*, int, int);
 void wifitxagg(Wifi*, Block*, int, int);
 void wifitxbar(Wifi*, Block*, int);
 int wifihtsgi(Wifi*, Wnode*);
+int wifivhtrx(Wnode*, int);
 
 char *wifistat(Wifi*, char*, char*);
 long wifictl(Wifi*, void*, long);

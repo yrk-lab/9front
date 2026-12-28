@@ -250,18 +250,62 @@ drop:
 static schar mcs1[] = { 0, 1, 2, 3, 4, 5, 6, 7, -1 };
 static schar mcs2[] = { 0, 1, 2, 3, 4, 5, 12, 13, 14, 15, -1 };
 
-/* highest rates in Mb/s, at 20 and 40MHz, long guard interval */
-static ushort mcsmbps[2][16] = {
-	{ 6, 13, 19, 26, 39, 52, 58, 65, 13, 26, 39, 52, 78, 104, 117, 130 },
-	{ 13, 27, 40, 54, 81, 108, 121, 135, 27, 54, 81, 108, 162, 216, 243, 270 },
+/* the same for 802.11ac */
+static schar vhtmcs1[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1 };
+static schar vhtmcs2[] = {
+	0, 1, 2, 3, 4, 5, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, -1
 };
 
-static schar*
-mcsladder(Wifi *wifi, Wnode *wn)
+/* rate in Mb/s, long guard interval */
+static int
+mcsmbps(Wnode *wn)
 {
+	/* for one stream at 20MHz, with 52 subcarriers */
+	static ushort rate[10] = { 65, 130, 195, 260, 390, 520, 585, 650, 780, 867 };
+	int i, n;
+
+	if(wn->vht){
+		i = wn->mcs & 15;
+		n = 1 + (wn->mcs>>4);
+	} else {
+		i = wn->mcs & 7;
+		n = 1 + (wn->mcs>>3);
+	}
+	if(i >= nelem(rate))
+		return 0;
+	return rate[i] * n * (wn->center80 ? 234 : wn->ht40 ? 108 : 52) / 520;
+}
+
+/* highest 802.11ac mcs the ap receives with so many streams, or -1 */
+int
+wifivhtrx(Wnode *wn, int nss)
+{
+	int m;
+
+	m = (wn->vhtcap[4] | wn->vhtcap[5]<<8) >> 2*(nss-1) & 3;
+	return m == 3 ? -1 : 7+m;
+}
+
+/* the mcs at step i of the ladder of rates, or -1 past its end */
+static int
+mcsstep(Wifi *wifi, Wnode *wn, int i)
+{
+	int m;
+
+	if(wn->vht){
+		if(wifi->ht->ntx >= 2 && wifivhtrx(wn, 2) >= 0)
+			m = vhtmcs2[i];
+		else
+			m = vhtmcs1[i];
+		if(m < 0 || (m & 15) > wifivhtrx(wn, 1 + (m>>4)))
+			return -1;
+		if((m & 15) == 9 && !wn->ht40)
+			return -1;	/* not at 20MHz */
+		return m;
+	}
 	if(wifi->ht->ntx >= 2 && wn->htcap[4] == 0xff)
-		return mcs2;
-	return mcs1;
+		return mcs2[i];
+	return mcs1[i];
 }
 
 /* may we send with the short guard interval */
@@ -270,6 +314,8 @@ wifihtsgi(Wifi *wifi, Wnode *wn)
 {
 	int c;
 
+	if(wn->center80)
+		return (wifi->ht->vhtcap & wn->vhtcap[0] & Vhtsgi80) != 0;
 	c = wifi->ht->cap & (wn->htcap[0] | wn->htcap[1]<<8);
 	return (c & (wn->ht40 ? Htsgi40 : Htsgi20)) != 0;
 }
@@ -278,7 +324,7 @@ static void
 htrateinit(Wifi *wifi, Wnode *wn)
 {
 	wn->mcsidx = 4;
-	wn->mcs = mcsladder(wifi, wn)[wn->mcsidx];
+	wn->mcs = mcsstep(wifi, wn, wn->mcsidx);
 	wn->txtries = wn->txretries = 0;
 	wn->txperiod = MACHP(0)->ticks;
 	wn->txgood = 0;
@@ -294,7 +340,6 @@ htrateinit(Wifi *wifi, Wnode *wn)
 static void
 htrate(Wifi *wifi, Wnode *wn)
 {
-	schar *l;
 	uint n, r;
 	ulong now;
 
@@ -306,7 +351,6 @@ htrate(Wifi *wifi, Wnode *wn)
 	wn->txtries = wn->txretries = 0;
 	wn->txperiod = now;
 
-	l = mcsladder(wifi, wn);
 	if(r*3 > n){
 		if(wn->txprobe){
 			wn->txneed *= 2;
@@ -320,14 +364,14 @@ htrate(Wifi *wifi, Wnode *wn)
 		wn->txprobe = 0;
 	} else if(r*10 < n){
 		wn->txprobe = 0;
-		if(++wn->txgood >= wn->txneed && l[wn->mcsidx+1] >= 0){
+		if(++wn->txgood >= wn->txneed && mcsstep(wifi, wn, wn->mcsidx+1) >= 0){
 			wn->txgood = 0;
 			wn->mcsidx++;
 			wn->txprobe = 1;
 		}
 	} else
 		wn->txprobe = 0;
-	wn->mcs = l[wn->mcsidx];
+	wn->mcs = mcsstep(wifi, wn, wn->mcsidx);
 }
 
 static void txbaask(Wifi*, Wnode*);
@@ -677,8 +721,16 @@ ccmporclear(Wnode *wn)
 	return wn->rsnelen >= 14 && wn->rsne[0] == 48 && memcmp(&wn->rsne[10], ccmp, 4) == 0;
 }
 
+/* do both sides have 802.11ac?  it is for 5GHz only */
+static int
+canvht(Wifi *wifi, Wnode *wn)
+{
+	return wifi->ht->vhtcap != 0 && wn->hasvhtcap && wn->hasvhtop
+		&& wn->channel > 14 && wifivhtrx(wn, 1) >= 0;
+}
+
 /*
- * ask for 802.11n if both sides have it.  it is
+ * ask for 802.11n, and 802.11ac, if both sides have it.  it is
  * not allowed together with tkip.
  */
 static uchar*
@@ -702,6 +754,22 @@ puthtcap(uchar *p, Wifi *wifi, Wnode *wn)
 	p[2] = 3 | wifi->ht->density<<2;	/* a-mpdu of 64k */
 	memset(p+3, 0xff, wifi->ht->nrx);
 	p += 26;
+
+	if(canvht(wifi, wn)){
+		*p++ = 191;
+		*p++ = 12;
+		memset(p, 0, 12);
+		p[0] = wifi->ht->vhtcap;
+		p[1] = wifi->ht->vhtcap>>8;
+		p[2] = wifi->ht->vhtcap>>16;
+		p[3] = wifi->ht->vhtcap>>24;
+		/* mcs 0-9 for each stream */
+		p[4] = wifi->ht->nrx >= 2 ? 0xfa : 0xfe;
+		p[5] = 0xff;
+		p[8] = wifi->ht->ntx >= 2 ? 0xfa : 0xfe;
+		p[9] = 0xff;
+		p += 12;
+	}
 
 	memmove(p, wmm, sizeof(wmm));
 	return p + sizeof(wmm);
@@ -789,15 +857,26 @@ recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 	case 0x00:
 		wn->aid = d[0] | d[1]<<8;
 		wn->ht = 0;
+		wn->vht = 0;
 		if(wifi->ht != nil && wn->hashtcap && wn->hashtop && wn->qos && ccmporclear(wn))
 			for(x = d+2; x+2 <= e && x+2+x[1] <= e; x += 2+x[1])
-				if(x[0] == 45){
+				switch(x[0]){
+				case 45:
 					wn->ht = 1;
-					memset(wn->txseq, 0, sizeof(wn->txseq));
-					memset(&wn->txba, 0, sizeof(wn->txba));
-					htrateinit(wifi, wn);
+					break;
+				case 191:
+					wn->vht = canvht(wifi, wn);
 					break;
 				}
+		if(!wn->ht)
+			wn->vht = 0;
+		if(!wn->vht)
+			wn->center80 = 0;
+		if(wn->ht){
+			memset(wn->txseq, 0, sizeof(wn->txseq));
+			memset(&wn->txba, 0, sizeof(wn->txba));
+			htrateinit(wifi, wn);
+		}
 		if(wn->rsnelen > 0)
 			setstatus(wifi, wn, Sblocked);
 		else
@@ -829,6 +908,21 @@ secondchannel(Wifi *wifi, Wnode *wn)
 		break;
 	}
 	return 0;
+}
+
+/* the middle of the 80MHz the ap uses, if we may do so too */
+static int
+center80(Wifi *wifi, Wnode *wn)
+{
+	int c;
+
+	if(wifi->ht == nil || !canvht(wifi, wn) || wn->ht40 == 0 || wn->vhtop[0] == 0)
+		return 0;
+	c = wn->channel < 149 ? 36 : 149;
+	c += wn->channel - c & ~15;
+	if(wifi->ht->quads == nil || strchr((char*)wifi->ht->quads, c) == nil)
+		return 0;
+	return c+6;
 }
 
 static void
@@ -925,6 +1019,18 @@ recvbeacon(Wifi *wifi, Wnode *wn, uchar *d, int len)
 			if(wn->channel == 0 || d[0] > 14)
 				wn->channel = d[0];
 			break;
+		case 191:	/* VHT capabilities */
+			if(x - d < sizeof(wn->vhtcap))
+				break;
+			memmove(wn->vhtcap, d, sizeof(wn->vhtcap));
+			wn->hasvhtcap = 1;
+			break;
+		case 192:	/* VHT operation */
+			if(x - d < sizeof(wn->vhtop))
+				break;
+			memmove(wn->vhtop, d, sizeof(wn->vhtop));
+			wn->hasvhtop = 1;
+			break;
 		case 221:	/* vendor specific */
 			len = x - d;
 			if(len >= sizeof(wmmoui) && memcmp(d, wmmoui, sizeof(wmmoui)) == 0){
@@ -942,8 +1048,10 @@ recvbeacon(Wifi *wifi, Wnode *wn, uchar *d, int len)
 			break;
 		}
 	}
-	if(wn->aid == 0)
+	if(wn->aid == 0){
 		wn->ht40 = secondchannel(wifi, wn);
+		wn->center80 = center80(wifi, wn);
+	}
 }
 
 static void
@@ -975,6 +1083,7 @@ wifideauth(Wifi *wifi, Wnode *wn)
 	freewifikeys(wifi, wn);
 	wn->aid = 0;
 	wn->ht = 0;
+	wn->vht = 0;
 	wn->txba.win = 0;
 
 	if(wn != wifi->bss)
@@ -1699,7 +1808,7 @@ Scan:
 	while((wn = wifi->bss) != nil){
 		if(wn->status == Sassoc || wn->status == Sblocked){
 			if(wn->ht)
-				ethersetspeed(ether, mcsmbps[wn->ht40 != 0][wn->mcs & 15]/2);
+				ethersetspeed(ether, mcsmbps(wn)/2);
 			else if((rate = wn->actrate) != nil)
 				ethersetspeed(ether, ((*rate & 0x7f)+3)/4);
 			ethersetlink(ether, 1);
@@ -2008,7 +2117,11 @@ wifistat(Wifi *wifi, char *p, char *e)
 		p = seprint(p, e, "channel: %.2d\n", wn->channel);
 
 		if(wn->ht){
-			p = seprint(p, e, "mcs: %d %dMHz%s\n", wn->mcs, wn->ht40 ? 40 : 20,
+			if(wn->vht)
+				p = seprint(p, e, "vht mcs: %d streams: %d", wn->mcs & 15, 1 + (wn->mcs>>4));
+			else
+				p = seprint(p, e, "mcs: %d", wn->mcs);
+			p = seprint(p, e, " %dMHz%s\n", wn->center80 ? 80 : wn->ht40 ? 40 : 20,
 				wifihtsgi(wifi, wn) ? " sgi" : "");
 			p = seprint(p, e, "block-ack:");
 			for(i = 0; i<Ntid; i++)
