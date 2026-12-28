@@ -3,6 +3,8 @@
 #define NSIZE	40
 #define MINSIZE 4
 #define	DEFMAG	1.0
+#define	MINMAG	0.1
+#define	MAXMAG	10
 #define MAXVIEW 40
 
 #define	ONES	~0
@@ -10,40 +12,40 @@
 extern	char	devname[];
 extern	double	mag;
 extern	int	nview;
+extern	Rectangle	view[];
 extern	int	hpos, vpos, curfont, cursize;
 extern	double	DIV;		/* troff units in a pixel */
 extern	double	ppi;		/* pixels in an inch of paper */
 extern	int	res;
 extern	int	Mode;
 
-extern	Point	offset;		/* for small pages within big page */
+extern	Point	offset;		/* of the view */
 extern	Point	xyoffset;	/* for explicit x,y move */
-extern	Cursor	deadmouse;
+extern	int	npages;
+extern	int	current;
 
 extern	char	libfont[];
 
 void	mapscreen(void);
-void	clearscreen(void);
-char	*getcmdstr(void);
+void	interact(void);
 
 void	readmapfile(char *);
 void	dochar(Rune*);
-void	bufput(void);
 void	loadfontname(int, char *);
 void	allfree(void);
-void	readpage(void);
+int	isspace(int);
+
+void	readinput(int);
+void	redraw(void);
+void	showpage(int);
+void	gotopage(int);
+char*	pagename(int);
+Point	papersize(void);
+Point	viewsize(void);
+void	setmag(double, Point);
 void	movepage(Point);
 Point	scale(Point);
-int	isspace(int);
-extern	int	getc(void);
-extern	int	getrune(void);
-extern	void	ungetc(void);
-extern	ulong	offsetc(void);
-extern	ulong	seekc(ulong);
-extern	char*	rdlinec(void);
-
 
 #define	dprint	if (dbg) fprint
 
 extern	int	dbg;
-extern	int	resized;
