@@ -267,6 +267,7 @@ igfxhotplug8(VGAscr *scr)
 	r[Sdeimr] = ~sde;
 	r[Sdeier] = sde;
 	r[Sdeiir] = ~0;
+	pcisetbme(p);		/* an MSI is a write of its own */
 	intrenable(p->intl, igfxintr8, scr, p->tbdf, "igfx");
 	vgahotplug = 1;
 	r[Gen8master] = Master;
