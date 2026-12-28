@@ -2,9 +2,21 @@ typedef struct Wkey Wkey;
 typedef struct Wnode Wnode;
 typedef struct Wifi Wifi;
 typedef struct Wifipkt Wifipkt;
+typedef struct Wht Wht;
+typedef struct Rxba Rxba;
 
 enum {
 	Essidlen = 32,
+	Ntid	= 8,	/* traffic ids of QoS frames we care about */
+	Nrxba	= 64,	/* most frames an ap may have in flight */
+};
+
+/* 802.11n capability bits, as in the HT capabilities element */
+enum {
+	Ht40		= 1<<1,		/* 40MHz channels */
+	Htnosmps	= 3<<2,		/* all receive chains always on */
+	Htsgi20		= 1<<5,		/* short guard interval at 20MHz */
+	Htsgi40		= 1<<6,		/* ... and at 40MHz */
 };
 
 /* cipher */
@@ -18,7 +30,39 @@ struct Wkey
 	int		cipher;
 	int		len;
 	uvlong		tsc;
+	uvlong		qtsc[16];	/* received QoS frames count per tid */
 	uchar		key[];
+};
+
+/*
+ * what a card can do of 802.11n.  a driver that sets wifi->ht
+ * must send the data for a node with wn->ht set with wn->mcs,
+ * and report each such frame with wifitxdone.
+ */
+struct Wht
+{
+	int	cap;		/* capability bits above */
+	int	density;	/* least time between frames of an a-mpdu, 0-7 */
+	int	nrx;		/* streams received */
+	int	ntx;		/* streams sent */
+	uchar	*pairs;		/* lower channels of the 40MHz ones allowed, 0 terminated */
+
+	/*
+	 * open a block-ack session for the frames the ap sends with
+	 * a tid, starting at sequence number ssn; or close it when
+	 * ssn is negative.  returns -1 when the card refused.
+	 */
+	int	(*rxba)(Wifi*, Wnode*, int tid, int ssn, int win);
+};
+
+/* a block-ack session: puts the ap's frames back in order */
+struct Rxba
+{
+	int	win;		/* frames the ap may have in flight */
+	int	ssn;		/* next sequence number to pass up */
+	int	n;		/* frames held */
+	ulong	time;		/* since when we wait for ssn */
+	Block	*b[Nrxba];	/* held frames, by sequence number */
 };
 
 struct Wnode
@@ -62,6 +106,28 @@ struct Wnode
 	int	channel;
 	int	brsnelen;
 	uchar	brsne[258];
+
+	uchar	protect;	/* 802.11b stations around: use RTS or CTS */
+
+	/* 802.11n */
+	uchar	qos;		/* ap does QoS */
+	uchar	hashtcap;
+	uchar	hashtop;
+	uchar	htcap[26];	/* HT capabilities element */
+	uchar	htop[22];	/* HT operation element */
+	int	ht;		/* agreed on in the association */
+	int	ht40;		/* second channel is above (1), below (-1) or not used */
+	uint	txseq[Ntid];
+	Rxba	*rxba[Ntid];
+
+	int	mcs;		/* to send with when ht is set */
+	int	mcsidx;		/* mcs as index into the ladder of rates */
+	uint	txtries;	/* since txperiod, updated by wifitxdone */
+	uint	txretries;
+	ulong	txperiod;
+	uint	txgood;		/* good periods in a row */
+	uint	txneed;		/* good periods needed to go faster */
+	int	txprobe;	/* just went faster */
 };
 
 struct Wifi
@@ -84,6 +150,20 @@ struct Wifi
 	/* supported data rates by hardware */
 	uchar	*rates;
 
+	/*
+	 * channels to scan, 0 terminated; nil for 1 to 13.
+	 * when set, go through all before choosing an ap.
+	 */
+	uchar	*channels;
+	int	swept;		/* went through all */
+
+	/* 802.11n by hardware, or nil */
+	Wht	*ht;
+
+	Timer	batimer;	/* a frame is missing in a block-ack session */
+	ulong	balost;		/* frames given up on */
+	ulong	baold;		/* frames that came too late or twice */
+
 	/* effective base station */
 	Wnode	*bss;
 
@@ -103,6 +183,7 @@ struct Wifipkt
 
 enum {
 	Btimestamp = 1<<15,
+	Brssi = 1<<14,
 };
 
 Wifi *wifiattach(Ether *ether, void (*transmit)(Wifi*, Wnode*, Block*));
@@ -110,6 +191,8 @@ void wifiiq(Wifi*, Block*);
 void wifirssi(Wifi*, Block*, int);
 int wifihdrlen(Wifipkt*);
 void wifitxfail(Wifi*, Block*);
+void wifitxdone(Wifi*, Block*, int, int);
+int wifihtsgi(Wifi*, Wnode*);
 
 char *wifistat(Wifi*, char*, char*);
 long wifictl(Wifi*, void*, long);
