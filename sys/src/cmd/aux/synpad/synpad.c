@@ -347,6 +347,46 @@ dist(Finger *f, int x, int y)
 }
 
 /*
+ * of[i] is the finger that was number i and is now at x[i], y[i],
+ * if the pad kept to its numbers.  Fingers close together it may
+ * number anew: where they went much less far as one another, or as
+ * one that is said to be gone, they are that.
+ */
+static void
+sortout(Finger **of, int *x, int *y)
+{
+	Finger *f, *g;
+	int i, j, n, again;
+
+	n = 0;
+	do{
+		again = 0;
+		for(i = 0; i < nfinger; i++){
+			if((f = of[i]) == nil)
+				continue;
+			for(j = i+1; j < nfinger; j++){
+				if((g = of[j]) == nil)
+					continue;
+				if(2*(dist(g, x[i], y[i]) + dist(f, x[j], y[j]))
+				 < dist(f, x[i], y[i]) + dist(g, x[j], y[j])){
+					of[i] = g;
+					of[j] = f;
+					f = g;
+					again = 1;
+				}
+			}
+			for(g = finger; g < finger+nelem(finger); g++)
+				if(g->on && !g->seen && 2*dist(g, x[i], y[i]) < dist(f, x[i], y[i])){
+					f->seen = 0;
+					g->seen = 1;
+					of[i] = f = g;
+					again = 1;
+				}
+		}
+	}while(again && ++n < Maxfinger);
+}
+
+/*
  * The pad numbers the fingers, but when three swipe fast one may
  * be missing for a report or two and come back as another: give
  * them numbers that last, by where they are.  Where a finger is
@@ -395,6 +435,7 @@ track(uchar *b, vlong now)
 				break;
 			}
 	}
+	sortout(of, x, y);
 	for(i = 0; i < nfinger; i++){
 		if(!on[i])
 			continue;
