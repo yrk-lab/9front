@@ -99,6 +99,14 @@ fn main{
 		# we remount ip inteface after hostowner is set
 		unmount '#I' /net >[2]/dev/null
 
+		# the nvram, for a tpm to seal
+		if(test -e '#T/tpm' && test -x /bin/auth/nvramfs && ! test -e /srv/nvram){
+			x=auth/nvramfs
+			if(~ $service cpu)
+				x=($x -p)
+			$x
+		}
+
 		x=(/boot/factotum -n -sfactotum)
 		if(~ $service cpu)
 			x=($x -S)

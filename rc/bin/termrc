@@ -21,6 +21,8 @@ mntgen -s mntexport /mnt/exportfs && chmod 666 /srv/mntexport}
 # now that /mnt exists, mount factotum
 mount /srv/factotum /mnt/factotum factotum
 bind -q /mnt/factotum/factotum /mnt/factotum
+if(test -e /srv/nvram)
+	mount /srv/nvram /mnt/nvram
 
 # usb listener
 nusbrc
