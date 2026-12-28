@@ -439,6 +439,28 @@ wifirssi(Wifi *wifi, Block *b, int rssi)
 		wn->rssi = (3*wn->rssi + rssi) / 4;
 }
 
+/* use the next lower rate for the node b was sent to */
+void
+wifitxslower(Wifi *wifi, Block *b)
+{
+	Wifipkt *w;
+	Wnode *wn;
+
+	w = (Wifipkt*)b->rp;
+	wn = nodelookup(wifi, w->a1, 0);
+	if(wn == nil)
+		return;
+	if(wn->actrate != nil && wn->minrate != wn->actrate){
+		uchar *a, *p;
+
+		for(a = wn->minrate, p = wifi->rates; *p; p++){
+			if(*p > *a && *p < *wn->actrate && (wn->validrates & (1UL << p-wifi->rates)) != 0)
+				a = p;
+		}
+		wn->actrate = a;
+	}
+}
+
 void
 wifitxfail(Wifi *wifi, Block *b)
 {
@@ -452,15 +474,7 @@ wifitxfail(Wifi *wifi, Block *b)
 	if(wn == nil)
 		return;
 	wn->txerror++;
-	if(wn->actrate != nil && wn->minrate != wn->actrate){
-		uchar *a, *p;
-
-		for(a = wn->minrate, p = wifi->rates; *p; p++){
-			if(*p > *a && *p < *wn->actrate && (wn->validrates & (1UL << p-wifi->rates)) != 0)
-				a = p;
-		}
-		wn->actrate = a;
-	}
+	wifitxslower(wifi, b);
 }
 
 /*

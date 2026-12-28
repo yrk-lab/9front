@@ -219,6 +219,7 @@ void wifiiq(Wifi*, Block*);
 void wifirssi(Wifi*, Block*, int);
 int wifihdrlen(Wifipkt*);
 void wifitxfail(Wifi*, Block*);
+void wifitxslower(Wifi*, Block*);
 void wifitxdone(Wifi*, Block*, int, int);
 void wifitxagg(Wifi*, Block*, int, int);
 void wifitxbar(Wifi*, Block*, int);
