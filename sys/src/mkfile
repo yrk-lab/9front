@@ -37,6 +37,7 @@ LIBS=\
 	libstdio\
 	libsunrpc\
 	libthread\
+	libtpm\
 	libttf\
 	libventi\
 	libdtracy\

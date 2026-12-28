@@ -198,6 +198,13 @@ findtable(char sig[4])
 	return nil;
 }
 
+/* for drivers of what only a table tells of */
+uchar*
+acpitable(char *sig)
+{
+	return (uchar*)findtable(sig);
+}
+
 static Apic*
 findioapic(int gsi, int *pintin)
 {

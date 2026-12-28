@@ -13,6 +13,7 @@ dev
 	shr
 	dup
 	rtc
+	tpm
 	tls
 	cap
 	kprof
