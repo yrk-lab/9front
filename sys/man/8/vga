@@ -4,7 +4,7 @@ vga \- configure a VGA card
 .SH SYNOPSIS
 .B aux/vga
 [
-.B -BcdDilpvV
+.B -BcdDilLpvV
 ]
 [
 .B -b
@@ -122,6 +122,13 @@ display the register values that will be loaded.
 .TP
 .B -l
 load the desired mode.
+.TP
+.B -L
+set up again the link of a lit DisplayPort monitor that has forgotten it,
+waiting up to a few seconds for one that is gone, and exit.
+Some do when they wake up;
+.I vgawatch
+runs it at each plug event.
 .TP
 .BI -m " monitor"
 override the

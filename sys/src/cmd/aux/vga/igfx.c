@@ -568,7 +568,7 @@ dspinfo(Vga *vga, Igfx *igfx)
 }
 
 static void
-snarf(Vga* vga, Ctlr* ctlr)
+snarfregs(Vga* vga, Ctlr* ctlr)
 {
 	char buf[128];
 	Igfx *igfx;
@@ -800,7 +800,16 @@ snarf(Vga* vga, Ctlr* ctlr)
 
 	if(igfx->type == TypeG45)
 		snarfvbt(igfx);
+}
 
+static void
+snarf(Vga* vga, Ctlr* ctlr)
+{
+	Igfx *igfx;
+	int x;
+
+	snarfregs(vga, ctlr);
+	igfx = vga->private;
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
 
@@ -3884,6 +3893,11 @@ loadskldp(Igfx *igfx, Dp *dp)
 	uchar conf[2];
 	int i, d, enh;
 
+	/* on already, if this is to train it again */
+	csr(igfx, dp->bufctl.a, 1<<31, 0);
+	csr(igfx, dp->ctl.a, 1<<31 | 7<<8, 0);
+	sklwait(igfx, dp->bufctl.a, 1<<7, 1<<7);
+
 	d = dp - igfx->dp;
 	for(i=0; i<nelem(trans); i++){
 		wr(igfx, 0x64E00 + 0x60*d + 8*i, trans[i][0]);
@@ -3915,6 +3929,54 @@ loadskldp(Igfx *igfx, Dp *dp)
 		return -1;
 	}
 	return 0;
+}
+
+/*
+ * A monitor that wakes up may unplug itself for a second or two, and
+ * then an adapter before it forgets the link.  Set up again as soon as
+ * it is back, the pipe left on, it holds; later, or with the picture
+ * gone meanwhile, the monitor is asleep again and does the same.
+ */
+static void
+relink(Vga *vga, Ctlr *ctlr)
+{
+	Igfx *igfx;
+	Dp *dp;
+	uchar st[3];
+	int d, i, n, code;
+
+	snarfregs(vga, ctlr);
+	igfx = vga->private;
+	if(igfx->type != TypeSKL)
+		return;
+	for(d=1; d<nelem(igfx->dp); d++){
+		dp = &igfx->dp[d];
+		if((dp->bufctl.v & 1<<31) == 0 || (dp->ctl.v & 1<<31) == 0)
+			continue;
+		for(i=0; (rr(igfx, 0xC4000) & 1<<20+d) == 0; i++){	/* SDE_ISR */
+			if(i == 250)
+				break;
+			sleep(10);
+		}
+		if(i == 250)
+			continue;
+		dp->lanes = (dp->bufctl.v>>1 & 7) + 1;
+		if(dpauxtra(igfx, dp, CmdNative|CmdRead, 0x202, st, sizeof st) != sizeof st)
+			continue;
+		n = 0;
+		for(i=0; i<dp->lanes; i++)
+			if((st[i/2]>>4*(i&1) & 7) == 7)
+				n++;
+		if(n == dp->lanes && st[2] & 1)
+			continue;
+		dp->dpcd[2] = (dp->ctl.v>>18 & 1)<<7;		/* enhanced framing */
+		code = rr(igfx, Pllctl1)>>6*sklpll(igfx, d)+1 & 7;
+		for(i=0; i<nelem(dprates)-1 && dprates[i].code != code; i++)
+			;
+		dp->rate = dprates[i].rate;
+		if(loadskldp(igfx, dp) < 0)
+			trace("%s: dp %c: no link\n", ctlr->name, 'a'+d);
+	}
 }
 
 static Edid*
@@ -4740,6 +4802,7 @@ Ctlr igfx = {
 	load,			/* load */
 	dump,			/* dump */
 	.show = show,
+	.relink = relink,
 };
 
 Ctlr igfxhwgc = {
