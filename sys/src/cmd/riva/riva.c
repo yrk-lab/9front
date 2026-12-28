@@ -162,6 +162,7 @@ threadmain(int argc, char *argv[])
 	initstr = nil;
 	kbdin = nil;
 	maxtab = 0;
+	clockshort = 1;
 	ARGBEGIN{
 	case 't':
 		s = EARGF(usage());
