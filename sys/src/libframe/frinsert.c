@@ -166,9 +166,9 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		 * is before pt1 in the first of them is painted below.
 		 */
 		if(pt1.y < f->r.max.y){
-			r = f->r;
-			r.min.x -= FRBLEED;
+			r = f->entire;
 			r.min.y = pt1.y;
+			r.max.y = f->r.max.y;
 			draw(f->b, r, f->b, nil, Pt(r.min.x, pt0.y));
 		}
 	}

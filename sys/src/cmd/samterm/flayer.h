@@ -44,7 +44,6 @@ Flayer	*flwhich(Point);
 
 #define	FLMARGIN	4
 #define	FLSCROLLWID	12
-#define	FLGAP		4
 
 extern	Image	*maincols[NCOL];
 extern	Image	*cmdcols[NCOL];

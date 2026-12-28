@@ -51,9 +51,19 @@ boxpaint(Frame *f, Point pt, Frbox *b, Rectangle clip, Image *text)
 	_string(f->b, pt, text, ZP, f->font, s, nil, n, clip, nil, ZP, SoverD);
 }
 
-/* the part of the line at y that is between p0 and p1 */
+/*
+ * The parts of the line at y to paint for the area from p0 to p1:
+ * the text there and, if it goes that far, the margins at the ends.
+ */
+enum{
+	Text,
+	Left,
+	Right,
+	NPART
+};
+
 static Rectangle
-linerect(Frame *f, Point p0, Point p1, int y)
+linepart(Frame *f, Point p0, Point p1, int y, int part)
 {
 	Rectangle r;
 
@@ -62,52 +72,53 @@ linerect(Frame *f, Point p0, Point p1, int y)
 		r.min.x = p0.x;
 	if(y == p1.y)
 		r.max.x = p1.x;
+	if(part==Text || r.min.x>=r.max.x)
+		return r;
+	if(part == Left){
+		r.max.x = r.min.x;
+		if(r.min.x == f->r.min.x)
+			r.min.x = f->entire.min.x;
+	}else{
+		r.min.x = r.max.x;
+		if(r.max.x == f->r.max.x)
+			r.max.x = f->entire.max.x;
+	}
 	return r;
 }
 
-/* the room left of a line that its first letter can reach into */
-static Rectangle
-bleedrect(Frame *f, int y)
-{
-	return Rect(f->r.min.x-FRBLEED, y, f->r.min.x, y+f->font->height);
-}
-
-/* paint the area from p0 to p1, in reading order */
+/*
+ * Paint the area from p0 to p1, in reading order.  A margin has only
+ * ink that reaches into it, and is never part of a selection.
+ */
 void
 _frpaint(Frame *f, Point p0, Point p1, Image *back, Image *text)
 {
 	Frbox *b;
 	Point pt;
 	Rectangle r;
-	int y;
+	int i, y;
 
 	p0.x = min(p0.x, f->r.max.x);
 	p1.x = min(p1.x, f->r.max.x);
 	if(p1.y >= f->r.max.y)
 		p1 = Pt(f->r.min.x, f->r.max.y);
-	for(y=p0.y; y<=p1.y; y+=f->font->height){
-		r = linerect(f, p0, p1, y);
-		if(r.min.x >= r.max.x)
-			continue;
-		draw(f->b, r, back, nil, r.min);
-		if(r.min.x == f->r.min.x){
-			r = bleedrect(f, y);
-			draw(f->b, r, f->cols[BACK], nil, r.min);
+	for(y=p0.y; y<=p1.y; y+=f->font->height)
+		for(i=0; i<NPART; i++){
+			r = linepart(f, p0, p1, y, i);
+			if(r.min.x < r.max.x)
+				draw(f->b, r, i==Text? back : f->cols[BACK], nil, r.min);
 		}
-	}
 	pt = f->r.min;
 	for(b=f->box; b<f->box+f->nbox; b++){
 		_frcklinewrap(f, &pt, b);
 		if(pt.y > p1.y)
 			break;
-		if(b->nrune>0 && pt.y>=p0.y){
-			r = linerect(f, p0, p1, pt.y);
-			if(r.min.x < r.max.x){
-				boxpaint(f, pt, b, r, text);
-				if(r.min.x == f->r.min.x)
-					boxpaint(f, pt, b, bleedrect(f, pt.y), f->cols[TEXT]);
+		if(b->nrune>0 && pt.y>=p0.y)
+			for(i=0; i<NPART; i++){
+				r = linepart(f, p0, p1, pt.y, i);
+				if(r.min.x < r.max.x)
+					boxpaint(f, pt, b, r, i==Text? text : f->cols[TEXT]);
 			}
-		}
 		_fradvance(f, &pt, b);
 	}
 }
@@ -180,6 +191,8 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 		return pt;
 	pt1 = frptofchar(f, p1);
 	_frpaint(f, pt, pt1, back, text);
+	if(p1 >= f->nchars)	/* what the last letter has past the end */
+		_frpaint(f, pt1, Pt(f->r.max.x, pt1.y), f->cols[BACK], f->cols[TEXT]);
 	return pt1;
 }
 

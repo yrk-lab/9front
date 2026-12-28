@@ -66,8 +66,7 @@ frdelete(Frame *f, ulong p0, ulong p1)
 		 * is before pt0 in the first of them is painted below.
 		 */
 		opt0.x = f->r.min.x;
-		r = f->r;
-		r.min.x -= FRBLEED;
+		r = f->entire;
 		r.min.y = pt0.y;
 		r.max.y = pt0.y + pt2.y+f->font->height - pt1.y;
 		if(r.max.y > f->r.max.y-(pt1.y-pt0.y))

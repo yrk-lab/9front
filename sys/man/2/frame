@@ -1,6 +1,6 @@
 .TH FRAME 2
 .SH NAME
-frinit, frsetrects, frinittick, frclear, frcharofpt, frptofchar, frinsert, frdelete, frselect, frtick, frselectpaint, frdrawsel, frdrawsel0, frgetmouse \- frames of text
+frinit, frsetrects, frinittick, frclear, frmargin, frcharofpt, frptofchar, frinsert, frdelete, frselect, frtick, frselectpaint, frdrawsel, frdrawsel0, frgetmouse \- frames of text
 .SH SYNOPSIS
 .nf
 .B
@@ -27,6 +27,9 @@ void  frinittick(Frame *f)
 .PP
 .B
 void  frclear(Frame *f, int resize)
+.PP
+.B
+int   frmargin(Font *ft)
 .PP
 .B
 ulong frcharofpt(Frame *f, Point pt)
@@ -191,13 +194,16 @@ the text will occupy.
 Letters may be wider than the room they advance by, as an italic
 .I f
 is, to the left as well as to the right.
-What the first letter of a line has left of
-.I r
-is drawn on
-.B cols[BACK]
-in the
-.B FRBLEED
-(4) pixels there, which the application must leave to the frame.
+So the frame keeps a margin on both sides, half as wide as an
+.B m
+of its font, and lays the text out between them, in
+.BR f->r ;
+all of
+.IR r ,
+which the application must leave to the frame, is
+.BR f->entire .
+.I Frmargin
+returns the width of one margin.
 The
 .B Image
 pointer

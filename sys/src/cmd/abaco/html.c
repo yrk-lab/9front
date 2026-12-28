@@ -69,7 +69,7 @@ sizetextfield(Lay *, Iformfield *i)
 	}
 	f = getfont(WFont);
 	i->width = runestringnwidth(f, L"0", 1)*w + 2*(Space+Border+Margin);
-	i->width += Scrollsize+Scrollgap;
+	i->width += Scrollsize+2*frmargin(f);
 	i->height = f->height*h + 2*(Space+Border+Margin);
 }
 

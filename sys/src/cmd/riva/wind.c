@@ -458,7 +458,7 @@ wresize(Window *w, Image *i)
 	w->scrollr.min.y += Scrollin;
 	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
-	r.min.x += Scrollwid+Scrollgap;
+	r.min.x += Scrollwid;
 	if(w->mon >= 0 && w->mon < nmon)
 		w->font = mon[w->mon].mfont;
 	frclear(w, FALSE);
@@ -1392,7 +1392,7 @@ wmk(Image *i, Mousectl *mc, Channel *ck, Channel *cctl, int scrolling)
 	w->scrollr.min.y += Scrollin;
 	w->scrollr.max.y -= Scrollin;
 	w->lastsr = ZR;
-	r.min.x += Scrollwid+Scrollgap;
+	r.min.x += Scrollwid;
 	frinit(w, r, mon[monat(divpt(addpt(i->r.min, i->r.max), 2))].mfont, i, cols);
 	w->maxtab = maxtab*stringwidth(w->font, "0");
 	w->topped = ++topped;

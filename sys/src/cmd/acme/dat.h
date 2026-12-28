@@ -474,7 +474,6 @@ enum
 	RBUFSIZE = BUFSIZE/sizeof(Rune),
 	EVENTSIZE = 256,
 	Scrollwid = 12,	/* width of scroll bar */
-	Scrollgap = 4,	/* gap right of scroll bar */
 	Margin = 4,	/* margin around text */
 	Border = 2,	/* line between rows, cols, windows */
 };

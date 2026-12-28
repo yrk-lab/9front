@@ -77,12 +77,29 @@ frinittick(Frame *f)
 	draw(f->tickhalo, Rect(0, ft->height-3, 5, ft->height), display->white, nil, ZP);
 }
 
+/*
+ * The room to keep on both sides of the text, that letters may reach
+ * into.  An italic letter reaches at most .4 of an m out of its cell.
+ */
+int
+frmargin(Font *ft)
+{
+	return (stringwidth(ft, "m")+1)/2;
+}
+
 void
 frsetrects(Frame *f, Rectangle r, Image *b)
 {
+	int m;
+
 	f->b = b;
 	f->entire = r;
 	f->r = r;
+	m = frmargin(f->font);
+	if(Dx(r) > 4*m){
+		f->r.min.x += m;
+		f->r.max.x -= m;
+	}
 	f->r.max.y -= (r.max.y-r.min.y)%f->font->height;
 	f->maxlines = (r.max.y-r.min.y)/f->font->height;
 }

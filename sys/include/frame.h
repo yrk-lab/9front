@@ -14,7 +14,6 @@ enum{
 };
 
 #define	FRTICKW	3
-#define	FRBLEED	4	/* left of r, where letters may reach */
 
 struct Frbox
 {
@@ -35,8 +34,8 @@ struct Frame
 	Display		*display;	/* on which frame appears */
 	Image		*b;		/* on which frame appears */
 	Image		*cols[NCOL];	/* text and background colors */
-	Rectangle	r;		/* in which text appears */
-	Rectangle	entire;		/* of full frame */
+	Rectangle	r;		/* in which text is laid out */
+	Rectangle	entire;		/* of full frame; letters may reach out of r to its sides */
 	void			(*scroll)(Frame*, int);	/* scroll function provided by application */
 	Frbox		*box;
 	ulong		p0, p1;		/* selection */
@@ -66,6 +65,7 @@ Point frdrawsel0(Frame*, Point, ulong, ulong, Image*, Image*);
 void	frinit(Frame*, Rectangle, Font*, Image*, Image**);
 void	frsetrects(Frame*, Rectangle, Image*);
 void	frclear(Frame*, int);
+int	frmargin(Font*);
 
 uchar	*_frallocstr(Frame*, unsigned);
 void	_frinsure(Frame*, int, unsigned);

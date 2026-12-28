@@ -54,7 +54,6 @@ enum
 	Selborder		= 4,		/* border of every window */
 	Grabout		= 2,		/* the border taken by the mouse outside it too */
 	Scrollwid 		= 12,		/* width of scroll bar */
-	Scrollgap 		= 4,		/* gap right of scroll bar */
 	Scrollin		= 4,		/* its ends clear of the round corners */
 	BIG			= 3,		/* factor by which window dimension can exceed screen */
 	TRUE		= 1,
