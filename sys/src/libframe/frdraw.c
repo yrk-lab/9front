@@ -23,11 +23,11 @@ paintrect(Frame *f, Rectangle r, Image *back, Image *text)
 		return;
 	draw(f->b, r, back, nil, r.min);
 	pt = f->r.min;
-	for(b=f->box; b<f->box+f->nbox; b++){
+	for(b = f->box; b < f->box + f->nbox; b++){
 		_frcklinewrap(f, &pt, b);
 		if(pt.y > r.min.y)
 			break;
-		if(pt.y==r.min.y && b->nrune>0)
+		if(pt.y == r.min.y && b->nrune > 0)
 			_string(f->b, pt, text, ZP, f->font, (char*)b->ptr, nil, b->nrune, r, nil, ZP, SoverD);
 		_fradvance(f, &pt, b);
 	}
@@ -42,7 +42,7 @@ paintline(Frame *f, Point p, int x, Image *back, Image *text)
 {
 	Rectangle r;
 
-	if(p.x>=x || p.y>=f->r.max.y)
+	if(p.x >= x || p.y >= f->r.max.y)
 		return;
 	r = Rect(p.x, p.y, x, p.y+f->font->height);
 	paintrect(f, r, back, text);
@@ -74,7 +74,7 @@ endofchar(Frame *f, ulong p)
 	Point pt;
 
 	pt = frptofchar(f, p);
-	if(p>=f->nchars && f->lastlinefull && pt.x>f->r.min.x)
+	if(p >= f->nchars && f->lastlinefull && pt.x > f->r.min.x)
 		pt = Pt(f->r.min.x, pt.y+f->font->height);
 	return pt;
 }
@@ -83,9 +83,9 @@ endofchar(Frame *f, ulong p)
 static Point
 clamp(Point p, Point p0, Point p1)
 {
-	if(p.y<p0.y || p.y==p0.y && p.x<p0.x)
+	if(p.y < p0.y || p.y == p0.y && p.x < p0.x)
 		return p0;
-	if(p.y>p1.y || p.y==p1.y && p.x>p1.x)
+	if(p.y > p1.y || p.y == p1.y && p.x > p1.x)
 		return p1;
 	return p;
 }

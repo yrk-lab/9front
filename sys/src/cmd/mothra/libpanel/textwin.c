@@ -124,32 +124,51 @@ int tw_setloc(Textwin *t, int first, int last, Point ul){
  * Paint the line at p from there to x: clear it, and draw all that
  * falls in it, the letters that reach into it included.
  */
-static void tw_paintline(Textwin *t, Point p, int x){
+static void
+tw_paintline(Textwin *t, Point p, int x)
+{
 	Rectangle r;
 	Rune *s;
 	Point *lp;
 	int i, n, nchr;
-	if(p.x>=x || p.y+t->hgt>t->r.max.y) return;
-	r=Rect(p.x==t->r.min.x?t->all.min.x:p.x, p.y, x, p.y+t->hgt);
-	if(!rectclip(&r, t->b->clipr)) return;
+
+	if(p.x >= x || p.y + t->hgt > t->r.max.y)
+		return;
+	r = Rect(p.x, p.y, x, p.y + t->hgt);
+	if(p.x == t->r.min.x)
+		r.min.x = t->all.min.x;
+	if(!rectclip(&r, t->b->clipr))
+		return;
 	pl_clr(t->b, r);
-	nchr=t->bot-t->top;
-	for(i=0;i<nchr && t->loc[i].y<=p.y;i+=n){
-		s=t->text+t->top+i;
-		lp=t->loc+i;
-		for(n=0;i+n<nchr && lp[n].y==p.y && s[n]!='\n' && s[n]!='\t';n++);
-		if(n==0) n=1;
-		else _string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
+
+	/* the text between tabs and newlines goes out in one piece */
+	nchr = t->bot - t->top;
+	for(i = 0; i < nchr && t->loc[i].y <= p.y; i += n){
+		s = t->text + t->top + i;
+		lp = t->loc + i;
+		for(n = 0; i+n < nchr && lp[n].y == p.y; n++)
+			if(s[n] == '\n' || s[n] == '\t')
+				break;
+		if(n > 0)
+			_string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
+		else
+			n = 1;
 	}
 }
+
 /*
  * Paint from ul to ur, in reading order.
  */
-static void tw_paint(Textwin *t, Point ul, Point ur){
-	for(;ul.y<ur.y;ul=Pt(t->r.min.x, ul.y+t->hgt))
+static void
+tw_paint(Textwin *t, Point ul, Point ur)
+{
+	while(ul.y < ur.y){
 		tw_paintline(t, ul, t->all.max.x);
+		ul = Pt(t->r.min.x, ul.y + t->hgt);
+	}
 	tw_paintline(t, ul, ur.x);
 }
+
 /*
  * Draw the given runes at their locations.
  */
@@ -167,7 +186,8 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 	int y;
 	if(tw_before(t, ur, ul)){ swap=ul; ul=ur; ur=swap;}
 	y=ul.y+t->hgt;
-	if(y>t->r.max.y) return;	/* that line isn't shown */
+	if(y > t->r.max.y)	/* that line isn't shown */
+		return;
 	if(ul.y==ur.y)
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	else{
@@ -177,7 +197,8 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 		pl_highlight(t->b, Rpt(ul, Pt(t->all.max.x, ur.y)));
 		ul=Pt(t->r.min.x, ur.y);
 		y=ur.y+t->hgt;
-		if(y>t->r.max.y) return;	/* that line isn't shown */
+		if(y > t->r.max.y)	/* that line isn't shown */
+			return;
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	}
 }
@@ -407,11 +428,13 @@ void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 	if(1 || t->bot<=r0+nins){	/* no useful text on screen below r0 */
 		if(r0<=t->top)	/* no useful text above, either */
 			t->top=r0;
-		/* from where the ink of the first, old or new, can reach */
-		ul=t->loc[r0-t->top];	/* the new one may wrap, never the reverse */
-		t->bot=tw_setloc(t, r0, nlen, ul);
-		ul.x-=t->hgt;
-		if(ul.x<t->r.min.x) ul.x=t->r.min.x;
+		ul = t->loc[r0 - t->top];
+		t->bot = tw_setloc(t, r0, nlen, ul);
+
+		/* start further left: letters there may reach over the change */
+		ul.x -= t->hgt;
+		if(ul.x < t->r.min.x)
+			ul.x = t->r.min.x;
 		tw_paint(t, ul, t->loc[t->bot-t->top]);
 		tw_clrend(t);
 		return;
@@ -432,11 +455,12 @@ void twscroll(Textwin *t, int top){
 }
 void twreshape(Textwin *t, Rectangle r){
 	int m;
-	t->all=r;
-	m=(stringwidth(t->font, "m")+1)/2;	/* no letter reaches farther */
-	if(r.max.x-r.min.x>4*m){
-		r.min.x+=m;
-		r.max.x-=m;
+
+	t->all = r;
+	m = (stringwidth(t->font, "m") + 1) / 2;	/* no letter reaches farther */
+	if(Dx(r) > 4*m){
+		r.min.x += m;
+		r.max.x -= m;
 	}
 	t->r=r;
 	t->bot=tw_setloc(t, t->top, t->etext-t->text, t->r.min);
