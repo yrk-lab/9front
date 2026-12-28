@@ -24,12 +24,16 @@ $objtype
 		mount
 		mv
 		ndb
+			cs
+			dns
 			dnsgetip
+		ramfs
 		rc
 		rm
 		sed
 		sleep
 		srv
+		tar
 		test
 		tlsclient
 		unmount
@@ -39,6 +43,7 @@ rc
 		rcmain
 		reboot.rc 555 sys sys ../boot/reboot.rc
 		net.rc 555 sys sys ../boot/net.rc
+		image.rc 555 sys sys ../boot/image.rc
 		virtio9p.rc 555 sys sys ../boot/virtio9p.rc
 	bin
 		ethermultilink
