@@ -253,7 +253,7 @@ slice(u32int *b, Avcpic *p, Avcslice *s, int last, Mfxaddr *a)
 	wp = s->type == AvcP ? p->wpred : s->type == AvcB ? p->wbipred : 0;
 	dl = s->lumadenom;
 	dc = s->chromadenom;
-	if(wp == 2 && a->gen != 9)
+	if(wp == 2)
 		dl = dc = 5;
 	next = last ? p->mbw*p->mbh : s[1].firstmb;
 	cmd(b, Slicestate, 11);
