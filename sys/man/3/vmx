@@ -19,7 +19,7 @@ The
 device supports "virtual CPUs" using the Intel VT-x extension (a.k.a. VMX instruction set).
 On 64-bit AMD processors it uses SVM with nested paging instead.
 What the device tells is in VT-x's terms on both.
-This is used by
+The device is used by
 .IR vmx (1)
 to implement virtual machines.
 Access to the
