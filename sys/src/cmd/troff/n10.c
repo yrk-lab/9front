@@ -72,6 +72,45 @@ static char *parse(char *s, int typeit)	/* convert \0, etc to nroff driving tabl
 }
 
 
+/*
+ * a font by its own letters in Unicode: its A, a and 0,
+ * the rest following in order; 0 is optional
+ */
+static void letters(int ft, char *s)
+{
+	int i, n;
+
+	for (i = 0; i < 3 && (n = mbtowc(&t.letters[ft][i], s, strlen(s))) > 0; i++)
+		s += n;
+}
+
+
+/* put ascii k in font ft's own letters; the plain one if there is none */
+static void putletter(int ft, int k)
+{
+	char buf[UTFmax+1];
+	wchar_t wc;
+	int i;
+
+	i = 0;
+	if (k >= 'A' && k <= 'Z')
+		k -= 'A';
+	else if (k >= 'a' && k <= 'z') {
+		k -= 'a';
+		i = 1;
+	} else if (k >= '0' && k <= '9' && t.letters[ft][2]) {
+		k -= '0';
+		i = 2;
+	} else {
+		oput(k);
+		return;
+	}
+	wc = t.letters[ft][i] + k;
+	buf[runetochar(buf, &wc)] = '\0';
+	oputs(buf);
+}
+
+
 static int getnrfont(FILE *fp)	/* read the nroff description file */
 {
 	Chwid chtemp[NCHARS];
@@ -253,6 +292,9 @@ void n_ptinit(void)
 		else if (is("down")) t.down = strdupl(parse(opt, Notype));
 		else if (is("right")) t.right = strdupl(parse(opt, Notype));
 		else if (is("left")) t.left = strdupl(parse(opt, Notype));
+		else if (is("bold")) letters(BDFONT, opt);
+		else if (is("italic")) letters(ULFONT, opt);
+		else if (is("bolditalic")) letters(BIFONT, opt);
 		else
 			ERROR "bad tab.%s file, %s %s", devname, cmd, opt WARN;
 	}
@@ -331,7 +373,7 @@ void ptout1(void)
 {
 	int k;
 	char *codep;
-	int w, j, phyw;
+	int w, j, phyw, own;
 	Tchar *q, i;
 	static int oxfont = FT;	/* start off in roman */
 
@@ -386,18 +428,21 @@ void ptout1(void)
 			}
 			oxfont = xfont;
 		}
-		if ((xfont == ulfont || xfont == BIFONT) && !(*t.iton & 0377)) {
+		own = xfont <= BIFONT && t.letters[xfont][0];
+		if (!own && (xfont == ulfont || xfont == BIFONT) && !(*t.iton & 0377)) {
 			for (j = w / t.Char; j > 0; j--)
 				oput('_');
 			for (j = w / t.Char; j > 0; j--)
 				oput('\b');
 		}
-		if (!(*t.bdon & 0377) && ((j = bdtab[xfont]) ||
+		if (!own && !(*t.bdon & 0377) && ((j = bdtab[xfont]) ||
 		    xfont == BDFONT || xfont == BIFONT))
 			j++;
 		else
 			j = 1;	/* number of overstrikes for bold */
-		if (k < ALPHABET) {	/* ordinary ascii */
+		if (k < ALPHABET && own)
+			putletter(xfont, k);
+		else if (k < ALPHABET) {	/* ordinary ascii */
 			oput(k);
 			while (--j > 0) {
 				oput('\b');

@@ -651,6 +651,7 @@ struct Term {
 	char	*down;		/* ditto */
 	char	*right;		/* ditto */
 	char	*left;		/* ditto */
+	Rune	letters[BIFONT+1][3];	/* a font's own A, a and 0, if any */
 
 	Font	tfont;		/* widths and other info, as in a troff font */
 };
