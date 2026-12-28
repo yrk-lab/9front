@@ -46,6 +46,7 @@ static uchar basicrates[] = {
 static Block* wifidecrypt(Wifi *, Wnode *, Block *);
 static Block* wifiencrypt(Wifi *, Wnode *, Block *);
 static void freewifikeys(Wifi *, Wnode *);
+static void rxbastop(Wifi *, Wnode *, int);
 
 static uchar*
 srcaddr(Wifipkt *w)
@@ -81,6 +82,15 @@ wifihdrlen(Wifipkt *w)
 	return n;
 }
 
+/* the QoS control field of a QoS data frame, else nil */
+static uchar*
+qosctl(Wifipkt *w)
+{
+	if((w->fc[0] & 0xfc) != 0x88)
+		return nil;
+	return (uchar*)w + WIFIHDRSIZE + ((w->fc[1] & 3) == 0x03 ? Eaddrlen : 0);
+}
+
 static uvlong
 getts(uchar *d)
 {
@@ -94,12 +104,106 @@ getts(uchar *d)
 		(uvlong)d[7]<<56;
 }
 
+/* pass an llc/snap frame up, with d and s from the wifi header */
+static void
+snapiq(Wifi *wifi, Block *b, uchar *d, uchar *s)
+{
+	uchar ea[2*Eaddrlen];
+	SNAP h;
+	Etherpkt *e;
+
+	if(BLEN(b) < SNAPHDRSIZE)
+		goto drop;
+	memmove(&h, b->rp, SNAPHDRSIZE);
+	if(h.dsap != 0xAA || h.ssap != 0xAA || h.control != 3)
+		goto drop;
+	if(h.orgcode[0] != 0 || h.orgcode[1] != 0 || h.orgcode[2] != 0)
+		goto drop;
+	memmove(ea, d, Eaddrlen);
+	memmove(ea+Eaddrlen, s, Eaddrlen);
+	b->rp += SNAPHDRSIZE-ETHERHDRSIZE;
+	e = (Etherpkt*)b->rp;
+	memmove(e->d, ea, Eaddrlen);
+	memmove(e->s, ea+Eaddrlen, Eaddrlen);
+	memmove(e->type, h.type, 2);
+	etheriq(wifi->ether, b);
+	return;
+drop:
+	freeb(b);
+}
+
+/*
+ * several ethernet frames in one: each has destination, source
+ * and length in front, and is padded to 4 bytes but for the last.
+ */
+static void
+amsduiq(Wifi *wifi, Block *b)
+{
+	static uchar snap[6] = { 0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00 };
+	Block *nb;
+	uchar *p;
+	int n;
+
+	/* a normal frame passed off as one of these (CVE-2020-24588) */
+	if(BLEN(b) >= sizeof(snap) && memcmp(b->rp, snap, sizeof(snap)) == 0){
+		freeb(b);
+		return;
+	}
+	while(BLEN(b) >= ETHERHDRSIZE){
+		p = b->rp;
+		n = p[12]<<8 | p[13];
+		b->rp += ETHERHDRSIZE;
+		if(n > BLEN(b))
+			break;
+		if((nb = iallocb(n)) != nil){
+			memmove(nb->wp, b->rp, n);
+			nb->wp += n;
+			snapiq(wifi, nb, p, p+Eaddrlen);
+		}
+		n = (ETHERHDRSIZE + n + 3 & ~3) - ETHERHDRSIZE;
+		if(n >= BLEN(b))
+			break;
+		b->rp += n;
+	}
+	freeb(b);
+}
+
+/* a data frame in the clear */
+static void
+dataiq(Wifi *wifi, Block *b)
+{
+	Wifipkt h;
+	uchar *q;
+	int hdrlen;
+
+	hdrlen = wifihdrlen((Wifipkt*)b->rp);
+	if(BLEN(b) < hdrlen)
+		goto drop;
+	b->flag &= ~(Btimestamp|Brssi);
+	memmove(&h, b->rp, hdrlen < sizeof(h) ? hdrlen : sizeof(h));
+	q = qosctl((Wifipkt*)b->rp);
+	b->rp += hdrlen;
+	switch(h.fc[0] & 0xf0){
+	default:
+		goto drop;
+	case 0x80:	/* QOS */
+		if(q[0] & 0x80){
+			amsduiq(wifi, b);
+			return;
+		}
+	case 0x00:
+		break;
+	}
+	snapiq(wifi, b, dstaddr(&h), srcaddr(&h));
+	return;
+drop:
+	freeb(b);
+}
+
 void
 wifiiq(Wifi *wifi, Block *b)
 {
-	SNAP s;
-	Wifipkt h, *w;
-	Etherpkt *e;
+	Wifipkt *w;
 	int hdrlen;
 
 	if(b->flag & Btimestamp)
@@ -126,47 +230,122 @@ wifiiq(Wifi *wifi, Block *b)
 	case 0x04:	/* control */
 		break;
 	case 0x08:	/* data */
-		b->flag &= ~Btimestamp;
-		b->rp += hdrlen;
-		switch(w->fc[0] & 0xf0){
-		default:
-			goto drop;
-		case 0x80:	/* QOS */
-		case 0x00:
-			break;
+		if(wifi->ht != nil && qosctl(w) != nil){
+			/* might need to be put in order */
+			qpass(wifi->iq, b);
+			return;
 		}
-		if(BLEN(b) < SNAPHDRSIZE)
-			break;
-		memmove(&s, b->rp, SNAPHDRSIZE);
-		if(s.dsap != 0xAA || s.ssap != 0xAA || s.control != 3)
-			break;
-		if(s.orgcode[0] != 0 || s.orgcode[1] != 0 || s.orgcode[2] != 0)
-			break;
-		b->rp += SNAPHDRSIZE-ETHERHDRSIZE;
-		h = *w;
-		e = (Etherpkt*)b->rp;
-		memmove(e->d, dstaddr(&h), Eaddrlen);
-		memmove(e->s, srcaddr(&h), Eaddrlen);
-		memmove(e->type, s.type, 2);
-		etheriq(wifi->ether, b);
+		dataiq(wifi, b);
 		return;
 	}
 drop:
 	freeb(b);
 }
 
+/*
+ * the rates of 802.11n by speed, for one and two streams.
+ * leaves out those of two streams that are no faster than
+ * a sturdier one.
+ */
+static schar mcs1[] = { 0, 1, 2, 3, 4, 5, 6, 7, -1 };
+static schar mcs2[] = { 0, 1, 2, 3, 4, 5, 12, 13, 14, 15, -1 };
+
+/* highest rates in Mb/s, at 20 and 40MHz, long guard interval */
+static ushort mcsmbps[2][16] = {
+	{ 6, 13, 19, 26, 39, 52, 58, 65, 13, 26, 39, 52, 78, 104, 117, 130 },
+	{ 13, 27, 40, 54, 81, 108, 121, 135, 27, 54, 81, 108, 162, 216, 243, 270 },
+};
+
+static schar*
+mcsladder(Wifi *wifi, Wnode *wn)
+{
+	if(wifi->ht->ntx >= 2 && wn->htcap[4] == 0xff)
+		return mcs2;
+	return mcs1;
+}
+
+/* may we send with the short guard interval */
+int
+wifihtsgi(Wifi *wifi, Wnode *wn)
+{
+	int c;
+
+	c = wifi->ht->cap & (wn->htcap[0] | wn->htcap[1]<<8);
+	return (c & (wn->ht40 ? Htsgi40 : Htsgi20)) != 0;
+}
+
+static void
+htrateinit(Wifi *wifi, Wnode *wn)
+{
+	wn->mcsidx = 4;
+	wn->mcs = mcsladder(wifi, wn)[wn->mcsidx];
+	wn->txtries = wn->txretries = 0;
+	wn->txperiod = MACHP(0)->ticks;
+	wn->txgood = 0;
+	wn->txneed = 1;
+	wn->txprobe = 0;
+}
+
+/*
+ * go faster after some periods with few retries and slower after
+ * one with many.  when going faster turns out bad at once, wait
+ * longer before the next try (AMRR).
+ */
+static void
+htrate(Wifi *wifi, Wnode *wn)
+{
+	schar *l;
+	uint n, r;
+	ulong now;
+
+	now = MACHP(0)->ticks;
+	if(TK2MS(now - wn->txperiod) < 100 || wn->txtries < 10)
+		return;
+	n = wn->txtries;
+	r = wn->txretries;
+	wn->txtries = wn->txretries = 0;
+	wn->txperiod = now;
+
+	l = mcsladder(wifi, wn);
+	if(r*3 > n){
+		if(wn->txprobe){
+			wn->txneed *= 2;
+			if(wn->txneed > 64)
+				wn->txneed = 64;
+		} else
+			wn->txneed = 1;
+		wn->txgood = 0;
+		if(wn->mcsidx > 0)
+			wn->mcsidx--;
+		wn->txprobe = 0;
+	} else if(r*10 < n){
+		wn->txprobe = 0;
+		if(++wn->txgood >= wn->txneed && l[wn->mcsidx+1] >= 0){
+			wn->txgood = 0;
+			wn->mcsidx++;
+			wn->txprobe = 1;
+		}
+	} else
+		wn->txprobe = 0;
+	wn->mcs = l[wn->mcsidx];
+}
+
 static void
 wifitx(Wifi *wifi, Wnode *wn, Block *b)
 {
 	Wifipkt *w;
+	uchar *q;
 	uint seq;
 
 	wn->lastsend = MACHP(0)->ticks;
 
-	seq = incref(&wifi->txseq);
+	w = (Wifipkt*)b->rp;
+	if((q = qosctl(w)) != nil)
+		seq = wn->txseq[q[0] & Ntid-1]++;
+	else
+		seq = incref(&wifi->txseq);
 	seq <<= 4;
 
-	w = (Wifipkt*)b->rp;
 	w->dur[0] = 1;
 	w->dur[1] = 0;
 	w->seq[0] = seq;
@@ -187,6 +366,8 @@ wifitx(Wifi *wifi, Wnode *wn, Block *b)
 		}
 		wn->actrate = a;
 	}
+	if(wn->ht)
+		htrate(wifi, wn);
 
 	(*wifi->transmit)(wifi, wn, b);
 }
@@ -195,6 +376,7 @@ static Wnode*
 nodelookup(Wifi *wifi, uchar *bssid, int new)
 {
 	Wnode *wn, *nn;
+	int i;
 
 	if(memcmp(bssid, wifi->ether->bcast, Eaddrlen) == 0)
 		return nil;
@@ -216,6 +398,8 @@ nodelookup(Wifi *wifi, uchar *bssid, int new)
 	if(!new)
 		return nil;
 	freewifikeys(wifi, nn);
+	for(i=0; i<Ntid; i++)
+		rxbastop(wifi, nn, i);
 	memset(nn, 0, sizeof(Wnode));
 	memmove(nn->bssid, bssid, Eaddrlen);
 	return nn;
@@ -223,7 +407,9 @@ nodelookup(Wifi *wifi, uchar *bssid, int new)
 
 /*
  * the signal in dBm of a frame the driver is about to pass
- * to wifiiq, for the node that sent it
+ * to wifiiq, for the node that sent it.  a node not known yet
+ * is made by wifiproc, which finds the signal in the byte before
+ * the timestamp.
  */
 void
 wifirssi(Wifi *wifi, Block *b, int rssi)
@@ -236,8 +422,13 @@ wifirssi(Wifi *wifi, Block *b, int rssi)
 	w = (Wifipkt*)b->rp;
 	if((w->fc[0] & 0x0c) == 0x04)	/* control */
 		return;
-	if((wn = nodelookup(wifi, w->a2, 0)) == nil)
+	if((wn = nodelookup(wifi, w->a2, 0)) == nil){
+		if(b->rp - b->base >= 9){
+			b->rp[-9] = rssi;
+			b->flag |= Brssi;
+		}
 		return;
+	}
 	if(wn->rssi == 0)
 		wn->rssi = rssi;
 	else
@@ -266,6 +457,28 @@ wifitxfail(Wifi *wifi, Block *b)
 		}
 		wn->actrate = a;
 	}
+}
+
+/*
+ * a frame sent with an mcs is done, after retries at it;
+ * fail when it was never acknowledged.
+ */
+void
+wifitxdone(Wifi *wifi, Block *b, int retries, int fail)
+{
+	Wifipkt *w;
+	Wnode *wn;
+
+	if(b == nil)
+		return;
+	w = (Wifipkt*)b->rp;
+	if((wn = nodelookup(wifi, w->a1, 0)) == nil)
+		return;
+	wn->txtries++;
+	if(retries > 0 || fail)
+		wn->txretries++;
+	if(fail)
+		wn->txerror++;
 }
 
 static uchar*
@@ -334,8 +547,11 @@ wifiprobe(Wifi *wifi, Wnode *wn)
 	int n;
 
 	n = strlen(wifi->essid);
-	if(n == 0){
-		/* no specific essid, just tell driver to tune channel */
+	if(n == 0 || wn->channel > 14){
+		/*
+		 * no specific essid, or a channel where we may have to
+		 * hear an ap first: just tell driver to tune channel
+		 */
 		(*wifi->transmit)(wifi, wn, nil);
 		return;
 	}
@@ -395,6 +611,48 @@ sendauth(Wifi *wifi, Wnode *bss)
 	wifitx(wifi, bss, b);
 }
 
+/* the pairwise cipher we asked for is ccmp, or none */
+static int
+ccmporclear(Wnode *wn)
+{
+	static uchar ccmp[4] = { 0x00, 0x0f, 0xac, 0x04 };
+
+	if(wn->rsnelen == 0)
+		return wn->brsnelen == 0;
+	/* id, len, version[2], group[4], npairwise[2], pairwise[4] */
+	return wn->rsnelen >= 14 && wn->rsne[0] == 48 && memcmp(&wn->rsne[10], ccmp, 4) == 0;
+}
+
+/*
+ * ask for 802.11n if both sides have it.  it is
+ * not allowed together with tkip.
+ */
+static uchar*
+puthtcap(uchar *p, Wifi *wifi, Wnode *wn)
+{
+	static uchar wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };
+	int cap;
+
+	if(wifi->ht == nil || !wn->hashtcap || !wn->hashtop || !wn->qos || !ccmporclear(wn))
+		return p;
+
+	cap = wifi->ht->cap;
+	if(wn->channel <= 14)
+		cap &= ~(Ht40|Htsgi40);
+
+	*p++ = 45;
+	*p++ = 26;
+	memset(p, 0, 26);
+	p[0] = cap;
+	p[1] = cap>>8;
+	p[2] = 3 | wifi->ht->density<<2;	/* a-mpdu of 64k */
+	memset(p+3, 0xff, wifi->ht->nrx);
+	p += 26;
+
+	memmove(p, wmm, sizeof(wmm));
+	return p + sizeof(wmm);
+}
+
 static void
 sendassoc(Wifi *wifi, Wnode *bss)
 {
@@ -403,7 +661,7 @@ sendassoc(Wifi *wifi, Wnode *bss)
 	uchar *p;
 	int cap, n;
 
-	b = allocb(WIFIHDRSIZE + 512);
+	b = allocb(WIFIHDRSIZE + 600);
 	w = (Wifipkt*)b->wp;
 	w->fc[0] = 0x00;	/* assoc request */
 	w->fc[1] = 0x00;	/* STA->STA */
@@ -438,6 +696,7 @@ sendassoc(Wifi *wifi, Wnode *bss)
 		memmove(p, bss->rsne, n);
 		p += n;
 	}
+	p = puthtcap(p, wifi, bss);
 
 	b->wp = p;
 	wifitx(wifi, bss, b);
@@ -462,17 +721,28 @@ setstatus(Wifi *wifi, Wnode *wn, char *new)
 static void
 recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 {
+	uchar *e, *x;
 	uint s;
 
 	if(len < 2+2+2)
 		return;
 
+	e = d + len;
 	d += 2;	/* caps */
 	s = d[0] | d[1]<<8;
 	d += 2;
 	switch(s){
 	case 0x00:
 		wn->aid = d[0] | d[1]<<8;
+		wn->ht = 0;
+		if(wifi->ht != nil && wn->hashtcap && wn->hashtop && wn->qos && ccmporclear(wn))
+			for(x = d+2; x+2 <= e && x+2+x[1] <= e; x += 2+x[1])
+				if(x[0] == 45){
+					wn->ht = 1;
+					memset(wn->txseq, 0, sizeof(wn->txseq));
+					htrateinit(wifi, wn);
+					break;
+				}
 		if(wn->rsnelen > 0)
 			setstatus(wifi, wn, Sblocked);
 		else
@@ -484,10 +754,33 @@ recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 	}
 }
 
+/* where the second channel is, if we and the ap use one */
+static int
+secondchannel(Wifi *wifi, Wnode *wn)
+{
+	/* only at 5GHz: there is no room for it below */
+	if(wifi->ht == nil || !wn->hashtcap || !wn->hashtop || wn->channel <= 14)
+		return 0;
+	if((wifi->ht->cap & wn->htcap[0] & Ht40) == 0 || (wn->htop[1] & 1<<2) == 0)
+		return 0;
+	switch(wn->htop[1] & 3){
+	case 1:
+		if(wifi->ht->pairs != nil && strchr((char*)wifi->ht->pairs, wn->channel) != nil)
+			return 1;
+		break;
+	case 3:
+		if(wifi->ht->pairs != nil && strchr((char*)wifi->ht->pairs, wn->channel-4) != nil)
+			return -1;
+		break;
+	}
+	return 0;
+}
+
 static void
 recvbeacon(Wifi *wifi, Wnode *wn, uchar *d, int len)
 {
 	static uchar wpa1oui[4] = { 0x00, 0x50, 0xf2, 0x01 };
+	static uchar wmmoui[4] = { 0x00, 0x50, 0xf2, 0x02 };
 	uchar *e, *x, *p, t;
 	int rsnset;
 
@@ -559,8 +852,30 @@ recvbeacon(Wifi *wifi, Wnode *wn, uchar *d, int len)
 			if(d[1] > 0)
 				wn->dtimperiod = d[1];
 			break;
+		case 42:	/* ERP information */
+			if(d != x)
+				wn->protect = (d[0] & 2) != 0;
+			break;
+		case 45:	/* HT capabilities */
+			if(x - d < sizeof(wn->htcap))
+				break;
+			memmove(wn->htcap, d, sizeof(wn->htcap));
+			wn->hashtcap = 1;
+			break;
+		case 61:	/* HT operation */
+			if(x - d < sizeof(wn->htop))
+				break;
+			memmove(wn->htop, d, sizeof(wn->htop));
+			wn->hashtop = 1;
+			if(wn->channel == 0 || d[0] > 14)
+				wn->channel = d[0];
+			break;
 		case 221:	/* vendor specific */
 			len = x - d;
+			if(len >= sizeof(wmmoui) && memcmp(d, wmmoui, sizeof(wmmoui)) == 0){
+				wn->qos = 1;
+				break;
+			}
 			if(rsnset || len < sizeof(wpa1oui) || memcmp(d, wpa1oui, sizeof(wpa1oui)) != 0)
 				break;
 			/* no break */
@@ -572,6 +887,8 @@ recvbeacon(Wifi *wifi, Wnode *wn, uchar *d, int len)
 			break;
 		}
 	}
+	if(wn->aid == 0)
+		wn->ht40 = secondchannel(wifi, wn);
 }
 
 static void
@@ -602,6 +919,7 @@ wifideauth(Wifi *wifi, Wnode *wn)
 	setstatus(wifi, wn, Sunauth);
 	freewifikeys(wifi, wn);
 	wn->aid = 0;
+	wn->ht = 0;
 
 	if(wn != wifi->bss)
 		return;
@@ -675,6 +993,295 @@ otherbss(Wifi *wifi, Wnode *bss)
 	return 0;
 }
 
+enum {
+	Bagap	= 100,		/* ms to wait for a missing frame */
+
+	/* block-ack action frames */
+	Addbareq	= 0,
+	Addbaresp	= 1,
+	Delba		= 2,
+};
+
+/*
+ * the kproc wifiproc is the only one to touch the sessions.
+ * the timer sends it an empty block.
+ */
+static void
+batimer(Ureg*, Timer *t)
+{
+	Wifi *wifi;
+	Block *b;
+
+	wifi = t->ta;
+	if((b = iallocb(0)) != nil)
+		qpass(wifi->iq, b);
+}
+
+/* a frame in order, encrypted or not */
+static void
+rxdata(Wifi *wifi, Wnode *wn, Block *b)
+{
+	Wifipkt *w;
+
+	w = (Wifipkt*)b->rp;
+	if(w->fc[1] & 0x40){
+		if((b = wifidecrypt(wifi, wn, b)) == nil)
+			return;
+		w = (Wifipkt*)b->rp;
+		if(w->fc[1] & 0x40){
+			freeb(b);
+			return;
+		}
+	}
+	b->flag &= ~(Btimestamp|Brssi);
+	if((w->fc[0] & 0x0c) == 0x08)
+		dataiq(wifi, b);
+	else
+		wifiiq(wifi, b);
+}
+
+/* pass up the frame at the start of the window, if it is there, and move on */
+static void
+rxbanext(Wifi *wifi, Wnode *wn, Rxba *a)
+{
+	Block *b, **bb;
+
+	bb = &a->b[a->ssn % Nrxba];
+	b = *bb;
+	*bb = nil;
+	a->ssn = (a->ssn + 1) & 0xfff;
+	if(b == nil){
+		wifi->balost++;
+		return;
+	}
+	a->n--;
+	rxdata(wifi, wn, b);
+}
+
+static void
+rxbarun(Wifi *wifi, Wnode *wn, Rxba *a)
+{
+	while(a->n > 0 && a->b[a->ssn % Nrxba] != nil)
+		rxbanext(wifi, wn, a);
+	a->time = MACHP(0)->ticks;
+	if(a->n > 0 && wifi->batimer.tt == nil){
+		wifi->batimer.tmode = Trelative;
+		wifi->batimer.tns = Bagap*1000000LL;
+		wifi->batimer.tf = batimer;
+		wifi->batimer.ta = wifi;
+		timeradd(&wifi->batimer);
+	}
+}
+
+static void
+rxbaiq(Wifi *wifi, Wnode *wn, Rxba *a, Block *b)
+{
+	Wifipkt *w;
+	Block **bb;
+	int seq, d, ssn;
+
+	w = (Wifipkt*)b->rp;
+	seq = w->seq[0]>>4 | w->seq[1]<<4;
+	d = (seq - a->ssn) & 0xfff;
+	if(d >= 0x800){
+		wifi->baold++;
+		freeb(b);
+		return;
+	}
+	ssn = a->ssn;
+	/* the ap moved on */
+	for(; d >= a->win; d--){
+		if(a->n == 0){
+			wifi->balost += d - (a->win-1);
+			a->ssn = (seq - (a->win-1)) & 0xfff;
+			break;
+		}
+		rxbanext(wifi, wn, a);
+	}
+	bb = &a->b[seq % Nrxba];
+	if(*bb != nil){
+		wifi->baold++;
+		freeb(b);
+		return;
+	}
+	*bb = b;
+	if(a->n++ == 0 || a->ssn != ssn || seq == a->ssn)
+		rxbarun(wifi, wn, a);
+}
+
+/* give up on frames missing for too long */
+static void
+rxbatimeout(Wifi *wifi)
+{
+	Wnode *wn;
+	Rxba *a;
+	int i;
+
+	if((wn = wifi->bss) == nil)
+		return;
+	for(i=0; i<Ntid; i++){
+		if((a = wn->rxba[i]) == nil || a->n == 0)
+			continue;
+		if(TK2MS(MACHP(0)->ticks - a->time) >= Bagap/2){
+			while(a->b[a->ssn % Nrxba] == nil)
+				rxbanext(wifi, wn, a);
+		}
+		rxbarun(wifi, wn, a);
+	}
+}
+
+/* forget a session and the frames it holds */
+static void
+rxbastop(Wifi *wifi, Wnode *wn, int tid)
+{
+	Rxba *a;
+	int i;
+
+	USED(wifi);
+	if((a = wn->rxba[tid]) == nil)
+		return;
+	wn->rxba[tid] = nil;
+	for(i=0; i<Nrxba; i++)
+		freeb(a->b[i]);
+	free(a);
+}
+
+/* the sessions of an association end with it */
+static void
+rxbaclear(Wifi *wifi, Wnode *wn)
+{
+	int i;
+
+	for(i=0; i<Ntid; i++)
+		rxbastop(wifi, wn, i);
+}
+
+static void
+sendaddbaresp(Wifi *wifi, Wnode *wn, int token, int status, int param)
+{
+	Wifipkt *w;
+	Block *b;
+	uchar *p;
+
+	b = allocb(WIFIHDRSIZE + 9);
+	w = (Wifipkt*)b->wp;
+	w->fc[0] = 0xD0;	/* action */
+	w->fc[1] = 0x00;	/* STA->STA */
+	memmove(w->a1, wn->bssid, Eaddrlen);
+	memmove(w->a2, wifi->ether->ea, Eaddrlen);
+	memmove(w->a3, wn->bssid, Eaddrlen);
+	b->wp += WIFIHDRSIZE;
+	p = b->wp;
+	*p++ = 3;		/* block ack */
+	*p++ = Addbaresp;
+	*p++ = token;
+	*p++ = status;
+	*p++ = status>>8;
+	*p++ = param;
+	*p++ = param>>8;
+	*p++ = 0;		/* no timeout */
+	*p++ = 0;
+	b->wp = p;
+	wifitx(wifi, wn, b);
+}
+
+static void
+recvaction(Wifi *wifi, Wnode *wn, uchar *d, int len)
+{
+	int param, tid, ssn, win;
+	Rxba *a;
+
+	if(len < 2 || d[0] != 3 || !wn->ht || wn != wifi->bss)
+		return;
+	switch(d[1]){
+	case Addbareq:
+		if(len < 9)
+			break;
+		param = d[3] | d[4]<<8;
+		tid = param>>2 & 15;
+		win = param>>6;
+		ssn = (d[7] | d[8]<<8)>>4;
+		if(win == 0 || win > Nrxba)
+			win = Nrxba;
+		if(tid < Ntid){
+			if(wn->rxba[tid] != nil){
+				rxbastop(wifi, wn, tid);
+				(*wifi->ht->rxba)(wifi, wn, tid, -1, 0);
+			}
+			a = nil;
+			if((param & 2) != 0)	/* immediate */
+				a = mallocz(sizeof(Rxba), 1);
+			if(a != nil){
+				a->win = win;
+				a->ssn = ssn;
+				if((*wifi->ht->rxba)(wifi, wn, tid, ssn, win) == 0){
+					if(wifi->debug)
+						print("#l%d: block-ack tid %d ssn %d win %d\n",
+							wifi->ether->ctlrno, tid, ssn, win);
+					wn->rxba[tid] = a;
+					sendaddbaresp(wifi, wn, d[2], 0, 2 | tid<<2 | win<<6);
+					break;
+				}
+				free(a);
+			}
+		}
+		sendaddbaresp(wifi, wn, d[2], 37, param & ~1);	/* declined */
+		break;
+	case Delba:
+		if(len < 6)
+			break;
+		param = d[2] | d[3]<<8;
+		tid = param>>12;
+		if((param & 1<<11) == 0 || tid >= Ntid || wn->rxba[tid] == nil)
+			break;
+		rxbastop(wifi, wn, tid);
+		(*wifi->ht->rxba)(wifi, wn, tid, -1, 0);
+		break;
+	}
+}
+
+/*
+ * how much we want an ap: by signal, but 5GHz has more
+ * room, so prefer it when it isn't weak.
+ */
+static int
+bssscore(Wnode *wn)
+{
+	int r;
+
+	r = wn->rssi != 0 ? wn->rssi : -90;
+	if(wn->channel > 14 && r > -75)
+		r += 25;
+	if(wn->status == Sconn && TK2SEC(MACHP(0)->ticks - wn->lastsend) < 15)
+		r -= 40;	/* didn't answer */
+	return r;
+}
+
+static Wnode*
+bestbss(Wifi *wifi)
+{
+	Wnode *wn, *best;
+
+	best = nil;
+	for(wn = wifi->node; wn != &wifi->node[nelem(wifi->node)]; wn++){
+		if(wn->lastseen == 0 || TK2SEC(MACHP(0)->ticks - wn->lastseen) > 15)
+			continue;
+		if(!goodbss(wifi, wn))
+			continue;
+		if(best == nil || bssscore(wn) > bssscore(best))
+			best = wn;
+	}
+	return best;
+}
+
+static void
+joinbss(Wifi *wifi, Wnode *wn)
+{
+	setstatus(wifi, wn, Sconn);
+	sendauth(wifi, wn);
+	wifi->lastauth = wn->lastsend;
+}
+
 static void
 wifiproc(void *arg)
 {
@@ -682,6 +1289,8 @@ wifiproc(void *arg)
 	Wifipkt *w;
 	Wnode *wn;
 	Block *b;
+	Rxba *a;
+	uchar *q;
 
 	b = nil;
 	wifi = arg;
@@ -695,20 +1304,26 @@ wifiproc(void *arg)
 		}
 		if((b = qbread(wifi->iq, 100000)) == nil)
 			break;
+		if(BLEN(b) == 0){
+			rxbatimeout(wifi);
+			continue;
+		}
 		w = (Wifipkt*)b->rp;
-		if(w->fc[1] & 0x40){
-			/* encrypted */
+		if((w->fc[1] & 0x40) != 0 || (w->fc[0] & 0x0c) == 0x08){
+			/* encrypted, or QoS data */
 			if((wn = nodelookup(wifi, w->a2, 0)) == nil)
 				continue;
 			wn->lastseen = MACHP(0)->ticks;
-			if((b = wifidecrypt(wifi, wn, b)) != nil){
-				w = (Wifipkt*)b->rp;
-				if(w->fc[1] & 0x40)
-					continue;
-				b->flag &= ~Btimestamp;
-				wifiiq(wifi, b);
+			if(!wn->ht)
+				rxbaclear(wifi, wn);
+			else if((w->a1[0] & 1) == 0 && (q = qosctl(w)) != nil
+			&& (q[0] & 15) < Ntid && (a = wn->rxba[q[0] & 15]) != nil){
+				rxbaiq(wifi, wn, a, b);
 				b = nil;
+				continue;
 			}
+			rxdata(wifi, wn, b);
+			b = nil;
 			continue;
 		}
 		/* management */
@@ -726,16 +1341,15 @@ wifiproc(void *arg)
 			wn->lastseen = MACHP(0)->ticks;
 			if(b->flag & Btimestamp)
 				wn->rs = getts(b->rp - 8);
+			if((b->flag & Brssi) && wn->rssi == 0)
+				wn->rssi = (schar)b->rp[-9];
 			b->rp += wifihdrlen(w);
 			recvbeacon(wifi, wn, b->rp, BLEN(b));
 
-			if(wifi->bss == nil
+			if(wifi->bss == nil && wifi->channels == nil
 			&& TK2MS(MACHP(0)->ticks - wn->lastsend) > 1000
-			&& goodbss(wifi, wn)){
-				setstatus(wifi, wn, Sconn);
-				sendauth(wifi, wn);
-				wifi->lastauth = wn->lastsend;
-			}
+			&& goodbss(wifi, wn))
+				joinbss(wifi, wn);
 			continue;
 		}
 
@@ -750,6 +1364,7 @@ wifiproc(void *arg)
 		case 0x10:	/* assoc response */
 		case 0x30:	/* reassoc response */
 			b->rp += wifihdrlen(w);
+			rxbaclear(wifi, wn);
 			recvassoc(wifi, wn, b->rp, BLEN(b));
 			/* notify driver about node aid association */
 			if(wn == wifi->bss)
@@ -767,6 +1382,10 @@ wifiproc(void *arg)
 				if(wn->status == Sauth)
 					sendassoc(wifi, wn);
 			}
+			break;
+		case 0xd0:	/* action */
+			b->rp += wifihdrlen(w);
+			recvaction(wifi, wn, b->rp, BLEN(b));
 			break;
 		case 0xc0:	/* deauth */
 			if(wifi->debug)
@@ -813,8 +1432,16 @@ wifietheroq(Wifi *wifi, Block *b)
 	memmove(srcaddr(&h), e.s, Eaddrlen);
 
 	hdrlen = wifihdrlen(&h);
+	if(wn->ht)
+		hdrlen += 2;
 	b = padblock(b, hdrlen + SNAPHDRSIZE);
-	memmove(b->rp, &h, hdrlen);
+	if(wn->ht){
+		h.fc[0] |= 0x80;	/* QOS */
+		memmove(b->rp, &h, hdrlen-2);
+		b->rp[hdrlen-2] = 0;	/* tid */
+		b->rp[hdrlen-1] = 0;
+	} else
+		memmove(b->rp, &h, hdrlen);
 	s = (SNAP*)(b->rp + hdrlen);
 	s->dsap = s->ssap = 0xAA;
 	s->control = 0x03;
@@ -854,6 +1481,7 @@ wifsproc(void *arg)
 	Wnode *wn;
 	ulong now, tmout;
 	uchar *rate;
+	int chan;
 
 	wifi = arg;
 	ether = wifi->ether;
@@ -861,6 +1489,7 @@ wifsproc(void *arg)
 	wn = &wnscan;
 	memset(wn, 0, sizeof(*wn));
 	memmove(wn->bssid, ether->bcast, Eaddrlen);
+	chan = 0;
 
 	while(waserror())
 		;
@@ -868,10 +1497,24 @@ Scan:
 	/* scan for access point */
 	while(wifi->bss == nil){
 		ethersetlink(ether, 0);
-		wnscan.channel = 1 + ((wnscan.channel+4) % 13);
+		if(wifi->channels == nil)
+			wnscan.channel = 1 + ((wnscan.channel+4) % 13);
+		else {
+			wnscan.channel = wifi->channels[chan++];
+			if(wnscan.channel == 0){
+				chan = 0;
+				wifi->swept = 1;
+				if((wn = bestbss(wifi)) != nil){
+					joinbss(wifi, wn);
+					goto Wait;
+				}
+				continue;
+			}
+		}
 		wifiprobe(wifi, &wnscan);
+	Wait:
 		do {
-			tsleep(&up->sleep, return0, 0, 200);
+			tsleep(&up->sleep, return0, 0, wnscan.channel > 14 ? 150 : 200);
 			now = MACHP(0)->ticks;
 		} while(TK2MS(now-wifi->lastauth) < 1000);
 	}
@@ -880,7 +1523,9 @@ Scan:
 	tmout = 0;
 	while((wn = wifi->bss) != nil){
 		if(wn->status == Sassoc || wn->status == Sblocked){
-			if((rate = wn->actrate) != nil)
+			if(wn->ht)
+				ethersetspeed(ether, mcsmbps[wn->ht40 != 0][wn->mcs & 15]/2);
+			else if((rate = wn->actrate) != nil)
 				ethersetspeed(ether, ((*rate & 0x7f)+3)/4);
 			ethersetlink(ether, 1);
 		}
@@ -958,7 +1603,7 @@ parsekey(char *s)
 {
 	static char Ebadkey[] = "bad key";
 	uchar key[32];
-	int len, cipher;
+	int i, len, cipher;
 	char *e;
 	Wkey *k;
 
@@ -1003,6 +1648,8 @@ parsekey(char *s)
 		k->tsc = strtoull(e, nil, 16);
 	k->len = len;
 	k->cipher = cipher;
+	for(i = 0; i < nelem(k->qtsc); i++)
+		k->qtsc[i] = k->tsc;
 
 	return k;
 }
@@ -1111,6 +1758,12 @@ wifictl(Wifi *wifi, void *buf, long n)
 		wifi->bss = nil;
 		if(wifi->essid[0] == 0 && memcmp(wifi->bssid, wifi->ether->bcast, Eaddrlen) == 0)
 			break;
+		if(wifi->channels != nil){
+			/* else the scan will find it */
+			if(wifi->swept && (wn = bestbss(wifi)) != nil)
+				joinbss(wifi, wn);
+			break;
+		}
 		for(wn = wifi->node; wn != &wifi->node[nelem(wifi->node)]; wn++)
 			if(goodbss(wifi, wn)){
 				setstatus(wifi, wn, Sconn);
@@ -1178,6 +1831,16 @@ wifistat(Wifi *wifi, char *p, char *e)
 		p = seprint(p, e, "bssid: %E\n", wn->bssid);
 		p = seprint(p, e, "status: %s\n", wn->status);
 		p = seprint(p, e, "channel: %.2d\n", wn->channel);
+
+		if(wn->ht){
+			p = seprint(p, e, "mcs: %d %dMHz%s\n", wn->mcs, wn->ht40 ? 40 : 20,
+				wifihtsgi(wifi, wn) ? " sgi" : "");
+			p = seprint(p, e, "block-ack:");
+			for(i = 0; i<Ntid; i++)
+				if(wn->rxba[i] != nil)
+					p = seprint(p, e, " %d", i);
+			p = seprint(p, e, " lost %lud old %lud\n", wifi->balost, wifi->baold);
+		}
 
 		/* only print key ciphers and key length */
 		rlock(&wifi->crypt);
@@ -1286,7 +1949,8 @@ wifiencrypt(Wifi *wifi, Wnode *wn, Block *b)
 static Block*
 wifidecrypt(Wifi *wifi, Wnode *wn, Block *b)
 {
-	uvlong tsc;
+	uvlong tsc, *last;
+	uchar *q;
 	int n, kid;
 	Wifipkt *w;
 	Wkey *k;
@@ -1308,6 +1972,9 @@ wifidecrypt(Wifi *wifi, Wnode *wn, Block *b)
 	k = wn->rxkey[kid];
 	if(k == nil)
 		goto drop;
+	last = &k->tsc;
+	if((q = qosctl(w)) != nil)
+		last = &k->qtsc[q[0] & 15];
 	switch(k->cipher){
 	case TKIP:
 		tsc =	(uvlong)b->rp[7]<<40 |
@@ -1317,7 +1984,7 @@ wifidecrypt(Wifi *wifi, Wnode *wn, Block *b)
 			(uvlong)b->rp[0]<<8 |
 			(uvlong)b->rp[2];
 		b->rp += 8;
-		if(tsc <= k->tsc)
+		if(tsc <= *last)
 			goto drop;
 		if(tkipdecrypt(k, w, b, tsc) != 0)
 			goto drop;
@@ -1330,7 +1997,7 @@ wifidecrypt(Wifi *wifi, Wnode *wn, Block *b)
 			(uvlong)b->rp[1]<<8 |
 			(uvlong)b->rp[0];
 		b->rp += 8;
-		if(tsc <= k->tsc)
+		if(tsc <= *last)
 			goto drop;
 		if(ccmpdecrypt(k, w, b, tsc) != 0)
 			goto drop;
@@ -1341,9 +2008,9 @@ wifidecrypt(Wifi *wifi, Wnode *wn, Block *b)
 		freeb(b);
 		return nil;
 	}
+	*last = tsc;
 	runlock(&wifi->crypt);
 
-	k->tsc = tsc;
 	b->rp -= n;
 	memmove(b->rp, w, n);
 	w = (Wifipkt*)b->rp;
@@ -1579,13 +2246,23 @@ micfinish(MICstate *s, uchar mic[8])
 	mic[7] = s->r>>24;
 }
 
-static uchar pad4[4] = { 0x00, 0x00, 0x00, 0x00, };
+/* the priority in the mic, padded to 4 bytes */
+static uchar*
+micprio(Wifipkt *w, uchar p[4])
+{
+	uchar *q;
+
+	q = qosctl(w);
+	p[0] = q != nil ? q[0] & 15 : 0;
+	p[1] = p[2] = p[3] = 0;
+	return p;
+}
 
 static void
 tkipencrypt(Wkey *k, Wifipkt *w, Block *b, uvlong tsc)
 {
 	u16int tk[8], p1k[5];
-	uchar seed[16];
+	uchar seed[16], prio[4];
 	RC4state rs;
 	MICstate ms;
 	ulong crc;
@@ -1593,7 +2270,7 @@ tkipencrypt(Wkey *k, Wifipkt *w, Block *b, uvlong tsc)
 	micsetup(&ms, k->key+24);
 	micupdate(&ms, dstaddr(w), Eaddrlen);
 	micupdate(&ms, srcaddr(w), Eaddrlen);
-	micupdate(&ms, pad4, 4);
+	micupdate(&ms, micprio(w, prio), 4);
 	micupdate(&ms, b->rp, BLEN(b));
 	micfinish(&ms, b->wp);
 	b->wp += 8;
@@ -1616,7 +2293,7 @@ tkipencrypt(Wkey *k, Wifipkt *w, Block *b, uvlong tsc)
 static int
 tkipdecrypt(Wkey *k, Wifipkt *w, Block *b, uvlong tsc)
 {
-	uchar seed[16], mic[8];
+	uchar seed[16], mic[8], prio[4];
 	u16int tk[8], p1k[5];
 	RC4state rs;
 	MICstate ms;
@@ -1643,7 +2320,7 @@ tkipdecrypt(Wkey *k, Wifipkt *w, Block *b, uvlong tsc)
 	micsetup(&ms, k->key+16);
 	micupdate(&ms, dstaddr(w), Eaddrlen);
 	micupdate(&ms, srcaddr(w), Eaddrlen);
-	micupdate(&ms, pad4, 4);
+	micupdate(&ms, micprio(w, prio), 4);
 	micupdate(&ms, b->rp, BLEN(b));
 	micfinish(&ms, mic);
 
@@ -1774,9 +2451,12 @@ aesCCMdecrypt(int L, int M, uchar *N /* N[15-L] */,
 static int
 setupCCMP(Wifipkt *w, uvlong tsc, uchar nonce[13], uchar auth[32])
 {
-	uchar *p;
+	uchar *p, *q;
 
+	q = qosctl(w);
 	nonce[0] = ((w->fc[0] & 0x0c) == 0x00) << 4;
+	if(q != nil)
+		nonce[0] |= q[0] & 15;	/* priority */
 	memmove(&nonce[1], w->a2, Eaddrlen);
 	nonce[7]  = tsc >> 40;
 	nonce[8]  = tsc >> 32;
@@ -1786,8 +2466,8 @@ setupCCMP(Wifipkt *w, uvlong tsc, uchar nonce[13], uchar auth[32])
 	nonce[12] = tsc;
 
 	p = auth;
-	*p++ = (w->fc[0] & (((w->fc[0] & 0x0c) == 0x08) ? 0x0f : 0xff));
-	*p++ = (w->fc[1] & ~0x38) | 0x40;
+	*p++ = (w->fc[0] & (((w->fc[0] & 0x0c) == 0x08) ? 0x8f : 0xff));
+	*p++ = (w->fc[1] & (q != nil ? ~0xb8 : ~0x38)) | 0x40;
 	memmove(p, w->a1, Eaddrlen); p += Eaddrlen;
 	memmove(p, w->a2, Eaddrlen); p += Eaddrlen;
 	memmove(p, w->a3, Eaddrlen); p += Eaddrlen;
@@ -1796,6 +2476,10 @@ setupCCMP(Wifipkt *w, uvlong tsc, uchar nonce[13], uchar auth[32])
 	if((w->fc[1] & 3) == 0x03) {
 		memmove(p, w->a4, Eaddrlen);
 		p += Eaddrlen;
+	}
+	if(q != nil){
+		*p++ = q[0] & 15;
+		*p++ = 0;
 	}
 
 	return p - auth;
