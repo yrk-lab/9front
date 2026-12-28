@@ -19,6 +19,7 @@ install installall:V:	/sys/lib/fontsrv.map
 		/^GoRegular /{
 			print "GoBold /lib/font/ttf/Go-Bold.ttf"
 			print "GoItalic /lib/font/ttf/Go-Italic.ttf"
+			print "JuliaMono /lib/font/ttf/JuliaMono.ttf"
 		}
 	' src/lib/fontsrv >$target
 
