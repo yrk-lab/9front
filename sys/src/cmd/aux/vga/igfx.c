@@ -4101,7 +4101,7 @@ gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
 		x = 0;
 		for(t=0; t<100; t++){
 			x = rr(igfx, igfx->gmbus[GMBUSST].a);
-			if(x & (1<<11 | 1<<10))
+			if(x & (1<<11))
 				break;
 			sleep(5);
 		}
