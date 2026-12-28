@@ -317,6 +317,7 @@ igfxhotplug(VGAscr *scr)
 	r[Pmiir] = ~0;
 	r[Deiir] = ~0;
 	r[Deimr] = ~hpdpch;
+	pcisetbme(p);		/* an MSI is a write of its own; a warm start turns it off */
 	intrenable(p->intl, igfxintr, scr, p->tbdf, "igfx");
 	vgahotplug = 1;
 	r[Deier] = Master | hpdpch;
