@@ -44,7 +44,9 @@ The options are:
 (Default)
 Print the pages on the standard output using
 .IR nroff .
-On a terminal, if
+On a terminal, and in the editor with
+.BR -b ,
+if
 .B $font
 is one of
 .IR fontsrv (4)'s,

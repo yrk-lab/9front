@@ -117,9 +117,10 @@ if(~ $#fils 0) {
 		exit 'no man'
 	}
 }
-# styled letters, on a terminal whose font is of fontsrv's, which has them
-if(~ $cmd n && ~ $font /mnt/font/* && ~ $#NROFFTERM 0 && /bin/test -t 1)
-	NROFFTERM=rich
+# styled letters, on a terminal or in the editor, if the font is of fontsrv's, which has them
+if(~ $font /mnt/font/* && ~ $#NROFFTERM 0)
+	if(~ $cmd b || {~ $cmd n && /bin/test -t 1})
+		NROFFTERM=rich
 switch($cmd) {
 case p; out=proof
 case P; out=page
