@@ -413,7 +413,7 @@ closedisplay(Display *disp)
 static void
 _closedisplay(Display *disp, int isshutdown)
 {
-	int fd;
+	int fd, i;
 	char buf[128];
 
 	if(disp == nil)
@@ -442,6 +442,8 @@ _closedisplay(Display *disp, int isshutdown)
 	free(disp->windir);
 	freeimage(disp->white);
 	freeimage(disp->black);
+	for(i=0; i<nelem(disp->yuvprog); i++)
+		freeimage(disp->yuvprog[i]);
 	close(disp->fd);
 	close(disp->ctlfd);
 	/* should cause refresh slave to shut down */

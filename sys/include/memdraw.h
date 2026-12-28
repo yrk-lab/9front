@@ -315,6 +315,7 @@ enum
 
 extern void	_memyuvtaps(Memyuvparam*, int, int, int, Memyuvtap*, Memyuvtap*);
 extern Memyuvmatrix*	_memyuvmatrix(int);
+extern int	_memyuvflags(u32int*);
 extern void	memyuv(Memimage*, Rectangle, Memimage*, Memimage*, Memimage*, Rectangle, int, int);
 extern int	memyuvok(Memimage*, Memimage*, Memimage*);
 extern void	memyuvdraw(Memyuvparam*, Rectangle);

@@ -2,6 +2,7 @@
 #include <libc.h>
 #include <draw.h>
 #include <memdraw.h>
+#include "flt.h"
 
 /*
  * 'V': a YCbCr picture in three GREY8 planes, converted and scaled
@@ -34,7 +35,7 @@ struct Plane
 	int	n[2];	/* and which they are, or -1 */
 };
 
-/* by Yfull and Ybt709, in units of 1/8192 */
+/* by Yfull and Ybt709, in units of 1/8192; libdraw's yuvdraw has them too */
 static Memyuvmatrix matrices[] = {
 	{16,	9539,	13075,	-3209,	-6660,	16525},
 	{16,	9539,	14686,	-1747,	-4366,	17305},
@@ -131,6 +132,31 @@ _memyuvtaps(Memyuvparam *par, int ver, int d, int n, Tap *luma, Tap *chroma)
 		mktap(&chroma[i], pos, half, cn, smooth);
 		pos += step;
 	}
+}
+
+/* a row of builtin/yuv's args: y*(Y-y0) + u*(Cb-128) + v*(Cr-128) */
+static int
+isrow(u32int *arg, Memyuvmatrix *m, int u, int v)
+{
+	return arg[0] == _flflt(m->y, -Cbits)
+		&& arg[1] == _flflt(u, -Cbits)
+		&& arg[2] == _flflt(v, -Cbits)
+		&& arg[3] == _flflt(-(m->y0*m->y + 128*(u+v)), -Cbits);
+}
+
+/* the flags whose matrix the 12 args of builtin/yuv are, or -1 */
+int
+_memyuvflags(u32int *arg)
+{
+	Memyuvmatrix *m;
+	int i;
+
+	for(i=0; i<nelem(matrices); i++){
+		m = &matrices[i];
+		if(isrow(arg, m, 0, m->rv) && isrow(arg+4, m, m->gu, m->gv) && isrow(arg+8, m, m->bu, 0))
+			return (i&1 ? Ybt709 : 0) | (i&2 ? Yfull : 0);
+	}
+	return -1;
 }
 
 static void

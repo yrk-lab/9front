@@ -2179,6 +2179,55 @@ gvertices(Gverts *g, ulong k, Vertex *v, Point *uv2, int n)
 }
 
 /*
+ * Whether the six vertices v, with builtin/yuv, are a plain rectangle
+ * that 'V' draws: r of dst, at whole pixels, from sr of the picture.
+ * That is what yuvdraw sends, and 'V' has the faster code.
+ */
+static int
+videorect(Memtriparam *par, Vertex *v, Rectangle *r, Rectangle *sr, int *flags)
+{
+	Memimage *s;
+	Vertex *p;
+	int i, c, seen[2];
+
+	if(par->zbuf != nil || (par->mode&~Gsmooth) != (Gclampu|Gclampv))
+		return 0;
+	for(i=0; i<3; i++){
+		s = i == 0 ? par->src : par->more[i-1].i;
+		if(!rectinrect(s->r, s->clipr) || i > 0 && par->more[i-1].how != par->mode)
+			return 0;
+	}
+	*r = Rpt(v->xy, v->xy);
+	*sr = Rpt(v->uv, v->uv);
+	for(p=v; p<v+6; p++){
+		if(p->c != ~0 || p->q != v->q || ((p->xy.x|p->xy.y)&15) != 0)
+			return 0;
+		combinerect(r, Rpt(p->xy, p->xy));
+		combinerect(sr, Rpt(p->uv, p->uv));
+	}
+	if(sr->min.x == sr->max.x || sr->min.y == sr->max.y)
+		return 0;
+	/* each triangle has three of the corners, and they lack opposite ones */
+	seen[0] = seen[1] = 0;
+	for(i=0; i<6; i++){
+		p = &v[i];
+		c = (p->xy.x == r->max.x) | (p->xy.y == r->max.y)<<1;
+		if(p->xy.x != (c&1 ? r->max.x : r->min.x) || p->uv.x != (c&1 ? sr->max.x : sr->min.x)
+		|| p->xy.y != (c&2 ? r->max.y : r->min.y) || p->uv.y != (c&2 ? sr->max.y : sr->min.y))
+			return 0;
+		seen[i/3] |= 1<<c;
+	}
+	if((seen[0]^15)*(seen[1]^15) != 8)
+		return 0;
+	*flags = _memyuvflags(par->arg);
+	if(*flags < 0)
+		return 0;
+	*flags |= par->mode & Ysmooth;
+	*r = Rect(r->min.x/16, r->min.y/16, r->max.x/16, r->max.y/16);
+	return 1;
+}
+
+/*
  * The ni/3 triangles of 'G', Maxgv vertices at a time: all of them
  * are checked before any is drawn.
  */
@@ -2193,9 +2242,9 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 	Memtriparam t;
 	Vertex *v, box[2];
 	Point *uv2;
-	Rectangle area;
+	Rectangle area, r, sr;
 	ulong k;
-	int i, n;
+	int i, n, flags;
 
 	n = ni < Maxgv ? ni : Maxgv;
 	v = malloc(n*(sizeof(Vertex)+sizeof(Point)));
@@ -2223,6 +2272,10 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 	}
 	if(memtriarea(par->dst, box, 2, &area)){
 		checkdepth(par->dst, par->zbuf, area);
+		if(par->prog == Pyuv && ni == 6 && videorect(par, v, &r, &sr, &flags)){
+			memlyuv(par->dst, r, par->src, par->more[0].i, par->more[1].i, sr, flags, par->op);
+			ni = 0;
+		}
 		for(k=0; k<ni; k+=n){
 			n = ni-k < Maxgv ? ni-k : Maxgv;
 			if(ni > Maxgv)
@@ -3888,9 +3941,13 @@ drawtrismesg(Client *client, uchar *a, int n)
 		par.more[i-1].i = src[i];
 		par.more[i-1].how = how[i];
 	}
-	if(par.prog == Pyuv
-	&& (!memyuvok(src[0], src[1], src[2]) || !eqpt(src[0]->r.min, src[1]->r.min) || !eqpt(src[0]->r.min, src[2]->r.min)))
-		error(Ebadplanes);
+	if(par.prog == Pyuv){
+		if(!memyuvok(src[0], src[1], src[2]))
+			error(Ebadplanes);
+		/* u, v count from the luma plane's corner, and a chroma plane from its own */
+		for(i=1; i<ns; i++)
+			par.more[i-1].sp = subpt(src[i]->r.min, src[0]->r.min);
+	}
 	checkzbuf(par.zbuf);
 	g.v = g.i = nil;
 	g.nv = 0;
