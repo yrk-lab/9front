@@ -23,7 +23,7 @@ static char *statenames[] = {
 };
 
 static Vmx *moribund;
-static QLock vmxtablock;
+static RWLock vmxtablock;	/* read at each exit of each VM: no QLock */
 static Vmx **vmxtab;
 static int nvmxtab;
 
@@ -582,18 +582,18 @@ cmdquit(VmCmd *p, va_list va)
 		vmops->off();
 	qunlock(vmxmach);
 	
-	qlock(&vmxtablock);
+	wlock(&vmxtablock);
 	if(moribund == vmx)
 		moribund = nil;
 	vmxtab[vmx->index] = nil;
-	qunlock(&vmxtablock);
+	wunlock(&vmxtablock);
 	qunlock(&vmx->run);
 
 	/* let the readers of wait notice */
 	for(;;){
-		qlock(&vmxtablock);
-		n = vmx->nwait;
-		qunlock(&vmxtablock);
+		wlock(&vmxtablock);
+		n = vmx->nwait.ref;
+		wunlock(&vmxtablock);
 		if(n == 0)
 			break;
 		wakeup(&vmx->waitwait);
@@ -1212,18 +1212,18 @@ vmxwait(vlong slot, char *buf, char *e)
 	Vmx *vmx;
 	int n;
 
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	vmx = vmxlook(slot);
 	if(vmx == nil){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		error(Enonexist);
 	}
-	vmx->nwait++;
-	qunlock(&vmxtablock);
+	incref(&vmx->nwait);
+	runlock(&vmxtablock);
 	if(waserror()){
-		qlock(&vmxtablock);
-		vmx->nwait--;
-		qunlock(&vmxtablock);
+		rlock(&vmxtablock);
+		decref(&vmx->nwait);
+		runlock(&vmxtablock);
 		nexterror();
 	}
 	eqlock(&vmx->run);
@@ -1271,9 +1271,9 @@ vmxwait(vlong slot, char *buf, char *e)
 	setwaiting(vmx, 0);
 	qunlock(&vmx->run);
 	poperror();
-	qlock(&vmxtablock);
-	vmx->nwait--;
-	qunlock(&vmxtablock);
+	rlock(&vmxtablock);
+	decref(&vmx->nwait);
+	runlock(&vmxtablock);
 	poperror();
 	return n;
 }
@@ -1343,13 +1343,13 @@ vmxent(Qid q)
 {
 	Vmx *vmx;
 
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	if(waserror()){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		nexterror();
 	}
 	vmx = vmxlook(SLOT(q));
-	qunlock(&vmxtablock);
+	runlock(&vmxtablock);
 	poperror();
 	return vmx;
 }
@@ -1429,11 +1429,11 @@ vmxnew(void)
 	vmx->mem.prev = &vmx->mem;
 	vmx->index = -1;
 	
-	eqlock(&vmxtablock);
+	wlock(&vmxtablock);
 	if(waserror()){
 		if(vmx->index >= 0)
 			vmxtab[vmx->index] = 0;
-		qunlock(&vmxtablock);
+		wunlock(&vmxtablock);
 		nexterror();
 	}
 	for(i = 0; i < nvmxtab; i++)
@@ -1461,7 +1461,7 @@ vmxnew(void)
 			mi = i;
 	vmx->machno = mi;
 	kproc("kvmx", vmxproc, vmx);
-	qunlock(&vmxtablock);
+	wunlock(&vmxtablock);
 	poperror();
 	poperror();
 	if(vmxcmd(vmx, cmdstatus, up->errstr) == VMXDEAD)
@@ -1527,13 +1527,13 @@ vmxwalk(Chan *c, Chan *nc, char **name, int nname)
 {
 	Walkqid *rc;
 
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	if(waserror()){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		nexterror();
 	}
 	rc = devwalk(c, nc, name, nname, nil, 0, vmxgen);
-	qunlock(&vmxtablock);
+	runlock(&vmxtablock);
 	poperror();
 	return rc;
 }
@@ -1543,13 +1543,13 @@ vmxstat(Chan *c, uchar *dp, int n)
 {
 	int rc;
 	
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	if(waserror()){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		nexterror();
 	}
 	rc = devstat(c, dp, n, nil, 0, vmxgen);
-	qunlock(&vmxtablock);
+	runlock(&vmxtablock);
 	poperror();
 	return rc;
 }
@@ -1566,9 +1566,9 @@ vmxopen(Chan* c, int omode)
 		vmx = vmxnew();
 		c->qid.path = QIDPATH(vmx->index, Qctl);
 	}
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	if(waserror()){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		nexterror();
 	}
 	vmx = vmxlook(SLOT(c->qid));
@@ -1577,7 +1577,7 @@ vmxopen(Chan* c, int omode)
 	if(FILE(c->qid) != Qdir && !iseve())
 		error(Eperm);
 	ch = devopen(c, omode, nil, 0, vmxgen);
-	qunlock(&vmxtablock);
+	runlock(&vmxtablock);
 	poperror();
 	ch->aux = smalloc(AUXSIZE);
 	if(SLOT(ch->qid) >= 0 && FILE(ch->qid) == Qmap){
@@ -1609,15 +1609,15 @@ vmxremove(Chan *ch)
 	vmxclunk(ch);
 	if(SLOT(ch->qid) == -1 || FILE(ch->qid) != Qctl)
 		error(Eperm);
-	qlock(&vmxtablock);	/* not eqlock, which a note interrupts */
+	wlock(&vmxtablock);
 	vmx = vmxlook(SLOT(ch->qid));
 	if(vmx == nil){
-		qunlock(&vmxtablock);
+		wunlock(&vmxtablock);
 		error(Enonexist);
 	}
 	old = moribund;
 	moribund = nil;
-	qunlock(&vmxtablock);
+	wunlock(&vmxtablock);
 	if(old != nil && old != vmx && !waserror()){
 		vmxcmd(old, cmdquit);
 		poperror();
@@ -1651,10 +1651,10 @@ rawuregs(vlong slot, uvlong *v, int i, int n, int wr)
 
 	if(i + n > NUREG)
 		return 0;
-	eqlock(&vmxtablock);
+	rlock(&vmxtablock);
 	vmx = vmxlook(slot);
 	if(vmx == nil){
-		qunlock(&vmxtablock);
+		runlock(&vmxtablock);
 		return 0;
 	}
 	ilock(&vmx->ureglock);
@@ -1666,7 +1666,7 @@ rawuregs(vlong slot, uvlong *v, int i, int n, int wr)
 			else
 				*v = getreg(vmx, &guestregs[i]);
 	iunlock(&vmx->ureglock);
-	qunlock(&vmxtablock);
+	runlock(&vmxtablock);
 	return ok;
 }
 
@@ -1702,13 +1702,13 @@ vmxread(Chan* c, void* a, long n, vlong off)
 		switch((int)c->qid.path){
 		case Qdir:
 		dirread:
-			eqlock(&vmxtablock);
+			rlock(&vmxtablock);
 			if(waserror()){
-				qunlock(&vmxtablock);
+				runlock(&vmxtablock);
 				nexterror();
 			}
 			rc = devdirread(c, a, n, nil, 0, vmxgen);
-			qunlock(&vmxtablock);
+			runlock(&vmxtablock);
 			poperror();
 			return rc;
 		default:

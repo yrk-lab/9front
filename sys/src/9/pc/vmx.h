@@ -89,7 +89,7 @@ struct Vmx {
 	 * process reading wait, which also runs the guest, else by kvmx.
 	 */
 	QLock run;
-	int nwait; /* wait reads in progress; under vmxtablock */
+	Ref nwait; /* wait reads in progress; up under vmxtablock */
 	int waiting; /* a wait read has run; under cmdlock */
 	int quit; /* cmdquit is on its way, it is for kvmx */
 
