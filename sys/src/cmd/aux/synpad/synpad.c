@@ -369,6 +369,14 @@ track(uchar *b, vlong now)
 		f->seen = 0;
 	}
 	p = b + (nfinger+3)/4;
+	if(debug){
+		fprint(2, "%lld fingers", now);
+		for(i = 0; i < nfinger; i++)
+			if((b[i/4] >> 2*(i%4) & 3) != 0)
+				fprint(2, " %d:%d %d,%d z%d", i, b[i/4] >> 2*(i%4) & 3,
+					p[5*i]<<4 | p[5*i+2]&15, p[5*i+1]<<4 | p[5*i+2]>>4, p[5*i+4]);
+		fprint(2, "\n");
+	}
 	for(i = 0; i < nfinger; i++, p += 5){
 		of[i] = nil;
 		on[i] = (b[i/4] >> 2*(i%4) & 3) == 1;
