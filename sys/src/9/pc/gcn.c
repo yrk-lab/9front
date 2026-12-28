@@ -410,9 +410,9 @@ count(void)
 	gc.counted = done;
 }
 
-/* microseconds the engine worked, up to the jobs seen done at the last one's end */
+/* ns the engine worked, up to the jobs seen done at the last one's end */
 uvlong
-gcbusyus(void)
+gcbusyns(void)
 {
 	static ulong khz;
 
@@ -423,7 +423,7 @@ gcbusyus(void)
 		else if(gcrd(ClkpinCntl) & 1<<1)
 			khz /= 4;
 	}
-	return gc.busy*1000/khz;
+	return gc.busy/khz*1000000 + gc.busy%khz*1000000/khz;
 }
 
 /*

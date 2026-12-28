@@ -337,7 +337,7 @@ gcn2d(Memdrawparam *par)
 static uvlong
 gcnbusy(void)
 {
-	return pg.init > 0 ? gcbusyus() : 0;
+	return pg.init > 0 ? gcbusyns() : 0;
 }
 
 /* gpushow: the screen's r, where the card has its pixels */

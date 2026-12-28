@@ -275,7 +275,7 @@ int	gcroom(int);
 void	gckick(void);
 void	gcbegin(void);
 u32int	gcfence(void);
-uvlong	gcbusyus(void);
+uvlong	gcbusyns(void);
 int	gcwait(u32int, int);
 void	gccopy(uvlong, uvlong, ulong, int);
 void	gcfill(uvlong, u32int, ulong);
