@@ -40,6 +40,17 @@ The camera's format must be an MJPG one,
 and the draw device must have
 .IR yuvdraw .
 .PP
+In poor light a camera may send fewer frames than its
+.B fps
+says, to expose each for longer.
+Where
+.B ctl
+lists
+.BR auto-exposure-priority ,
+setting that to
+.B false
+keeps the rate, and the picture may be darker.
+.PP
 The middle mouse button menu shows and allows editing the current picture settings.
 While it lists resolution, format and framerate per second,
 those must be set manually before starting

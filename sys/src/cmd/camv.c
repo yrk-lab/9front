@@ -41,9 +41,38 @@ struct Frame {
 	int w, h;
 };
 
+/*
+ * The mjpeg file, read by Nahead procs at once: the network's round
+ * trips would halve the rate of one that waits for each piece. Proc i
+ * reads the pieces i, i+Nahead, ... of the file into its slot.
+ */
+enum { Nahead = 4 };
+
+typedef struct Slot Slot;
+struct Slot {
+	uchar *p;
+	int n;		/* bytes in; 0 again once they are used */
+	int end;	/* no more will come */
+};
+
+typedef struct Ahead Ahead;
+struct Ahead {
+	QLock;
+	Rendez;
+	int fd;
+	int size;	/* of a piece */
+	int ref;
+	int next;	/* for a proc to take its number */
+	int done;
+	Slot slot[Nahead];
+	/* the user's */
+	int cur;	/* slot */
+	int pos, have;	/* in it */
+};
+
 typedef struct Reader Reader;
 struct Reader {
-	Biobuf *b;
+	Ahead *a;
 	Channel *empty, *full;	/* Frame*; a nil in full is the end */
 };
 
@@ -369,6 +398,115 @@ playyuv(void)
 }
 
 static void
+aheadfree(Ahead *a)
+{
+	int i, n;
+
+	qlock(a);
+	n = --a->ref;
+	a->done = 1;
+	rwakeupall(a);
+	qunlock(a);
+	if(n > 0)
+		return;
+	close(a->fd);
+	for(i = 0; i < Nahead; i++)
+		free(a->slot[i].p);
+	free(a);
+}
+
+static void
+aheadproc(void *v)
+{
+	Ahead *a;
+	Slot *s;
+	vlong o;
+	int i, n, m;
+
+	a = v;
+	threadsetname("ahead");
+	qlock(a);
+	i = a->next++;
+	s = &a->slot[i];
+	for(o = (vlong)i*a->size; !a->done; o += (vlong)Nahead*a->size){
+		/* a read ends where a frame does */
+		for(n = 0; n < a->size; n += m){
+			qunlock(a);
+			m = pread(a->fd, s->p + n, a->size - n, o + n);
+			qlock(a);
+			if(m <= 0){
+				s->end = 1;
+				rwakeupall(a);
+				goto Out;
+			}
+			s->n = n+m;
+			rwakeupall(a);
+		}
+		while(s->n != 0 && !a->done)
+			rsleep(a);
+	}
+Out:
+	qunlock(a);
+	aheadfree(a);
+	threadexits(nil);
+}
+
+static Ahead*
+aheadopen(char *name)
+{
+	Ahead *a;
+	int i, fd;
+
+	fd = open(name, OREAD);
+	if(fd < 0)
+		return nil;
+	a = emalloc(sizeof *a);
+	a->Rendez.l = &a->QLock;
+	a->fd = fd;
+	a->size = iounit(fd);
+	if(a->size <= 0)
+		a->size = 8192;
+	a->ref = Nahead+1;
+	for(i = 0; i < Nahead; i++)
+		a->slot[i].p = emalloc(a->size);
+	for(i = 0; i < Nahead; i++)
+		proccreate(aheadproc, a, mainstacksize);
+	return a;
+}
+
+static int
+getbyte(Ahead *a)
+{
+	Slot *s;
+
+	s = &a->slot[a->cur];
+	if(a->pos == a->have){
+		qlock(a);
+		if(a->pos == a->size){
+			s->n = 0;
+			rwakeupall(a);
+			a->cur = (a->cur+1) % Nahead;
+			a->pos = 0;
+			s = &a->slot[a->cur];
+		}
+		while(s->n == a->pos && !s->end)
+			rsleep(a);
+		a->have = s->n;
+		qunlock(a);
+		if(a->pos == a->have)
+			return -1;
+	}
+	return s->p[a->pos++];
+}
+
+/* the last byte again */
+static void
+ungetbyte(Ahead *a)
+{
+	a->pos--;
+}
+
+static void
 put(Frame *f, int c)
 {
 	if(f->n == f->max){
@@ -381,11 +519,11 @@ put(Frame *f, int c)
 }
 
 /*
- * The next whole JPEG in b. They follow each other with no length, so
+ * The next whole JPEG in a. They follow each other with no length, so
  * go from marker to marker; one that was cut short is skipped.
  */
 static int
-readjpeg(Biobuf *b, Frame *f)
+readjpeg(Ahead *a, Frame *f)
 {
 	int c, i, m, n;
 
@@ -393,7 +531,7 @@ Again:
 	f->n = 0;
 	for(m = 0; m != 0xD8; m = c){
 		do
-			c = Bgetc(b);
+			c = getbyte(a);
 		while(m != 0xFF && c >= 0 && c != 0xFF);
 		if(c < 0)
 			return -1;
@@ -403,7 +541,7 @@ Start:
 	f->w = f->h = 0;
 	put(f, 0xFF);
 	put(f, 0xD8);
-	c = Bgetc(b);
+	c = getbyte(a);
 	for(;;){
 		if(c != 0xFF){
 			if(c < 0)
@@ -411,7 +549,7 @@ Start:
 			goto Again;
 		}
 		do
-			m = Bgetc(b);
+			m = getbyte(a);
 		while(m == 0xFF);
 		if(m < 0)
 			return -1;
@@ -421,14 +559,14 @@ Start:
 		put(f, m);
 		if(m == 0xD9)
 			return 0;
-		n = Bgetc(b)<<8;
-		n |= Bgetc(b);
+		n = getbyte(a)<<8;
+		n |= getbyte(a);
 		if(n < 2)
 			goto Again;
 		put(f, n>>8);
 		put(f, n);
 		for(i = 2; i < n; i++){
-			c = Bgetc(b);
+			c = getbyte(a);
 			if(c < 0)
 				return -1;
 			put(f, c);
@@ -437,41 +575,46 @@ Start:
 			f->h = f->p[f->n-n+3]<<8 | f->p[f->n-n+4];
 			f->w = f->p[f->n-n+5]<<8 | f->p[f->n-n+6];
 		}
-		c = Bgetc(b);
+		c = getbyte(a);
 		if(m != 0xDA)
 			continue;
 		/* the picture's bits, to a marker that is not part of them */
 		while(c >= 0){
 			if(c == 0xFF){
-				c = Bgetc(b);
+				c = getbyte(a);
 				if(c != 0 && (c < 0xD0 || c > 0xD7)){
 					if(c >= 0)
-						Bungetc(b);
+						ungetbyte(a);
 					c = 0xFF;
 					break;
 				}
 				put(f, 0xFF);
 			}
 			put(f, c);
-			c = Bgetc(b);
+			c = getbyte(a);
 		}
 	}
 }
 
-/* reads ahead by a frame, as the network may take as long as decoding */
+/* keeps up with the camera; a frame that is not taken gives way to the next */
 static void
 readproc(void *v)
 {
 	Reader *r;
-	Frame *f;
+	Frame *f, *old;
 
 	r = v;
 	threadsetname("read");
-	do{
-		f = recvp(r->empty);
-		if(readjpeg(r->b, f) < 0)
-			f = nil;
-	}while(sendp(r->full, f) > 0 && f != nil);
+	f = recvp(r->empty);
+	for(;;){
+		if(readjpeg(r->a, f) < 0)
+			break;
+		old = nbrecvp(r->full);
+		sendp(r->full, f);
+		f = old != nil ? old : recvp(r->empty);
+	}
+	nbrecvp(r->full);
+	sendp(r->full, nil);
 	threadexits(nil);
 }
 
@@ -479,7 +622,7 @@ readproc(void *v)
 int
 playjpeg(void)
 {
-	static Frame frame[2];
+	static Frame frame[3];	/* one filling, one ready, one on its way to the screen */
 	static Reader r;
 	Frame *f;
 	Planes o;
@@ -487,11 +630,11 @@ playjpeg(void)
 	uchar *p;
 	int i, n, bad;
 
-	r.b = Bopen(jpegname, OREAD);
-	if(r.b == nil)
+	r.a = aheadopen(jpegname);
+	if(r.a == nil)
 		return -1;
 	r.empty = chancreate(sizeof(Frame*), nelem(frame));
-	r.full = chancreate(sizeof(Frame*), nelem(frame));
+	r.full = chancreate(sizeof(Frame*), 1);
 	for(i = 0; i < nelem(frame); i++)
 		sendp(r.empty, &frame[i]);
 	proccreate(readproc, &r, mainstacksize);
@@ -535,7 +678,7 @@ playjpeg(void)
 		freeplanes(&v);
 	free(p);
 	free(o.y);
-	Bterm(r.b);
+	aheadfree(r.a);
 	chanfree(r.empty);
 	chanfree(r.full);
 	return 0;
