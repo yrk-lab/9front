@@ -85,6 +85,7 @@ static struct {
 	Img	*img;
 	int	set;		/* the state no call changes is in the chip */
 	int	open;		/* the ring has more than the last fence */
+	uvlong	kicked;		/* when the open job last went to the engine */
 	int	slot;
 	ulong	fill;		/* bytes of the slot used */
 	u32int	slotseq[Nslot];
@@ -194,10 +195,20 @@ waitjob(u32int s)
 static int
 room(int n)
 {
-	if(gcroom(n) == 0)
-		return 0;
-	hang("the ring does not drain");
-	return -1;
+	uvlong t;
+
+	if(gcroom(n) < 0){
+		hang("the ring does not drain");
+		return -1;
+	}
+	if(gt.open){	/* a pause in a job is no busy time: it begins again */
+		t = fastticks(nil);
+		if((vlong)(t - gt.kicked) > (vlong)us2fastticks(10000)){
+			gt.kicked = t;
+			gcbegin();
+		}
+	}
+	return 0;
 }
 
 static void
@@ -206,6 +217,7 @@ openjob(void)
 	if(gt.open)
 		return;
 	gt.open = 1;
+	gt.kicked = fastticks(nil);
 	gcbegin();
 }
 
@@ -1298,6 +1310,7 @@ drawcall(Call *c, Memtriparam *p, Img **v, int nv)
 		if(v[i] != nil)
 			use(v[i]);
 	gckick();
+	gt.kicked = fastticks(nil);
 	return n;
 }
 
@@ -1561,6 +1574,7 @@ gcndraw(Memdrawparam *par)
 		gt.copied = 1;
 		use(d);
 		gckick();
+		gt.kicked = fastticks(nil);
 		d->cpu = ZR;
 		d->gpu = d->r;
 		return 1;
