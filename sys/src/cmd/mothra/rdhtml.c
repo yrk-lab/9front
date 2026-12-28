@@ -6,92 +6,34 @@
 #include "mothra.h"
 #include "html.h"
 #include "rtext.h"
+#include "fsfont.h"
 
 typedef struct Fontdata Fontdata;
 struct Fontdata{
 	char *name;
 	Font *font;
-	int space;
 }fontlist[4][4]={
 /* original */
-	"lucidasans/unicode.7", 0, 0,
-	"lucidasans/unicode.8", 0, 0,
-	"lucidasans/unicode.10", 0, 0,
-	"lucidasans/unicode.13", 0, 0,
+	"lucidasans/unicode.7", 0,
+	"lucidasans/unicode.8", 0,
+	"lucidasans/unicode.10", 0,
+	"lucidasans/unicode.13", 0,
 
-	"lucidasans/italicunicode.7", 0, 0,
-	"lucidasans/italicunicode.8", 0, 0,
-	"lucidasans/italicunicode.10", 0, 0,
-	"lucidasans/italicunicode.13", 0, 0,
+	"lucidasans/italicunicode.7", 0,
+	"lucidasans/italicunicode.8", 0,
+	"lucidasans/italicunicode.10", 0,
+	"lucidasans/italicunicode.13", 0,
 
-	"lucidasans/boldunicode.7", 0, 0,
-	"lucidasans/boldunicode.8", 0, 0,
-	"lucidasans/boldunicode.10", 0, 0,
-	"lucidasans/boldunicode.13", 0, 0,
+	"lucidasans/boldunicode.7", 0,
+	"lucidasans/boldunicode.8", 0,
+	"lucidasans/boldunicode.10", 0,
+	"lucidasans/boldunicode.13", 0,
 
-	"lucidasans/typeunicode.7", 0, 0,
-	"pelm/unicode.8", 0, 0,
-	"lucidasans/typeunicode.12", 0, 0,
-	"lucidasans/typeunicode.16", 0, 0,
+	"lucidasans/typeunicode.7", 0,
+	"pelm/unicode.8", 0,
+	"lucidasans/typeunicode.12", 0,
+	"lucidasans/typeunicode.16", 0,
 };
-
-/* the face and size at 13 of each slot, for fontsrv */
-static struct{
-	char *style;
-	int size;
-}fsfontlist[4][4]={
-	"Regular", 11,	"Regular", 13,	"Regular", 16,	"Regular", 20,
-	"Italic", 11,	"Italic", 13,	"Italic", 16,	"Italic", 20,
-	"Bold", 11,	"Bold", 13,	"Bold", 16,	"Bold", 20,
-	"Mono", 11,	"Mono", 13,	"Mono", 18,	"Mono", 24,
-};
-
-/*
- * The face style (Regular, Bold, Italic or Mono) of $font's family at
- * size, scaled by $font's size over 13, when $font is served by
- * fontsrv(4) (/mnt/font/FamilyRegular/13a/font); nil if it isn't or
- * the face isn't there.  Bold and Italic fall back to $font's face.
- */
-static char*
-fsfont(char *style, int size)
-{
-	static char *dir, *fam, *aa;
-	static int base, tried;
-	char *s, *e, *name;
-	int n;
-
-	if(!tried){
-		tried = 1;
-		if((s = getenv("font")) == nil)
-			return nil;
-		if(strncmp(s, "/mnt/font/", 10) == 0
-		&& (e = strchr(s+10, '/')) != nil
-		&& (n = strtol(e+1, &aa, 10)) > 0
-		&& (*aa == '/' || strncmp(aa, "a/", 2) == 0)){
-			dir = smprint("%.*s", (int)(e-(s+10)), s+10);
-			aa = *aa == 'a' ? "a" : "";
-			base = n;
-			fam = strdup(dir);
-			n = strlen(fam);
-			if(n > 7 && strcmp(fam+n-7, "Regular") == 0)
-				fam[n-7] = 0;
-		}
-		free(s);
-	}
-	if(dir == nil)
-		return nil;
-	size = (size*base + 6)/13;
-	if(strcmp(style, "Regular") == 0)
-		name = smprint("/mnt/font/%s/%d%s/font", dir, size, aa);
-	else
-		name = smprint("/mnt/font/%s%s/%d%s/font", fam, style, size, aa);
-	if(name != nil && access(name, AREAD) == 0)
-		return name;
-	free(name);
-	if(strcmp(style, "Bold") == 0 || strcmp(style, "Italic") == 0)
-		return fsfont("Regular", size*13/base);
-	return nil;
-}
 
 static struct{
 	char *prefix;
@@ -103,26 +45,21 @@ static struct{
 	{"ftp://", 6},
 };
 
-Font *pl_whichfont(int f, int s, int *space){
-	char name[NNAME], *fs;
+Font *pl_whichfont(int f, int s){
+	static int fssize[4] = {11, 13, 16, 20};
+	char name[NNAME];
 
 	assert(f >= 0 && f < 4);
 	assert(s >= 0 && s < 4);
 
 	if(fontlist[f][s].font==0){
-		if((fs=fsfont(fsfontlist[f][s].style, fsfontlist[f][s].size))!=nil){
-			fontlist[f][s].font=openfont(display, fs);
-			free(fs);
-		}
+		fontlist[f][s].font=fsfont(f, fssize[s]);
 		if(fontlist[f][s].font==0){
 			snprint(name, sizeof(name), "/lib/font/bit/%s.font", fontlist[f][s].name);
 			fontlist[f][s].font=openfont(display, name);
 		}
 		if(fontlist[f][s].font==0) fontlist[f][s].font=font;
-		fontlist[f][s].space=stringwidth(fontlist[f][s].font, "0");
 	}
-	if(space)
-		*space = fontlist[f][s].space;
 	return fontlist[f][s].font;
 }
 
@@ -130,7 +67,7 @@ void getfonts(void){
 	int f, s;
 	for(f=0;f!=4;f++)
 		for(s=0;s!=4;s++)
-			pl_whichfont(f, s, nil);
+			pl_whichfont(f, s);
 }
 void pl_pushstate(Hglob *g, int t){
 	++g->state;
@@ -171,7 +108,7 @@ int strtolength(Hglob *g, int dir, char *str){
 	if(cistrstr(str, "%"))
 		return 0;
 	if(cistrstr(str, "em")){
-		p=stringsize(pl_whichfont(g->state->font, g->state->size, nil), "M");
+		p=stringsize(pl_whichfont(g->state->font, g->state->size), "M");
 		return floor(f*((dir==HORIZ) ? p.x : p.y));
 	}
 	return floor(f);
@@ -194,11 +131,12 @@ void pl_htmloutput(Hglob *g, int nsp, char *s, Field *field){
 		return;
 	}
 	voff = 0;
-	f=pl_whichfont(g->state->font, g->state->size, &space);
+	space=PL_SPACE;
+	f=pl_whichfont(g->state->font, g->state->size);
 	if(g->state->sub){
 		voff = g->state->sub * f->ascent / 2;
 		g->state->size = SMALL;
-		f=pl_whichfont(g->state->font, g->state->size, &space);
+		f=pl_whichfont(g->state->font, g->state->size);
 	}
 	indent=g->state->margin;
 	if(g->para){
@@ -224,7 +162,6 @@ void pl_htmloutput(Hglob *g, int nsp, char *s, Field *field){
 		ap->height=g->state->height;
 		ap->field=field;
 	}
-	if(space<0) space=0;
 	if(indent<0) indent=0;
 	if(g->state->pre && s[0]=='\t'){
 		space=0;
