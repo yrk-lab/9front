@@ -60,7 +60,8 @@ struct Wht
 	 * acknowledge them, or 0.  when set, the driver may send the
 	 * QoS data for a node in batches while wn->txba.win isn't 0,
 	 * reports each batch with wifitxagg and frames sent alone with
-	 * wifitxdone, and calls wifitxbar when it gave up on one.
+	 * wifitxdone, and calls wifitxbar when it gave up on one or
+	 * more before the given sequence number.
 	 */
 	int	txba;
 };

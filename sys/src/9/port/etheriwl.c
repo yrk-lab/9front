@@ -533,6 +533,7 @@ struct TXQ
 	/* for batches: b[i] has sequence number i mod Ntx */
 	int	open;
 	int	ssn;		/* of the first of the n frames */
+	int	token;		/* session it was opened for */
 	ulong	time;		/* of the last progress */
 	uchar	sent[Ntx];	/* was part of a batch */
 
@@ -3969,15 +3970,19 @@ aggopen(Ctlr *ctlr, int ssn, int win)
 }
 
 /*
- * have the batch queue ready for a frame with sequence number seq,
- * or closed when the ap doesn't do block-ack.
+ * have the batch queue ready for frame b, or closed when the ap
+ * doesn't do block-ack.
  */
 static char*
-aggready(Ctlr *ctlr, Wnode *wn, int seq)
+aggready(Ctlr *ctlr, Wnode *wn, Block *b)
 {
 	char *err;
+	Wifipkt *w;
 	TXQ *q;
-	int ok;
+	int ok, seq;
+
+	w = (Wifipkt*)b->rp;
+	seq = (w->seq[0] | w->seq[1]<<8)>>4;
 
 	q = &ctlr->agg;
 	ilock(ctlr);
@@ -3993,7 +3998,16 @@ aggready(Ctlr *ctlr, Wnode *wn, int seq)
 		return err;
 	if(wn->txba.win == 0)
 		return nil;
-	return aggopen(ctlr, seq, wn->txba.win);
+	if((err = aggopen(ctlr, seq, wn->txba.win)) != nil)
+		return err;
+	if(q->token == wn->txba.token){
+		/* not the first time in this session: some frames were lost */
+		ilock(ctlr);
+		wifitxbar(ctlr->wifi, b, seq);
+		iunlock(ctlr);
+	}
+	q->token = wn->txba.token;
+	return nil;
 }
 
 static int
@@ -4533,7 +4547,7 @@ Broken:
 			goto Broken;
 		flags |= TFlagLinkq;
 		if((w->fc[0] & 0xfc) == 0x88){
-			if(aggready(ctlr, wn, (w->seq[0] | w->seq[1]<<8)>>4) != nil)
+			if(aggready(ctlr, wn, b) != nil)
 				goto Broken;
 			if(ctlr->agg.open)
 				qid = Aggqid;
