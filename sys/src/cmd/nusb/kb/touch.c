@@ -626,8 +626,8 @@ touchpad(Fingers *f, Slots *p)
 	}
 	t->on = on;
 	if(debug)
-		fprint(2, "pad: %lld ms %d fingers, click %d, down %d most %d b %d d %d %d\n",
-			now, n, click, t->down, t->most, t->b, dx, dy);
+		fprint(2, "pad: %lld ms %d fingers, click %d, down %d most %d b %d d %d %d drag %d\n",
+			now, n, click, t->down, t->most, t->b, dx, dy, t->fid);
 
 	/* the pad's own button */
 	if(click && !t->click){

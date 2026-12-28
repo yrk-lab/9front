@@ -427,6 +427,8 @@ track(uchar *b, vlong now)
 		f->x = x[i];
 		f->y = y[i];
 		f->t = now;
+		if(debug)
+			fprint(2, "%lld finger %d is %d\n", now, i, (int)(f - finger));
 	}
 	held = 0;
 	for(f = finger; f < finger+nelem(finger); f++)
