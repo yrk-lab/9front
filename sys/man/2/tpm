@@ -1,0 +1,100 @@
+.TH TPM 2
+.SH NAME
+tpmopen, tpmclose, tpmseal, tpmunseal, tpmstate \- keep secrets with the trusted platform module
+.SH SYNOPSIS
+.B #include <u.h>
+.br
+.B #include <libc.h>
+.br
+.B #include <tpm.h>
+.PP
+.ta \w'\fLchar*  'u
+.B
+Tpm*	tpmopen(void)
+.PP
+.B
+void	tpmclose(Tpm *t)
+.PP
+.B
+int	tpmseal(Tpm *t, char *pin, void *data, int ndata,
+.br
+.B
+	    uchar *blob, int nblob)
+.PP
+.B
+int	tpmunseal(Tpm *t, char *pin, uchar *blob, int nblob,
+.br
+.B
+	    void *data, int ndata)
+.PP
+.B
+char*	tpmstate(Tpm *t, char *s, char *e)
+.PP
+.B
+extern char Etpmpin[];
+.SH DESCRIPTION
+These routines encrypt small secrets such that only the
+.IR tpm (3)
+of the same machine can decrypt them.
+They work the same with versions 1.2 and 2.0 of the chip.
+.PP
+.I Tpmopen
+opens the device, waiting up to half a minute
+while another program has it.
+Every other program has to wait until
+.IR tpmclose ,
+so it should follow soon.
+.PP
+.I Tpmseal
+encrypts
+.I ndata
+bytes of
+.IR data ,
+at most
+.BR Tpmmaxdata ,
+and returns the length of the result, which it puts in
+.IR blob .
+.B Tpmmaxblob
+bytes are always enough.
+If
+.I pin
+is neither nil nor empty, it is needed to get the data back.
+On a chip of version 1.2 that nobody has used,
+.I tpmseal
+first takes ownership of it, which can take a minute.
+.PP
+.I Tpmunseal
+decrypts
+.I blob
+and returns the length of what it puts in
+.IR data .
+.PP
+.I Tpmstate
+prints lines that describe the chip to
+.IR s ,
+which ends at
+.IR e ,
+in the manner of
+.I seprint
+in
+.IR print (2).
+.SH SOURCE
+.B /sys/src/libtpm
+.SH SEE ALSO
+.IR authsrv (2),
+.IR tpm (3),
+.IR tpm (8)
+.SH DIAGNOSTICS
+.I Tpmopen
+returns nil,
+.I tpmseal
+and
+.I tpmunseal
+return \-1 on error and set
+.IR errstr .
+After a wrong pin it is
+.BR Etpmpin .
+.SH BUGS
+A chip of version 2.0 gets the pin in the clear,
+and both versions return the data in the clear,
+so someone who taps the wires of a separate chip can read them.
