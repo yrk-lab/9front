@@ -56,6 +56,7 @@ getcmdstr(void)
 	static ulong timekey = 0;
 	ulong tracktm = 0;
 	Dir *dir;
+	static char buf[32];
 
 	if(track){
 		if(timekey == 0)
@@ -70,7 +71,9 @@ getcmdstr(void)
 		e = event(&ev);
 		if(resized){
 			resized = 0;
-			return "p";
+			/* the window may be on another monitor: new scale and fonts */
+			snprint(buf, sizeof buf, "m%g", mag);
+			return buf;
 		}
 		if ((e & Emouse) && ev.mouse.buttons) {
 			mouse = ev.mouse;

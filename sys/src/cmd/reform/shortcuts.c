@@ -136,12 +136,12 @@ steplight(int d)
 	char b[1024], *p;
 	int f, n;
 
+	if(rivaitem("/dev/wsys/bar/brightness/ctl", "%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
+		return;
 	if(light >= 0){
 		fprint(light, "lcd %+d", d);
 		return;
 	}
-	if(rivaitem("/dev/wsys/bar/brightness/ctl", "%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
-		return;
 	if((f = open("/dev/vgactl", ORDWR)) < 0 && (f = open("#v/vgactl", ORDWR)) < 0)
 		return;
 	if((n = pread(f, b, sizeof(b)-1, 0)) > 0){

@@ -201,6 +201,7 @@ struct Nvrsafe
 
 extern	uchar	nvcsum(void*, int);
 extern	int	readnvram(Nvrsafe*, int);
+extern	int	nvramdev(vlong*, int*);
 extern	char*	readcons(char*, char*, int);
 
 /*

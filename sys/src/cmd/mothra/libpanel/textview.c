@@ -19,6 +19,7 @@ struct Textview{
 	Rtext *hitword;			/* text to hilite */
 	Rtext *hitfirst;		/* first word in range select */
 	int twid;			/* text width (visible) */
+	int dpi;			/* the fonts follow it */
 	int thgt;			/* text height (total) */
 	int maxwid;			/* width of longest line */
 	Point minsize;			/* smallest acceptible window size */
@@ -49,8 +50,9 @@ void pl_drawtextview(Panel *p){
 	tp=p->data;
 	r=pl_outline(p->b, p->r, TUP);
 	twid=r.max.x-r.min.x;
-	if(twid!=tp->twid){
+	if(twid!=tp->twid || display->dpi!=tp->dpi){
 		tp->twid=twid;
+		tp->dpi=display->dpi;
 		size=pl_rtfmt(tp->text, tp->twid);
 		p->scr.size.x=tp->maxwid=size.x;
 		p->scr.size.y=tp->thgt=size.y;

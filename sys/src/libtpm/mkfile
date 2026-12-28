@@ -1,0 +1,13 @@
+</$objtype/mkfile
+
+LIB=/$objtype/lib/libtpm.a
+OFILES=\
+	tpm.$O\
+	tpm12.$O\
+	tpm20.$O\
+
+HFILES=\
+	/sys/include/tpm.h\
+	impl.h\
+
+</sys/src/cmd/mksyslib

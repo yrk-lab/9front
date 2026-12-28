@@ -16,6 +16,11 @@ The exported filesystem is a two-level hierarchy:
 
 Sizes can be synthesized on demand: walking to (for example) `19a` will generate that size if possible.
 
+A character that a font lacks comes from another TrueType or OpenType font in
+the map: from the font's own family if it can, else from the font most like it.
+There is nothing to configure. `fontmix.c` does the choosing; it needs only
+FreeType, and other programs can take a copy of it and `fontmix.h`.
+
 ## Usage
 
 ```sh
@@ -60,6 +65,8 @@ The file is line-oriented. It supports either:
 Lines may include comments (`# ...`) when the `#` is at the start of the line or preceded by whitespace.
 
 This repo includes an example map file at `lib/fontsrv`, and the top-level `mkfile` installs it as `/sys/lib/fontsrv.map`.
+
+It has the standard PostScript names (`Times-Roman`, `Helvetica-Bold`, ...) and `serif`, `sans` and `mono`, each alone and with `-Italic`, `-Bold` and `-BoldItalic`. `sans` and `mono` are the Go fonts: remove the `#` before them where these are installed.
 
 ## Build (Plan 9 mk)
 

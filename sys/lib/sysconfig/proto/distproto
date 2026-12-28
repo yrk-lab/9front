@@ -27,6 +27,8 @@ lib	d775
 	font	d775
 		bit	d775
 			+
+		ttf	d775
+			+
 	image	d775
 		filter	d775
 			+

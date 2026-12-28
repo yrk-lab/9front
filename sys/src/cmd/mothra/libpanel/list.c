@@ -12,6 +12,7 @@ struct List{
 	int sel;			/* index of hilited item */
 	int len;			/* # of items in list */
 	Rectangle listr;
+	int nlist;		/* # of items to have room for */
 	Point minsize;
 	int buttons;
 };
@@ -138,8 +139,11 @@ void pl_typelist(Panel *g, Rune c){
 	USED(g, c);
 }
 Point pl_getsizelist(Panel *p, Point children){
+	List *lp;
 	USED(children);
-	return pl_boxsize(((List *)p->data)->minsize, p->state);
+	lp=p->data;
+	lp->minsize.y=lp->nlist*font->height;	/* it follows the dpi */
+	return pl_boxsize(lp->minsize, p->state);
 }
 void pl_childspacelist(Panel *g, Point *ul, Point *size){
 	USED(g, ul, size);
@@ -158,6 +162,7 @@ void plinitlist(Panel *v, int flags, char *(*gen)(Panel *, int), int nlist, void
 	v->childspace=pl_childspacelist;
 	lp->gen=gen;
 	lp->hit=hit;
+	lp->nlist=nlist;
 	max=0;
 	for(lp->len=0;str=gen(v, lp->len);lp->len++){
 		wid=stringwidth(font, str);
@@ -165,7 +170,7 @@ void plinitlist(Panel *v, int flags, char *(*gen)(Panel *, int), int nlist, void
 	}
 	if(flags&(FILLX|EXPAND)){
 		for(lp->len=0;gen(v, lp->len);lp->len++);
-		lp->minsize=Pt(0, nlist*font->height);
+		lp->minsize=Pt(0, 0);
 	}
 	else{
 		max=0;
@@ -173,7 +178,7 @@ void plinitlist(Panel *v, int flags, char *(*gen)(Panel *, int), int nlist, void
 			wid=stringwidth(font, str);
 			if(wid>max) max=wid;
 		}
-		lp->minsize=Pt(max, nlist*font->height);
+		lp->minsize=Pt(max, 0);
 	}
 	lp->sel=-1;
 	lp->lo=0;

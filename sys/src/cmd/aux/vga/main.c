@@ -672,7 +672,7 @@ chanstr[32+1] = {
 static void
 usage(void)
 {
-	fprint(2, "usage: aux/vga [ -BcdDilpvV ] [ -b bios-id ] [ -m monitor ] [ -x db ] [ -t tilt ] [ mode [ virtualsize ] ]\n");
+	fprint(2, "usage: aux/vga [ -BcdDilLpvV ] [ -b bios-id ] [ -m monitor ] [ -x db ] [ -t tilt ] [ mode [ virtualsize ] ]\n");
 	exits("usage");
 }
 
@@ -708,10 +708,11 @@ main(int argc, char** argv)
 {
 	char *bios, buf[256], sizeb[256], *p, *vsize, *psize, *tilt, *mode;
 	char *type, *vtype, *sel, *sub;
-	int virtual, len, i, dpi, dpi2, ok, ra[4], rb[4];
+	int virtual, len, i, dpi, dpi2, ok, ra[4], rb[4], Lflag;
 	Ctlr *ctlr;
 	Vga *vga;
 
+	Lflag = 0;
 	fmtinstall('H', encodefmt);
 	Binit(&stdout, 1, OWRITE);
 
@@ -745,6 +746,9 @@ main(int argc, char** argv)
 		break;
 	case 'l':
 		lflag = 1;
+		break;
+	case 'L':
+		Lflag = 1;
 		break;
 	case 'm':
 		type = EARGF(usage());
@@ -829,6 +833,13 @@ main(int argc, char** argv)
 			vga->ctlr = &generic;
 			vga->link = &generic;
 		}
+
+	if(Lflag){
+		for(ctlr = vga->link; ctlr; ctlr = ctlr->link)
+			if(ctlr->relink != nil)
+				(*ctlr->relink)(vga, ctlr);
+		exits(0);
+	}
 
 	trace("main->snarf\n");
 	for(ctlr = vga->link; ctlr; ctlr = ctlr->link){
