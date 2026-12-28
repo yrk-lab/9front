@@ -1,6 +1,6 @@
 .TH PUSHTLS 2
 .SH NAME
-pushtls, tlsClient, tlsServer, initThumbprints, freeThumbprints, okThumbprint, okCertificate, readcert, readcertchain \- attach TLS1 or SSL3 encryption to a communication channel
+pushtls, tlsClient, tlsServer, initThumbprints, freeThumbprints, okThumbprint, okCertificate, inittrust, freetrust, oktrust, readcert, readcertchain, freecertchain \- attach TLS1 or SSL3 encryption to a communication channel
 .SH SYNOPSIS
 .B #include <u.h>
 .br
@@ -26,7 +26,10 @@ int	tlsServer(int fd, TLSconn *conn)
 uchar *readcert(char *filename, int *pcertlen)
 .PP
 .B
-PEMchain *readcertchain(char *filename)
+PEMChain *readcertchain(char *filename)
+.PP
+.B
+void	freecertchain(PEMChain *chain)
 .PP
 .B
 Thumbprint *initThumbprints(char *ok, char *crl, char *tag)
@@ -39,6 +42,15 @@ int	okThumbprint(uchar *hash, int len, Thumbprint *table)
 .PP
 .B
 int	okCertificate(uchar *cert, int len, Thumbprint *table)
+.PP
+.B
+Trust	*inittrust(char *ca, char *ok, char *bad)
+.PP
+.B
+void	freetrust(Trust *trust)
+.PP
+.B
+int	oktrust(PEMChain *chain, char *host, Trust *trust)
 .SH DESCRIPTION
 Transport Layer Security (TLS) comprises a record layer protocol,
 doing message digesting and encrypting in the kernel,
@@ -113,6 +125,7 @@ typedef struct TLSconn {
 	char	*sessionConst;	/* opt IN  session constant */
 	char	*serverName;	/* opt IN  server name */
 	char	*pskID;		/* opt IN  pre-shared key ID */
+	Trust	*trust;		/* opt IN  what to trust the server by */
 } TLSconn;
 .EE
 .PP
@@ -133,7 +146,10 @@ is freed and a freshly allocated copy of the remote's certificate
 is returned in
 .IR conn ,
 to be checked by the caller
-according to its needs.
+according to its needs,
+unless
+.IB conn ->trust
+is set (see below).
 One way to check the remote certificate is to use
 .I initThumbprints
 and
@@ -142,6 +158,59 @@ which allocate and free, respectively, a table of hashes
 from files of known trusted and revoked certificates.
 .I okThumbprint
 confirms that a particular hash is in the table.
+.PP
+If
+.IB conn ->trust
+is not nil,
+.I tlsClient
+itself checks the server's certificates, before sending it
+anything secret, and fails if they are not good.
+.I Inittrust
+makes a
+.B Trust
+from up to three files, any of which can be nil:
+.TP
+.I ca
+certificates of certificate authorities (CAs), in PEM format.
+.TP
+.I ok
+thumbprints (see
+.IR thumbprint (6))
+of servers to accept as they are, whatever the name and the date.
+.TP
+.I bad
+thumbprints of public keys never to accept,
+be they a server's or a CA's.
+The thumbprint of a whole certificate is not enough:
+its holder can encode it differently.
+.PP
+.I Inittrust
+returns nil if
+.I ca
+has no certificates or another file can't be parsed.
+The other two need not exist.
+.I Freetrust
+frees what it returned.
+.PP
+The server's certificate is good if it is listed in
+.IR ok ,
+or if it is for
+.IB conn ->serverName\fR,
+a DNS name or an IP address,
+and a chain of valid certificates leads from it to one of the CAs
+(see
+.I X509verifychain
+in
+.IR rsa (2)).
+.I Oktrust
+is this check by itself,
+of the first certificate in
+.IR chain ;
+the others are those the server sent along.
+It returns 1 if the certificate is good, else 0 and sets
+.IR errstr .
+With a pre-shared key, a server need not send a certificate,
+and then there is nothing to check.
 .PP
 .I TlsClient
 will optionally compute a session key for use
@@ -213,6 +282,19 @@ known to the client.
 is not required for the ongoing conversation and may
 be freed by the application whenever convenient.
 .SH EXAMPLES
+Start the client half of TLS with a server certified by a CA:
+.IP
+.EX
+conn = (TLSconn*)mallocz(sizeof *conn, 1);
+conn->serverName = "9front.org";
+conn->trust = inittrust("/sys/lib/tls/ca.pem", nil, nil);
+if(conn->trust == nil)
+	sysfatal("inittrust: %r");
+if((fd = tlsClient(fd, conn)) < 0)
+	sysfatal("tlsClient: %r");
+\fI...application begins...\fP
+.EE
+.PP
 Start the client half of TLS and check the remote certificate:
 .IP
 .EX
@@ -237,6 +319,9 @@ fd = tlsServer(fd, conn);
 .TP 
 .B /sys/lib/tls
 thumbprints of trusted services
+.TP
+.B /sys/lib/tls/ca.pem
+certificates of well-known CAs
 .TP 
 .B /sys/lib/ssl
 PEM certificate files
@@ -246,6 +331,7 @@ PEM certificate files
 .B /sys/src/libsec/port
 .SH "SEE ALSO"
 .IR dial (2),
+.IR rsa (2),
 .IR tls (3),
 .IR factotum (4),
 .IR thumbprint (6)
@@ -267,6 +353,8 @@ and
 pointers in the
 .IR TLSconn
 structure have to be freed by the caller.
+.PP
+Certificates that were revoked are not noticed.
 .PP
 Note that in the TLS protocol
 .I sessionID

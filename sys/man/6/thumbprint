@@ -22,6 +22,17 @@ By convention, these lists are stored as files in
 .B /sys/lib/tls/
 and protected by normal file system permissions.
 .PP
+Some applications, such as
+.IR webfs (4),
+also accept a server when a certificate authority vouches for its name.
+Those authorities are the ones in
+.BR /sys/lib/tls/ca.pem ,
+the list Mozilla maintains.
+The script
+.B /sys/lib/tls/update
+fetches a new
+.BR ca.pem .
+.PP
 Such a thumbprint file comprises lines made up of
 attribute/value pairs of the form
 .IB attr = value
