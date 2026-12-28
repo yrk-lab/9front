@@ -179,7 +179,7 @@ dataiq(Wifi *wifi, Block *b)
 	hdrlen = wifihdrlen((Wifipkt*)b->rp);
 	if(BLEN(b) < hdrlen)
 		goto drop;
-	b->flag &= ~Btimestamp;
+	b->flag &= ~(Btimestamp|Brssi);
 	memmove(&h, b->rp, hdrlen < sizeof(h) ? hdrlen : sizeof(h));
 	q = qosctl((Wifipkt*)b->rp);
 	b->rp += hdrlen;
@@ -407,7 +407,9 @@ nodelookup(Wifi *wifi, uchar *bssid, int new)
 
 /*
  * the signal in dBm of a frame the driver is about to pass
- * to wifiiq, for the node that sent it
+ * to wifiiq, for the node that sent it.  a node not known yet
+ * is made by wifiproc, which finds the signal in the byte before
+ * the timestamp.
  */
 void
 wifirssi(Wifi *wifi, Block *b, int rssi)
@@ -420,8 +422,13 @@ wifirssi(Wifi *wifi, Block *b, int rssi)
 	w = (Wifipkt*)b->rp;
 	if((w->fc[0] & 0x0c) == 0x04)	/* control */
 		return;
-	if((wn = nodelookup(wifi, w->a2, 0)) == nil)
+	if((wn = nodelookup(wifi, w->a2, 0)) == nil){
+		if(b->rp - b->base >= 9){
+			b->rp[-9] = rssi;
+			b->flag |= Brssi;
+		}
 		return;
+	}
 	if(wn->rssi == 0)
 		wn->rssi = rssi;
 	else
@@ -1040,7 +1047,7 @@ rxdata(Wifi *wifi, Wnode *wn, Block *b)
 			return;
 		}
 	}
-	b->flag &= ~Btimestamp;
+	b->flag &= ~(Btimestamp|Brssi);
 	if((w->fc[0] & 0x0c) == 0x08)
 		dataiq(wifi, b);
 	else
@@ -1348,6 +1355,8 @@ wifiproc(void *arg)
 			wn->lastseen = MACHP(0)->ticks;
 			if(b->flag & Btimestamp)
 				wn->rs = getts(b->rp - 8);
+			if((b->flag & Brssi) && wn->rssi == 0)
+				wn->rssi = (schar)b->rp[-9];
 			b->rp += wifihdrlen(w);
 			recvbeacon(wifi, wn, b->rp, BLEN(b));
 
@@ -1519,7 +1528,7 @@ Scan:
 		wifiprobe(wifi, &wnscan);
 	Wait:
 		do {
-			tsleep(&up->sleep, return0, 0, wnscan.channel > 14 ? 120 : 200);
+			tsleep(&up->sleep, return0, 0, wnscan.channel > 14 ? 150 : 200);
 			now = MACHP(0)->ticks;
 		} while(TK2MS(now-wifi->lastauth) < 1000);
 	}

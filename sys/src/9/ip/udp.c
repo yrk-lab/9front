@@ -464,7 +464,7 @@ Noconv:
 		if(ucb->headers == 0){
 			uchar srcip[IPaddrlen];
 
-			switch(ipforme(f, laddr)){
+			switch(ipaccept(f, ifc, laddr)){
 			default:
 				goto Noconv;
 			case Runi:

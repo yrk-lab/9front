@@ -183,6 +183,7 @@ struct Wifipkt
 
 enum {
 	Btimestamp = 1<<15,
+	Brssi = 1<<14,
 };
 
 Wifi *wifiattach(Ether *ether, void (*transmit)(Wifi*, Wnode*, Block*));
