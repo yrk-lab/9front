@@ -1,0 +1,57 @@
+.TH TFONT 1
+.SH NAME
+tfont \- turn letters into Unicode's styled ones and back
+.SH SYNOPSIS
+.B tfont
+.I style
+.SH DESCRIPTION
+.I Tfont
+copies its standard input to its standard output with the letters,
+and where the style has them the digits and Greek letters,
+replaced by the ones Unicode has for the
+.IR style :
+.TP
+.B B I BI
+bold, italic and bold italic, with serifs
+.PD 0
+.TP
+.B H HB HI HX
+plain, bold, italic and bold italic, without serifs
+.TP
+.B L
+monospaced
+.TP
+.B Sc Sb
+script and bold script
+.TP
+.B F FB
+Fraktur and bold Fraktur
+.TP
+.B DS
+double-struck
+.TP
+.B LC
+digits of a segmented display
+.TP
+.B R
+back to plain letters and digits, from any of the above
+.PD
+.PP
+.IR Man (1)
+writes bold, italic and literal text in such letters.
+To make them plain in
+.IR acme (1),
+select the text and run
+.B "|tfont R"
+in the window's tag; in
+.IR sam (1)
+it is a command; and
+.IR rio (1)
+has
+.B unformat
+in its menu.
+.SH SOURCE
+.B /rc/bin/tfont
+.SH "SEE ALSO"
+.IR tr (1),
+.IR fontsrv (4)
