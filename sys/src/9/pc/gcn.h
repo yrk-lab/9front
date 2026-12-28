@@ -214,7 +214,8 @@ struct Gcn {
 	/* offsets in card memory, where the CPU reaches it */
 	ulong	ring;
 	ulong	nring;		/* words, a power of 2 */
-	ulong	gart;		/* the table, Gartsize/512 bytes */
+	ulong	gart;		/* the table, of 8 bytes a page */
+	ulong	ngart;		/* pages of 4096 bytes */
 	ulong	scratch;	/* a page for what must point somewhere */
 	ulong	work;		/* from here on, gcntri.c's */
 
@@ -230,7 +231,6 @@ struct Gcn {
 extern Gcn gc;
 
 enum {
-	Gartsize	= 256*1024*1024,
 	/* a table entry's bits */
 	Gvalid		= 1<<0,
 	Gsystem		= 1<<1,	/* the machine's memory, not the card's */
@@ -267,7 +267,7 @@ void	gcnstop(void);
 void	gcndump(char*);
 void	gcflush(void);
 void	gcinval(void);
-uvlong	gcgart(ulong);
+uvlong	gcgart(uvlong);
 void	gcmap(ulong, uvlong, ulong);
 void	gcmapped(void);
 void	gcemit(u32int);

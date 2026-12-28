@@ -90,7 +90,7 @@ mcload(Fw *f)
 
 /*
  * The card's memory is where the BIOS put it, at gc.base, and physical
- * to every unit. After its end come Gartsize bytes that a table of
+ * to every unit. After its end come gc.ngart pages that a table of
  * 64-bit entries at gc.gart maps, a page each, to the machine's memory.
  */
 static void
@@ -117,14 +117,14 @@ mcinit(void)
 	gcwr(HdpNonsurfsize, 0x3fffffff);
 	gcwr(HdpFlush, 1);
 
-	for(i = 0; i < Gartsize/4096*2; i++)
+	for(i = 0; i < gc.ngart*2; i++)
 		gcvwr(gc.gart + 4*i, 0);
 	gcflush();
 	gcwr(VmL2Cntl, 1<<19 | 7<<15 | 1<<10 | 1<<9 | 1<<1 | 1<<0);
 	gcwr(VmL2Cntl2, 3);
 	gcwr(VmL2Cntl3, 1<<20 | 4<<15 | 4);
 	gcwr(VmCtx0Start, gcgart(0)>>12);
-	gcwr(VmCtx0End, (gcgart(Gartsize)-1)>>12);
+	gcwr(VmCtx0End, (gcgart(gc.ngart*4096ULL)-1)>>12);
 	gcwr(VmCtx0Base, (gc.base+gc.gart)>>12);
 	gcwr(VmCtx0Dflt, (gc.base+gc.scratch)>>12);
 	gcwr(VmCtx0Cntl2, 0);
@@ -136,7 +136,7 @@ mcinit(void)
 
 /* the card's address of byte o of what the table maps */
 uvlong
-gcgart(ulong o)
+gcgart(uvlong o)
 {
 	return gc.base + gc.size + o;
 }
@@ -149,10 +149,7 @@ gcmap(ulong i, uvlong pa, ulong bits)
 	gcvwr(gc.gart + 8*i+4, pa>>32);
 }
 
-/*
- * After gcmap's. The card forgets what it read of the table only some
- * time later: a page used again before that would still be the old one.
- */
+/* after gcmap's; the card forgets what it read of the table a little later */
 void
 gcmapped(void)
 {

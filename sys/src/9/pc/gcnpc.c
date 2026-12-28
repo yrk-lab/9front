@@ -26,6 +26,8 @@ extern uvlong (*gpubusy)(void);
 extern int gpu2d;
 extern VGAcur vgagcncur;
 
+#define	Npage	((ulong)((uintptr)-KZERO/BY2PG))
+
 enum {
 	/*
 	 * Card memory that the CPU reaches: the first 64 MB are
@@ -35,8 +37,6 @@ enum {
 	Worksz	= 32*MB,
 	Ringsz	= 256*1024,		/* bytes */
 	Rowsroom	= 64,		/* rows a time in the ring */
-	Mapmax	= 32*MB,		/* bytes of memory mapped a time */
-	Npage	= Gartsize/BY2PG,
 	Maxreset	= 3,	/* close together, then off */
 	Resetgap	= 60,	/* seconds after which a reset is forgotten */
 };
@@ -56,7 +56,6 @@ static struct {
 	uchar	*vram;		/* card memory from Work on */
 	uvlong	bar;		/* where the machine sees card memory */
 	u32int	*seq;		/* the page the card writes its jobs' numbers to */
-	ulong	page;		/* the next of the card's table to use */
 	Fw	fw[Nfw];
 	int	resets;
 	uvlong	lastreset;
@@ -104,27 +103,6 @@ gctime(ulong o)
 	return *(volatile uvlong*)((uchar*)pg.seq + o);
 }
 
-/* n bytes of memory at a, where the card sees them */
-static uvlong
-mapped(uchar *a, ulong n)
-{
-	uintptr p, e;
-	ulong i, first;
-
-	p = (uintptr)a & ~(uintptr)(BY2PG-1);
-	e = (uintptr)a + n;
-	if(pg.page + (e-p+BY2PG-1)/BY2PG > Npage){
-		gcnidle();	/* those before are used no more */
-		pg.page = 1;
-	}
-	first = pg.page;
-	for(i = first; p < e; p += BY2PG)
-		gcmap(i++, PADDR((void*)p), Gvalid|Gsystem|Gsnoop|Gread|Gwrite);
-	pg.page = i;
-	gcmapped();
-	return gcgart(first*BY2PG) + ((uintptr)a & BY2PG-1);
-}
-
 /*
  * rows rows of n bytes from memory to the card, or back, put in the
  * ring; the memory must stay as it is until that job is done.
@@ -133,29 +111,25 @@ static int
 rowcopy(uvlong c, ulong cpitch, uchar *p, ulong pitch, ulong n, int rows, int up)
 {
 	uvlong m;
-	int i, k;
+	int i;
 
+	if((uintptr)p < KZERO)
+		return -1;
 	c += gc.base;
+	m = gcgart(PADDR(p));
 	if(n == pitch && n == cpitch){	/* one block */
 		n *= rows;
-		pitch = cpitch = n;
 		rows = 1;
 	}
-	for(; rows > 0; rows -= k){
-		k = rows;
-		if(k > 1 && k*(uvlong)pitch > Mapmax)
-			k = pitch > Mapmax ? 1 : Mapmax/pitch;
-		m = mapped(p, (k-1)*pitch + n);
-		for(i = 0; i < k; i++){
-			if(i % Rowsroom == 0 && gcroom(Rowsroom*6 + 64) < 0)
-				return -1;
-			if(up)
-				gccopy(c + i*(uvlong)cpitch, m + i*(uvlong)pitch, n, i == k-1);
-			else
-				gccopy(m + i*(uvlong)pitch, c + i*(uvlong)cpitch, n, i == k-1);
-		}
-		c += k*(uvlong)cpitch;
-		p += k*(uvlong)pitch;
+	for(i = 0; i < rows; i++){
+		if(i % Rowsroom == 0 && gcroom(Rowsroom*6 + 64) < 0)
+			return -1;
+		if(up)
+			gccopy(c, m, n, i == rows-1);
+		else
+			gccopy(m, c, n, i == rows-1);
+		c += cpitch;
+		m += pitch;
 	}
 	return 0;
 }
@@ -225,7 +199,6 @@ static int
 run(void)
 {
 	pcisetbme(pg.p);
-	pg.page = 1;
 	if(gcnstart(pg.fw))
 		return 1;
 	gcnstop();
@@ -267,9 +240,10 @@ gcnon(void)
 	gc.ring = Work;
 	gc.nring = Ringsz/4;
 	gc.gart = Work+Ringsz;
+	gc.ngart = Npage;
 	gc.scratch = gc.gart + Npage*8;
 	gc.work = gc.scratch + 64*1024;
-	gc.fence = gcgart(0);
+	gc.fence = gcgart(PADDR(pg.seq));
 	if(!run())
 		return 0;
 	pg.init = 1;
@@ -277,11 +251,17 @@ gcnon(void)
 	return 1;
 }
 
-/* the page the card writes to: before it is started, and after a reset */
+/*
+ * All the memory that the kernel's pointers reach, once: a page mapped
+ * for each copy would have to wait until the card forgot the old one.
+ */
 void
 gcnpages(void)
 {
-	gcmap(0, PADDR(pg.seq), Gvalid|Gsystem|Gsnoop|Gread|Gwrite);
+	ulong i;
+
+	for(i = 0; i < Npage; i++)
+		gcmap(i, (uvlong)i*BY2PG, Gvalid|Gsystem|Gsnoop|Gread|Gwrite);
 	gcmapped();
 }
 
