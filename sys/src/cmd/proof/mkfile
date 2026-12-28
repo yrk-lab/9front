@@ -4,6 +4,7 @@ TARG=proof
 OFILES=main.$O\
 	font.$O\
 	htroff.$O\
+	pict.$O\
 	screen.$O\
 
 HFILES=proof.h

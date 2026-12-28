@@ -37,6 +37,14 @@ Fonts served by
 .IR fontsrv (4)
 come first, smoothed and in every size;
 the bitmap fonts are for those it doesn't serve.
+Pictures in PostScript, that
+.B .BP
+of
+.IR ms (6)
+or
+.IR md (1)
+places, are drawn by
+.IR gs (1).
 .PP
 .I Proof
 reads all of its input before it shows the first page.

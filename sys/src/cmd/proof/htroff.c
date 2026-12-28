@@ -46,6 +46,7 @@ static void	devcntrl(void);
 static void	eatline(void);
 static int	getn(void);
 static void	getstr(char *);
+static void	getline(char *, int);
 
 #define Do screen->r.min
 #define Dc screen->r.max
@@ -129,6 +130,8 @@ readinput(int fd)
 				g->end = p-input;
 		}else if(strncmp(p, "x res ", 6) == 0)
 			res = atoi(p+6);
+		else if(strncmp(p, "x X InlinePicture ", 18) == 0)
+			e += inlinepicture(p, e+1, input+len-(e+1));
 	}
 	if(g != nil && g->end == 0)
 		g->end = len;
@@ -287,6 +290,7 @@ setmag(double m, Point p)
 		xyoffset.y = p.y + (xyoffset.y - p.y)*ppi/old;
 	}
 	allfree();	/* zap fonts */
+	freepictures();
 }
 
 void
@@ -528,7 +532,7 @@ wiggly(int skip)
 static void
 devcntrl(void)	/* interpret device control functions */
 {
-        char str[80];
+        char str[80], line[256], *p;
 	int n;
 
 	getstr(str);
@@ -559,6 +563,16 @@ devcntrl(void)	/* interpret device control functions */
 	case 'S':	/* slant */
 		break;
 	case 'X':
+		getline(line, sizeof line);
+		if(strncmp(line, "PI:", 3) == 0)
+			picture(line);
+		if(strncmp(line, "InlinePicture ", 14) == 0){	/* readinput has it */
+			eatline();
+			p = strrchr(line, ' ');
+			n = atoi(p);
+			inp += n < ine-inp ? n : ine-inp;
+			return;
+		}
 		break;
 	}
 	eatline();
@@ -581,6 +595,21 @@ getstr(char *is)
 		;
 	ungetc();
 	*s = 0;
+}
+
+/* what is left of the line, but for its newline */
+static void
+getline(char *s, int max)
+{
+	int c, n;
+
+	while((c = getc()) == ' ')
+		;
+	for(n = 0; c != '\n' && c >= 0; c = getc())
+		if(n < max-1)
+			s[n++] = c;
+	s[n] = '\0';
+	ungetc();
 }
 
 static void
