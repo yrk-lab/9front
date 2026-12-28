@@ -8,4 +8,5 @@
 #define	PL_OP(t)	((t)&~PL_ARGMASK)
 #define	PL_ARG(t)	((t)&PL_ARGMASK)
 #define	PL_TAB		PL_SPECIAL(0)		/* # of tab stops before text */
+#define	PL_SPACE	PL_SPECIAL(1)		/* a space in the text's font */
 void pltabsize(int, int);			/* set min tab and tab size */

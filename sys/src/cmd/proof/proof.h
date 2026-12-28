@@ -2,7 +2,7 @@
 #define NFONT	33
 #define NSIZE	40
 #define MINSIZE 4
-#define	DEFMAG	(10.0/11.0)	/* was (10.0/11.0), then 1 */
+#define	DEFMAG	0.9
 #define MAXVIEW 40
 
 #define	ONES	~0
@@ -11,7 +11,9 @@ extern	char	devname[];
 extern	double	mag;
 extern	int	nview;
 extern	int	hpos, vpos, curfont, cursize;
-extern	int	DIV, res;
+extern	double	DIV;		/* troff units in a pixel */
+extern	double	ppi;		/* pixels in an inch of paper */
+extern	int	res;
 extern	int	Mode;
 
 extern	Point	offset;		/* for small pages within big page */

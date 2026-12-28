@@ -12,5 +12,5 @@ if(! ~ `{grep -c '^-----BEGIN CERTIFICATE-----$' ca.new} [1-9][0-9] [1-9][0-9][0
 	echo $0: bad list, see /sys/lib/tls/ca.new >[1=2]
 	exit bad
 }
-# only the owner may add CAs
-chmod go-w ca.new && mv ca.new ca.pem
+# only the owner and the group may add CAs
+chmod 664 ca.new && mv ca.new ca.pem

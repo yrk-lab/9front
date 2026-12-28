@@ -26,7 +26,6 @@ usage(void)
 void
 main(int argc, char *argv[])
 {
-	char c;
 	int dotrack = 0;
 
 	ARGBEGIN{
@@ -74,8 +73,6 @@ main(int argc, char *argv[])
 	Binit(&bin, 0, OREAD);
 	snprint(mapfile, sizeof mapfile, "%s/%s", libfont, mapname);
 	readmapfile(mapfile);
-	for (c = 0; c < NFONT; c++)
-		loadfontname(c, "??");
 	mapscreen();
 	clearscreen();
 	readpage();

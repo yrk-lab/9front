@@ -16,6 +16,23 @@
 static Image *pl_light, *pl_dark, *pl_tick, *pl_tickgrad, *pl_hilit;
 Image *pl_blue, *pl_white, *pl_black, *pl_text;
 /*
+ * the tick is libframe's: a mask, a 1 px stem with ends 3 wide
+ * and 2 tall, drawn in the lit gradient; as tall as the font, which
+ * follows the dpi
+ */
+static void pl_mktick(void){
+	int h;
+	h=font->height;
+	freeimage(pl_tick);
+	freeimage(pl_tickgrad);
+	pl_tick=allocimage(display, Rect(0, 0, TICKW, h), GREY8, 0, DBlack);
+	pl_tickgrad=allocimage(display, Rect(0, 0, TICKW, h), screen->chan, 0, DNofill);
+	if(pl_tick==0 || pl_tickgrad==0) sysfatal("allocimage: %r");
+	draw(pl_tick, Rect(TICKW/2, 0, TICKW/2+1, h), display->white, nil, ZP);
+	draw(pl_tick, Rect(0, 0, TICKW, 2), display->white, nil, ZP);
+	draw(pl_tick, Rect(0, h-2, TICKW, h), display->white, nil, ZP);
+}
+/*
  * the colours are the theme's roles, so they follow it; under a
  * window system without themes they are the light theme's, as
  * they always were but for the greys
@@ -28,17 +45,7 @@ int pl_drawinit(void){
 	pl_text=display->theme[DText];
 	pl_blue=display->theme[DLink];
 	pl_hilit=allocimage(display, Rect(0,0,1,1), CHAN1(CAlpha,8), 1, 0x80);
-	/*
-	 * the tick is libframe's: a mask, a 1 px stem with ends 3 wide
-	 * and 2 tall, drawn in the lit gradient
-	 */
-	if((pl_tick = allocimage(display, Rect(0, 0, TICKW, font->height), GREY8, 0, DBlack)) != nil){
-		draw(pl_tick, Rect(TICKW/2, 0, TICKW/2+1, font->height), display->white, nil, ZP);
-		draw(pl_tick, Rect(0, 0, TICKW, 2), display->white, nil, ZP);
-		draw(pl_tick, Rect(0, font->height-2, TICKW, font->height), display->white, nil, ZP);
-	}
-	pl_tickgrad=allocimage(display, Rect(0, 0, TICKW, font->height), screen->chan, 0, DNofill);
-	if(pl_hilit==0 || pl_tick==0 || pl_tickgrad==0) sysfatal("allocimage: %r");
+	if(pl_hilit==0) sysfatal("allocimage: %r");
 	return 1;
 }
 Rectangle pl_boxoutline(Image *b, Rectangle r, int style, int fill){
@@ -272,6 +279,8 @@ void pl_highlight(Image *b, Rectangle r){
 }
 /* from the theme each time, so a switch needs nothing */
 void pl_drawtick(Image *b, Rectangle r){
+	if(pl_tick==0 || Dy(pl_tick->r)!=font->height)
+		pl_mktick();
 	drawgrad(pl_tickgrad, pl_tickgrad->r, display->theme[DText], display->theme[DOutlinehi]);
 	draw(b, r, pl_tickgrad, pl_tick, ZP);
 }
