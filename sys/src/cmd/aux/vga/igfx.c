@@ -793,8 +793,14 @@ snarf(Vga* vga, Ctlr* ctlr)
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
 
-		if(igfx->type == TypeSKL && (x < PortDPA || x > PortDPD))
-			continue;
+		if(igfx->type == TypeSKL){
+			if(x < PortDPA || x > PortDPD)
+				continue;
+			/* nothing plugged in (SDE_ISR), nor lit: its wires would take seconds to give up */
+			if(x != PortDPA && (rr(igfx, 0xC4000) & 1<<21+x-PortDPB) == 0
+			&& (igfx->dp[x-PortDPA].bufctl.v & 1<<31) == 0)
+				continue;
+		}
 
 		/* on the G45 type, the slots of ports B and C are SDVO's */
 		if(igfx->type == TypeG45 && (x == PortDPB || x == PortDPC)){
@@ -2079,14 +2085,14 @@ sklkeepmem(Igfx *igfx)
 	return -1;
 }
 
-/* pipe B off, and what fed it: the port, its power, its PLL */
+/* a pipe off, B or C, and what fed it: the port, its power, its PLL */
 static void
-sklpipeoff(Igfx *igfx)
+sklpipeoff(Igfx *igfx, int x)
 {
 	Pipe *p;
 	int d, k;
 
-	p = &igfx->pipe[1];
+	p = &igfx->pipe[x];
 	if((rr(igfx, p->conf.a) & 1<<31) == 0)
 		return;
 	d = rr(igfx, p->dpctl.a)>>28 & 7;
@@ -2121,6 +2127,7 @@ loadsklplane(Igfx *igfx, Pipe *p)
 	wr(igfx, p->cur->base.a, 0);	/* arm */
 	for(i=0; i<nelem(p->dsp->wm); i++)
 		loadreg(igfx, p->dsp->wm[i]);
+	wr(igfx, p->dsp->wm[0].a+0x28, 0);	/* PLANE_WM_TRANS: off */
 	loadreg(igfx, p->dsp->buf);
 	loadreg(igfx, p->dsp->cntr);
 	loadreg(igfx, p->dsp->stride);
@@ -2212,10 +2219,11 @@ loadskl(Vga *vga, Igfx *igfx)
 	Pipe *p;
 	int x, hdmi;
 
-	/* what init wants of pipe B is set up from scratch, unless the firmware's mode is on it */
+	/* beside the panel, pipe B is set up from scratch; else the first pipe on is all there is */
 	hdmi = (igfx->pipe[3].conf.v & 1<<31) != 0;
-	if(hdmi)
-		sklpipeoff(igfx);
+	for(x=1; x<3; x++)
+		if(hdmi || (igfx->pipe[x].conf.v & 1<<31) == 0)
+			sklpipeoff(igfx, x);
 
 	box = *vga->mode;
 	box.x = vga->virtx;
@@ -2228,8 +2236,13 @@ loadskl(Vga *vga, Igfx *igfx)
 		if((p->conf.v & 1<<31) != 0 && (x != 1 || !hdmi))
 			loadsklplane(igfx, p);
 	}
-	if(hdmi && (igfx->pipe[1].conf.v & 1<<31) != 0)
-		return loadsklhdmi(igfx);
+	if(hdmi && (igfx->pipe[1].conf.v & 1<<31) != 0 && loadsklhdmi(igfx) < 0){
+		sklpipeoff(igfx, 1);
+		igfx->pipe[1].conf.v &= ~(1<<31);
+		/* the panel is right: go on with it, if the monitor was only found */
+		if(!vga->automirror)
+			return -1;
+	}
 	return 0;
 }
 
@@ -3761,8 +3774,6 @@ gmbuslock(Igfx *igfx)
 static void
 gmbusunlock(Igfx *igfx)
 {
-	if(igfx->type == TypeSKL)
-		csr(igfx, 0xC2020, 1<<31, 0);
 	/* a transfer left hanging (NAK or timeout): the engine reset */
 	if(rr(igfx, igfx->gmbus[GMBUSST].a) & (1<<10 | 1<<9)){
 		wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<31);
@@ -3770,6 +3781,8 @@ gmbusunlock(Igfx *igfx)
 	}
 	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
 	wr(igfx, igfx->gmbus[GMBUSST].a, 1<<15);
+	if(igfx->type == TypeSKL)
+		csr(igfx, 0xC2020, 1<<31, 0);
 }
 
 static int gmbusread1(Igfx*, int, int, uchar*, int);

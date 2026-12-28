@@ -291,8 +291,7 @@ igfxhotplug(VGAscr *scr)
 		hpdpch = 1<<28;
 		break;
 	case 0x1910:	/* Skylake */
-		if(p->intl != 0 && p->intl != 0xFF)
-			igfxhotplug8(scr);
+		igfxhotplug8(scr);	/* it has MSI, and no line */
 		return;
 	default:
 		return;
@@ -1025,7 +1024,6 @@ igfxblankleft(Point org)
 static void
 igfxcurenable(VGAscr* scr)
 {
-	u32int *r;
 	int i;
 
 	igfxenable(scr);
