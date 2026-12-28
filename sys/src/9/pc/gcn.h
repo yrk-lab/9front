@@ -93,6 +93,7 @@ enum {
 	VmL2Cntl2	= 0x1404,
 	VmL2Cntl3	= 0x1408,
 	VmInval		= 0x1478,
+	VmInvaldone	= 0x147c,
 	VmCtx0Cntl2	= 0x1430,
 	VmCtx0Dflt	= 0x1518,
 	VmCtx0Base	= 0x153c,

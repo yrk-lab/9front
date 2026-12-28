@@ -149,12 +149,19 @@ gcmap(ulong i, uvlong pa, ulong bits)
 	gcvwr(gc.gart + 8*i+4, pa>>32);
 }
 
-/* after gcmap's */
+/*
+ * After gcmap's. The card forgets what it read of the table only some
+ * time later: a page used again before that would still be the old one.
+ */
 void
 gcmapped(void)
 {
+	int i;
+
 	gcflush();
 	gcwr(VmInval, 1);
+	for(i = 0; i < 100 && (gcrd(VmInvaldone) & 1) == 0; i++)
+		microdelay(1);
 }
 
 static void
