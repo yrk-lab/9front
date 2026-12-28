@@ -23,6 +23,7 @@ extern int (*gpudraw)(Memdrawparam*);
 extern int gpuleft(char*);
 extern int hwaccel;
 extern int gpu2d;
+extern VGAcur vgagcncur;
 
 enum {
 	/*
@@ -344,4 +345,5 @@ gcnpclink(void)
 	otherdraw = gpudraw;
 	gpudraw = gcn2d;
 	gpushow = gcnshow;
+	gpucur = &vgagcncur;
 }

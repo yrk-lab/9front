@@ -208,6 +208,8 @@ attachscreen(Rectangle* r, ulong* chan, int* d, int* width, int *softscreen)
 	return scr->gscreendata;
 }
 
+VGAcur *gpucur;		/* the cursor of a GPU, used instead of "soft" */
+
 /* a GPU that has the screen's newest pixels shows r itself: 1 if it did */
 int (*gpushow)(VGAscr*, Rectangle);
 

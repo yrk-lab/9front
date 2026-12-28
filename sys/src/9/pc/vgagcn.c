@@ -40,6 +40,8 @@ enum {
 	Curbytes	= Side*Side*4,
 };
 
+extern VGAcur vgasoftcur;
+
 static ulong crtc[] = { 0, 0xc00, 0x9800, 0xa400, 0xb000, 0xbc00 };
 
 static struct {
@@ -118,23 +120,37 @@ gcncurdisable(VGAscr *scr)
 	scr->storage = 0;
 }
 
+/* the controller that shows the screen's memory, or -1 */
+static int
+gcndisplay(VGAscr *scr)
+{
+	Pcidev *p;
+	int i;
+
+	if((p = gcncard()) == nil || p->mem[2].size == 0)
+		return -1;
+	if(scr->paddr != (p->mem[0].bar&~0xF) || scr->apsize < 16*MB)
+		return -1;
+	if(gcn.mmio == nil && (gcn.mmio = vmap(p->mem[2].bar&~0xF, p->mem[2].size)) == nil)
+		return -1;
+	for(i = 0; i < nelem(crtc); i++)
+		if(gcn.mmio[(crtc[i]+CrtcControl)/4] & CrtcOn)
+			return i;
+	return -1;
+}
+
 static void
 gcncurenable(VGAscr *scr)
 {
-	Pcidev *p;
 	uvlong a;
 	int i;
 
 	scr->storage = 0;
-	if((p = gcncard()) == nil || p->mem[2].size == 0)
-		error("no such card");
-	if(gcn.mmio == nil && (gcn.mmio = vmap(p->mem[2].bar&~0xF, p->mem[2].size)) == nil)
-		error(Enomem);
-	for(i = 0; i < nelem(crtc); i++)
-		if(gcn.mmio[(crtc[i]+CrtcControl)/4] & CrtcOn)
-			break;
-	if(i == nelem(crtc))
-		error("no display on");
+	if((i = gcndisplay(scr)) < 0){
+		scr->cur = &vgasoftcur;
+		scr->cur->enable(scr);
+		return;
+	}
 	gcn.off = crtc[i];
 	/* the image: at the end of what is mapped of the card's memory */
 	scr->storage = scr->apsize - Curbytes & ~(BY2PG-1);
