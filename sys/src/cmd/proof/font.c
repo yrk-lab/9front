@@ -89,8 +89,7 @@ dochar(Rune r[])
 			}
 			/* no such char; use name itself on defont */
 			/* this is not a general solution */
-			p.x = hpos/DIV + xyoffset.x + offset.x;
-			p.y = vpos/DIV + xyoffset.y + offset.y;
+			p = scale(Pt(hpos, vpos));
 			p.y -= font->ascent;
 			snprint(buf, sizeof buf, "%S", r);
 			string(screen, p, display->black, ZP, font, buf);
@@ -98,11 +97,13 @@ dochar(Rune r[])
 		}
 	}
     found:
-	p.x = hpos/DIV + xyoffset.x + offset.x;
-	p.y = vpos/DIV + xyoffset.y + offset.y;
+	p = scale(Pt(hpos, vpos));
 	while ((f = fonttab[fontno][cursize]) == 0)
 		loadfont(fontno, cursize);
 	p.y -= f->ascent;
+	/* a pan draws only a strip: don't send it the whole page */
+	if(!rectXrect(Rect(p.x-f->height, p.y, p.x+2*f->height, p.y+f->height), screen->clipr))
+		return;
 	dprint(2, "putting %S at %d,%d font %d, size %d\n", r, p.x, p.y, fontno, cursize);
 	string(screen, p, display->black, ZP, f, s);
 }

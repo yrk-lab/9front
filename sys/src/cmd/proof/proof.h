@@ -32,6 +32,8 @@ void	bufput(void);
 void	loadfontname(int, char *);
 void	allfree(void);
 void	readpage(void);
+void	movepage(Point);
+Point	scale(Point);
 int	isspace(int);
 extern	int	getc(void);
 extern	int	getrune(void);
