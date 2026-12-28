@@ -1,6 +1,6 @@
 .TH AUTHSRV 2
 .SH NAME
-authdial, passtokey, nvcsum, readnvram, readcons, convT2M, convM2T, convTR2M, convM2TR, convA2M, convM2A, convPR2M, convM2PR, _asgetticket, _asrequest, _asgetresp, _asrdresp, _asgetpakkey, authpak_hash, authpak_new, authpak_finish \- routines for communicating with authentication servers
+authdial, passtokey, nvcsum, readnvram, nvramdev, readcons, convT2M, convM2T, convTR2M, convM2TR, convA2M, convM2A, convPR2M, convM2PR, _asgetticket, _asrequest, _asgetresp, _asrdresp, _asgetpakkey, authpak_hash, authpak_new, authpak_finish \- routines for communicating with authentication servers
 .SH SYNOPSIS
 .nf
 .PP
@@ -22,6 +22,9 @@ uchar	nvcsum(void *mem, int len)
 .PP
 .B
 int	readnvram(Nvrsafe *nv, int flag);
+.PP
+.B
+int	nvramdev(vlong *off, int *len);
 .PP
 .B
 char*	readcons(char *prompt, char *def, int raw);
@@ -152,7 +155,12 @@ struct Nvrsafe
 };
 .EE
 .PP
-On Sparc, MIPS, and SGI machines this information is
+If
+.IR nvramfs (4)
+is running, the information is in its file
+.BR /mnt/nvram/nvram .
+Otherwise,
+on Sparc, MIPS, and SGI machines this information is
 in non-volatile ram, accessible in the file
 .BR #r/nvram .
 On x86s and Alphas
@@ -218,6 +226,15 @@ is
 will write the values in
 .I *nv
 back to the storage area.
+.PP
+.I Nvramdev
+opens the storage area itself, for
+.IR nvramfs ,
+and returns the file descriptor.
+It stores where the area is in the file in
+.BI * off
+and how much of it can be used in
+.BI * len\fR.
 .PP
 The
 .I readcons
