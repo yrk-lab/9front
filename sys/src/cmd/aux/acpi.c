@@ -92,7 +92,7 @@ enum {
 	SLP_TM = 0x1c00,
 };
 
-static int ec, mem, iofd[5], nbats, ntherms, brightkeys, powerkey;
+static int ec, mem, iofd[5], nbats, ntherms, brightkeys, powerkey, lightwait;
 static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
@@ -242,7 +242,7 @@ enumtp(void *dot, void *)
 		break;
 	case 1:
 		/* the firmware sets the light, but not in ACPI mode */
-		brightkeys = lightctl();
+		lightwait = 1;
 		break;
 	default:
 		return 1;
@@ -681,10 +681,21 @@ powerproc(void *a)
 }
 
 static void
-buttons(void)
+buttonproc(void *)
 {
-	int fd;
+	int fd, i;
 
+	threadsetname("buttonproc");
+	/* the display may be set up only after this has started */
+	for(i = 0; lightwait && i < 120; i++){
+		if(lightctl()){
+			brightkeys = 1;
+			break;
+		}
+		sleep(1000);
+	}
+	if(!brightkeys && !powerkey)
+		return;
 	if((fd = open("/dev/kbdin", OWRITE)) < 0)
 		return;
 	if(acpimode() < 0){
@@ -863,8 +874,8 @@ threadmain(int argc, char **argv)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
 
-	if(brightkeys || powerkey)
-		buttons();
+	if(brightkeys || powerkey || lightwait)
+		proccreate(buttonproc, nil, 8192);
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);
 	threadexits(nil);
