@@ -324,19 +324,25 @@ igfxblank(VGAscr *scr, int blank)
 		scr->mmio[off/4] |= 0x5;
 }
 
-/* the panel's light is pulsed by the PCH: the period and how much of it is lit */
+/*
+ * the panel's light is pulsed by the PCH: the period and how much of
+ * it is lit, which Sandy Bridge's PCH takes from the CPU's side
+ */
 static int
 igfxbrightness(VGAscr *scr, int pct)
 {
-	u32int v, max;
+	u32int v, max, duty;
 
-	v = scr->mmio[0xC8254/4];
-	max = v>>16;
+	duty = 0xC8254/4;
+	if(scr->pci->did == 0x0126)
+		duty = 0x48254/4;
+	max = scr->mmio[0xC8254/4]>>16;
 	if(max == 0)
 		return 0;
+	v = scr->mmio[duty];
 	if(pct > 0){
-		v = max<<16 | (max*pct + 50)/100;
-		scr->mmio[0xC8254/4] = v;
+		v = (v & ~0xFFFF) | (max*pct + 50)/100;
+		scr->mmio[duty] = v;
 	}
 	return ((v & 0xFFFF)*100 + max/2) / max;
 }
@@ -678,7 +684,7 @@ igfxdrawinit(VGAscr *scr)
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
-	if(scr->mmio != nil && scr->pci->did == 0x1916)
+	if(scr->mmio != nil && (scr->pci->did == 0x1916 || scr->pci->did == 0x0126))
 		scr->brightness = igfxbrightness;
 	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
 		return;
