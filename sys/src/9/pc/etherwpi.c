@@ -283,6 +283,7 @@ struct Ctlr {
 	} eeprom;
 
 	char maxpwr[256];
+	uchar channels[64];	/* those the eeprom allows */
 
 	Shared *shared;
 
@@ -492,11 +493,9 @@ static struct {
 	u32int	addr;	/* offset in EEPROM */
 	u8int	nchan;
 	u8int	chan[14];
-} bands[5] = {
+} bands[4] = {
 	{ 0x63, 14,
 	    { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 } },
-	{ 0x72, 13,
-	    { 183, 184, 185, 187, 188, 189, 192, 196, 7, 8, 11, 12, 16 } },
 	{ 0x80, 12,
 	    { 34, 36, 38, 40, 42, 44, 46, 48, 52, 56, 60, 64 } },
 	{ 0x8d, 11,
@@ -510,7 +509,7 @@ wpiinit(Ether *edev)
 {
 	Ctlr *ctlr;
 	char *err;
-	uchar b[64];
+	uchar b[64], *p;
 	int i, j;
 	Powergrp *g;
 
@@ -544,6 +543,7 @@ wpiinit(Ether *edev)
 		goto Err;
 	memmove(edev->ea, b, Eaddrlen);
 
+	p = ctlr->channels;
 	memset(ctlr->maxpwr, 0, sizeof(ctlr->maxpwr));
 	for(i = 0; i < nelem(bands); i++){
 		if((err = eepromread(ctlr, b, 2*bands[i].nchan, bands[i].addr)) != nil)
@@ -552,8 +552,10 @@ wpiinit(Ether *edev)
 			if(!(b[j*2] & 1))
 				continue;
 			ctlr->maxpwr[bands[i].chan[j]] = b[j*2+1];
+			*p++ = bands[i].chan[j];
 		}
 	}
+	*p = 0;
 
 	for(i = 0; i < nelem(ctlr->eeprom.pwrgrps); i++){
 		if((err = eepromread(ctlr, b, 64, 0x100 + i*32)) != nil)
@@ -1203,6 +1205,28 @@ static  u8int dspgain_2ghz[] = {
 	0x5f
 };
 
+static u8int rfgain_5ghz[] = {
+	0xfb, 0xfb, 0xfb, 0xdb, 0xdb, 0xbb, 0xbb, 0x9b, 0x9b, 0x7b, 0x7b,
+	0x7b, 0x7b, 0x5b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x1b, 0x1b,
+	0x1b, 0x73, 0x73, 0x73, 0x53, 0x53, 0x53, 0x53, 0x53, 0x33, 0x33,
+	0x33, 0x33, 0x13, 0x13, 0x13, 0x13, 0x13, 0xab, 0xab, 0xab, 0x8b,
+	0x8b, 0x8b, 0x8b, 0x6b, 0x6b, 0x6b, 0x6b, 0x4b, 0x4b, 0x4b, 0x4b,
+	0x2b, 0x2b, 0x2b, 0x2b, 0x0b, 0x0b, 0x0b, 0x0b, 0x83, 0x83, 0x63,
+	0x63, 0x63, 0x63, 0x43, 0x43, 0x43, 0x43, 0x23, 0x23, 0x23, 0x23,
+	0x03
+};
+
+static u8int dspgain_5ghz[] = {
+	0x7f, 0x78, 0x72, 0x77, 0x65, 0x71, 0x66, 0x72, 0x67, 0x75, 0x6b,
+	0x63, 0x5c, 0x6c, 0x7d, 0x76, 0x6d, 0x66, 0x60, 0x5a, 0x68, 0x62,
+	0x5c, 0x76, 0x6f, 0x68, 0x7e, 0x79, 0x71, 0x69, 0x63, 0x76, 0x6f,
+	0x68, 0x62, 0x74, 0x6d, 0x66, 0x62, 0x5d, 0x71, 0x6b, 0x63, 0x78,
+	0x71, 0x6b, 0x63, 0x78, 0x71, 0x6b, 0x63, 0x78, 0x71, 0x6b, 0x63,
+	0x78, 0x71, 0x6b, 0x63, 0x78, 0x71, 0x6b, 0x63, 0x6b, 0x63, 0x78,
+	0x71, 0x6b, 0x63, 0x78, 0x71, 0x6b, 0x63, 0x78, 0x71, 0x6b, 0x63,
+	0x78
+};
+
 static int
 pwridx(Ctlr *ctlr, Powergrp *pwgr, int chan, int rate)
 {
@@ -1224,13 +1248,13 @@ pwridx(Ctlr *ctlr, Powergrp *pwgr, int chan, int rate)
 	/* Decrease TX power for highest OFDM rates to reduce distortion. */
 	switch(rate){
 	case 5: /* WPI_RIDX_OFDM36 */
-		pwr -= 0;
+		pwr -= chan <= 14 ? 0 : 5;
 		break;
 	case 6: /* WPI_RIDX_OFDM48 */
-		pwr -=7;
+		pwr -= chan <= 14 ? 7 : 10;
 		break;
 	case 7: /* WPI_RIDX_OFDM54 */
-		pwr -= 9;
+		pwr -= chan <= 14 ? 9 : 12;
 		break;
 	}
 
@@ -1317,8 +1341,8 @@ setfallback(Ctlr *ctlr)
 			case 2:		/* lowest */
 				next = i;
 				break;
-			case 12:	/* lowest ofdm, go on with 2Mb/s cck */
-				next = 9;
+			case 12:	/* lowest ofdm, go on with 2Mb/s cck at 2.4GHz */
+				next = ctlr->channel <= 14 ? 9 : i;
 				break;
 			default:
 				next = i-1;
@@ -1341,6 +1365,7 @@ rxon(Ether *edev, Wnode *bss)
 {
 	uchar c[Tcmdsize], *p;
 	int filter, flags, rate;
+	Powergrp *g;
 	Ctlr *ctlr;
 	char *err;
 	int idx;
@@ -1353,7 +1378,7 @@ rxon(Ether *edev, Wnode *bss)
 			ctlr->channel = bss->channel;
 		bss = nil;
 	}
-	flags = RFlagTSF | RFlag24Ghz | RFlagAuto;
+	flags = RFlagTSF;
 	if(bss != nil){
 		if(bss->cap & (1<<5))
 			flags |= RFlagShPreamble;
@@ -1374,6 +1399,11 @@ rxon(Ether *edev, Wnode *bss)
 		ctlr->bssnodeid = -1;
 	}
 
+	if(ctlr->channel <= 14)
+		flags |= RFlag24Ghz | RFlagAuto;
+	else
+		flags |= RFlagShSlot;
+
 	if(ctlr->aid != 0)
 		setled(ctlr, 2, 0, 1);		/* on when associated */
 	else if(memcmp(ctlr->bssid, edev->bcast, Eaddrlen) != 0)
@@ -1391,7 +1421,7 @@ rxon(Ether *edev, Wnode *bss)
 		*p++ = 0x15;			/* ofdm: 6, 12, 24Mb/s */
 	else
 		*p++ = 0xff;			/* not yet negotiated */
-	*p++ = 0x0f;				/* cck: all */
+	*p++ = ctlr->channel <= 14 ? 0x0f : 0;	/* cck: all, none at 5GHz */
 	put16(p, ctlr->aid & 0x3fff);		/* associd */
 	p += 2;
 	put32(p, flags);
@@ -1408,15 +1438,25 @@ rxon(Ether *edev, Wnode *bss)
 
 	if(ctlr->maxpwr[ctlr->channel] != 0){
 		/* tx power */
+		g = &ctlr->eeprom.pwrgrps[0];
+		if(ctlr->channel > 14)
+			for(g++; g < &ctlr->eeprom.pwrgrps[4]; g++)
+				if(ctlr->channel <= g->chan)
+					break;
 		memset(p = c, 0, sizeof(c));
-		*p++ = 1;	/* band (0 = 5ghz) */
+		*p++ = ctlr->channel <= 14;	/* band (0 = 5ghz) */
 		p++;		/* reserved */
 		put16(p, ctlr->channel), p += 2;
 		for(rate = 0; rate < nelem(ratetab); rate++){
-			idx = pwridx(ctlr, &ctlr->eeprom.pwrgrps[0], ctlr->channel, rate);
+			idx = pwridx(ctlr, g, ctlr->channel, rate);
 			*p++ = ratetab[rate].plcp;
-			*p++ = rfgain_2ghz[idx];	/* rf_gain */
-			*p++ = dspgain_2ghz[idx];	/* dsp_gain */
+			if(ctlr->channel <= 14){
+				*p++ = rfgain_2ghz[idx];	/* rf_gain */
+				*p++ = dspgain_2ghz[idx];	/* dsp_gain */
+			}else{
+				*p++ = rfgain_5ghz[idx];
+				*p++ = dspgain_5ghz[idx];
+			}
 			p++;		/* reservd */
 		}
 		cmd(ctlr, 151, c, p - c);
@@ -1450,7 +1490,7 @@ transmit(Wifi *wifi, Wnode *wn, Block *b)
 	Ether *edev;
 	Ctlr *ctlr;
 	Wifipkt *w;
-	int flags, nodeid, rate, timeout;
+	int flags, n, nodeid, rate, timeout;
 	char *err;
 
 	edev = wifi->ether;
@@ -1464,8 +1504,23 @@ transmit(Wifi *wifi, Wnode *wn, Block *b)
 	}
 
 	if((wn->channel != ctlr->channel)
-	   || (!ctlr->prom && (wn->aid != ctlr->aid || memcmp(wn->bssid, ctlr->bssid, Eaddrlen) != 0)))
+	   || (!ctlr->prom && (wn->aid != ctlr->aid || memcmp(wn->bssid, ctlr->bssid, Eaddrlen) != 0))){
 		rxon(edev, wn);
+
+		/*
+		 * on most channels at 5GHz the firmware won't send
+		 * until it has heard the ap: wait for its beacon.
+		 */
+		if(b != nil && wn->channel > 14 && ctlr->aid == 0){
+			n = wn->ival;
+			if(n <= 0 || n > 200)
+				n = 100;
+			if(!waserror()){
+				tsleep(&up->sleep, return0, nil, 3*n);
+				poperror();
+			}
+		}
+	}
 
 	if(b == nil){
 		/* association note has no data to transmit */
@@ -1632,6 +1687,8 @@ wpiattach(Ether *edev)
 		if(ctlr->wifi == nil){
 			ctlr->wifi = wifiattach(edev, transmit);
 			ctlr->wifi->rates = wpirates;
+			if(ctlr->pdev->did == 0x4222 && ctlr->channels[0] != 0)
+				ctlr->wifi->channels = ctlr->channels;	/* 5GHz too */
 		}
 
 		if(ctlr->fw == nil){
