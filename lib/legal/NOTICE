@@ -31,8 +31,15 @@ The following exceptions apply:
    copyright Bigelow & Holmes Inc. and are released under a
    BSD-style license, reproduced in the file /lib/font/ttf/LICENSE.
 
+<<<<<<< HEAD
+6. The JuliaMono font in subdirectory /lib/font/ttf (Copyright
+   2020 - 2026 The JuliaMono Project Authors,
+   https://github.com/cormullion/juliamono, with Reserved Font
+   Name JuliaMono) is released under the SIL Open Font License,
+=======
 6. The Noto Emoji font in subdirectory /lib/font/ttf (Copyright
    2013 Google LLC) is released under the SIL Open Font License,
+>>>>>>> origin/next
    reproduced in the file /lib/legal/ofl.
 
 Other, less notable exceptions are marked in the file tree with
