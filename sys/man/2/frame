@@ -204,6 +204,9 @@ which the application must leave to the frame, is
 .BR f->entire .
 .I Frmargin
 returns the width of one margin.
+The right margin stands for the end of its line: a selection that
+goes on to the next line has it.
+The left one is never highlighted.
 The
 .B Image
 pointer

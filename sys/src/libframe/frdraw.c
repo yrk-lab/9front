@@ -52,8 +52,9 @@ boxpaint(Frame *f, Point pt, Frbox *b, Rectangle clip, Image *text)
 }
 
 /*
- * The parts of the line at y to paint for the area from p0 to p1:
- * the text there and, if it goes that far, the margins at the ends.
+ * The parts of the line at y that are in the area from p0 to p1: the
+ * text there, the left margin if the area has the line's beginning,
+ * and the right margin if it goes on to the next line.
  */
 enum{
 	Text,
@@ -72,23 +73,24 @@ linepart(Frame *f, Point p0, Point p1, int y, int part)
 		r.min.x = p0.x;
 	if(y == p1.y)
 		r.max.x = p1.x;
-	if(part==Text || r.min.x>=r.max.x)
-		return r;
 	if(part == Left){
-		r.max.x = r.min.x;
-		if(r.min.x == f->r.min.x)
+		if(r.min.x==f->r.min.x && r.min.x<r.max.x)
 			r.min.x = f->entire.min.x;
-	}else{
-		r.min.x = r.max.x;
-		if(r.max.x == f->r.max.x)
-			r.max.x = f->entire.max.x;
+		else
+			r.min.x = f->r.min.x;
+		r.max.x = f->r.min.x;
+	}else if(part == Right){
+		r.min.x = f->r.max.x;
+		r.max.x = y<p1.y? f->entire.max.x : f->r.max.x;
 	}
 	return r;
 }
 
 /*
- * Paint the area from p0 to p1, in reading order.  A margin has only
- * ink that reaches into it, and is never part of a selection.
+ * Paint the area from p0 to p1, in reading order.  The left margin
+ * has only ink that reaches into it: it is never part of a selection,
+ * whose left edge is straight that way.  The right one stands for the
+ * line's end, and is part of a selection that has that.
  */
 void
 _frpaint(Frame *f, Point p0, Point p1, Image *back, Image *text)
@@ -106,7 +108,7 @@ _frpaint(Frame *f, Point p0, Point p1, Image *back, Image *text)
 		for(i=0; i<NPART; i++){
 			r = linepart(f, p0, p1, y, i);
 			if(r.min.x < r.max.x)
-				draw(f->b, r, i==Text? back : f->cols[BACK], nil, r.min);
+				draw(f->b, r, i==Left? f->cols[BACK] : back, nil, r.min);
 		}
 	pt = f->r.min;
 	for(b=f->box; b<f->box+f->nbox; b++){
@@ -117,7 +119,7 @@ _frpaint(Frame *f, Point p0, Point p1, Image *back, Image *text)
 			for(i=0; i<NPART; i++){
 				r = linepart(f, p0, p1, pt.y, i);
 				if(r.min.x < r.max.x)
-					boxpaint(f, pt, b, r, i==Text? text : f->cols[TEXT]);
+					boxpaint(f, pt, b, r, i==Left? f->cols[TEXT] : text);
 			}
 		_fradvance(f, &pt, b);
 	}
@@ -130,6 +132,21 @@ before(Point p, Point q)
 }
 
 /*
+ * Where an area that ends at character p ends: at the next line if a
+ * wrapped line does, also when that line has no room in the frame.
+ */
+static Point
+areaend(Frame *f, ulong p)
+{
+	Point pt;
+
+	pt = frptofchar(f, p);
+	if(p>=f->nchars && f->lastlinefull && pt.x>f->r.min.x)
+		pt = Pt(f->r.min.x, pt.y+f->font->height);
+	return pt;
+}
+
+/*
  * The text from p0 to p1 has changed: paint it, and as far to both
  * sides as its ink, old or new, can reach, in the selection's colours.
  */
@@ -139,11 +156,13 @@ _frrepaint(Frame *f, Point p0, Point p1)
 	Point s0, s1;
 
 	p0.x = max(p0.x-f->font->height, f->r.min.x);
-	p1.x = min(p1.x+f->font->height, f->r.max.x);
+	p1.x += f->font->height;
+	if(p1.x >= f->r.max.x)		/* the line's end, too */
+		p1 = Pt(f->r.min.x, p1.y+f->font->height);
 	s0 = s1 = p1;
 	if(f->p0 < f->p1){
 		s0 = frptofchar(f, f->p0);
-		s1 = frptofchar(f, f->p1);
+		s1 = areaend(f, f->p1);
 		if(before(s0, p0))
 			s0 = p0;
 		if(before(p1, s0))
@@ -189,10 +208,10 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 
 	if(p0 >= p1)
 		return pt;
-	pt1 = frptofchar(f, p1);
+	pt1 = areaend(f, p1);
 	_frpaint(f, pt, pt1, back, text);
 	if(p1 >= f->nchars)	/* what the last letter has past the end */
-		_frpaint(f, pt1, Pt(f->r.max.x, pt1.y), f->cols[BACK], f->cols[TEXT]);
+		_frpaint(f, pt1, Pt(f->r.min.x, pt1.y+f->font->height), f->cols[BACK], f->cols[TEXT]);
 	return pt1;
 }
 

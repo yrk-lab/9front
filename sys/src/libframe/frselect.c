@@ -120,11 +120,11 @@ frselectpaint(Frame *f, Point p0, Point p1, Image *col)
 	if(n == 0)
 		draw(f->b, Rpt(p0, q1), col, nil, p0);
 	else{
-		if(p0.x >= f->r.max.x)
-			p0.x = f->r.max.x-1;
-		draw(f->b, Rect(p0.x, p0.y, f->r.max.x, q0.y), col, nil, p0);
+		if(p0.x > f->r.max.x)
+			p0.x = f->r.max.x;
+		draw(f->b, Rect(p0.x, p0.y, f->entire.max.x, q0.y), col, nil, p0);
 		if(n > 1)
-			draw(f->b, Rect(f->r.min.x, q0.y, f->r.max.x, p1.y),
+			draw(f->b, Rect(f->r.min.x, q0.y, f->entire.max.x, p1.y),
 				col, nil, Pt(f->r.min.x, q0.y));
 		draw(f->b, Rect(f->r.min.x, p1.y, q1.x, q1.y),
 			col, nil, Pt(f->r.min.x, p1.y));

@@ -153,9 +153,9 @@ static void tw_paint(Textwin *t, Point ul, Point ur){
 		r=Rect(t->r.min.x, y, t->r.max.x, y+t->hgt);
 		if(y==ul.y) r.min.x=ul.x;
 		if(y==ur.y && ur.x<r.max.x) r.max.x=ur.x;
+		if(r.min.x==t->r.min.x && r.min.x<r.max.x) r.min.x=t->all.min.x;
+		if(y!=ur.y) r.max.x=t->all.max.x;	/* the line's end, too */
 		if(r.min.x<r.max.x){
-			if(r.min.x==t->r.min.x) r.min.x=t->all.min.x;
-			if(r.max.x==t->r.max.x) r.max.x=t->all.max.x;
 			pl_clr(t->b, r);
 			tw_drawline(t, t->top+i, t->top+e, r);
 		}
@@ -183,9 +183,10 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 	if(ul.y==ur.y)
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	else{
-		pl_highlight(t->b, Rpt(ul, Pt(t->r.max.x, y)));
+		/* the margin stands for the line's end */
+		pl_highlight(t->b, Rpt(ul, Pt(t->all.max.x, y)));
 		ul=Pt(t->r.min.x, y);
-		pl_highlight(t->b, Rpt(ul, Pt(t->r.max.x, ur.y)));
+		pl_highlight(t->b, Rpt(ul, Pt(t->all.max.x, ur.y)));
 		ul=Pt(t->r.min.x, ur.y);
 		y=ur.y+t->hgt;
 		if(y>t->r.max.y) return;	/* that line isn't shown */
@@ -271,7 +272,7 @@ void tw_clrend(Textwin *t){
 	ul=t->loc[t->bot-t->top];
 	y=ul.y+t->hgt;
 	if(y>t->r.max.y) y=t->r.max.y;
-	tw_paint(t, ul, Pt(t->r.max.x, ul.y));
+	tw_paint(t, ul, Pt(t->r.min.x, y));
 	pl_clr(t->b, Rpt(Pt(t->all.min.x, y), t->all.max));
 }
 /*
