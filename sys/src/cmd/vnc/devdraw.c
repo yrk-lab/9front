@@ -1969,25 +1969,20 @@ drawmesg(Client *client, void *av, int n)
 				u -= 2*ni;
 			}
 			q = p;
-			/* what the letters cover, their overhang included */
-			r = Rect(p.x, p.y-font->ascent, p.x, p.y-font->ascent+Dy(font->image->r));
 			while(--ni >= 0){
 				ci = BGSHORT(u);
 				if(ci<0 || ci>=font->nfchar)
 					error(Eindex);
-				fc = &font->fchar[ci];
-				if(q.x+fc->left < r.min.x)
-					r.min.x = q.x+fc->left;
-				if(q.x+fc->left+fc->maxx-fc->minx > r.max.x)
-					r.max.x = q.x+fc->left+fc->maxx-fc->minx;
 				q = drawchar(dst, bg, q, src, &sp, font, ci, op);
 				u += 2;
 			}
+			/* no letter reaches farther out than the font is high */
+			j = Dy(font->image->r);
+			r = Rect(p.x-j, p.y-font->ascent, q.x+j, p.y-font->ascent+j);
+			if(rectclip(&r, dst->clipr))
+				dstflush(dstid, dst, r);
 			dst->clipr = clipr;
 			poperror();
-			if(q.x > r.max.x)
-				r.max.x = q.x;
-			dstflush(dstid, dst, r);
 			continue;
 
 		/* use public screen: 'S' id[4] chan[4] */

@@ -121,46 +121,34 @@ int tw_setloc(Textwin *t, int first, int last, Point ul){
 	return r-t->text;
 }
 /*
- * Draw, cut to r, what the line at r.min.y has of characters first to last-1.
- * No letter reaches farther out of its cell than the line is high.
+ * Paint the line at p from there to x: clear it, and draw all that
+ * falls in it, the letters that reach into it included.
  */
-static void tw_drawline(Textwin *t, int first, int last, Rectangle r){
+static void tw_paintline(Textwin *t, Point p, int x){
+	Rectangle r;
 	Rune *s;
 	Point *lp;
-	int i, n;
+	int i, n, nchr;
+	if(p.x>=x || p.y+t->hgt>t->r.max.y) return;
+	r=Rect(p.x==t->r.min.x?t->all.min.x:p.x, p.y, x, p.y+t->hgt);
 	if(!rectclip(&r, t->b->clipr)) return;
-	for(i=first;i<last;i+=n){
-		s=t->text+i;
-		lp=t->loc+(i-t->top);
-		n=1;
-		if(*s=='\n' || *s=='\t' || lp->x+t->hgt<r.min.x) continue;
-		if(lp->x>=r.max.x+t->hgt) break;
-		while(i+n<last && s[n]!='\n' && s[n]!='\t' && lp[n].x<r.max.x+t->hgt) n++;
-		_string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
+	pl_clr(t->b, r);
+	nchr=t->bot-t->top;
+	for(i=0;i<nchr && t->loc[i].y<=p.y;i+=n){
+		s=t->text+t->top+i;
+		lp=t->loc+i;
+		for(n=0;i+n<nchr && lp[n].y==p.y && s[n]!='\n' && s[n]!='\t';n++);
+		if(n==0) n=1;
+		else _string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
 	}
 }
 /*
- * Paint the area from ul to ur, in reading order: clear it, and draw
- * all that falls in it, the letters that reach into it included.
+ * Paint from ul to ur, in reading order.
  */
 static void tw_paint(Textwin *t, Point ul, Point ur){
-	Rectangle r;
-	int i, e, n, y;
-	n=t->bot-t->top;
-	for(i=0;i!=n && t->loc[i].y<ul.y;i++);
-	for(y=ul.y;y<=ur.y && y+t->hgt<=t->r.max.y;y+=t->hgt){
-		for(e=i;e!=n && t->loc[e].y==y;e++);
-		r=Rect(t->r.min.x, y, t->r.max.x, y+t->hgt);
-		if(y==ul.y) r.min.x=ul.x;
-		if(y==ur.y && ur.x<r.max.x) r.max.x=ur.x;
-		if(r.min.x==t->r.min.x && r.min.x<r.max.x) r.min.x=t->all.min.x;
-		if(y!=ur.y) r.max.x=t->all.max.x;	/* the line's end, too */
-		if(r.min.x<r.max.x){
-			pl_clr(t->b, r);
-			tw_drawline(t, t->top+i, t->top+e, r);
-		}
-		i=e;
-	}
+	for(;ul.y<ur.y;ul=Pt(t->r.min.x, ul.y+t->hgt))
+		tw_paintline(t, ul, t->all.max.x);
+	tw_paintline(t, ul, ur.x);
 }
 /*
  * Draw the given runes at their locations.

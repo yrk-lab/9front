@@ -984,17 +984,14 @@ static
 void
 drawline(Page *p, Image *im, Line *l)
 {
-	Box *b, *e;
+	Box *b;
 
-	for(b=l->boxes; b!=nil; b=e){
-		/* the selection under all words of a run: letters reach into the next */
-		for(e=b; e!=nil && e->draw==drawtext; e=e->next)
-			drawtextsel(e, p, im);
-		if(e == b)
-			e = b->next;
-		for(; b!=e; b=b->next)
-			b->draw(b, p, im);
-	}
+	/* the selection first: letters reach into the next box */
+	for(b=l->boxes; b!=nil; b=b->next)
+		if(b->draw == drawtext)
+			drawtextsel(b, p, im);
+	for(b=l->boxes; b!=nil; b=b->next)
+		b->draw(b, p, im);
 }
 
 void
