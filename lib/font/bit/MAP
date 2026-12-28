@@ -2342,6 +2342,23 @@ xheight
 
 troff	LucidaSans	lucida/unicode.
 
+# full paths are fonts of fontsrv(4), used before the others if it serves them
+
+troff	LucidaSans	/mnt/font/LucidaSansUnicode
+troff	LucidaSansI	/mnt/font/LucidaSans-Italic
+troff	LucidaSansB	/mnt/font/LucidaSans-Demi
+troff	LucidaCW	/mnt/font/LucidaTypewriter
+troff	R	/mnt/font/Times-Roman
+troff	I	/mnt/font/Times-Italic
+troff	B	/mnt/font/Times-Bold
+troff	BI	/mnt/font/Times-BoldItalic
+troff	CW	/mnt/font/Courier
+troff	CB	/mnt/font/Courier-Bold
+troff	H	/mnt/font/Helvetica
+troff	HI	/mnt/font/Helvetica-Oblique
+troff	HB	/mnt/font/Helvetica-Bold
+troff	HX	/mnt/font/Helvetica-BoldOblique
+
 # etc.
 
 # tex	...

@@ -15,6 +15,9 @@ abaco \- browse the World-Wide Web
 .B -t
 .I charset
 ] [
+.B -f
+.I font
+] [
 .I url
 ]
 .SH DESCRIPTION
@@ -40,7 +43,20 @@ Normally the standard error of subshells is closed,
 but
 .B -p
 prevents this.
+.PP
+Pages are set in
+.IR fontsrv (4)'s
+fonts as in
+.IR mothra (1),
+going by
+.B -f
+or
+.BR $font .
 .SH FILES
+.TP 15
+.B $home/lib/abaco.fonts
+names of fonts for pages, used instead, one on a line:
+five sizes each of roman, italic, bold and typewriter
 .TP 15
 .B /mnt/web
 default
@@ -49,6 +65,7 @@ mount point
 .SH SOURCE
 .B /sys/src/cmd/abaco
 .SH SEE ALSO
+.IR fontsrv (4),
 .IR mothra (1),
 .IR webfs (4)
 .SH BUGS

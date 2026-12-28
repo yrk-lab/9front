@@ -26,7 +26,17 @@ reads
 intermediate language from
 .I file
 or standard input
-and simulates the resulting pages on the screen.
+and simulates the resulting pages on the screen,
+as large on every monitor whose dpi is known.
+The map
+.B /lib/font/bit/MAP
+says which screen font stands for each
+.I troff
+font.
+Fonts served by
+.IR fontsrv (4)
+come first, smoothed and in every size;
+the bitmap fonts are for those it doesn't serve.
 .PP
 After a page of text is displayed,
 .I proof
@@ -122,13 +132,16 @@ fonts
 .TP
 .B /lib/font/bit/MAP
 how to convert troff output fonts and character names
-into screen fonts and character numbers
+into screen fonts and character numbers;
+a font given by its full path is one of
+.IR fontsrv (4)
 .SH SOURCE
 .B /sys/src/cmd/proof
 .SH SEE ALSO
 .IR lp (1), 
 .IR gs (1),
-.IR page (1)
+.IR page (1),
+.IR fontsrv (4)
 .br
 J. F. Ossanna and B. W. Kernighan,
 ``Troff User's Manual'',

@@ -228,7 +228,9 @@ and prints progress reports.
 .PP
 .I Wrkey
 prompts for a machine key, host owner, and host domain and stores them in
-local non-volatile RAM.
+local non-volatile RAM,
+sealed if the machine has a TPM; see
+.IR tpm (8).
 .PP
 .I Login
 allows a user to change his authenticated id to
@@ -343,4 +345,5 @@ List of users in the SecureNet database.
 in
 .IR authsrv (2),
 .IR keyfs (4),
-.IR securenet (8)
+.IR securenet (8),
+.IR tpm (8)

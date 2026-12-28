@@ -44,6 +44,28 @@ is set, all HTTP request initiated by
 .I webfs
 will be made through that proxy url.
 .PP
+A server reached by
+.B https
+must have a certificate for its name,
+issued by one of the certificate authorities in
+.BR /sys/lib/tls/ca.pem .
+Failing that, it is accepted if the thumbprint of its certificate
+(see
+.IR thumbprint (6))
+is listed in
+.BR /sys/lib/tls/webfs ;
+the error tells the line to add:
+.IP
+.EX
+echo 'x509 sha256=...' >>/sys/lib/tls/webfs
+.EE
+.PP
+Public keys listed in
+.B /sys/lib/tls/webfs.exclude
+are never accepted, neither a server's nor an authority's.
+Do not list the thumbprint of a whole certificate there:
+its holder can encode it differently.
+.PP
 .I Webfs
 presents a three-level file system suggestive
 of the network protocol hierarchies
@@ -210,11 +232,24 @@ the request.
 .SH EXAMPLE
 .B /rc/bin/hget
 is a simple client.
+.SH FILES
+.TF /sys/lib/tls/webfs.exclude
+.TP
+.B /sys/lib/tls/ca.pem
+certificate authorities
+.TP
+.B /sys/lib/tls/webfs
+thumbprints of servers to accept
+.TP
+.B /sys/lib/tls/webfs.exclude
+thumbprints of public keys to refuse
 .SH SOURCE
 .B /sys/src/cmd/webfs
 .SH "SEE ALSO"
+.IR hget (1),
+.IR pushtls (2),
 .IR webcookies (4),
-.IR hget (1)
+.IR thumbprint (6)
 .SH DIAGNOSTICS
 For cookies to work,
 .IR webcookies (4),

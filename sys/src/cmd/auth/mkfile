@@ -21,6 +21,7 @@ TARG=\
 	netkey\
 	newns\
 	none\
+	nvramfs\
 	passwd\
 	pemdecode\
 	pemencode\
@@ -36,6 +37,7 @@ TARG=\
 	rsagen\
 	ssh2rsa\
 	totp\
+	tpm\
 	uniq\
 	userpasswd\
 	warning\

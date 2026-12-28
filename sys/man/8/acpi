@@ -76,6 +76,18 @@ to
 will set the upper and lower limit for charging a battery. bat is either
 .B "all"
 for all batteries or starts with 0.
+.TP
+.B light
+The light of the built-in panel, only where the embedded controller
+sets it, as on some Fujitsu-Siemens laptops.
+Reading gives
+.B lcd
+and a percentage; writing
+.BI lcd " n"
+sets it, and with a sign before
+.I n
+changes it by that much.
+It has ten levels; a change moves it by one at least.
 .PP
 On Thinkpads the brightness keys are not reported by the keyboard but
 by the embedded controller;
@@ -102,6 +114,9 @@ does all this only if the display driver has a
 .B brightness
 control (see
 .IR vga (3)).
+The laptops with a
+.B light
+file are treated as the newer Thinkpads are.
 .SH SOURCE
 .B /sys/src/cmd/aux/acpi.c
 .SH SEE ALSO

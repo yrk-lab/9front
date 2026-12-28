@@ -75,7 +75,7 @@ while(~ $1 -*){
 if(~ $flush no && ~ $edit no && ~ $load no){
 	load = yes
 	edit = yes
-	flush = yes
+	flush = ifkeys
 }
 
 if(~ $flush yes && ~ $edit no && ~ $load no){
@@ -131,13 +131,14 @@ sleep 2; date > _timestamp	# so we can find which files have been edited.
 
 # edit the files
 if(~ $edit yes) $editor `{for(i in $files) basename $i}
+if(~ $flush ifkeys && ~ $files factotum */factotum) flush = yes
 if(~ $flush yes ){
 	echo flushing old keys
 	echo delkey > /mnt/factotum/ctl
 }
 if(~ $load yes){
 	echo loading factotum keys
-	if (~ factotum $files) read -m < factotum > /mnt/factotum/ctl
+	if(~ $files factotum */factotum) read -m < factotum > /mnt/factotum/ctl
 }
 
 # copy the files back
@@ -151,8 +152,8 @@ for(i in `{editedfiles}){
 			exit password
 		}
 		echo ''''$i'''' copied to $name
-		if(~ $i factotum)
-			read -m < $i > /mnt/factotum/ctl
+		if(~ $i factotum */factotum)
+			read -m < factotum > /mnt/factotum/ctl
 	case [xXqQ]*
 		exit
 	case [nN]* *

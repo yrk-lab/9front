@@ -1,0 +1,114 @@
+.TH NVRAMFS 4
+.SH NAME
+nvramfs \- serve the nvram, sealed by the trusted platform module
+.SH SYNOPSIS
+.B auth/nvramfs
+[
+.B -Dp
+]
+[
+.B -m
+.I mtpt
+]
+[
+.B -s
+.I srv
+]
+.SH DESCRIPTION
+The nvram holds the keys of a machine; see
+.I readnvram
+in
+.IR authsrv (2).
+On a PC it is a disk sector, readable by whoever gets the disk.
+.I Nvramfs
+finds that sector as
+.I readnvram
+would, and serves what is in it as a plain file,
+while on the disk it is sealed:
+only the
+.IR tpm (3)
+of the machine that wrote it can open it.
+.PP
+It posts itself as
+.BI /srv/ srv
+(default
+.BR nvram )
+and mounts itself on
+.I mtpt
+(default
+.BR /mnt/nvram ).
+Only the user who started it, the host owner, can read the files:
+.TP
+.B nvram
+The nvram in the clear.
+It is unsealed at each read and not kept in memory.
+What is written is sealed.
+If the chip can't do that, the write fails
+and the disk is left as it was.
+A plain nvram stays as it is until it is written.
+.TP
+.B ctl
+Reading it gives the version, maker and state of the chip,
+for version 2.0 how many wrong pins it has counted,
+and whether the nvram is sealed.
+These messages can be written:
+.RS
+.TP
+.BI seal " \fR[\fPpin\fR]\fP
+Seal the nvram without changing the keys in it.
+With a
+.IR pin ,
+the chip wants that as well to open it.
+.TP
+.B unseal
+Write the nvram back in the clear.
+.TP
+.BI pin " pin
+Open the nvram with
+.IR pin .
+A right one is remembered until
+.I nvramfs
+exits, and used for what is written later.
+.RE
+.PP
+The
+.B -p
+option asks for the pin on the console before starting, if one is needed.
+An empty answer gives up.
+.PP
+.IR Boot (8)
+starts
+.I nvramfs
+before
+.IR factotum (4)
+on a machine with a chip, and on a CPU server with
+.BR -p .
+.PP
+If the variable
+.B $nvrseal
+is
+.BR no ,
+what is written to
+.B nvram
+is not sealed; see
+.IR plan9.ini (8).
+A machine whose chip can't be used needs that to store its keys.
+.SH SOURCE
+.B /sys/src/cmd/auth/nvramfs.c
+.SH SEE ALSO
+.IR authsrv (2),
+.IR tpm (2),
+.IR tpm (3),
+.IR factotum (4),
+.IR tpm (8)
+.SH BUGS
+Once the pin is given, every process of the host owner
+that can open
+.B /srv/nvram
+can read the keys.
+.PP
+Without a pin, whoever has the whole machine
+can boot another system on it and open the nvram.
+.PP
+A chip of version 1.2 can't seal while it is locked after wrong pins.
+Keys typed at boot then last until the machine restarts.

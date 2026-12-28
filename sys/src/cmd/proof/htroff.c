@@ -9,7 +9,8 @@
 int	res;
 int	hpos;
 int	vpos;
-int	DIV = 11;
+double	DIV = 11;
+double	ppi = 100;
 
 Point offset;
 Point xyoffset = { 0,0 };
@@ -107,11 +108,18 @@ void eresized(int new)
 	resized = 1;
 }
 
+static void
+setscale(void)	/* the paper measures the same at any dpi */
+{
+	ppi = 100*mag * display->dpi/DefaultDPI;
+	DIV = res/ppi;
+}
+
 static Point
 scale(Point p)
 {
-	p.x /= DIV;
-	p.y /= DIV;
+	p.x = p.x/DIV;
+	p.y = p.y/DIV;
 	return addpt(xyoffset, addpt(offset,p));
 }
 
@@ -411,10 +419,7 @@ devcntrl(void)	/* interpret device control functions */
 		break;
 	case 'r':	/* resolution assumed when prepared */
 		res=getn();
-		DIV = floor(.5 + res/(100.0*mag));
-		if (DIV < 1)
-			DIV = 1;
-		mag = res/(100.0*DIV); /* adjust mag according to DIV coarseness */
+		setscale();
 		break;
 	case 'f':	/* font used */
 		n = getn();
@@ -499,10 +504,7 @@ botpage(int np)	/* called at bottom of page np-1 == top of page np */
 			if (mag <= .1 || mag >= 10)
 				mag = DEFMAG;
 			allfree();	/* zap fonts */
-			DIV = floor(.5 + res/(100.0*mag));
-			if (DIV < 1)
-				DIV = 1;
-			mag = res/(100.0*DIV);
+			setscale();
 			return skipto(np-1, np);	/* reprint the page */
 		}
 		if (*p == 'x') {

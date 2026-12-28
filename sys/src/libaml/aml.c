@@ -2009,11 +2009,12 @@ evalarith(void)
 		return mki(ival(FP->arg[0]) == 0);
 
 	case Oinc:
-		r = mki(ival(deref(FP->arg[0]))+1);
+		/* a named field is a name first, then the field */
+		r = mki(ival(deref(deref(FP->arg[0])))+1);
 		store(r, FP->arg[0]);
 		return r;
 	case Odec:
-		r = mki(ival(deref(FP->arg[0]))-1);
+		r = mki(ival(deref(deref(FP->arg[0])))-1);
 		store(r, FP->arg[0]);
 		return r;
 	}

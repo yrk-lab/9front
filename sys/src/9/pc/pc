@@ -13,6 +13,7 @@ dev
 	shr
 	dup
 	rtc
+	tpm
 	tls
 	cap
 	kprof
@@ -45,6 +46,7 @@ dev
 
 link
 	segdesc
+	vmxvtx
 	devpccard	pci
 	devi82365
 	cputemp		pci

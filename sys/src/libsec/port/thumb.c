@@ -168,3 +168,80 @@ err:
 	freeThumbprints(crltab);
 	return table;
 }
+
+/*
+ * Read the CA certificates in ca and the thumbprints in ok and bad.
+ * Any of the files can be nil.
+ */
+Trust*
+inittrust(char *ca, char *ok, char *bad)
+{
+	Trust *t;
+	PEMChain **l, *p;
+
+	if((t = mallocz(sizeof *t, 1)) == nil)
+		return nil;
+	if(ca != nil && (t->roots = readcertchain(ca)) == nil)
+		goto err;
+	if(ok != nil && (t->ok = initThumbprints(ok, nil, "x509")) == nil)
+		goto err;
+	if(bad != nil && access(bad, AEXIST) == 0){
+		if((t->bad = initThumbprints(bad, nil, "x509")) == nil)
+			goto err;
+		for(l = &t->roots; (p = *l) != nil; ){
+			if(!okCertificate(p->pem, p->pemlen, t->bad)){
+				l = &p->next;
+				continue;
+			}
+			*l = p->next;
+			p->next = nil;
+			freecertchain(p);
+		}
+	}
+	return t;
+err:
+	freetrust(t);
+	return nil;
+}
+
+void
+freetrust(Trust *t)
+{
+	if(t == nil)
+		return;
+	freecertchain(t->roots);
+	freeThumbprints(t->ok);
+	freeThumbprints(t->bad);
+	free(t);
+}
+
+/*
+ * Is the first certificate of chain listed as ok, or good for host
+ * by one of the CAs?  None in the chain may be listed as bad.
+ */
+int
+oktrust(PEMChain *chain, char *host, Trust *t)
+{
+	PEMChain *p;
+	char *err;
+
+	if(chain == nil){
+		werrstr("no certificate provided");
+		return 0;
+	}
+	for(p = chain; p != nil; p = p->next)
+		if(t->bad != nil && okCertificate(p->pem, p->pemlen, t->bad)){
+			werrstr("excluded certificate");
+			return 0;
+		}
+	err = "certificate not known";
+	if(t->roots != nil && (err = X509verifychain(chain, t->roots, host)) == nil)
+		return 1;
+	werrstr("%s", err);
+	if(t->ok != nil){
+		if(okCertificate(chain->pem, chain->pemlen, t->ok))
+			return 1;
+		werrstr("%s: %r", err);	/* with the thumbprint to list */
+	}
+	return 0;
+}
