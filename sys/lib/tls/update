@@ -1,0 +1,16 @@
+#!/bin/rc
+# fetch the CA certificates Mozilla trusts, as curl.se converts them
+rfork e
+cd /sys/lib/tls || exit
+hget https://curl.se/ca/cacert.pem >ca.new || {
+	rm -f ca.new
+	exit bad
+}
+# all there, and not something else
+if(! ~ `{grep -c '^-----BEGIN CERTIFICATE-----$' ca.new} [1-9][0-9] [1-9][0-9][0-9] ||
+! ~ `{tail -1 ca.new} -----END*){
+	echo $0: bad list, see /sys/lib/tls/ca.new >[1=2]
+	exit bad
+}
+# only the owner may add CAs
+chmod go-w ca.new && mv ca.new ca.pem

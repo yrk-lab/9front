@@ -361,7 +361,9 @@ static TlsConnection *tlsServer2(int ctl, int hand,
 static TlsConnection *tlsClient2(int ctl, int hand,
 	uchar *cert, int certlen,
 	char *pskid, uchar *psk, int psklen,
-	uchar *ext, int extlen, int (*trace)(char*fmt, ...));
+	uchar *ext, int extlen,
+	Trust *trust, char *host,
+	int (*trace)(char*fmt, ...));
 static void	msgClear(Msg *m);
 static char* msgPrint(char *buf, int n, Msg *m);
 static int	msgRecv(TlsConnection *c, Msg *m);
@@ -599,7 +601,7 @@ tlsClient(int fd, TLSconn *conn)
 	tls = tlsClient2(ctl, hand,
 		conn->cert, conn->certlen, 
 		conn->pskID, conn->psk, conn->psklen,
-		ext, n, conn->trace);
+		ext, n, conn->trust, conn->serverName, conn->trace);
 	free(ext);
 	close(hand);
 	close(ctl);
@@ -1035,11 +1037,33 @@ tlsSecECDHEc(TlsSec *sec, int curve, Bytes *Ys)
 	return Yc;
 }
 
+/* the server's certificates are good for host */
+static int
+trusted(Msg *m, char *host, Trust *trust)
+{
+	PEMChain *chain;
+	Bytes *b;
+	int i, n, ok;
+
+	n = m->u.certificate.ncert;
+	chain = emalloc(n * sizeof *chain);
+	for(i = 0; i < n; i++){
+		b = m->u.certificate.certs[i];
+		chain[i].pem = b->data;
+		chain[i].pemlen = b->len;
+		chain[i].next = i+1 < n ? &chain[i+1] : nil;
+	}
+	ok = oktrust(chain, host, trust);
+	free(chain);
+	return ok;
+}
+
 static TlsConnection *
 tlsClient2(int ctl, int hand,
 	uchar *cert, int certlen,
 	char *pskid, uchar *psk, int psklen,
 	uchar *ext, int extlen,
+	Trust *trust, char *host,
 	int (*trace)(char*fmt, ...))
 {
 	int creq, dhx, cipher;
@@ -1120,6 +1144,10 @@ tlsClient2(int ctl, int hand,
 	if(m.tag == HCertificate){
 		if(m.u.certificate.ncert < 1) {
 			tlsError(c, EIllegalParameter, "runt certificate");
+			goto Err;
+		}
+		if(trust != nil && !trusted(&m, host, trust)){
+			tlsError(c, EBadCertificate, "%r");
 			goto Err;
 		}
 		c->cert = makebytes(m.u.certificate.certs[0]->data, m.u.certificate.certs[0]->len);

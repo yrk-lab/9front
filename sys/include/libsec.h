@@ -404,6 +404,7 @@ uchar*		decodePEM(char *s, char *type, int *len, char **new_s);
 PEMChain*	decodepemchain(char *s, char *type);
 uchar*		X509rsagen(RSApriv *priv, char *subj, ulong valid[2], int *certlen);
 uchar*		X509rsareq(RSApriv *priv, char *subj, int *certlen);
+char*		X509verifychain(PEMChain *chain, PEMChain *roots, char *host);
 char*		X509rsaverify(uchar *cert, int ncert, RSApub *pk);
 char*		X509rsaverifydigest(uchar *sig, int siglen, uchar *edigest, int edigestlen, RSApub *pk);
 
@@ -509,6 +510,12 @@ typedef struct Thumbprint{
 	uchar	len;
 } Thumbprint;
 
+typedef struct Trust{
+	PEMChain	*roots;	/* CAs */
+	Thumbprint	*ok;	/* certificates good for any name */
+	Thumbprint	*bad;	/* certificates never to accept */
+} Trust;
+
 typedef struct TLSconn{
 	char	dir[40];	/* connection directory */
 	uchar	*cert;	/* certificate (local on input, remote on output) */
@@ -525,6 +532,7 @@ typedef struct TLSconn{
 	char	*sessionConst;
 	char	*serverName;
 	char	*pskID;
+	Trust	*trust;	/* what a client accepts the server's certificate by */
 } TLSconn;
 
 /* tlshand.c */
@@ -536,10 +544,14 @@ Thumbprint* initThumbprints(char *ok, char *crl, char *tag);
 void	freeThumbprints(Thumbprint *ok);
 int	okThumbprint(uchar *hash, int len, Thumbprint *ok);
 int	okCertificate(uchar *cert, int len, Thumbprint *ok);
+Trust*	inittrust(char *ca, char *ok, char *bad);
+void	freetrust(Trust *t);
+int	oktrust(PEMChain *chain, char *host, Trust *t);
 
 /* readcert.c */
 uchar	*readcert(char *filename, int *pcertlen);
 PEMChain*readcertchain(char *filename);
+void	freecertchain(PEMChain *chain);
 
 typedef struct ECpoint{
 	int inf;
