@@ -379,6 +379,8 @@ htrate(Wifi *wifi, Wnode *wn)
 			wn->mcsidx--;
 		wn->txprobe = 0;
 	} else {
+		if(wn->txprobe)
+			wn->txneed = 1;
 		wn->txprobe = 0;
 		if(r*4 < n && ++wn->txgood >= wn->txneed && mcsstep(wifi, wn, i+1) >= 0){
 			wn->txgood = 0;
