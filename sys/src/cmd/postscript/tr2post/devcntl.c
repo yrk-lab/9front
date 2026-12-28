@@ -126,8 +126,10 @@ devcntl(Biobufhdr *inp) {
 		if (strncmp(str, "PI", sizeof("PI")-1) == 0 || strncmp(str, "PictureInclusion", sizeof("PictureInclusion")-1) == 0) {
 			picture(inp, str);
 		} else if (strncmp(str, "InlinePicture", sizeof("InlinePicture")-1) == 0) {
-			error(FATAL, "InlinePicture not implemented yet.\n");
-/*			inlinepic(inp, buf);			*/
+			Bgetc(inp);		/* the newline before the picture */
+			inputlineno++;
+			inlinepic(inp, buf);
+			return;
 		} else if (strncmp(str, "BeginPath", sizeof("BeginPath")-1) == 0) {
 			beginpath(buf, FALSE);
 		} else if (strncmp(str, "DrawPath", sizeof("DrawPath")-1) == 0) {

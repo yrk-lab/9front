@@ -5,21 +5,16 @@
  * that's supplied with this package. An in-line picture begins with a special
  * device control command that looks like,
  *
- *		x X InlinPicture name size
+ *		x X InlinePicture name size
  *
  * where name is the pathname of the original picture file and size is the number
  * of bytes in the picture, which begins immediately on the next line. When dpost
  * encounters the InlinePicture device control command inlinepic() is called and
- * that routine appends the string name and the integer size to a temporary file
- * (fp_pic) and then adds the next size bytes read from the current input file to
- * file fp_pic. All in-line pictures are saved in fp_pic and located later using
- * the name string and picture file size that separate pictures saved in fp_pic.
+ * that routine saves the picture in a temporary file of its own.
  *
  * When a picture request (ie. an "x X PI" command) is encountered picopen() is
- * called and it first looks for the picture file in fp_pic. If it's found there
- * the entire picture (ie. size bytes) is copied from fp_pic to a new temp file
- * and that temp file is used as the picture file. If there's nothing in fp_pic
- * or if the lookup failed the original route is taken.
+ * called and it first looks for the name among the in-line pictures, then for a
+ * file.
  *
  * Support for in-line pictures is an attempt to address requirements, expressed
  * by several organizations, of being able to store a document as a single file
@@ -49,9 +44,17 @@
 /* external variable declarations */
 /* #include "ext.h" */
 
-Biobuf	*bfp_pic = NULL;
-Biobufhdr	*Bfp_pic;
+typedef struct Inline Inline;
+struct Inline {
+	char	*name;
+	int	fd;
+	Inline	*next;
+};
+
+static Inline	*inlines;
+
 Biobufhdr	*picopen(char *);
+void	piccopy(Biobufhdr *, Biobufhdr *, long);
 
 #define MAXGETFIELDS	16
 char *fields[MAXGETFIELDS];
@@ -187,109 +190,79 @@ picture(Biobufhdr *inp, char *buf) {
 
 /*
  *
- * Responsible for finding and opening the next picture file. If we've accumulated
- * any in-line pictures fp_pic won't be NULL and we'll look there first. If *path
- * is found in *fp_pic we create another temp file, open it for update, unlink it,
- * copy in the picture, seek back to the start of the new temp file, and return
- * the file pointer to the caller. If fp_pic is NULL or the lookup fails we just
- * open file *path and return the resulting file pointer to the caller.
+ * Opens the next picture. An in-line picture with that name comes first,
+ * then the file.
  *
  */
 Biobufhdr *
 picopen(char *path) {
-/*	char	name[100];	/* pathnames */
-/*	long	pos;			/* current position */
-/*	long	total;			/* and sizes - from *fp_pic */
+	Inline *p;
 	Biobuf *bfp;
-	Biobufhdr	*Bfp;		/* and pointer for the new temp file */
+	int fd;
 
-
-	if ((bfp = Bopen(path, OREAD)) == 0)
-		error(FATAL, "can't open %s\n", path);
-	Bfp = &(bfp->Biobufhdr);
-	return(Bfp);
-#ifdef UNDEF
-	if (Bfp_pic != NULL) {
-		Bseek(Bfp_pic, 0L, 0);
-		while (Bgetfield(Bfp_pic, 's', name, 99)>0
-			&& Bgetfield(Bfp_pic, 'd', &total, 0)>0) {
-			pos = Bseek(Bfp_pic, 0L, 1);
-			if (strcmp(path, name) == 0) {
-				if (tmpnam(pictmpname) == NULL)
-					error(FATAL, "can't generate temp file name");
-				if ( (bfp = Bopen(pictmpname, ORDWR)) == NULL )
-					error(FATAL, "can't open %s", pictmpname);
-				Bfp = &(bfp->Biobufhdr);
-				piccopy(Bfp_pic, Bfp, total);
-				Bseek(Bfp, 0L, 0);
-				return(Bfp);
-	    		}
-			Bseek(Bfp_pic, total+pos, 0);
+	fd = -1;
+	for (p = inlines; p != NULL; p = p->next)
+		if (strcmp(p->name, path) == 0) {
+			fd = dup(p->fd, -1);
+			seek(fd, 0, 0);
+			break;
 		}
-	}
-	if ((bfp = Bopen(path, OREAD)) == 0)
-		Bfp = 0;
-	else
-		Bfp = &(bfp->Biobufhdr);
-	return(Bfp);
-#endif
+	if (p == NULL)
+		fd = open(path, OREAD);
+
+	if (fd < 0 || (bfp = Bfdopen(fd, OREAD)) == NULL)
+		error(FATAL, "can't open %s\n", path);
+	return(&bfp->Biobufhdr);
 }
 
 /*
  *
- * Adds an in-line picture file to the end of temporary file *Bfp_pic. All pictures
- * grabbed from the input file are saved in the same temp file. Each is preceeded
- * by a one line header that includes the original picture file pathname and the
- * size of the picture in bytes. The in-line picture file is opened for update,
- * left open, and unlinked so it disappears when we do.
+ * Saves an in-line picture in a temporary file, which goes away when we do.
+ * *buf is what followed "x X InlinePicture": the picture's name and its size.
+ * The picture's bytes are next in the input.
  *
  */
-/*	*fp;			/* current input file */
-/*	*buf;			/* whatever followed "x X InlinePicture" */
-
-#ifdef UNDEF
 void
-inlinepic(Biobufhdr *Bfp, char *buf) {
-	char	name[100];		/* picture file pathname */
-	long	total;			/* and size - both from *buf */
+inlinepic(Biobufhdr *inp, char *buf) {
+	char	tmp[] = "/tmp/tr2post.XXXXXXXXXXX";
+	char	*f[3];
+	Inline	*p;
+	Biobuf	out;
 
+	if (tokenize(buf, f, nelem(f)) != 2)
+		error(FATAL, "in-line picture needs a name and a size\n");
 
-	if (Bfp_pic == NULL ) {
-		tmpnam(pictmpname);
-		if ((bfp_pic = Bopen(pictmpname, ORDWR)) == 0)
-	    		error(FATAL, "can't open in-line picture file %s", ipictmpname);
-		unlink(pictmpname);
-	}
+	p = malloc(sizeof(Inline));
+	if (p == NULL || (p->name = strdup(f[0])) == NULL)
+		error(FATAL, "out of memory\n");
+	p->fd = create(mktemp(tmp), ORDWR|ORCLOSE, 0600);
+	if (p->fd < 0)
+		error(FATAL, "can't create %s\n", tmp);
 
-	if ( sscanf(buf, "%s %ld", name, &total) != 2 )
-		error(FATAL, "in-line picture error");
+	Binit(&out, p->fd, OWRITE);
+	piccopy(inp, &out.Biobufhdr, atol(f[1]));
+	Bterm(&out);
 
-	fseek(Bfp_pic, 0L, 2);
-	fprintf(Bfp_pic, "%s %ld\n", name, total);
-	getc(fp);
-	fflush(fp_pic);
-	piccopy(fp, fp_pic, total);
-	ungetc('\n', fp);
-
+	p->next = inlines;
+	inlines = p;
 }
-#endif
 
 /*
  *
- * Copies total bytes from file fp_in to fp_out. Used to append picture files to
- * *fp_pic and then copy them to yet another temporary file immediately before
- * they're used (in picture()).
+ * Copies total bytes from Bfp_in to Bfp_out.
  *
  */
-/*	*fp_in;	input */
-/*	*fp_out;	and output file pointers */
-/*	total;		number of bytes to be copied */
 void
 piccopy(Biobufhdr *Bfp_in, Biobufhdr *Bfp_out, long total) {
 	long i;
+	int c;
 
-	for (i = 0; i < total; i++)
-		if (Bputc(Bfp_out, Bgetc(Bfp_in)) < 0)
-			error(FATAL, "error copying in-line picture file");
+	for (i = 0; i < total; i++) {
+		c = Bgetc(Bfp_in);
+		if (c == Beof)
+			error(FATAL, "in-line picture is cut short\n");
+		if (Bputc(Bfp_out, c) < 0)
+			error(FATAL, "error copying in-line picture file\n");
+	}
 	Bflush(Bfp_out);
 }
