@@ -235,6 +235,30 @@ fileserver via srvtls using t9fs service (see
 the arguments are the same as
 .BR tcp .
 .TP 8
+.BR image
+run a container in a guest of
+.IR vmx (1).
+The
+.I device
+is a disk with a
+.IR tar (1)
+of the container's files, and
+.B run
+in
+.IR plan9.ini (8)
+names another with an
+.IR rc (1)
+script to run in them.
+No file server or
+.I init
+is started.
+.B Ipaddr
+is the guest's address and its gateway's, else they come from DHCP, and
+.B dns
+a name server.
+The script's exit status is written to
+.BR /dev/eia1 .
+.TP 8
 .BR local
 connect to the local file system.
 The 
