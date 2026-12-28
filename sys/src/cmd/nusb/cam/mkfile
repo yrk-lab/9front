@@ -6,11 +6,15 @@ OFILES=\
 	descprint.$O \
 	ctl.$O \
 	video.$O \
+	jpeg.$O \
+	planes.$O \
 
 HFILES=\
 	../lib/usb.h \
 	dat.h \
 	fns.h \
+	planes.h \
+	uvc.h \
 
 LIB=../lib/usb.a$O
 

@@ -11,7 +11,7 @@ Image *disp;
 Mousectl *mc;
 Keyboardctl *kc;
 int ctlfd;
-char *videoname;
+char *videoname, *yuvname;
 
 typedef struct Control Control;
 struct Control {
@@ -23,6 +23,14 @@ struct Control {
 Control *ctls;
 
 Image *bg;
+
+typedef struct Video Video;
+struct Video {
+	int w, h;
+	int cw, ch;	/* chroma's size */
+	int flags;	/* yuvdraw's */
+	Image *plane[3];
+};
 
 void *
 emalloc(ulong n)
@@ -112,6 +120,7 @@ opencamera(char *dir)
 	free(s);
 	readctls();
 	videoname = smprint("%s/video", dir);
+	yuvname = smprint("%s/yuv", dir);
 }
 
 void
@@ -185,6 +194,144 @@ mmb(void)
 	readctls();
 }
 
+/* where a picture of w by h goes: as large as fits, in the middle */
+Rectangle
+fit(int w, int h)
+{
+	int dx, dy;
+	Point p;
+
+	dx = Dx(disp->r);
+	dy = (vlong)dx*h/w;
+	if(dy > Dy(disp->r)){
+		dy = Dy(disp->r);
+		dx = (vlong)dy*w/h;
+	}
+	p = addpt(disp->r.min, Pt((Dx(disp->r)-dx)/2, (Dy(disp->r)-dy)/2));
+	return Rpt(p, addpt(p, Pt(dx, dy)));
+}
+
+/* what the first line of YUV4MPEG2 says */
+int
+yuvheader(Video *v, char *s)
+{
+	char *f[20];
+	int i, n;
+
+	memset(v, 0, sizeof *v);
+	v->flags = Ysmooth;
+	v->cw = v->ch = 2;
+	n = tokenize(s, f, nelem(f));
+	if(n < 1 || strcmp(f[0], "YUV4MPEG2") != 0){
+		werrstr("not YUV4MPEG2");
+		return -1;
+	}
+	for(i = 1; i < n; i++)
+		switch(f[i][0]){
+		case 'W':
+			v->w = atoi(f[i]+1);
+			break;
+		case 'H':
+			v->h = atoi(f[i]+1);
+			break;
+		case 'C':
+			if(strncmp(f[i], "C422", 4) == 0)
+				v->ch = 1;
+			else if(strncmp(f[i], "C444", 4) == 0)
+				v->cw = v->ch = 1;
+			break;
+		case 'X':
+			if(strcmp(f[i], "XCOLORRANGE=FULL") == 0)
+				v->flags |= Yfull;
+			break;
+		}
+	if(v->w <= 0 || v->h <= 0 || v->w > 8192 || v->h > 8192){
+		werrstr("bad size %dx%d", v->w, v->h);
+		return -1;
+	}
+	v->cw = (v->w+v->cw-1)/v->cw;
+	v->ch = (v->h+v->ch-1)/v->ch;
+	return 0;
+}
+
+/* images for the planes; an empty yuvdraw shows if the server has it */
+int
+mkplanes(Video *v)
+{
+	int i;
+
+	lockdisplay(display);
+	for(i = 0; i < 3; i++){
+		v->plane[i] = allocimage(display, i == 0 ? Rect(0, 0, v->w, v->h) : Rect(0, 0, v->cw, v->ch),
+			GREY8, 0, DNofill);
+		if(v->plane[i] == nil)
+			goto Err;
+	}
+	if(flushimage(display, 0) < 0)
+		goto Err;
+	yuvdraw(disp, Rect(0, 0, 0, 0), v->plane[0], v->plane[1], v->plane[2], Rect(0, 0, 0, 0), 0);
+	if(flushimage(display, 0) < 0)
+		goto Err;
+	unlockdisplay(display);
+	return 0;
+Err:
+	for(i = 0; i < 3; i++)
+		freeimage(v->plane[i]);
+	unlockdisplay(display);
+	return -1;
+}
+
+/* show the yuv file until it ends; -1 if that is not possible */
+int
+playyuv(void)
+{
+	Biobufhdr b;
+	Video v;
+	Rectangle sr;
+	uchar *buf, *p;
+	char *s;
+	int i, n, fd;
+	enum { Bufsz = 128*1024 };
+
+	fd = open(yuvname, OREAD);
+	if(fd < 0)
+		return -1;
+	buf = emalloc(Bungetsize+Bufsz);
+	Binits(&b, fd, OREAD, buf, Bungetsize+Bufsz);
+	s = Brdstr(&b, '\n', 1);
+	if(s == nil || yuvheader(&v, s) < 0 || mkplanes(&v) < 0){
+		free(s);
+		free(buf);
+		close(fd);
+		return -1;
+	}
+	free(s);
+	sr = Rect(0, 0, v.w<<16, v.h<<16);	/* yuvdraw's are 16.16 */
+	n = v.w*v.h + 2*v.cw*v.ch;
+	p = emalloc(n);
+	while((s = Brdstr(&b, '\n', 1)) != nil){
+		free(s);
+		if(Bread(&b, p, n) != n)
+			break;
+		rlockdisplay(display);
+		loadimage(v.plane[0], v.plane[0]->r, p, v.w*v.h);
+		loadimage(v.plane[1], v.plane[1]->r, p + v.w*v.h, v.cw*v.ch);
+		loadimage(v.plane[2], v.plane[2]->r, p + v.w*v.h + v.cw*v.ch, v.cw*v.ch);
+		yuvdraw(disp, fit(v.w, v.h), v.plane[0], v.plane[1], v.plane[2], sr, v.flags);
+		flushimage(display, 1);
+		runlockdisplay(display);
+	}
+	fprint(2, "%s: %s: %r\n", argv0, yuvname);
+	lockdisplay(display);
+	for(i = 0; i < 3; i++)
+		freeimage(v.plane[i]);
+	unlockdisplay(display);
+	free(p);
+	free(buf);
+	close(fd);
+	return 0;
+}
+
 void
 videoproc(void *)
 {
@@ -193,6 +340,9 @@ videoproc(void *)
 	Point p, q;
 	Rectangle r;
 
+	while(playyuv() == 0)
+		;
+	/* a camera or draw device without yuv */
 restart:	
 	fd = open(videoname, OREAD);
 	if(fd < 0) sysfatal("open: %r");
