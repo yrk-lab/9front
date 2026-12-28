@@ -180,12 +180,12 @@ Pages are set in the fonts of
 if it is there: in the family of
 .B $font
 if that is one of its fonts, at sizes that go by
-.BR $font 's,
-otherwise in its
+.BR $font 's.
+Faces that the family lacks, or all, are its
 .B sans
 and
 .BR mono ,
-or Go.
+or Go's.
 Without it they are set in bitmap fonts.
 .SH FILES
 .B $home/lib/mothra/hit.html 

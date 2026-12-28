@@ -436,10 +436,7 @@ static char *deffontpaths[] = {
 #include "fonts.h"
 };
 
-/* the sizes at 13 of fonts.h's, for fontsrv */
-static int fssize[NumSize] = {10, 11, 13, 16, 20};
-
-static char *fontpaths[NumFnt];
+static char *fontpaths[NumFnt];	/* abaco.fonts's, if any */
 static Font *fonts[NumFnt];
 
 void
@@ -455,7 +452,7 @@ initfontpaths(void)
 	snprint(buf, sizeof(buf)-1, "%s/lib/abaco.fonts", s);
 	free(s);
 	if((bp=Bopen(buf, OREAD)) == nil)
-		goto Default;
+		return;
 
 	for(i=0; i<NumFnt; i++)
 		if((fontpaths[i]=Brdstr(bp, '\n', 1)) == nil)
@@ -466,20 +463,23 @@ initfontpaths(void)
 Error:
 	fprint(2, "abaco: not enough fontpaths in '%s'\n", buf);
 	Bterm(bp);
-	for(i--; i>=0; i--)
+	for(i--; i>=0; i--){
 		free(fontpaths[i]);
-Default:
-	for(i=0; i<NumFnt; i++)
-		if((fontpaths[i] = fsfont(fontnames[0], i/NumSize, fssize[i%NumSize])) == nil)
-			fontpaths[i] = deffontpaths[i];
+		fontpaths[i] = nil;
+	}
 }
 
 Font *
 getfont(int i)
 {
+	static int fssize[NumSize] = {10, 11, 13, 16, 20};
+
 	if(fonts[i] == nil){
-		fonts[i] = openfont(display, fontpaths[i]);
-		if(fonts[i] == nil && fontpaths[i] != deffontpaths[i])
+		if(fontpaths[i] != nil)
+			fonts[i] = openfont(display, fontpaths[i]);
+		else
+			fonts[i] = fsfont(i/NumSize, fssize[i%NumSize]);
+		if(fonts[i] == nil)
 			fonts[i] = openfont(display, deffontpaths[i]);
 		if(fonts[i] == nil)
 			error("can't open font file");

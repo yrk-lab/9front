@@ -36,14 +36,6 @@ struct Fontdata{
 	"lucidasans/typeunicode.16", 0, 0,
 };
 
-/* the size at 13 of each slot, for fontsrv */
-static int fssize[4][4]={
-	11, 13, 16, 20,
-	11, 13, 16, 20,
-	11, 13, 16, 20,
-	11, 13, 18, 24,
-};
-
 static struct{
 	char *prefix;
 	int len;
@@ -55,19 +47,14 @@ static struct{
 };
 
 Font *pl_whichfont(int f, int s, int *space){
-	char name[NNAME], *base, *fs;
+	static int fssize[4] = {11, 13, 16, 20};
+	char name[NNAME];
 
 	assert(f >= 0 && f < 4);
 	assert(s >= 0 && s < 4);
 
 	if(fontlist[f][s].font==0){
-		base=getenv("font");
-		fs=fsfont(base, f, fssize[f][s]);
-		free(base);
-		if(fs!=nil){
-			fontlist[f][s].font=openfont(display, fs);
-			free(fs);
-		}
+		fontlist[f][s].font=fsfont(f, fssize[s]);
 		if(fontlist[f][s].font==0){
 			snprint(name, sizeof(name), "/lib/font/bit/%s.font", fontlist[f][s].name);
 			fontlist[f][s].font=openfont(display, name);

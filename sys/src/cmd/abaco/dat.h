@@ -336,7 +336,6 @@ Image		*ink;	/* the lines between them */
 Image		*button;
 Image		*colbutton;
 Font			*passfont;
-char			*fontnames[2];
 Cursor		boxcursor;
 Row			row;
 Text			*argtext;
