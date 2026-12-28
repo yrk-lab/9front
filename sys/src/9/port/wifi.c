@@ -294,9 +294,9 @@ mcsstep(Wifi *wifi, Wnode *wn, int i)
 
 	if(wn->vht){
 		if(wifi->ht->ntx >= 2 && wifivhtrx(wn, 2) >= 0)
-			m = vhtmcs2[i];
+			m = i < nelem(vhtmcs2) ? vhtmcs2[i] : -1;
 		else
-			m = vhtmcs1[i];
+			m = i < nelem(vhtmcs1) ? vhtmcs1[i] : -1;
 		if(m < 0 || (m & 15) > wifivhtrx(wn, 1 + (m>>4)))
 			return -1;
 		if((m & 15) == 9 && !wn->ht40)
@@ -304,8 +304,8 @@ mcsstep(Wifi *wifi, Wnode *wn, int i)
 		return m;
 	}
 	if(wifi->ht->ntx >= 2 && wn->htcap[4] == 0xff)
-		return mcs2[i];
-	return mcs1[i];
+		return i < nelem(mcs2) ? mcs2[i] : -1;
+	return i < nelem(mcs1) ? mcs1[i] : -1;
 }
 
 /* may we send with the short guard interval */
@@ -340,6 +340,7 @@ htrateinit(Wifi *wifi, Wnode *wn)
 static void
 htrate(Wifi *wifi, Wnode *wn)
 {
+	int m;
 	uint n, r;
 	ulong now;
 
@@ -371,7 +372,9 @@ htrate(Wifi *wifi, Wnode *wn)
 		}
 	} else
 		wn->txprobe = 0;
-	wn->mcs = mcsstep(wifi, wn, wn->mcsidx);
+	/* the ladder may change under us when the connection ends */
+	if((m = mcsstep(wifi, wn, wn->mcsidx)) >= 0)
+		wn->mcs = m;
 }
 
 static void txbaask(Wifi*, Wnode*);
@@ -888,6 +891,17 @@ recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 	}
 }
 
+/* strchr won't do: channels above 127 may be negative chars */
+static int
+haschan(uchar *p, int c)
+{
+	if(p != nil)
+		for(; *p != 0; p++)
+			if(*p == c)
+				return 1;
+	return 0;
+}
+
 /* where the second channel is, if we and the ap use one */
 static int
 secondchannel(Wifi *wifi, Wnode *wn)
@@ -899,11 +913,11 @@ secondchannel(Wifi *wifi, Wnode *wn)
 		return 0;
 	switch(wn->htop[1] & 3){
 	case 1:
-		if(wifi->ht->pairs != nil && strchr((char*)wifi->ht->pairs, wn->channel) != nil)
+		if(haschan(wifi->ht->pairs, wn->channel))
 			return 1;
 		break;
 	case 3:
-		if(wifi->ht->pairs != nil && strchr((char*)wifi->ht->pairs, wn->channel-4) != nil)
+		if(haschan(wifi->ht->pairs, wn->channel-4))
 			return -1;
 		break;
 	}
@@ -920,7 +934,7 @@ center80(Wifi *wifi, Wnode *wn)
 		return 0;
 	c = wn->channel < 149 ? 36 : 149;
 	c += wn->channel - c & ~15;
-	if(wifi->ht->quads == nil || strchr((char*)wifi->ht->quads, c) == nil)
+	if(!haschan(wifi->ht->quads, c))
 		return 0;
 	return c+6;
 }
