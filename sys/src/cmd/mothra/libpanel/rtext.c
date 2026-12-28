@@ -57,13 +57,15 @@ void pltabsize(int min, int size){
 	pl_tabmin=min;
 	pl_tabsize=size;
 }
-int pl_space(int space, int pos, int indent){
+int pl_space(Font *f, int space, int pos, int indent){
 	if(space>=0) return space;
 	switch(PL_OP(space)){
 	default:
 		return 0;
 	case PL_TAB:
 		return ((pos-indent+pl_tabmin)/pl_tabsize+PL_ARG(space))*pl_tabsize+indent-pos;
+	case PL_SPACE:
+		return stringwidth(f, "0");
 	}
 }
 /*
@@ -81,7 +83,7 @@ Point pl_rtfmt(Rtext *t, int wid){
 	while(t){
 		ascent=0;
 		descent=0;
-		indent=space=pl_space(t->indent, 0, 0);
+		indent=space=pl_space(t->font, t->indent, 0, 0);
 		x=0;
 		tp=t;
 		for(;;){
@@ -113,7 +115,7 @@ Point pl_rtfmt(Rtext *t, int wid){
 				eline=0;
 				break;
 			}
-			space=pl_space(tp->space, x, indent);
+			space=pl_space(tp->font, tp->space, x, indent);
 			if(space) eline=tp;
 		}
 		if(eline==t){	/* No progress!  Force fit the first block! */
@@ -126,7 +128,7 @@ Point pl_rtfmt(Rtext *t, int wid){
 		}
 		topy=p.y;
 		p.y+=ascent;
-		p.x=indent=pl_space(t->indent, 0, 0);
+		p.x=indent=pl_space(t->font, t->indent, 0, 0);
 		for(;;){
 			t->topy=topy;
 			t->r.min.x=p.x;
@@ -151,7 +153,7 @@ Point pl_rtfmt(Rtext *t, int wid){
 			t->nextline=eline;
 			t=t->next;
 			if(t==eline) break;
-			p.x+=pl_space(t->space, p.x, indent);
+			p.x+=pl_space(t->font, t->space, p.x, indent);
 		}
 		if(p.x>maxwid) maxwid=p.x;
 		p.y+=descent+LEAD;
@@ -354,7 +356,7 @@ char *plrtsnarftext(Rtext *w){
 		}
 		if(w->space == 0)
 			p += sprint(p, "%s", w->text);
-		else if(w->space > 0)
+		else if(w->space > 0 || w->space == PL_SPACE)
 			p += sprint(p, " %s", w->text);
 		else if(PL_OP(w->space) == PL_TAB)
 			p += sprint(p, "\t%s", w->text);

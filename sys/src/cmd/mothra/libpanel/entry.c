@@ -245,8 +245,11 @@ void pl_typeentry(Panel *p, Rune c){
 	pldraw(p, p->b);
 }
 Point pl_getsizeentry(Panel *p, Point children){
+	Entry *ep;
 	USED(children);
-	return pl_boxsize(((Entry *)p->data)->minsize, p->state);
+	ep=p->data;
+	ep->minsize.y=font->height;	/* it follows the dpi */
+	return pl_boxsize(ep->minsize, p->state);
 }
 void pl_childspaceentry(Panel *p, Point *ul, Point *size){
 	USED(p, ul, size);
@@ -269,7 +272,7 @@ void plinitentry(Panel *v, int flags, int wid, char *str, void (*hit)(Panel *, c
 	v->type=pl_typeentry;
 	v->getsize=pl_getsizeentry;
 	v->childspace=pl_childspaceentry;
-	ep->minsize=Pt(wid, font->height);
+	ep->minsize=Pt(wid, 0);
 	v->free=pl_freeentry;
 	v->snarf=pl_snarfentry;
 	v->paste=pl_pasteentry;
