@@ -6,65 +6,132 @@
 #include	<bio.h>
 #include	"proof.h"
 
-int	res;
+int	res = 720;
 int	hpos;
 int	vpos;
-double	DIV = 11;
-double	ppi = 100;
+double	DIV = 1;
+double	ppi;
+double	mag = DEFMAG;
 
 Point offset;
-Point xyoffset = { 0,0 };
+Point xyoffset;
 
 Rectangle	view[MAXVIEW];
-Rectangle	bound[MAXVIEW];		/* extreme points */
 int	nview = 1;
 
-int	lastp;	/* last page number we were on */
-ulong	pagestart;	/* where its input begins */
-
-#define	NPAGENUMS	200
-struct pagenum {
+typedef struct Page Page;
+struct Page
+{
 	int	num;
-	long	adr;
-} pagenums[NPAGENUMS];
-int	npagenums;
+	long	start;	/* of its input, after the number */
+	long	end;
+};
+
+Page	*pages;
+int	npages;
+int	current;	/* the page in the last view */
 
 int	curfont, cursize;
 
-char	*getcmdstr(void);
+static char	*input;
+static char	*inp;	/* next character of the page */
+static char	*ine;	/* its end */
 
-static void	initpage(void);
-static int	drawpage(void);
+static void	drawpage(int);
 static void	view_setup(int);
 static void	clearview(Rectangle);
-static int	addpage(int);
 static void	spline(Image *, int, Point *);
-static int	skipto(int, int);
 static void	wiggly(int);
 static void	devcntrl(void);
 static void	eatline(void);
 static int	getn(void);
-static int	botpage(int);
 static void	getstr(char *);
 
 #define Do screen->r.min
 #define Dc screen->r.max
 
-/* declarations and definitions of font stuff are in font.c and main.c */
+static int
+getc(void)
+{
+	if(inp == ine)
+		return Beof;
+	return (uchar)*inp++;
+}
 
 static void
-initpage(void)
+ungetc(void)
 {
-	int i;
+	inp--;
+}
 
-	view_setup(nview);
-	replclipr(screen, 0, screen->r);
-	for (i = 0; i < nview-1; i++)
-		draw(screen, view[i], screen, nil, view[i+1].min);
-	replclipr(screen, 0, view[nview-1]);
-	offset = view[nview-1].min;
-	clearview(view[nview-1]);
-	vpos = 0;
+static int
+getrune(void)
+{
+	Rune r;
+
+	if(inp == ine)
+		return Beof;
+	inp += chartorune(&r, inp);
+	return r;
+}
+
+/*
+ * Read all of the input and find its pages, each of which sets all it
+ * needs but the resolution.  A page has troff's number, or the next
+ * after the last if that isn't higher, as when several documents
+ * follow one another, each from page 1.
+ */
+void
+readinput(int fd)
+{
+	long n, len, size;
+	int num;
+	char *p, *e;
+	Page *g;
+
+	len = 0;
+	size = 0;
+	do{
+		if(size-len < IOUNIT){
+			size = 2*size + 2*IOUNIT;
+			input = realloc(input, size);
+			if(input == nil)
+				sysfatal("out of memory");
+		}
+		n = read(fd, input+len, size-len-2);
+		if(n < 0)
+			sysfatal("read: %r");
+		len += n;
+	}while(n > 0);
+	input[len++] = '\n';
+	input[len] = '\0';
+
+	g = nil;
+	for(p = input; p < input+len; p = e+1){
+		e = memchr(p, '\n', input+len-p);
+		if(*p == 'p'){
+			if(g != nil && g->end == 0)
+				g->end = p-input;
+			num = atoi(p+1);
+			if(g != nil && num <= g->num)
+				num = g->num+1;
+			if(npages%64 == 0){
+				pages = realloc(pages, (npages+64)*sizeof(Page));
+				if(pages == nil)
+					sysfatal("out of memory");
+			}
+			g = &pages[npages++];
+			g->num = num;
+			g->start = e-input;
+			g->end = 0;
+		}else if(strncmp(p, "x T", 3) == 0){	/* another document */
+			if(g != nil && g->end == 0)
+				g->end = p-input;
+		}else if(strncmp(p, "x res ", 6) == 0)
+			res = atoi(p+6);
+	}
+	if(g != nil && g->end == 0)
+		g->end = len;
 }
 
 static void
@@ -105,25 +172,8 @@ clearview(Rectangle r)
 	if(grey == nil && (grey = allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0x999999FF)) == nil)
 		drawerror(display, "can't allocate image");
 	draw(screen, r, display->white, nil, r.min);
-	paper = rectaddpt(Rect(0, 0, 8.5*ppi, 11*ppi), addpt(offset, xyoffset));
+	paper = rectaddpt(Rpt(ZP, papersize()), addpt(offset, xyoffset));
 	border(screen, paper, 1, grey, ZP);
-}
-
-int resized;
-void eresized(int new)
-{
-	/* this is called if we are resized */
-	if(new && getwindow(display, Refnone) < 0)
-		drawerror(display, "can't reattach to window");
-	initpage();
-	resized = 1;
-}
-
-static void
-setscale(void)	/* at mag 1 an inch of paper is an inch of the screen */
-{
-	ppi = mag * display->dpi;
-	DIV = res/ppi;
 }
 
 Point
@@ -134,107 +184,163 @@ scale(Point p)
 	return addpt(xyoffset, addpt(offset,p));
 }
 
-/*
- * the number of the page that starts here: troff's own, or the next
- * after the last if that isn't higher, as when several documents follow
- * one another, each from page 1
- */
-static int
-addpage(int n)
-{
-	int i;
-	long adr;
-
-	adr = offsetc();
-	for (i = 0; i < npagenums; i++)
-		if (adr == pagenums[i].adr)
-			return pagenums[i].num;
-	if (i > 0 && n <= pagenums[i-1].num)
-		n = pagenums[i-1].num + 1;
-	if (npagenums < NPAGENUMS) {
-		pagenums[npagenums].num = n;
-		pagenums[npagenums].adr = adr;
-		npagenums++;
-	}
-	return n;
-}
-
-void
-readpage(void)
-{
-	int more;
-	static int first = 0;
-
-	offset = screen->clipr.min;
-	esetcursor(&deadmouse);
-	for(;;){
-		more = drawpage();
-		if(more)
-			lastp = addpage(getn());
-		if(!more || first++ > 0){
-			esetcursor(0);
-			if(!botpage(more ? lastp : lastp+1) && !more)
-				exits(0);
-			esetcursor(&deadmouse);
-		}
-		pagestart = offsetc();
-		initpage();
-	}
-}
-
-/* draw a strip of the page again; the input ends up where it was */
+/* draw what view i has in r */
 static void
-drawstrip(Rectangle r)
+drawview(int i, Rectangle r)
 {
+	int page;
+
 	if(Dx(r) <= 0 || Dy(r) <= 0)
 		return;
 	replclipr(screen, 0, r);
-	clearview(r);
-	if(seekc(pagestart) != Beof && drawpage())
-		getn();
+	offset = view[i].min;
+	page = current - (nview-1) + i;
+	if(page < 0)
+		draw(screen, r, display->white, nil, ZP);
+	else{
+		clearview(r);
+		drawpage(page);
+	}
+	replclipr(screen, 0, screen->r);
 }
 
-/* move the page by d: copy what stays in view and draw the rest */
+void
+redraw(void)
+{
+	int i;
+
+	view_setup(nview);
+	if(nview > 1)
+		draw(screen, screen->r, display->white, nil, ZP);
+	for(i = 0; i < nview; i++)
+		drawview(i, view[i]);
+	flushimage(display, 1);
+}
+
+void
+showpage(int n)
+{
+	if(n < 0 || n >= npages)
+		return;
+	current = n;
+	redraw();
+}
+
+/* the page numbered n, or the end nearer to it */
+void
+gotopage(int n)
+{
+	int i;
+
+	for(i = 0; i < npages-1; i++)
+		if(pages[i].num >= n)
+			break;
+	showpage(i);
+}
+
+/* for a menu of the pages */
+char*
+pagename(int i)
+{
+	static char buf[16];
+
+	if(i < 0 || i >= npages)
+		return nil;
+	snprint(buf, sizeof buf, "%d", pages[i].num);
+	return buf;
+}
+
+/* the size of the paper and of a view */
+Point
+papersize(void)
+{
+	return Pt(8.5*ppi, 11*ppi);
+}
+
+Point
+viewsize(void)
+{
+	return subpt(view[0].max, view[0].min);
+}
+
+/*
+ * set the magnification, keeping what is at p, a point in a view;
+ * at 1 an inch of paper is an inch of the screen
+ */
+void
+setmag(double m, Point p)
+{
+	double old;
+
+	if(m < MINMAG)
+		m = MINMAG;
+	if(m > MAXMAG)
+		m = MAXMAG;
+	mag = m;
+	old = ppi;
+	ppi = mag * display->dpi;
+	DIV = res/ppi;
+	if(old == ppi)
+		return;
+	if(old != 0){
+		xyoffset.x = p.x + (xyoffset.x - p.x)*ppi/old;
+		xyoffset.y = p.y + (xyoffset.y - p.y)*ppi/old;
+	}
+	allfree();	/* zap fonts */
+}
+
+void
+eresized(int new)
+{
+	if(new && getwindow(display, Refnone) < 0)
+		drawerror(display, "can't reattach to window");
+	setmag(mag, ZP);	/* the monitor may be another */
+	redraw();
+}
+
+/* move the pages by d: copy what stays in view and draw the rest */
 void
 movepage(Point d)
 {
+	int i;
 	Rectangle v, r;
 
 	if(eqpt(d, ZP))
 		return;
 	xyoffset = addpt(xyoffset, d);
-	v = view[nview-1];
-	r = rectaddpt(v, d);
-	if(rectclip(&r, v))
-		draw(screen, r, screen, nil, subpt(r.min, d));
-	else
-		r = Rpt(v.min, v.min);
-	drawstrip(Rect(v.min.x, v.min.y, v.max.x, r.min.y));
-	drawstrip(Rect(v.min.x, r.max.y, v.max.x, v.max.y));
-	drawstrip(Rect(v.min.x, r.min.y, r.min.x, r.max.y));
-	drawstrip(Rect(r.max.x, r.min.y, v.max.x, r.max.y));
-	replclipr(screen, 0, v);
+	for(i = 0; i < nview; i++){
+		v = view[i];
+		r = rectaddpt(v, d);
+		if(rectclip(&r, v))
+			draw(screen, r, screen, nil, subpt(r.min, d));
+		else
+			r = Rpt(v.min, v.min);
+		drawview(i, Rect(v.min.x, v.min.y, v.max.x, r.min.y));
+		drawview(i, Rect(v.min.x, r.max.y, v.max.x, v.max.y));
+		drawview(i, Rect(v.min.x, r.min.y, r.min.x, r.max.y));
+		drawview(i, Rect(r.max.x, r.min.y, v.max.x, r.max.y));
+	}
 	flushimage(display, 1);
 }
 
-/* draw up to the next page and return 1, or 0 at the end of the input */
-static int
-drawpage(void)
+static void
+drawpage(int page)
 {
 	int c, i, a, alpha, phi;
 	int m, n;
 	Rune r[32], t;
 	Point p,q,qq;
 
+	inp = input + pages[page].start;
+	ine = input + pages[page].end;
+	hpos = vpos = 0;
 	for(;;)
 	{
 		c = getc();
 		switch (c)
 		{
-		case -1:
-			return 0;
-		case 'p':	/* new page */
-			return 1;
+		case Beof:	/* end of the page */
+			return;
 		case '\n':	/* when input is text */
 		case ' ':
 		case 0:		/* occasional noise creeps in */
@@ -360,7 +466,7 @@ drawpage(void)
 			devcntrl();
 			break;
 		default:
-			fprint(2, "unknown input character %o %c at offset %lud\n", c, c, offsetc());
+			fprint(2, "unknown input character %o %c at offset %ld\n", c, c, (long)(inp-input));
 			exits("bad char");
 		}
 	}
@@ -394,48 +500,6 @@ spline(Image *b, int n, Point *pp)
 				t3*pp[i].y + fac/2) / fac;
 			line(b, p, q, 0, 0, 0, display->black, ZP);
 			p = q;
-		}
-	}
-}
-
-/* Have to parse skipped pages, to find out what fonts are loaded. */
-static int
-skipto(int gotop, int curp)
-{
-	char *p;
-	int i;
-
-	if (gotop == curp)
-		return 1;
-	for (i = 0; i < npagenums; i++)
-		if (pagenums[i].num == gotop && pagenums[i].adr <= offsetc()) {
-			if (seekc(pagenums[i].adr) == Beof) {
-				fprint(2, "can't rewind input\n");
-				return 0;
-			}
-			lastp = gotop;
-			return 1;
-		}
-	if (gotop <= curp) {
-	    restart:
-		if (seekc(0) == Beof) {
-			fprint(2, "can't rewind input\n");
-			return 0;
-		}
-	}
-	for(;;){
-		p = rdlinec();
-		if (p == 0) {
-			if(gotop>curp){
-				gotop = curp;
-				goto restart;
-			}
-			return 0;
-		} else if (*p == 'p') {
-			ungetc();	/* the newline: where readpage has it */
-			lastp = curp = addpage(atoi(p+1));
-			if (curp>=gotop)
-				return 1;
 		}
 	}
 }
@@ -482,7 +546,7 @@ devcntrl(void)	/* interpret device control functions */
 		break;
 	case 'r':	/* resolution assumed when prepared */
 		res=getn();
-		setscale();
+		DIV = res/ppi;
 		break;
 	case 'f':	/* font used */
 		n = getn();
@@ -547,75 +611,4 @@ getn(void)
 		c = getc();
 	ungetc();
 	return(n*sign);
-}
-
-static int
-botpage(int np)	/* called at bottom of page np-1 == top of page np */
-{
-	char *p;
-	int n;
-
-	while (p = getcmdstr()) {
-		if (*p == '\0')
-			return 0;
-		if (*p == 'q')
-			exits(p);
-		if (*p == 'c')		/* nop */
-			continue;
-		if (*p == 'm') {
-			mag = atof(p+1);
-			if (mag <= .1 || mag >= 10)
-				mag = DEFMAG;
-			allfree();	/* zap fonts */
-			setscale();
-			return skipto(np-1, np);	/* reprint the page */
-		}
-		if (*p == 'x') {
-			xyoffset.x += atoi(p+1)*100;
-			skipto(np-1, np);
-			return 1;
-		}
-		if (*p == 'y') {
-			xyoffset.y += atoi(p+1)*100;
-			skipto(np-1, np);
-			return 1;
-		}
-		if (*p == '/') {	/* divide into n pieces */
-			nview = atoi(p+1);
-			if (nview < 1)
-				nview = 1;
-			else if (nview > MAXVIEW)
-				nview = MAXVIEW;
-			return skipto(np-1, np);
-		}
-		if (*p == 'p') {
-			if (p[1] == '\0'){	/* bare 'p' */
-				if(skipto(np-1, np))
-					return 1;
-				continue;
-			}
-			p++;
-		}
-		if ('0'<=*p && *p<='9') {
-			n = atoi(p);
-			if(skipto(n, np))
-				return 1;
-			continue;
-		}
-		if (*p == '-' || *p == '+') {
-			n = atoi(p);
-			if (n == 0)
-				n = *p == '-' ? -1 : 1;
-			if(skipto(np - 1 + n, np))
-				return 1;
-			continue;
-		}
-		if (*p == 'd') {
-			dbg = 1 - dbg;
-			continue;
-		}
-
-		fprint(2, "illegal:  try q, 17, +2, -1, p, m.7, /2, x1, y-.5 or return\n");
-	}
-	return 0;
 }

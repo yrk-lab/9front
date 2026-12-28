@@ -3,18 +3,58 @@
 #include <draw.h>
 #include <cursor.h>
 #include <event.h>
+#include <keyboard.h>
 #include <bio.h>
 #include "proof.h"
 
-static	int	checkmouse(void);
-static	int	buttondown(void);
-static	char	*getmousestr(void);
-static	char	*getkbdstr(int);
+/* the keys, mouse and menus are those of page(1) */
 
-extern	Cursor	blot;
 extern	char	*track;
 
-Mouse	mouse;
+static	double	origmag;
+static	Point	origoffset;
+
+enum {
+	Corigsize,
+	Czoomin,
+	Czoomout,
+	Cfitwidth,
+	Cfitheight,
+	Cdummy1,
+	Cnext,
+	Cprev,
+	Cdummy2,
+	Cquit,
+};
+
+static struct {
+	char	*m;
+	Rune	k1;
+	Rune	k2;
+	Rune	k3;
+} cmds[] = {
+	[Corigsize]	"orig size",	'o', Kesc, 0,
+	[Czoomin]	"zoom in",	'+', 0, 0,
+	[Czoomout]	"zoom out",	'-', 0, 0,
+	[Cfitwidth]	"fit width",	'f', 0, 0,
+	[Cfitheight]	"fit height",	'h', 0, 0,
+	[Cdummy1]	"",		0, 0, 0,
+	[Cnext]		"next",		Kright, ' ', '\n',
+	[Cprev]		"prev",		Kleft, Kbs, 0,
+	[Cdummy2]	"",		0, 0, 0,
+	[Cquit]		"quit",		'q', Kdel, Keof,
+};
+
+static char*
+cmdmenugen(int i)
+{
+	if(i < 0 || i >= nelem(cmds))
+		return nil;
+	return cmds[i].m;
+}
+
+static	Menu	cmdmenu = { nil, cmdmenugen };
+static	Menu	pagemenu = { nil, pagename };
 
 void
 mapscreen(void)
@@ -23,261 +63,284 @@ mapscreen(void)
 		fprint(2, "proof: initdraw failed: %r\n");
 		exits("initdraw");
 	}
+	origmag = mag;
+	origoffset = xyoffset;
+	setmag(mag, ZP);
 	einit(Ekeyboard|Emouse);
 }
 
-void
-clearscreen(void)
+/* where the mouse is in its view, or the view's corner */
+static Point
+inview(Point p)
 {
-	draw(screen, screen->r, display->black, nil, ZP);
+	int i;
+
+	for(i = 0; i < nview; i++)
+		if(ptinrect(p, view[i]))
+			return subpt(p, view[i].min);
+	return ZP;
 }
 
-void
-screenprint(char *fmt, ...)
+static void
+docmd(int i, Mouse *m)
 {
-	char buf[100];
-	Point p;
-	va_list args;
-
-	va_start(args, fmt);
-	vseprint(buf, &buf[sizeof buf], fmt, args);
-	va_end(args);
-	p = Pt(screen->clipr.min.x+40, screen->clipr.max.y-40);
-	string(screen, p, display->black, ZP, font, buf);
-}
-
-#define	Viewkey	0xb2
-
-char *
-getcmdstr(void)
-{
-	Event ev;
-	int e;
-	static ulong timekey = 0;
-	ulong tracktm = 0;
-	Dir *dir;
-	static char buf[32];
-
-	if(track){
-		if(timekey == 0)
-			timekey = etimer(0, 5000);
-		dir = dirstat(track);
-		if(dir != nil){
-			tracktm = dir->mtime;
-			free(dir);
-		}
-	}
-	for (;;) {
-		e = event(&ev);
-		if(resized){
-			resized = 0;
-			/* the window may be on another monitor: new scale and fonts */
-			snprint(buf, sizeof buf, "m%g", mag);
-			return buf;
-		}
-		if ((e & Emouse) && ev.mouse.buttons) {
-			mouse = ev.mouse;
-			return getmousestr();
-		} else if (e & Ekeyboard)
-			return getkbdstr(ev.kbdc);	/* sadly, no way to unget */
-		else if (e & timekey) {
-			if((dir = dirstat(track)) != nil){
-				if(tracktm < dir->mtime){
-					free(dir);
-					return "q";
-				}
-				free(dir);
-			}
-		}
+	switch(i){
+	case Corigsize:
+		setmag(origmag, ZP);
+		xyoffset = origoffset;
+		redraw();
+		break;
+	case Czoomin:
+		setmag(mag*1.1, inview(m->xy));
+		redraw();
+		break;
+	case Czoomout:
+		setmag(mag/1.1, inview(m->xy));
+		redraw();
+		break;
+	case Cfitwidth:
+		setmag(mag*viewsize().x/papersize().x, ZP);
+		xyoffset = ZP;
+		redraw();
+		break;
+	case Cfitheight:
+		setmag(mag*viewsize().y/papersize().y, ZP);
+		xyoffset = ZP;
+		redraw();
+		break;
+	case Cnext:
+		showpage(current+1);
+		break;
+	case Cprev:
+		showpage(current-1);
+		break;
+	case Cquit:
+		exits(0);
 	}
 }
 
-static char *
-getkbdstr(int c0)
+/* a page number, or one of proof's own commands */
+static void
+typed(char *s)
 {
-	static char buf[100];
-	char *p;
-	int c;
+	int n;
 
-	if (c0 == '\n')
-		return "";
-	buf[0] = c0;
-	buf[1] = 0;
-	screenprint("%s", buf);
-	for (p = buf+1; (c = ekbd()) != '\n' && c != '\r' && c != -1 && c != Viewkey; ) {
-		if (c == '\b' && p > buf) {
-			*--p = ' ';
-		} else {
-			*p++ = c;
-			*p = 0;
+	switch(*s){
+	case 'm':
+		mag = atof(s+1);
+		setmag(mag > 0? mag: DEFMAG, ZP);
+		redraw();
+		return;
+	case 'x':
+		movepage(Pt(atoi(s+1)*100, 0));
+		return;
+	case 'y':
+		movepage(Pt(0, atoi(s+1)*100));
+		return;
+	case '/':	/* divide into n pieces */
+		n = atoi(s+1);
+		if(n < 1)
+			n = 1;
+		if(n > MAXVIEW)
+			n = MAXVIEW;
+		nview = n;
+		redraw();
+		return;
+	case 'd':
+		dbg = 1 - dbg;
+		return;
+	case 'p':
+		if(*++s == '\0'){
+			redraw();
+			return;
 		}
-		screenprint("%s", buf);
 	}
-	*p = 0;
-	return buf;
+	if('0' <= *s && *s <= '9')
+		gotopage(atoi(s));
 }
 
-
-#define button3(b)	((b) & 4)
-#define button2(b)	((b) & 2)
-#define button1(b)	((b) & 1)
-#define button23(b)	((b) & 6)
-#define button123(b)	((b) & 7)
-
-#define	butcvt(b)	(1 << ((b) - 1))
-
-int waitdown(void)	/* wait until some button is down */
+/* move down by y, on to the next or previous page at the ends */
+static void
+scroll(int y)
 {
-	while (!(mouse.buttons & 7))
-		mouse = emouse();
-	return mouse.buttons & 7;
-}
+	int h, v;
 
-int waitup(void)
-{
-	while (mouse.buttons & 7)
-		mouse = emouse();
-	return mouse.buttons & 7;
-}
-
-char *m3[]	= { "next", "prev", "page n", "again", "bigger", "smaller", "pan", "quit?", 0 };
-char *m2[]	= { 0 };
-
-enum { Next = 0, Prev, Page, Again, Bigger, Smaller, Pan, Quit };
-
-Menu	mbut3	= { m3, 0, 0 };
-Menu	mbut2	= { m2, 0, 0 };
-
-int	last_hit;
-int	last_but;
-
-char *pan(void)
-{
-	Point last;
-
-	esetcursor(&blot);
-	waitdown();
-	do{
-		last = mouse.xy;
-		mouse = emouse();
-		movepage(subpt(mouse.xy, last));
-	}while(mouse.buttons);
-	esetcursor(0);
-	return "c";
-}
-
-static char *
-getmousestr(void)
-{
-	static char buf[64];
-
-	checkmouse();
-	if (last_but == 2) {
-		return "c";
-	} else if (last_but == 3) {
-		switch (last_hit) {
-		case Next:
-			return "";
-		case Prev:
-			return "-1";
-		case Page:
-			screenprint("page? ");
-			return "c";
-		case Again:
-			return "p";
-		case Bigger:
-			snprint(buf, sizeof buf, "m%g", mag * 1.1);
-			return buf;
-		case Smaller:
-			snprint(buf, sizeof buf, "m%g", mag / 1.1);
-			return buf;
-		case Pan:
-			return pan();
-		case Quit:
-			return "q";
-		default:
-			return "c";
+	h = papersize().y;
+	v = viewsize().y;
+	if(y < 0 && xyoffset.y >= 0){
+		if(current > 0){
+			if(xyoffset.y+h > v)
+				xyoffset.y = v-h;
+			showpage(current-1);
 		}
-	} else {		/* button 1 or bail out */
-		return "c";
-	}
+	}else if(y > 0 && xyoffset.y+h <= v){
+		if(current < npages-1){
+			if(xyoffset.y < 0)
+				xyoffset.y = 0;
+			showpage(current+1);
+		}
+	}else
+		movepage(Pt(0, -y));
 }
 
+/* d, but not past the page's end at 0 or at size n in a view of v */
 static int
-checkmouse(void)	/* return button touched if any */
+within(int d, int pos, int n, int v)
 {
-	int c, b;
-	char *p;
-	extern int confirm(int);
+	int left;
 
-	b = waitdown();
-	last_but = 0;
-	last_hit = -1;
-	c = 0;
-	if (button3(b)) {
-		last_hit = emenuhit(3, &mouse, &mbut3);
-		last_but = 3;
-	} else if (button2(b)) {
-		last_hit = emenuhit(2, &mouse, &mbut2);
-		last_but = 2;
-	} else {		/* button1() */
-		pan();
-		last_but = 1;
-	}
-	waitup();
-	if (last_but == 3 && last_hit >= 0) {
-		p = m3[last_hit];
-		c = p[strlen(p) - 1];
-	}
-	if (c == '?' && !confirm(last_but))
-		last_hit = -1;
-	return last_but;
+	left = d > 0? -pos: pos+n-v;
+	if(left <= 0)
+		return 0;
+	if(abs(d) <= left)
+		return d;
+	return d > 0? left: -left;
 }
 
-Cursor deadmouse = {
-	{ 0, 0},	/* offset */
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	  0x00, 0x00, 0x00, 0x0C, 0x00, 0x82, 0x04, 0x41,
-	  0xFF, 0xE1, 0x5F, 0xF1, 0x3F, 0xFE, 0x17, 0xF0,
-	  0x03, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, },
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	  0x00, 0x00, 0x00, 0x0C, 0x00, 0x82, 0x04, 0x41,
-	  0xFF, 0xE1, 0x5F, 0xF1, 0x3F, 0xFE, 0x17, 0xF0,
-	  0x03, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, }
-};
-
-Cursor blot ={
-	{ 0, 0 },
-	{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, },
-	{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-	  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, }
-};
-
-Cursor skull ={
-	{ 0, 0 },
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x03,
-	  0xE7, 0xE7, 0x3F, 0xFC, 0x0F, 0xF0, 0x0D, 0xB0,
-	  0x07, 0xE0, 0x06, 0x60, 0x37, 0xEC, 0xE4, 0x27,
-	  0xC3, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, },
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x03,
-	  0xE7, 0xE7, 0x3F, 0xFC, 0x0F, 0xF0, 0x0D, 0xB0,
-	  0x07, 0xE0, 0x06, 0x60, 0x37, 0xEC, 0xE4, 0x27,
-	  0xC3, 0xC3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, }
-};
-
-confirm(int but)	/* ask for confirmation if menu item ends with '?' */
+/*
+ * The page goes with two fingers, as far as its ends; pulled on past
+ * one by a sixth of the window it is turned, once for each gesture.
+ */
+static void
+follow(Gesture *g)
 {
-	int c;
-	static int but_cvt[8] = { 0, 1, 2, 0, 3, 0, 0, 0 };
+	static Point at;
+	static int past;
+	static int turned;
+	Point d, t, n, v;
 
-	esetcursor(&skull);
-	c = waitdown();
-	waitup();
-	esetcursor(0);
-	return but == but_cvt[c];
+	if(g->n != 2)
+		return;
+	if(g->phase == 'b'){
+		at = ZP;
+		past = 0;
+		turned = 0;
+	}
+	d = subpt(g->d, at);
+	at = g->d;
+	if(turned)
+		return;
+	n = papersize();
+	v = viewsize();
+	t.x = within(d.x, xyoffset.x, n.x, v.x);
+	t.y = within(d.y, xyoffset.y, n.y, v.y);
+	movepage(t);
+	if(t.y != 0)
+		past = 0;
+	else if(g->phase == 'm')	/* and not by momentum */
+		past += d.y;
+	if(abs(past) > v.y/6){
+		turned = 1;
+		scroll(-past);
+	}
+}
+
+static void
+mouse(Mouse *m)
+{
+	Point o;
+	int i;
+
+	o = m->xy;
+	if(m->buttons & 1){
+		for(;;){
+			*m = emouse();
+			if((m->buttons & 1) == 0)
+				break;
+			movepage(subpt(m->xy, o));
+			o = m->xy;
+		}
+	}else if(m->buttons & 2){
+		i = emenuhit(2, m, &cmdmenu);
+		m->xy = o;
+		docmd(i, m);
+	}else if(m->buttons & 4){
+		pagemenu.lasthit = current;
+		showpage(emenuhit(3, m, &pagemenu));
+	}else if(m->buttons & 8)
+		scroll(-inview(o).y);
+	else if(m->buttons & 16)
+		scroll(inview(o).y);
+}
+
+static void
+key(Rune k, Mouse *m)
+{
+	char buf[64];
+	int i;
+
+	switch(k){
+	case Kup:
+		scroll(-viewsize().y/3);
+		return;
+	case Kpgup:
+		scroll(-viewsize().y/2);
+		return;
+	case Kdown:
+		scroll(viewsize().y/3);
+		return;
+	case Kpgdown:
+		scroll(viewsize().y/2);
+		return;
+	}
+	for(i = 0; i < nelem(cmds); i++)
+		if(k == cmds[i].k1 || k == cmds[i].k2 || k == cmds[i].k3){
+			docmd(i, m);
+			return;
+		}
+	if(k < 0x20 || (k & 0xFF00) == KF || (k & 0xFF00) == Spec)
+		return;
+	snprint(buf, sizeof buf, "%C", k);
+	if(eenter("Go to", buf, sizeof buf, m) > 0)
+		typed(buf);
+}
+
+static ulong
+tracktime(void)
+{
+	Dir *d;
+	ulong t;
+
+	if((d = dirstat(track)) == nil)
+		return 0;
+	t = d->mtime;
+	free(d);
+	return t;
+}
+
+void
+interact(void)
+{
+	enum { Egesture = 8 };
+	Event e;
+	Mouse m;
+	ulong k, timer, t0;
+
+	egesture(Egesture);
+	timer = 0;
+	t0 = 0;
+	if(track){
+		timer = etimer(0, 5000);
+		t0 = tracktime();
+	}
+	memset(&m, 0, sizeof m);
+	showpage(0);
+	for(;;){
+		k = event(&e);
+		switch(k){
+		case Emouse:
+			m = e.mouse;
+			mouse(&m);
+			break;
+		case Ekeyboard:
+			key(e.kbdc, &m);
+			break;
+		case Egesture:
+			follow(e.v);
+			break;
+		default:
+			if(k == timer && tracktime() > t0)
+				exits(0);
+		}
+	}
 }

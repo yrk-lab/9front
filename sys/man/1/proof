@@ -38,53 +38,69 @@ Fonts served by
 come first, smoothed and in every size;
 the bitmap fonts are for those it doesn't serve.
 .PP
-After a page of text is displayed,
-.I proof
-pauses for a command from the keyboard.
-The typed commands are:
-.TP \w'newline\ \ \ 'u
-newline
-Go on to next page of text.
+.I Proof
+reads all of its input before it shows the first page.
+Its keys, mouse and menus are those of
+.IR page (1).
+.PP
+Button 1 held down moves the page.
+The wheel and two fingers on a trackpad scroll it,
+and go on to the next or previous page at its ends.
+Button 2 raises a menu of operations,
+and button 3 a menu of the pages.
+The keys are:
+.TP \w'space,\ right,\ newline\ \ 'u
+space, right, newline
+Go on to the next page.
+.PD 0
 .TP
-.B -
+backspace, left
 Go back to the previous page.
 .TP
-.B q
+down, up
+Scroll by a third of the window;
+page down and page up, by half of it.
+.TP
+.BR + ,\  -
+Zoom in or out by a tenth, at the mouse.
+.TP
+.BR f ,\  h
+Fit the width or the height of the paper to the window.
+.TP
+.BR o ,\  escape
+Return to the original size and place.
+.TP
+.BR q ,\  delete,\  control-D
 Quit.
-.TP
-.BI p n
-Print page
-.IR n .
-An out-of-bounds page number means the end nearer to that number;
-a missing number means the current page;
-a signed number means an offset to the current page.
-.TP
+.PD
+.PP
+Any other character begins a line in a box, ended with a newline:
+.TP \w'\fL/\fInview\ \ \ 'u
 .I n
-Same as
-.BI p n\f1.
+Go to page
+.IR n ,
+or to the end nearer to it.
+Pages are numbered on where a further document in the input
+begins again at 1.
+.PD 0
 .TP
-.B c
-Clear the screen, then wait for another command.
+.B p
+Draw the page again.
 .TP
 .BI m mag
-Change the magnification at which the output is printed.
-Normally it is printed with magnification 1, as large as on paper;
+Set the magnification.
+Normally it is 1, as large as on paper;
 .IR mag "=.5"
 shrinks it to half size;
 .IR mag "=2"
 doubles the size.
 .TP
 .BI x val
-Move everything
-.I val
-screen pixels to the right (left, if
-.I val
-is negative).
 .TP
 .BI y val
 Move everything
 .I val
-screen pixels down (up, if
+hundreds of pixels to the right or down (left or up, if
 .I val
 is negative).
 .TP
@@ -92,37 +108,24 @@ is negative).
 Split the window into
 .I nview
 pieces.  The current page goes into the rightmost, bottommost piece,
-and previous pages are shown in the other pieces.
-.TP
-.BI "-F " dir
-Use
-.I dir
-for fonts instead of
-.BR /lib/font/bit .
+and the pages before it are shown in the other pieces.
 .TP
 .B d
 Toggle the debug flag.
 .PD
 .PP
-These commands are also available, under slightly different form,
-from a menu on button 3.  The
-.B pan
-menu item allows arbitrary positioning of the page:
-after selecting
-.BR pan ,
-press the mouse button again and hold it down while moving
-the page to the desired location.
-Mouse button 1 also pans, without the need for selecting from a menu.
-.PP
 The
 .BR m ,
 .BR x ,
 .BR y ,
-.BR F ,
 .BR / ,
 and
 .B d
 commands are also available as command line options.
+Option
+.B -F
+gives a directory for fonts instead of
+.BR /lib/font/bit .
 .SH FILES
 .TF \fL/lib/font/bit/MAP
 .TP
