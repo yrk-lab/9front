@@ -532,6 +532,7 @@ unsplit(Node *n)
 {
 	Str t;
 	Diagram *d;
+	Node *r;
 	double w, h;
 
 	h = 0;
@@ -542,6 +543,13 @@ unsplit(Node *n)
 		h = textlines(sstr(&n->text))/6.;
 	else if(n->type == Para && n->child != nil && n->child->type == Picture)
 		pictsize(n->child, &w, &h);
+	else if(n->type == Table){	/* a long one may be split */
+		for(r = n->child; r != nil; r = r->next)
+			h += 1/6.;
+		h += .2;
+		if(h > 4)
+			h = 0;
+	}
 	return h;
 }
 
@@ -870,6 +878,7 @@ table(Node *n)
 	static char *align = "llcr";
 	Node *r, *c;
 	int *width, *folded, i;
+	double h;
 	char *s;
 
 	width = emalloc(n->level*sizeof width[0]);
@@ -877,6 +886,9 @@ table(Node *n)
 	colwidths(n, width, folded);
 	if(man)
 		req(".PP");
+	h = unsplit(n);
+	if(h > 0)
+		req(".if t .ne %.2fi", h);
 	req(".TS");
 	if(!man && !indented)
 		req("center;");

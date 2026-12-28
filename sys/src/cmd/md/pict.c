@@ -12,7 +12,6 @@ enum
 {
 	Dpi = 100,		/* of pictures, which don't say */
 	Maxdpi = 300,		/* finer ones are averaged down */
-	Perline = 36,		/* bytes on a line of hex */
 };
 
 typedef struct Kind Kind;
@@ -150,9 +149,50 @@ isgrey(uchar *p, int n)
 }
 
 static void
-imageeps(Pict *p, Memimage *i, double maxwid)
+hexbyte(Str *o, int c)
 {
 	static char hex[] = "0123456789abcdef";
+	static int n;
+
+	sputc(o, hex[c>>4]);
+	sputc(o, hex[c&15]);
+	if(++n%36 == 0)
+		sputc(o, '\n');
+}
+
+/*
+ * What PostScript's RunLengthDecode reads: a count n, then for n < 128
+ * n+1 bytes as they are, for more one byte that comes 257-n times.
+ */
+static void
+runs(Str *o, uchar *p, int n)
+{
+	int i, k;
+
+	while(n > 0){
+		for(k = 1; k < n && k < 128 && p[k] == p[0]; k++)
+			;
+		if(k >= 3){
+			hexbyte(o, 257-k);
+			hexbyte(o, p[0]);
+		}else{
+			for(k = 1; k < n && k < 128; k++)
+				if(k+2 < n && p[k] == p[k+1] && p[k] == p[k+2])
+					break;
+			hexbyte(o, k-1);
+			for(i = 0; i < k; i++)
+				hexbyte(o, p[i]);
+		}
+		p += k;
+		n -= k;
+	}
+	hexbyte(o, 128);	/* the end */
+	sputs(o, ">\n");
+}
+
+static void
+imageeps(Pict *p, Memimage *i, double maxwid)
+{
 	uchar *data;
 	Str *o;
 	double wid;
@@ -170,17 +210,16 @@ imageeps(Pict *p, Memimage *i, double maxwid)
 	step = isgrey(data, w*h) ? 3 : 1;
 	o = &p->eps;
 	sputs(o, smprint("%%!PS-Adobe-3.0 EPSF-3.0\n%%%%BoundingBox: 0 0 %d %d\n%%%%EndComments\n", p->wid, p->ht));
-	sputs(o, smprint("gsave\n%d %d scale\n/line %d string def\n", p->wid, p->ht, step == 3 ? w : 3*w));
-	sputs(o, smprint("%d %d 8 [%d 0 0 -%d 0 %d]\n{ currentfile line readhexstring pop }\n", w, h, w, h, h));
-	sputs(o, step == 3 ? "image\n" : "false 3 colorimage\n");
-	n = 0;
-	for(k = 0; k < w*h*3; k += step){
-		sputc(o, hex[data[k]>>4]);
-		sputc(o, hex[data[k]&15]);
-		if(++n%Perline == 0)
-			sputc(o, '\n');
-	}
-	sputs(o, "\ngrestore\nshowpage\n%%EOF\n");
+	sputs(o, smprint("gsave\n%d %d scale\n", p->wid, p->ht));
+	sputs(o, "/hex currentfile /ASCIIHexDecode filter def\n/runs hex /RunLengthDecode filter def\n");
+	sputs(o, smprint("{ %d %d 8 [%d 0 0 -%d 0 %d] runs\n", w, h, w, h, h));
+	sputs(o, step == 3 ? "image" : "false 3 colorimage");
+	sputs(o, " hex flushfile } exec\n");
+	n = w*h*3/step;
+	for(k = 0; k < n; k++)
+		data[k] = data[k*step];
+	runs(o, data, n);
+	sputs(o, "grestore\nshowpage\n%%EOF\n");
 	free(data);
 }
 

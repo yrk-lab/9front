@@ -821,6 +821,8 @@ eqn(Str *o, Math *m, int display)
 	case Mop:
 		if(m->close != nil)
 			word(o, m->close);
+		else if(strcmp(m->s, "|") == 0)
+			word(o, "\"\\(or\"");	/* in italics it leans */
 		else if(strchr("\"$^~{}\\", *m->s) != nil)
 			quoted(o, m->s);
 		else if(m->type == Mop && (uchar)*m->s >= Runeself){
