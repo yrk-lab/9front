@@ -129,6 +129,30 @@ strrune(Rune *s, Rune c)
 	return nil;
 }
 
+/*
+ * the plain letter or digit for one of the styled ones of Unicode:
+ * bold, italic, script, fraktur, double-struck, monospace and so on
+ */
+Rune
+plainrune(Rune r)
+{
+	static Rune styled[] = L"ℂℊℋℌℍℎℐℑℒℕℙℚℛℜℝℤℨℬℭℯℰℱℳℴ";
+	static char plain[] = "CgHHHhIILNPQRRRZZBCeEFMo";
+	Rune *s;
+
+	if(r >= 0x1d400 && r < 0x1d6a4){
+		r = (r-0x1d400)%52;
+		return r < 26 ? 'A'+r : 'a'+r-26;
+	}
+	if(r >= 0x1d7ce && r < 0x1d800)
+		return '0'+(r-0x1d7ce)%10;
+	if(r >= 0x1fbf0 && r < 0x1fbfa)	/* segmented */
+		return '0'+r-0x1fbf0;
+	if(r >= 0x2100 && r < 0x2150 && (s = strrune(styled, r)) != nil)
+		return plain[s-styled];
+	return r;
+}
+
 int
 min(int a, int b)
 {
