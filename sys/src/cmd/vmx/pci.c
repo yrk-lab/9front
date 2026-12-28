@@ -105,23 +105,38 @@ updatebar(PCIBar *b)
 	}
 }
 
-static void
+/* the irq a device's line is routed to; 0 is none */
+static int
+pciirqno(PCIDev *d)
+{
+	if(d->irqpin == 0)
+		return 0;
+	if(biosfile != nil)
+		return piixirq((d->bdf >> 11 & 31) + d->irqpin - 2);
+	return d->irqno < 16 ? d->irqno : 0;
+}
+
+void
 pciirqupdate(void)
 {
+	static int oirqs;
 	PCIDev *d;
-	int irqs, act, i;
+	int irqs, act, i, n;
 	
 	irqs = 0;
 	act = 0;
 	for(d = pcidevs; d != nil; d = d->next){
-		if(d->irqno < 16){
-			irqs |= 1<<d->irqno;
-			act |= d->irqactive<<d->irqno;
+		n = pciirqno(d);
+		if(n != 0){
+			irqs |= 1<<n;
+			act |= d->irqactive<<n;
 		}
 	}
+	/* a line that no device is routed to any more is let go */
 	for(i = 0; i < 16; i++)
-		if((irqs & 1<<i) != 0)
+		if(((irqs | oirqs) & 1<<i) != 0)
 			irqline(i, ~act>>i & 1);
+	oirqs = irqs;
 }
 
 PCICap *

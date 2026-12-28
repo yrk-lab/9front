@@ -252,11 +252,12 @@ cpuid(ExitInfo *ei)
 		dx = cp.dx & 0x0f8aa579 | 1<<9 | cp.dx & 1<<11;	/* local APIC (apic.c), SEP */
 		dx |= cp.dx & (1<<12 | 1<<16 | 1<<17);	/* MTRR, PAT, PSE36 */
 		/*
-		 * No XSAVE, OSXSAVE, AVX: the guest's extended state is not
-		 * kept across host context switches, and the Windows boot
-		 * manager crashed now and then after enabling AVX.
+		 * No XSAVE, OSXSAVE, AVX, nor FMA and F16C, which need
+		 * AVX: the guest's extended state is not kept across host
+		 * context switches, and the Windows boot manager crashed
+		 * now and then after enabling AVX.
 		 */
-		cx &= ~0x1c000000;
+		cx &= ~0x3c001000;
 		break;
 	case 0x02: goto literal; /* cache stuff */
 	case 0x03: goto zero; /* processor serial number */
@@ -329,7 +330,7 @@ cpuid(ExitInfo *ei)
 	case 0x80000002: goto literal; /* brand string */
 	case 0x80000003: goto literal; /* brand string */
 	case 0x80000004: goto literal; /* brand string */
-	case 0x80000005: goto zero; /* reserved */
+	case 0x80000005: goto literal; /* AMD: L1 cache and tlb; Intel: reserved, zero */
 	case 0x80000006: goto literal; /* cache info */
 	case 0x80000007: goto zero; /* invariant tsc */
 	case 0x80000008: /* address bits; AMD has more here, the host's cores for one */

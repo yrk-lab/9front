@@ -1,7 +1,7 @@
 /*
  * DSDT for vmx(1) firmware boots: i440FX-like host bridge, PIIX3
  * ISA bridge and IDE, PIIX3 PIRQ link devices, legacy ISA devices.
- * No APIC: the PIC routes everything.
+ * The links' irqs are the same with the PIC and the IOAPIC.
  */
 DefinitionBlock ("dsdt.aml", "DSDT", 1, "9FRONT", "VMX", 1)
 {
@@ -32,41 +32,41 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "9FRONT", "VMX", 1)
 					0, 0xe0000000, 0xfebfffff, 0, 0x1ec00000)
 			})
 
-			/* PCI interrupt routing: slot s, pin p -> link (s + p) & 3 */
+			/* PCI interrupt routing: slot s, pin p -> link (s + p - 1) & 3, as SeaBIOS has it */
 			Name (_PRT, Package ()
 			{
-				Package () { 0x0001ffff, 0, LNKB, 0 },
-				Package () { 0x0001ffff, 1, LNKC, 0 },
-				Package () { 0x0001ffff, 2, LNKD, 0 },
-				Package () { 0x0001ffff, 3, LNKA, 0 },
-				Package () { 0x0002ffff, 0, LNKC, 0 },
-				Package () { 0x0002ffff, 1, LNKD, 0 },
-				Package () { 0x0002ffff, 2, LNKA, 0 },
-				Package () { 0x0002ffff, 3, LNKB, 0 },
-				Package () { 0x0003ffff, 0, LNKD, 0 },
-				Package () { 0x0003ffff, 1, LNKA, 0 },
-				Package () { 0x0003ffff, 2, LNKB, 0 },
-				Package () { 0x0003ffff, 3, LNKC, 0 },
-				Package () { 0x0004ffff, 0, LNKA, 0 },
-				Package () { 0x0004ffff, 1, LNKB, 0 },
-				Package () { 0x0004ffff, 2, LNKC, 0 },
-				Package () { 0x0004ffff, 3, LNKD, 0 },
-				Package () { 0x0005ffff, 0, LNKB, 0 },
-				Package () { 0x0005ffff, 1, LNKC, 0 },
-				Package () { 0x0005ffff, 2, LNKD, 0 },
-				Package () { 0x0005ffff, 3, LNKA, 0 },
-				Package () { 0x0006ffff, 0, LNKC, 0 },
-				Package () { 0x0006ffff, 1, LNKD, 0 },
-				Package () { 0x0006ffff, 2, LNKA, 0 },
-				Package () { 0x0006ffff, 3, LNKB, 0 },
-				Package () { 0x0007ffff, 0, LNKD, 0 },
-				Package () { 0x0007ffff, 1, LNKA, 0 },
-				Package () { 0x0007ffff, 2, LNKB, 0 },
-				Package () { 0x0007ffff, 3, LNKC, 0 },
-				Package () { 0x0008ffff, 0, LNKA, 0 },
-				Package () { 0x0008ffff, 1, LNKB, 0 },
-				Package () { 0x0008ffff, 2, LNKC, 0 },
-				Package () { 0x0008ffff, 3, LNKD, 0 },
+				Package () { 0x0001ffff, 0, LNKA, 0 },
+				Package () { 0x0001ffff, 1, LNKB, 0 },
+				Package () { 0x0001ffff, 2, LNKC, 0 },
+				Package () { 0x0001ffff, 3, LNKD, 0 },
+				Package () { 0x0002ffff, 0, LNKB, 0 },
+				Package () { 0x0002ffff, 1, LNKC, 0 },
+				Package () { 0x0002ffff, 2, LNKD, 0 },
+				Package () { 0x0002ffff, 3, LNKA, 0 },
+				Package () { 0x0003ffff, 0, LNKC, 0 },
+				Package () { 0x0003ffff, 1, LNKD, 0 },
+				Package () { 0x0003ffff, 2, LNKA, 0 },
+				Package () { 0x0003ffff, 3, LNKB, 0 },
+				Package () { 0x0004ffff, 0, LNKD, 0 },
+				Package () { 0x0004ffff, 1, LNKA, 0 },
+				Package () { 0x0004ffff, 2, LNKB, 0 },
+				Package () { 0x0004ffff, 3, LNKC, 0 },
+				Package () { 0x0005ffff, 0, LNKA, 0 },
+				Package () { 0x0005ffff, 1, LNKB, 0 },
+				Package () { 0x0005ffff, 2, LNKC, 0 },
+				Package () { 0x0005ffff, 3, LNKD, 0 },
+				Package () { 0x0006ffff, 0, LNKB, 0 },
+				Package () { 0x0006ffff, 1, LNKC, 0 },
+				Package () { 0x0006ffff, 2, LNKD, 0 },
+				Package () { 0x0006ffff, 3, LNKA, 0 },
+				Package () { 0x0007ffff, 0, LNKC, 0 },
+				Package () { 0x0007ffff, 1, LNKD, 0 },
+				Package () { 0x0007ffff, 2, LNKA, 0 },
+				Package () { 0x0007ffff, 3, LNKB, 0 },
+				Package () { 0x0008ffff, 0, LNKD, 0 },
+				Package () { 0x0008ffff, 1, LNKA, 0 },
+				Package () { 0x0008ffff, 2, LNKB, 0 },
+				Package () { 0x0008ffff, 3, LNKC, 0 },
 			})
 
 			Device (ISA)
@@ -145,8 +145,11 @@ DefinitionBlock ("dsdt.aml", "DSDT", 1, "9FRONT", "VMX", 1)
 			}
 		}
 
-		/* PIIX3 PIRQ links: bit 7 set = routing disabled */
-		Name (PRSL, ResourceTemplate () { IRQ (Level, ActiveLow, Shared) { 5, 9, 10, 11 } })
+		/*
+		 * PIIX3 PIRQ links: bit 7 set = routing disabled.
+		 * Not irq 9: the SCI is active high.
+		 */
+		Name (PRSL, ResourceTemplate () { IRQ (Level, ActiveLow, Shared) { 5, 10, 11 } })
 
 		Method (CRSL, 1, Serialized)
 		{

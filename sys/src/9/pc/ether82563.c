@@ -962,7 +962,7 @@ i82563rxinit(Ctlr *ctlr)
 	edev = ctlr->edev;
 
 	if(ctlr->rbsz <= 2048)
-		csr32w(ctlr, Rctl, Dpf|Bsize2048|Bam|RdtmsHALF);
+		csr32w(ctlr, Rctl, Dpf|Bsize2048|Bam|RdtmsHALF|Secrc);
 	else{
 		i = ctlr->rbsz / 1024;
 		if(cttab[ctlr->type].flag & F75){
