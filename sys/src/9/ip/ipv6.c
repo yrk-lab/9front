@@ -275,7 +275,7 @@ ipiput6(Fs *f, Ipifc *ifc, Block *bp)
 	h = (Ip6hdr*)bp->rp;
 
 	/* route */
-	if(!ipforme(f, h->dst)) {
+	if(!ipaccept(f, ifc, h->dst)) {
 		Routehint rh;
 		Route *r;
 		Ipifc *nifc;

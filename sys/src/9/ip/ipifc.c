@@ -1214,11 +1214,25 @@ ipforme(Fs *f, uchar *addr)
 		if(ipcmp(addr, p->a) == 0)
 			return p->type & (Runi|Rbcast|Rmulti);
 
-	/* hack to say accept anything */
-	if(f->self->acceptall)
-		return Runi;
-
 	return 0;
+}
+
+/*
+ *  like ipforme, for a packet that came in on ifc: while ifc
+ *  has the null address (dhcp), accept anything from it.
+ *  Only from it: packets of the other interfaces are still
+ *  to be forwarded.  called with ifc locked.
+ */
+int
+ipaccept(Fs *f, Ipifc *ifc, uchar *addr)
+{
+	int type;
+
+	type = ipforme(f, addr);
+	if(type == 0 && f->self->acceptall
+	&& (iplocalonifc(ifc, IPnoaddr) != nil || iplocalonifc(ifc, v4prefix) != nil))
+		return Runi;
+	return type;
 }
 
 /*
