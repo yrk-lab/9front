@@ -121,46 +121,54 @@ int tw_setloc(Textwin *t, int first, int last, Point ul){
 	return r-t->text;
 }
 /*
+ * Draw, cut to r, what the line at r.min.y has of characters first to last-1.
+ * No letter reaches farther out of its cell than the line is high.
+ */
+static void tw_drawline(Textwin *t, int first, int last, Rectangle r){
+	Rune *s;
+	Point *lp;
+	int i, n;
+	if(!rectclip(&r, t->b->clipr)) return;
+	for(i=first;i<last;i+=n){
+		s=t->text+i;
+		lp=t->loc+(i-t->top);
+		n=1;
+		if(*s=='\n' || *s=='\t' || lp->x+t->hgt<r.min.x) continue;
+		if(lp->x>=r.max.x+t->hgt) break;
+		while(i+n<last && s[n]!='\n' && s[n]!='\t' && lp[n].x<r.max.x+t->hgt) n++;
+		_string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
+	}
+}
+/*
+ * Paint the area from ul to ur, in reading order: clear it, and draw
+ * all that falls in it, the letters that reach into it included.
+ */
+static void tw_paint(Textwin *t, Point ul, Point ur){
+	Rectangle r;
+	int i, e, n, y;
+	n=t->bot-t->top;
+	for(i=0;i!=n && t->loc[i].y<ul.y;i++);
+	for(y=ul.y;y<=ur.y && y+t->hgt<=t->r.max.y;y+=t->hgt){
+		for(e=i;e!=n && t->loc[e].y==y;e++);
+		r=Rect(t->r.min.x, y, t->r.max.x, y+t->hgt);
+		if(y==ul.y) r.min.x=ul.x;
+		if(y==ur.y && ur.x<r.max.x) r.max.x=ur.x;
+		if(r.min.x<r.max.x){
+			if(r.min.x==t->r.min.x) r.min.x-=TWBLEED;
+			pl_clr(t->b, r);
+			tw_drawline(t, t->top+i, t->top+e, r);
+		}
+		i=e;
+	}
+}
+/*
  * Draw the given runes at their locations.
- * Bug -- saving up multiple characters would
- * reduce the number of calls to string,
- * and probably make this a lot faster.
  */
 void tw_draw(Textwin *t, int first, int last){
-	Rune *r, *er;
-	Point *lp, ul, ur;
-	char buf[UTFmax+1];
 	if(first<t->top) first=t->top;
 	if(last>t->bot) last=t->bot;
 	if(last<=first) return;
-	er=t->text+last;
-	for(r=t->text+first,lp=t->loc+(first-t->top);r!=er;r++,lp++){
-		if(lp->y+t->hgt>t->r.max.y){
-			fprint(2, "chr %C, index %zd of %d, loc %d %d, off bottom\n",
-				*r, lp-t->loc, t->bot-t->top, lp->x, lp->y);
-			return;
-		}
-		switch(*r){
-		case '\n':
-			ur=*lp;
-			break;
-		case '\t':
-			ur=*lp;
-			if(lp[1].y!=lp[0].y)
-				ul=Pt(t->r.min.x, lp[1].y);
-			else
-				ul=*lp;
-			pl_clr(t->b, Rpt(ul, Pt(lp[1].x, ul.y+t->hgt)));
-			break;
-		default:
-			buf[runetochar(buf, r)]='\0';
-	/***/		pl_clr(t->b, Rpt(*lp, addpt(*lp, stringsize(t->font, buf))));
-			ur=string(t->b, *lp, pl_text, ZP, t->font, buf);
-			break;
-		}
-		if(lp[1].y!=lp[0].y)
-	/***/		pl_clr(t->b, Rpt(ur, Pt(t->r.max.x, ur.y+t->hgt)));
-	}
+	tw_paint(t, t->loc[first-t->top], t->loc[last-t->top]);
 }
 /*
  * Hilight the characters with tops between ul and ur
@@ -188,7 +196,7 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
  */
 void twhilite(Textwin *t, int sel0, int sel1, int on){
 	Point ul, ur;
-	int swap, y;
+	int swap;
 	if(sel1<sel0){ swap=sel0; sel0=sel1; sel1=swap; }
 	if(sel1<t->top || t->bot<sel0) return;
 	if(sel0<t->top) sel0=t->top;
@@ -196,9 +204,7 @@ void twhilite(Textwin *t, int sel0, int sel1, int on){
 	if(!on){
 		if(sel1==sel0){
 			ul=t->loc[sel0-t->top];
-			y=ul.y+t->hgt;
-			if(y>t->r.max.y) y=t->r.max.y;
-			pl_clr(t->b, Rpt(ul, Pt(ul.x+1, y)));
+			tw_paint(t, ul, addpt(ul, Pt(1, 0)));
 		}else
 			tw_draw(t, sel0, sel1);
 		return;
@@ -264,9 +270,8 @@ void tw_clrend(Textwin *t){
 	ul=t->loc[t->bot-t->top];
 	y=ul.y+t->hgt;
 	if(y>t->r.max.y) y=t->r.max.y;
-	pl_clr(t->b, Rpt(ul, Pt(t->r.max.x, y)));
-	ul=Pt(t->r.min.x, y);
-	pl_clr(t->b, Rpt(ul, t->r.max));
+	tw_paint(t, ul, Pt(t->r.max.x, ul.y));
+	pl_clr(t->b, Rpt(Pt(t->r.min.x-TWBLEED, y), t->r.max));
 }
 /*
  * Move part of a line of text, truncating the source or padding
@@ -387,6 +392,7 @@ void tw_relocate(Textwin *t, int first, int last, Point dst){
  */
 void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 	int olen, nlen, tlen, dtop;
+	Point ul;
 	olen=t->etext-t->text;
 	nlen=olen+nins-(r1-r0);
 	tlen=t->eslack-t->text;
@@ -412,7 +418,11 @@ void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 		if(r0<=t->top)	/* no useful text above, either */
 			t->top=r0;
 		t->bot=tw_setloc(t, r0, nlen, t->loc[r0-t->top]);
-		tw_draw(t, r0, t->bot);
+		/* from where the ink of the first, old or new, can reach */
+		ul=t->loc[r0-t->top];
+		ul.x-=t->hgt;
+		if(ul.x<t->r.min.x) ul.x=t->r.min.x;
+		tw_paint(t, ul, t->loc[t->bot-t->top]);
 		tw_clrend(t);
 		return;
 	}

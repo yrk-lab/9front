@@ -101,6 +101,7 @@ struct Textwin{
 	int tabstop;			/* tab settings are every tabstop pixels */
 	int mintab;			/* the minimum size of a tab */
 };
+#define	TWBLEED	4	/* room left of a textwin, where letters may reach */
 Textwin *twnew(Image *, Font *, Rune *, int);
 void twfree(Textwin *);
 void twhilite(Textwin *, int, int, int);
