@@ -33,8 +33,6 @@ The following exceptions apply:
 
 6. The Noto Emoji font in subdirectory /lib/font/ttf (Copyright
    2013 Google LLC) is released under the SIL Open Font License,
-6. The Noto Emoji font in subdirectory /lib/font/ttf (Copyright
-   2013 Google LLC) is released under the SIL Open Font License,
    reproduced in the file /lib/legal/ofl.
 
 7. The JuliaMono font in subdirectory /lib/font/ttf (Copyright
