@@ -14,6 +14,7 @@ enum{
 };
 
 #define	FRTICKW	3
+#define	FRBLEED	4	/* left of r, where letters may reach */
 
 struct Frbox
 {
@@ -83,7 +84,8 @@ void	_fradvance(Frame*, Point*, Frbox*);
 int	_frnewwid(Frame*, Point, Frbox*);
 int	_frnewwid0(Frame*, Point, Frbox*);
 void	_frclean(Frame*, Point, int, int);
-void	_frdrawtext(Frame*, Point, Image*, Image*);
+void	_frpaint(Frame*, Point, Point, Image*, Image*);
+void	_frrepaint(Frame*, Point, Point);
 void	_fraddbox(Frame*, int, int);
 Point	_frptofcharptb(Frame*, ulong, Point, int);
 Point	_frptofcharnb(Frame*, ulong, int);

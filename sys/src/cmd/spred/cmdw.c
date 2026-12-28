@@ -41,7 +41,7 @@ cmddraw(Win *w)
 	
 	frclear(&w->fr, 0);
 	r = insetrect(w->inner, 1);
-	r.min.x += SCRTSIZ;
+	r.min.x += SCRBSIZ+FRBLEED;	/* the scroll bar, and room for letters */
 	scrollbar(w);
 	frinit(&w->fr, r, display->defaultfont, w->im, w->tab->cols);
 	frinsert(&w->fr, w->runes + w->toprune, w->runes + w->nrunes, 0);

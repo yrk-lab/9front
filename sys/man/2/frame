@@ -188,6 +188,16 @@ is to be drawn;
 defines the limit of the portion of the
 .B Image
 the text will occupy.
+Letters may be wider than the room they advance by, as an italic
+.I f
+is, to the left as well as to the right.
+What the first letter of a line has left of
+.I r
+is drawn on
+.B cols[BACK]
+in the
+.B FRBLEED
+(4) pixels there, which the application must leave to the frame.
 The
 .B Image
 pointer
@@ -381,6 +391,9 @@ and text color,
 .IR text .
 It assumes that the tick is being handled (removed beforehand, replaced afterwards, as required)
 by its caller.
+A letter that reaches out of the section, or into it, is cut at its
+edge and has the colors of the side it is on, so sections may be
+painted in any order.
 .I Frselectpaint
 uses a solid color,
 .IR col ,
