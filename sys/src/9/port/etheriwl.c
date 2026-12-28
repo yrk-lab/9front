@@ -373,8 +373,27 @@ enum {
 	RFlagNoDiversity	= 1<<7,
 	RFlagAntennaA		= 1<<8,
 	RFlagAntennaB		= 1<<9,
+	RFlagTggProt		= 1<<3,
 	RFlagTSF		= 1<<15,
+	RFlagHt40Minus		= 1<<22,
+	RFlagHtProtShift	= 23,
+	RFlagHt40Pure		= 1<<25,
+	RFlagHt40Mixed		= 2<<25,
 	RFlagCTSToSelf		= 1<<30,
+};
+
+/* flags of a transmit rate */
+enum {
+	TRateMcs	= 1<<0,
+	TRateHt40	= 1<<3,
+	TRateSgi	= 1<<5,
+	TRateAntShift	= 6,
+};
+
+/* capabilities in the eeprom */
+enum {
+	Sku5Ghz		= 1<<5,
+	SkuHt		= 1<<6,
 };
 
 enum {
@@ -570,6 +589,12 @@ struct Ctlr {
 	int prom;
 	int aid;
 
+	/* 802.11n (< 7000 family) */
+	Wht ht;
+	uchar channels[14+12+11+6+1];	/* those the eeprom allows */
+	uchar pairs[11+1];		/* lower ones of those at 40MHz */
+	int lqmcs;	/* the bss station's rate table starts with it; -1 none */
+
 	struct {
 		Rendez;
 		int id;
@@ -611,6 +636,7 @@ struct Ctlr {
 		u16int	rawtemp;
 
 		char	regdom[4+1];
+		u16int	sku;
 
 		u32int	crystal;
 	} eeprom;
@@ -1304,6 +1330,52 @@ rominit(Ctlr *ctlr)
 	return nil;
 }
 
+/*
+ * the channels we may use, in the order to scan them, and
+ * where the eeprom has a word for each from regoff on.
+ */
+static struct {
+	uchar	chan;
+	uchar	off;
+} eepromchans[] = {
+	1,0x04, 6,0x09, 11,0x0e, 2,0x05, 7,0x0a, 12,0x0f, 3,0x06,
+	8,0x0b, 13,0x10, 4,0x07, 9,0x0c, 5,0x08, 10,0x0d,
+
+	36,0x22, 40,0x24, 44,0x26, 48,0x28, 52,0x29, 56,0x2a, 60,0x2b, 64,0x2c,
+	100,0x2e, 104,0x2f, 108,0x30, 112,0x31, 116,0x32, 120,0x33,
+	124,0x34, 128,0x35, 132,0x36, 136,0x37, 140,0x38,
+	149,0x3b, 153,0x3c, 157,0x3d, 161,0x3e, 165,0x3f,
+}, eeprompairs[] = {
+	36,0x49, 44,0x4a, 52,0x4b, 60,0x4c, 100,0x4d, 108,0x4e,
+	116,0x4f, 124,0x50, 132,0x51, 149,0x52, 157,0x53,
+};
+
+static char*
+readchannels(Ctlr *ctlr, uint regoff)
+{
+	uchar b[2], *p;
+	char *err;
+	int i;
+
+	p = ctlr->channels;
+	for(i = 0; i < nelem(eepromchans); i++){
+		if((err = eepromread(ctlr, b, 2, regoff + eepromchans[i].off)) != nil)
+			return err;
+		if(b[0] & 1)	/* valid */
+			*p++ = eepromchans[i].chan;
+	}
+	*p = 0;
+	p = ctlr->pairs;
+	for(i = 0; i < nelem(eeprompairs); i++){
+		if((err = eepromread(ctlr, b, 2, regoff + eeprompairs[i].off)) != nil)
+			return err;
+		if(b[0] & 1)
+			*p++ = eeprompairs[i].chan;
+	}
+	*p = 0;
+	return nil;
+}
+
 static int
 iwlinit(Ether *edev)
 {
@@ -1372,6 +1444,9 @@ iwlinit(Ether *edev)
 	ctlr->rfcfg.dash = u & 3;	u >>= 4;
 	ctlr->rfcfg.txantmask = u & 15;	u >>= 4;
 	ctlr->rfcfg.rxantmask = u & 15;
+	if((err = eepromread(ctlr, b, 2, 0x45)) != nil)
+		goto Err2;
+	ctlr->eeprom.sku = get16(b);
 	if((err = eepromread(ctlr, b, 2, 0x66)) != nil)
 		goto Err2;
 	regoff = get16(b);
@@ -1379,6 +1454,9 @@ iwlinit(Ether *edev)
 		goto Err2;
 	strncpy(ctlr->eeprom.regdom, (char*)b, 4);
 	ctlr->eeprom.regdom[4] = 0;
+	if(ctlr->type != Type4965)
+		if((err = readchannels(ctlr, regoff)) != nil)
+			goto Err2;
 	if((err = eepromread(ctlr, b, 2, 0x67)) != nil)
 		goto Err2;
 	caloff = get16(b);
@@ -2384,8 +2462,29 @@ enum {
 	StaTypeAux,
 };
 
+/* what the ap takes of 802.11n, for its station (< 7000 family) */
+enum {
+	HtstaSizeShift		= 19,	/* longest a-mpdu */
+	Htsta40			= 1<<21,
+	HtstaDensityShift	= 23,	/* least time between its frames */
+	HtstaMask		= 3<<HtstaSizeShift | Htsta40 | 7<<HtstaDensityShift,
+};
+
+static u32int
+htstaflags(Wnode *wn)
+{
+	u32int f;
+
+	if(!wn->ht)
+		return 0;
+	f = (wn->htcap[2] & 3)<<HtstaSizeShift | (wn->htcap[2]>>2 & 7)<<HtstaDensityShift;
+	if(wn->ht40)
+		f |= Htsta40;
+	return f;
+}
+
 static char*
-setstation(Ctlr *ctlr, int id, int type, uchar addr[6], Station *sta)
+setstation(Ctlr *ctlr, int id, int type, uchar addr[6], u32int htflags, Station *sta)
 {
 	uchar c[Tcmdsize], *p;
 	char *err;
@@ -2452,8 +2551,10 @@ setstation(Ctlr *ctlr, int id, int type, uchar addr[6], Station *sta)
 			p += 8;		/* rxmic */
 			p += 8;		/* txmic */
 		}
-		p += 4;			/* htflags */
-		p += 4;			/* mask */
+		put32(p, htflags);
+		p += 4;
+		put32(p, HtstaMask);
+		p += 4;
 		p += 2;			/* disable tid */
 		p += 2;			/* reserved */
 		p++;			/* add ba tid */
@@ -2466,6 +2567,136 @@ setstation(Ctlr *ctlr, int id, int type, uchar addr[6], Station *sta)
 		return err;
 	sta->id = id;
 	return nil;
+}
+
+/*
+ * tell the card (< 7000 family) that the ap opens or closes a
+ * block-ack session, so that it acknowledges the ap's frames.
+ */
+static char*
+setrxba(Ctlr *ctlr, int tid, int ssn)
+{
+	uchar c[92];
+
+	memset(c, 0, sizeof(c));
+	c[0] = 1;			/* update */
+	c[12] = ctlr->bss.id;
+	if(ssn >= 0){
+		c[13] = 1<<3;		/* set add ba */
+		c[84] = tid;
+		put16(c+86, ssn);
+	} else {
+		c[13] = 1<<4;		/* set del ba */
+		c[85] = tid;
+	}
+	return cmd(ctlr, 24, c, sizeof(c));
+}
+
+static int
+iwlrxba(Wifi *wifi, Wnode *wn, int tid, int ssn, int)
+{
+	Ctlr *ctlr;
+	int r;
+
+	ctlr = wifi->ether->ctlr;
+	r = -1;
+	qlock(ctlr);
+	if(ctlr->attached && !ctlr->broken && ctlr->bss.id != -1
+	&& ctlr->aid == wn->aid && memcmp(ctlr->bssid, wn->bssid, Eaddrlen) == 0
+	&& setrxba(ctlr, tid, ssn) == nil)
+		r = 0;
+	qunlock(ctlr);
+	return r;
+}
+
+/* first transmit antenna */
+static int
+txant(Ctlr *ctlr)
+{
+	int ant;
+
+	ant = ctlr->rfcfg.txantmask & 7;
+	ant |= (ant == 0);
+	return ((ant - 1) & ant) ^ ant;
+}
+
+static uint
+htrflags(Ctlr *ctlr, Wnode *wn, int mcs, int sgi)
+{
+	uint f;
+
+	f = TRateMcs;
+	if(mcs >= 8)
+		f |= (ctlr->rfcfg.txantmask & 7)<<TRateAntShift;
+	else
+		f |= txant(ctlr)<<TRateAntShift;
+	if(wn->ht40)
+		f |= TRateHt40;
+	if(sgi && wifihtsgi(ctlr->wifi, wn))
+		f |= TRateSgi;
+	return f;
+}
+
+/*
+ * the rates the card goes through until the ap acknowledges a
+ * frame (< 7000 family): each twice, slower and slower, from two
+ * streams to one, and 6Mb/s in the end.
+ */
+static char*
+setlinkq(Ctlr *ctlr, Wnode *wn)
+{
+	uchar c[88], *p;
+	char *err;
+	int i, mcs;
+
+	memset(c, 0, sizeof(c));
+	c[0] = ctlr->bss.id;
+	c[6] = txant(ctlr);
+	c[7] = ctlr->rfcfg.txantmask & 7;
+	if(c[7] == 0)
+		c[7] = c[6];
+	put16(c+12, 4000);		/* longest a-mpdu, µs */
+	c[14] = 3;			/* tries as part of one */
+	c[15] = 63;			/* most frames in one */
+
+	mcs = wn->mcs;
+	p = c+20;
+	for(i = 0; i < 16; i++, p += 4){
+		if(i > 0 && (i & 1) == 0 && mcs >= 0){
+			if(mcs >= 8 && (i >= 4 || mcs == 8))
+				mcs &= 7;
+			else
+				mcs--;
+		}
+		if(mcs >= 8)
+			c[5] = i+1;	/* entries with two streams */
+		if(mcs >= 0 && i < 14){
+			p[0] = mcs;
+			p[1] = htrflags(ctlr, wn, mcs, i < 2);
+		} else {
+			p[0] = 0xd;
+			p[1] = txant(ctlr)<<TRateAntShift;
+		}
+	}
+	if((err = cmd(ctlr, 78, c, sizeof(c))) != nil)
+		return err;
+	ctlr->lqmcs = wn->mcs;
+	return nil;
+}
+
+/* what the card's calibration allows, up to 16dBm (< 7000 family) */
+static char*
+settxpower(Ctlr *ctlr)
+{
+	uchar c[4];
+
+	if(ctlr->type == Type4965)
+		return nil;
+	c[0] = 2*16;			/* half dBm */
+	c[1] = 1<<6;			/* no closed loop */
+	c[2] = 0x7f;			/* automatic */
+	c[3] = 0;
+	return cmd(ctlr, 149, c, sizeof(c));
 }
 
 static char*
@@ -3746,8 +3977,8 @@ rxon6000(Ether *edev, Ctlr *ctlr)
 	/* rxchain */
 	put16(p, ((ctlr->rfcfg.rxantmask & 7)<<1) | (2<<10) | (2<<12));
 	p += 2;
-	*p++ = 0xff;				/* ofdm mask (not yet negotiated) */
-	*p++ = 0x0f;				/* cck mask (not yet negotiated) */
+	*p++ = 0x15;				/* basic ofdm rates: 6, 12, 24 */
+	*p++ = ctlr->channel > 14 ? 0 : 0x0f;	/* basic cck rates */
 	put16(p, ctlr->aid & 0x3fff);
 	p += 2;					/* aid */
 	put32(p, ctlr->rxflags);
@@ -3768,14 +3999,45 @@ rxon6000(Ether *edev, Ctlr *ctlr)
 		print("rxon6000: %s\n", err);
 		return err;
 	}
+	if((err = settxpower(ctlr)) != nil){
+		print("settxpower: %s\n", err);
+		return err;
+	}
 	return nil;
+}
+
+/*
+ * 802.11n flags for the receiver.  the channel's width
+ * is set before we associate, else the 6205 has trouble.
+ */
+static u32int
+htrxflags(Wnode *bss)
+{
+	u32int f;
+	int prot;
+
+	f = 0;
+	prot = bss->htop[2] & 3;
+	if(bss->ht40 && (bss->ht || bss->aid == 0)){
+		if(bss->ht40 < 0)
+			f |= RFlagHt40Minus;
+		if(prot == 2)
+			f |= RFlagHt40Pure;
+		else
+			f |= RFlagHt40Mixed;
+	}
+	if(bss->ht)
+		f |= prot<<RFlagHtProtShift;
+	return f;
 }
 
 static char*
 rxon(Ether *edev, Wnode *bss)
 {
 	Ctlr *ctlr = edev->ctlr;
+	Rxba *a;
 	char *err;
+	int tid;
 
 	if(ctlr->family >= 7000)
 		if((err = rxoff7000(edev, ctlr)) != nil)
@@ -3796,6 +4058,13 @@ rxon(Ether *edev, Wnode *bss)
 			ctlr->rxflags |= RFlagShPreamble;
 		if(bss->cap & (1<<10))
 			ctlr->rxflags |= RFlagShSlot;
+		if(ctlr->family < 7000){
+			if(bss->channel > 14)
+				ctlr->rxflags &= ~(RFlag24Ghz | RFlagAuto);
+			else if(bss->protect)
+				ctlr->rxflags |= RFlagTggProt;
+			ctlr->rxflags |= htrxflags(bss);
+		}
 		if(ctlr->aid != 0){
 			ctlr->rxfilter |= FilterBSS;
 			ctlr->rxfilter &= ~FilterBeacon;
@@ -3833,6 +4102,7 @@ rxon(Ether *edev, Wnode *bss)
 			(ctlr->type != Type4965)? 15: 31,
 			StaTypeGeneralPurpose,
 			edev->bcast,
+			0,
 			&ctlr->bcast)) != nil)
 			goto Out;
 	}
@@ -3841,8 +4111,18 @@ rxon(Ether *edev, Wnode *bss)
 			0,
 			StaTypeLink,
 			bss->bssid,
+			htstaflags(bss),
 			&ctlr->bss)) != nil)
 			goto Out;
+		ctlr->lqmcs = -1;
+		if(ctlr->family < 7000 && bss->ht)
+			for(tid = 0; tid < Ntid; tid++){
+				/* still open, as after a reset */
+				if((a = bss->rxba[tid]) == nil)
+					continue;
+				if((err = setrxba(ctlr, tid, a->ssn)) != nil)
+					goto Out;
+			}
 
 		if(ctlr->family >= 7000)
 			if((err = setmaccontext(edev, ctlr, CmdModify, bss)) != nil)
@@ -3855,7 +4135,7 @@ Out:
 static void
 transmit(Wifi *wifi, Wnode *wn, Block *b)
 {
-	int flags, rate, ant;
+	int flags, rate, ant, ht, n;
 	uchar c[Tcmdsize], *p;
 	Ether *edev;
 	Station *sta;
@@ -3878,6 +4158,20 @@ Broken:
 	|| (!ctlr->prom && (wn->aid != ctlr->aid || memcmp(wn->bssid, ctlr->bssid, Eaddrlen) != 0))){
 		if(rxon(edev, wn) != nil)
 			goto Broken;
+
+		/*
+		 * on most channels at 5GHz the firmware won't send
+		 * until it has heard the ap: wait for its beacon.
+		 */
+		if(b != nil && wn->channel > 14 && ctlr->aid == 0 && ctlr->family < 7000){
+			n = wn->ival;
+			if(n <= 0 || n > 200)
+				n = 100;
+			if(!waserror()){
+				tsleep(&up->sleep, return0, nil, 3*n);
+				poperror();
+			}
+		}
 	}
 
 	/*
@@ -3895,18 +4189,23 @@ Broken:
 		return;
 	}
 	flags = 0;
+	ht = 0;
 	sta = &ctlr->bcast;
 	p = wn->minrate;
 	w = (Wifipkt*)b->rp;
 	if((w->a1[0] & 1) == 0){
 		flags |= TFlagNeedACK;
 
-		if(BLEN(b) > 512-4)
-			flags |= TFlagNeedRTS;
+		if(ctlr->family >= 7000){
+			if(BLEN(b) > 512-4)
+				flags |= TFlagNeedRTS;
+		} else if(wn->protect && wn->channel <= 14)
+			flags |= TFlagNeedCTS;
 
 		if((w->fc[0] & 0x0c) == 0x08 &&	ctlr->bss.id != -1){
 			sta = &ctlr->bss;
 			p = wn->actrate;
+			ht = wn->ht && ctlr->family < 7000;
 		}
 
 		if(flags & (TFlagNeedRTS|TFlagNeedCTS)){
@@ -3926,22 +4225,39 @@ Broken:
 	else
 		rate = 0;
 
-	/* select first available antenna */
-	ant = ctlr->rfcfg.txantmask & 7;
-	ant |= (ant == 0);
-	ant = ((ant - 1) & ant) ^ ant;
+	ant = txant(ctlr);
+
+	if(ht){
+		if(ctlr->lqmcs != wn->mcs && setlinkq(ctlr, wn) != nil)
+			goto Broken;
+		flags |= TFlagLinkq;
+	}
 
 	memset(p = c, 0, sizeof(c));
 	put16(p, BLEN(b));
 	p += 2;
+
+	/* what follows the header must be aligned */
+	n = wifihdrlen(w);
+	if(n & 3){
+		b = padblock(b, 2);
+		memmove(b->rp, b->rp+2, n);
+		flags |= TFlagNeedPadding;
+	}
+
 	p += 2;		/* lnext */
 	put32(p, flags);
 	p += 4;
 	put32(p, 0);
 	p += 4;		/* scratch */
 
-	*p++ = ratetab[rate].plcp;
-	*p++ = ratetab[rate].flags | (ant<<6);
+	if(ht){
+		*p++ = ctlr->lqmcs;
+		*p++ = htrflags(ctlr, wn, ctlr->lqmcs, 1);
+	} else {
+		*p++ = ratetab[rate].plcp;
+		*p++ = ratetab[rate].flags | (ant<<6);
+	}
 
 	p += 2;		/* xflags */
 	*p++ = sta->id;	/* station id */
@@ -4064,6 +4380,42 @@ iwlrecover(void *arg)
 	}
 }
 
+/* 802.11n and 5GHz for the < 7000 family */
+static void
+sethtcaps(Ctlr *ctlr)
+{
+	Wht *h;
+	int i;
+
+	if(ctlr->type == Type4965 || ctlr->type == Type2030)
+		return;
+	if((ctlr->eeprom.sku & Sku5Ghz) != 0 && ctlr->channels[0] != 0)
+		ctlr->wifi->channels = ctlr->channels;
+	if((ctlr->eeprom.sku & SkuHt) == 0)
+		return;
+	h = &ctlr->ht;
+	h->cap = Htnosmps | Htsgi20 | Ht40 | Htsgi40;
+	switch(ctlr->pdev->did){
+	case 0x422c:	/* Centrino Advanced-N 6200 */
+	case 0x4239:
+		h->cap &= ~Htsgi40;	/* doesn't work */
+		break;
+	}
+	h->density = 5;		/* 4µs */
+	h->nrx = h->ntx = 0;
+	for(i = 0; i < 3; i++){
+		h->nrx += ctlr->rfcfg.rxantmask>>i & 1;
+		h->ntx += ctlr->rfcfg.txantmask>>i & 1;
+	}
+	if(h->nrx == 0)
+		h->nrx = 1;
+	if(h->ntx > 2)
+		h->ntx = 1;	/* two streams need the choice of two antennas */
+	h->pairs = ctlr->pairs;
+	h->rxba = iwlrxba;
+	ctlr->wifi->ht = h;
+}
+
 static void
 iwlattach(Ether *edev)
 {
@@ -4131,6 +4483,8 @@ iwlattach(Ether *edev)
 			/* tested with 2230, it has transmit issues using higher bit rates */
 			if(ctlr->family >= 7000 || ctlr->type != Type2030)
 				ctlr->wifi->rates = iwlrates;
+			if(ctlr->family < 7000)
+				sethtcaps(ctlr);
 		}
 
 		setoptions(edev);
@@ -4247,7 +4601,14 @@ receive(Ctlr *ctlr)
 				if(len <= 20 || d[20] == 1 || d[20] == 2)
 					break;
 			} else {
-				if(len <= 32 || d[32] == 1 || d[32] == 2)
+				if(len <= 32)
+					break;
+				if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88){
+					/* QoS data, sent by the rate table */
+					wifitxdone(ctlr->wifi, bb, d[3], d[32] != 1 && d[32] != 2);
+					break;
+				}
+				if(d[32] == 1 || d[32] == 2)
 					break;
 			}
 			if(ctlr->wifi != nil)
