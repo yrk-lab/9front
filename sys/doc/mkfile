@@ -42,6 +42,7 @@ ALL=\
 	fossil\
 	backup\
 	unicode\
+	md/md\
 
 ALLPS=${ALL:%=%.ps}
 HTML=${ALL:%=%.html} release3.html release4.html
@@ -87,6 +88,10 @@ colophon.ps:D:	/sys/lib/man/colophon
 	{ echo $FONTS; cat $stem.ms } | pic | tbl | eqn | 
 		troff $mac > $target
 
+# documents in Markdown
+%.ms:D: %.md
+	md -ms $stem.md >$target
+
 html:V: $HTML
 
 9.trout 9.ps 9.html: network.pic
@@ -106,11 +111,11 @@ index.html: contents.html
 
 pdf:V: $PDF
 
-^(8½|acme|fs|il|net|nupas|sam(tut)?|venti)/([^/]*\.(pdf|ps|html))'$':R:
+^(8½|acme|fs|il|md|net|nupas|sam(tut)?|venti)/([^/]*\.(pdf|ps|html))'$':R:
 	cd $stem1
-	mk $stem2
+	mk $stem3
 
-^(8½|acme|fs|il|net|nupas|sam(tut)?|venti)\.html'$':R: \1/\1.html
+^(8½|acme|fs|il|md|net|nupas|sam(tut)?|venti)\.html'$':R: \1/\1.html
 	cp $stem1/$stem1.html .
 
 %.all:V:
@@ -132,7 +137,7 @@ clean:V:
 	clean=`{
 		for(i in $ALLPS $PDF $HTML *.png */*.png){
 			echo $i
-		} | grep -v 'acme\.(pdf|ps)|venti|fig.\.ps'
+		} | grep -v 'acme\.(pdf|ps)|venti|md/(md\.(pdf|ps)|fig)|fig.\.ps'
 	}
 	rm -f $clean
 	@{ cd fs && mk clean }

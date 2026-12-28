@@ -35,6 +35,10 @@ void	loadfontname(int, char *);
 void	allfree(void);
 int	isspace(int);
 
+long	inlinepicture(char*, char*, long);
+void	picture(char*);
+void	freepictures(void);
+
 void	readinput(int);
 void	redraw(void);
 void	showpage(int);

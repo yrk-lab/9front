@@ -20,12 +20,12 @@ static int half;
 static int ll, llh, mustwr;
 static int pcp = 0;
 
-static char *page[PL];
-static char *line;
-static char lbuff[LINELN];
+static Rune *page[PL];
+static Rune *line;
+static Rune lbuff[LINELN];
 static Biobuf bin, bout;
 
-void	emit(char *s, int lineno);
+void	emit(Rune *s, int lineno);
 void	incr(void), decr(void);
 void	outc(Rune);
 
@@ -134,7 +134,7 @@ main(int argc, char **argv)
 			break;
 
 		default:
-			if (!isascii(c) || isprint(c)) {
+			if (c >= Runeself || isprint(c)) {
 				outc(c);
 				cp++;
 			}
@@ -147,7 +147,7 @@ main(int argc, char **argv)
 		if (page[lno] != 0)
 			emit(page[lno], mustwr+i-PL);
 	}
-	emit(" ", (llh + 1) & -2);
+	emit(L" ", (llh + 1) & -2);
 	exits(0);
 }
 
@@ -177,9 +177,9 @@ outc(Rune c)
 	while (*line == '\b')
 		line += 2;
 	if (bflag || *line == '\0' || *line == ' ')
-		cp += runetochar(line, &c) - 1;
+		*line = c;
 	else {
-		char c1, c2, c3;
+		Rune c1, c2, c3;
 
 		c1 = *++line;
 		*line++ = '\b';
@@ -202,16 +202,16 @@ store(int lno)
 	lno %= PL;
 	if (page[lno] != nil)
 		free(page[lno]);
-	page[lno] = malloc((unsigned)strlen(lbuff) + 2);
+	page[lno] = malloc((runestrlen(lbuff) + 2)*sizeof(Rune));
 	if (page[lno] == nil)
 		sysfatal("out of memory");
-	strcpy(page[lno], lbuff);
+	runestrcpy(page[lno], lbuff);
 }
 
 void
 fetch(int lno)
 {
-	char *p;
+	Rune *p;
 
 	lno %= PL;
 	p = lbuff;
@@ -220,14 +220,14 @@ fetch(int lno)
 	line = lbuff;
 	lp = 0;
 	if (page[lno])
-		strcpy(line, page[lno]);
+		runestrcpy(line, page[lno]);
 }
 
 void
-emit(char *s, int lineno)
+emit(Rune *s, int lineno)
 {
 	int ncp;
-	char *p;
+	Rune *p;
 	static int cline = 0;
 
 	if (*s) {
@@ -258,7 +258,7 @@ emit(char *s, int lineno)
 				Bputc(&bout, ' ');
 				pcp++;
 			}
-			Bputc(&bout, *p);
+			Bputrune(&bout, *p);
 			if (*p++ == '\b')
 				pcp--;
 			else
