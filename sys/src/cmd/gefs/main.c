@@ -17,6 +17,7 @@ int	noauth;
 int	nproc;
 int	permissive;
 int	usereserve;
+int	noflush;
 int	checkonly;
 ulong	fuzzseed;
 char	*reamuser;
@@ -319,7 +320,7 @@ runannounce(int, void *arg)
 static void
 usage(void)
 {
-	fprint(2, "usage: %s [-SARsc] [-r user] [-m mem] [-n srv] [-a net]... -f dev\n", argv0);
+	fprint(2, "usage: %s [-SAFRsc] [-r user] [-m mem] [-n srv] [-a net]... -f dev\n", argv0);
 	exits("usage");
 }
 
@@ -391,6 +392,9 @@ main(int argc, char **argv)
 		break;
 	case 'f':
 		dev = EARGF(usage());
+		break;
+	case 'F':
+		noflush = 1;
 		break;
 	case 'R':
 		rdonly = 1;

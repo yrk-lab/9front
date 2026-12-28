@@ -3120,6 +3120,9 @@ runadm(int id, void *)
 			}
 			if(!fs->snap.dirty)
 				goto Syncout;
+			/* it wouldn't be on disk for sure */
+			if(noflush && am->m != nil && am->m->type == Twstat)
+				goto Syncout;
 			/*
 			 * Every sync writes at least a few dozen blocks,
 			 * and any program can ask for one: past a few,

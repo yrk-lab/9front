@@ -11,6 +11,7 @@ extern Gefs*	fs;
 extern int	debug;
 extern int	permissive;
 extern int	usereserve;
+extern int	noflush;
 extern int	checkonly;
 extern char*	reamuser;
 extern Errctx**	errctx;

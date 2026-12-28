@@ -4,7 +4,7 @@ gefs \- file server
 .SH SYNOPSIS
 .B gefs
 [
-.B -ASRsc
+.B -AFSRsc
 ]
 [
 .B -r
@@ -64,6 +64,13 @@ Announce and listen on the specified network address.
 .TP
 .B -c
 Check the integrity of the file system and exit.
+.TP
+.B -F
+Don't have the disk write out its cache when the file system is synced,
+and don't sync when a program asks for it.
+After a power cut the file system may be damaged:
+this is for one whose files can be made again,
+such as one in a file of another file system.
 .TP
 .BI "-f " file
 Use

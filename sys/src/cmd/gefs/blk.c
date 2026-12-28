@@ -75,6 +75,10 @@ probeflush(void)
 {
 	Dir d;
 
+	if(noflush){
+		fs->noflush = 1;
+		return;
+	}
 	nulldir(&d);
 	if(dirfwstat(fs->fd, &d) == -1){
 		fprint(2, "gefs: drive cache is not flushed: %r\n");
