@@ -2377,12 +2377,13 @@ igfxon(void)
  * can't be had. drawlock is held, here and in igfxmap.
  */
 ulong
-igfxvideo(u32int **mmio, int *swizzle)
+igfxvideo(u32int **mmio, int *swizzle, int *gen)
 {
 	if(!hwaccel || !igfxon())
 		return 0;
 	*mmio = ig.mmio;
 	*swizzle = ig.swizzle;
+	*gen = ig.gen->gen;
 	return ig.vid;
 }
 

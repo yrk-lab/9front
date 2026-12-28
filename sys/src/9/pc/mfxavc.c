@@ -1,6 +1,8 @@
 /*
- * The commands that have Sandy Bridge's video engine (MFX) decode a
- * frame, as Intel's VA-API driver (gen6_mfd.c) gives them.
+ * The commands that have the video engine (MFX) of Sandy Bridge or
+ * Skylake decode a frame, as Intel's VA-API driver (gen6_mfd.c,
+ * gen8_mfd.c) gives them. Skylake's differ in the first ones, and in
+ * their addresses: 64 bits, then how the memory is cached.
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -24,8 +26,10 @@ enum {
 	Weights	= 0x71050000,
 	Bsdobject	= 0x71280000,
 
-	Fixedlen	= 220,	/* dwords at most, but for the slices */
-	Slicelen	= 69+11+2*10+2*98+6,
+	/* Gen9's own */
+	Qmone	= 0x70070000,	/* one matrix */
+	Picid	= 0x71250000,
+	Mcached	= 1<<1,		/* memory object control: igfx9.c's */
 };
 
 static u32int*
@@ -104,6 +108,118 @@ image(u32int *b, Avcpic *p, Avcslice *s, Mfxaddr *a)
 	return b + 11;
 }
 
+/* a Gen9 address */
+static void
+addr(u32int *b, ulong ga)
+{
+	b[0] = ga;
+	b[1] = 0;
+	b[2] = Mcached;
+}
+
+static u32int*
+matrix(u32int *b, int which, uchar *p, int n)
+{
+	cmd(b, Qmone, 18);
+	b[1] = which;
+	bytes(b+2, p, n);
+	return b + 18;
+}
+
+static u32int*
+image9(u32int *b, Avcpic *p, Avcslice *s, Mfxaddr *a)
+{
+	int i, deblock;
+
+	deblock = 0;
+	for(i = 0; i < p->nslice; i++)
+		if(s[i].nodeblock != 1)
+			deblock = 1;
+
+	cmd(b, Miflush, 4)[0] = Miflush;
+	b += 4;
+
+	cmd(b, Pipemode, 5);
+	b[1] = 1<<17 | (deblock ? 1<<9 : 1<<8) | 2;	/* slices parsed by us; as Gen6 */
+	b += 5;
+
+	cmd(b, Surface, 6);
+	b[2] = p->mbh*16-1<<18 | p->mbw*16-1<<4;
+	b[3] = (p->grey ? 12U : 4)<<28 | 1<<27 | a->pitch-1<<3 | 3;
+	b[4] = p->grey ? 0 : a->uvrow;
+	b += 6;
+
+	cmd(b, Pipebuf, 61);
+	addr(b + (deblock ? 4 : 1), a->surf[p->surf]);
+	addr(b+13, a->intra);
+	addr(b+16, a->deblock);
+	for(i = 0; i < Avcmaxref; i++)
+		if(p->ref[i].ref)
+			b[19+2*i] = a->surf[p->ref[i].surf];
+	b[51] = Mcached;
+	b += 61;
+
+	cmd(b, Bspbuf, 10);
+	addr(b+1, a->bsd);
+	addr(b+4, a->mpr);
+	b += 10;
+
+	b = matrix(b, 0, p->scale4[0], 3*16);
+	b = matrix(b, 1, p->scale4[3], 3*16);
+	if(p->transform8){
+		b = matrix(b, 2, p->scale8[0], 64);
+		b = matrix(b, 3, p->scale8[1], 64);
+	}
+
+	cmd(b, Picid, 10);
+	b[1] = 1;	/* references are by index, not number */
+	b += 10;
+
+	cmd(b, Imgstate, 17);
+	b[1] = p->mbw*p->mbh - 1;
+	b[2] = p->mbh-1<<16 | p->mbw-1;
+	b[3] = (p->chromaqp[1] & 0x1f)<<24 | (p->chromaqp[0] & 0x1f)<<16
+		| p->wpred<<12 | p->wbipred<<10;
+	b[4] = !p->grey<<10 | p->cabac<<7 | !p->isref<<6 | p->constrintra<<5
+		| p->direct8<<4 | p->transform8<<3 | 1<<2;	/* frames only */
+	b += 17;
+
+	cmd(b, Indobj, 26);
+	addr(b+1, a->data);
+	return b + 26;
+}
+
+/* where the motion vectors are, and each frame's place in time */
+static u32int*
+direct(u32int *b, Avcpic *p, Mfxaddr *a)
+{
+	int i, n, poc;
+
+	if(a->gen == 9){
+		n = 71;
+		poc = 37;
+		cmd(b, Directmode, n);
+		addr(b+34, a->mv[p->surf]);
+		b[33] = Mcached;
+	}else{
+		n = 69;
+		poc = 35;
+		cmd(b, Directmode, n);
+		b[33] = b[34] = a->mv[p->surf];
+	}
+	for(i = 0; i < Avcmaxref; i++)
+		if(p->ref[i].ref){
+			b[1+2*i] = a->mv[p->ref[i].surf];
+			if(a->gen != 9)
+				b[2+2*i] = b[1+2*i];
+			b[poc+2*i] = p->ref[i].poc[0];
+			b[poc+1+2*i] = p->ref[i].poc[1];
+		}
+	b[poc+32] = p->poc[0];
+	b[poc+33] = p->poc[1];
+	return b + n;
+}
+
 /* where slices start and end: the macroblock's place, column and row */
 static u32int
 place(Avcpic *p, int mb)
@@ -130,23 +246,14 @@ slice(u32int *b, Avcpic *p, Avcslice *s, int last, Mfxaddr *a)
 	int i, j, k, nref, next, wp, dl, dc;
 
 	nref = 0;
-	cmd(b, Directmode, 69);
 	for(i = 0; i < Avcmaxref; i++)
-		if(p->ref[i].ref){
-			nref++;
-			b[1+2*i] = b[2+2*i] = a->mv[p->ref[i].surf];
-			b[35+2*i] = p->ref[i].poc[0];
-			b[36+2*i] = p->ref[i].poc[1];
-		}
-	b[33] = b[34] = a->mv[p->surf];
-	b[67] = p->poc[0];
-	b[68] = p->poc[1];
-	b += 69;
+		nref += p->ref[i].ref != 0;
+	b = direct(b, p, a);
 
 	wp = s->type == AvcP ? p->wpred : s->type == AvcB ? p->wbipred : 0;
 	dl = s->lumadenom;
 	dc = s->chromadenom;
-	if(wp == 2)
+	if(wp == 2 && a->gen != 9)
 		dl = dc = 5;
 	next = last ? p->mbw*p->mbh : s[1].firstmb;
 	cmd(b, Slicestate, 11);
@@ -154,8 +261,10 @@ slice(u32int *b, Avcpic *p, Avcslice *s, int last, Mfxaddr *a)
 	b[2] = dc<<8 | dl;
 	if(nref > 0)		/* the engine hangs on a frame that is not there */
 		b[2] |= s->nref[1]<<24 | s->nref[0]<<16;
-	b[3] = (u32int)wp<<30 | s->spatial<<29 | s->nodeblock<<27 | s->cabacidc<<24
+	b[3] = s->spatial<<29 | s->nodeblock<<27 | s->cabacidc<<24
 		| s->qp<<16 | (s->beta & 0xf)<<8 | s->alpha & 0xf;
+	if(a->gen != 9)		/* there it is in the image's state */
+		b[3] |= (u32int)wp<<30;
 	b[4] = place(p, s->firstmb)<<16 | s->firstmb;
 	b[5] = next/p->mbw<<16 | next%p->mbw;
 	b[6] = last<<19;
@@ -189,7 +298,10 @@ slice(u32int *b, Avcpic *p, Avcslice *s, int last, Mfxaddr *a)
 	cmd(b, Bsdobject, 6);
 	b[1] = s->n;
 	b[2] = s->off;
-	b[4] = i>>3<<16 | 1<<7 | 1<<6 | 7 - (i&7);
+	if(a->gen == 9)
+		b[4] = i>>3<<16 | 1<<7 | last<<3 | i&7;
+	else
+		b[4] = i>>3<<16 | 1<<7 | 1<<6 | 7 - (i&7);
 	return b + 6;
 }
 
@@ -203,15 +315,16 @@ mfxavc(u32int *b, int max, Avcpic *p, Avcslice *s, Mfxaddr *a)
 	u32int *b0;
 	int i;
 
-	if(max < Fixedlen + p->nslice*Slicelen)
+	if(max < Mfxlen(p->nslice))
 		return -1;
 	b0 = b;
-	b = image(b, p, s, a);
+	b = a->gen == 9 ? image9(b, p, s, a) : image(b, p, s, a);
 	if(s->firstmb != 0)
 		b = phantom(b, p, 0, s->firstmb);
 	for(i = 0; i < p->nslice; i++)
 		b = slice(b, p, s+i, i == p->nslice-1, a);
-	b = phantom(b, p, p->mbw*p->mbh, 0);
+	if(a->gen != 9)
+		b = phantom(b, p, p->mbw*p->mbh, 0);
 	*b++ = Mibatchend;
 	if((b-b0) & 1)
 		*b++ = 0;

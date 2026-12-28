@@ -222,6 +222,7 @@ struct Call
 /* a generation: its registers, commands and shader instructions */
 struct Igen
 {
+	int	gen;	/* 6 or 9 */
 	int	mhz10;	/* the timestamp's clock, in 0.1 MHz */
 	int	nring;	/* dwords submit puts on the ring, even */
 	int	(*wake)(void);	/* the engine and the GTT found, awake: 0, or -1 */

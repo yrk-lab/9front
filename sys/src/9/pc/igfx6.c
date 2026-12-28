@@ -483,6 +483,7 @@ mkbatch(Call *c, int n)
 }
 
 Igen igfx6 = {
+	.gen	= 6,
 	.mhz10	= 125,
 	.nring	= 8,
 	.wake	= wake,

@@ -545,6 +545,7 @@ mkbatch(Call *c, int n)
 }
 
 Igen igfx9 = {
+	.gen	= 9,
 	.mhz10	= 120,
 	.nring	= 10,
 	.wake	= wake,
