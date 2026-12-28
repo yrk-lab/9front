@@ -1,6 +1,6 @@
 /*
- * H.264 decoding on the video engine (MFX) of Sandy Bridge graphics,
- * for devdraw's video file. The engine has a ring of its own, set up
+ * H.264 decoding on the video engine (MFX) of Sandy Bridge and Skylake
+ * graphics, for devdraw's video file. The engine has a ring of its own, set up
  * here; the registers and the GTT are igfxtri.c's. mfxavc.c makes a
  * frame's commands.
  *
@@ -27,7 +27,7 @@
 #include "mfx.h"
 #include "../port/video.h"
 
-extern ulong	igfxvideo(u32int**, int*);
+extern ulong	igfxvideo(u32int**, int*, int*);
 extern void	igfxmap(ulong, void*, ulong);
 
 enum {
@@ -42,6 +42,15 @@ enum {
 	Eir	= 0x120b0/4,
 	Instpm	= 0x120c0/4,
 	Hwspga	= 0x14080/4,
+	/* Gen9 (igfx9.c) */
+	Fwake	= 0xa270/4,	/* the video engine's forcewake, and its ack */
+	Fwack	= 0xd88/4,
+	Hwspga9	= 0x12080/4,
+	Mimode	= 0x1209c/4,
+	Resetctl	= 0x120d0/4,	/* masked: 0 asks for a reset, 1 ready for it */
+	Gfxmode	= 0x1229c/4,
+	Mtcr	= 0x4264/4,	/* 1 drops the engine's translations */
+	Mocs	= 0xc900/4,
 	Gdrst	= 0x941c/4,	/* bit 2 resets the video engine */
 	Tlbinval	= 1<<9,
 	Syncflush	= 1<<5,
@@ -51,7 +60,6 @@ enum {
 	/* bytes in the status page */
 	Seqno	= 0x30*4,	/* the last frame done */
 	Tstamp	= 0x400,	/* when each stream's frame started and ended, 8 bytes each */
-	Tsns	= 640,		/* ns a tick: the ring stores the 80 ns counter without its low 3 bits */
 
 	/* graphics addresses, from vd.ga */
 	Hws	= Ringsz,
@@ -60,7 +68,7 @@ enum {
 	Streamsz	= 127<<20,
 
 	Maxmb	= 128,	/* a side: motion vectors are kept 128 to a row */
-	Maxbatch	= (220 + Avcmaxslice*302)*4,
+	Maxbatch	= Mfxlen(Avcmaxslice)*4,
 	Maxreset	= 3,	/* resets close together, then off */
 	Resetgap	= 60,	/* seconds */
 };
@@ -92,6 +100,7 @@ static struct {
 	uvlong	lastreset;	/* fastticks */
 	u32int	*mmio;
 	int	swizzle;
+	int	gen;	/* 6 or 9 */
 	ulong	ga;
 	uchar	*fixed;	/* the ring and the status page */
 	u32int	seq;	/* the last frame's */
@@ -114,6 +123,36 @@ regwait(int r, u32int bits, u32int v)
 	return -1;
 }
 
+/* the status page set and old translations dropped */
+static void
+engine6(void)
+{
+	u32int *m;
+
+	m = vd.mmio;
+	m[Hwspga] = vd.ga + Hws;
+	USED(m[Hwspga]);
+	m[Instpm] = (Tlbinval|Syncflush)<<16 | Tlbinval | Syncflush;
+	if(regwait(Instpm, Syncflush, 0) < 0)
+		print("igfx: the video engine's TLB invalidation did not finish\n");
+}
+
+static void
+engine9(void)
+{
+	u32int *m;
+
+	m = vd.mmio;
+	m[Gfxmode] = (1<<15 | 1<<3)<<16;
+	m[Mimode] = 1<<8<<16;
+	m[Mocs+1] = 3<<4 | 2<<2 | 3;	/* in the LLC */
+	m[Hwspga9] = vd.ga + Hws;
+	USED(m[Hwspga9]);
+	m[Mtcr] = 1;
+	if(regwait(Mtcr, 1, 0) < 0)
+		print("igfx: the video engine's TLB invalidation did not finish\n");
+}
+
 /* start the ring: 0, or -1 */
 static int
 ringinit(void)
@@ -121,6 +160,13 @@ ringinit(void)
 	u32int *m;
 
 	m = vd.mmio;
+	if(vd.gen == 9){
+		m[Fwake] = 1<<16 | 1;
+		if(regwait(Fwack, 1, 1) < 0){
+			print("igfx: the video engine does not wake up\n");
+			return -1;
+		}
+	}
 	/* a kernel before a reboot may have left it on; idle, it is ours to take */
 	if(m[Rctl] & 1){
 		if((m[Rhead] & 0x1FFFFC) != (m[Rtail] & 0x1FFFF8)){
@@ -130,11 +176,10 @@ ringinit(void)
 		m[Rctl] = 0;
 		USED(m[Rctl]);
 	}
-	m[Hwspga] = vd.ga + Hws;
-	USED(m[Hwspga]);
-	m[Instpm] = (Tlbinval|Syncflush)<<16 | Tlbinval | Syncflush;
-	if(regwait(Instpm, Syncflush, 0) < 0)
-		print("igfx: the video engine's TLB invalidation did not finish\n");
+	if(vd.gen == 9)
+		engine9();
+	else
+		engine6();
 	m[Rhead] = 0;
 	m[Rtail] = 0;
 	m[Rstart] = vd.ga;
@@ -146,39 +191,61 @@ ringinit(void)
 	return 0;
 }
 
+/*
+ * MI_FLUSH_DW, which then stores at offset o of the status page: v if
+ * what is 1, the time if 3.
+ */
+static u32int*
+flush(u32int *r, u32int bits, int what, int o, u32int v)
+{
+	if(vd.gen == 9){
+		*r++ = 0x26<<23 | what<<14 | bits | 2;
+		*r++ = vd.ga + Hws + o | 1<<2;	/* in the GTT */
+		*r++ = 0;
+	}else{
+		*r++ = 0x26<<23 | 1<<21 | what<<14 | bits | 1;
+		*r++ = o | 1<<2;
+	}
+	*r++ = v;
+	return r;
+}
+
 /* run stream s's batch, and have its number stored when it is done */
 static void
 run(Stream *s)
 {
-	u32int *r, *m;
+	u32int *r, *r0, *m;
 	int t, ts;
 
 	m = vd.mmio;
-	r = (u32int*)vd.fixed;
+	r0 = (u32int*)vd.fixed;
 	t = m[Rtail]/4;
-	if(t + 16 > Ringsz/4){
+	if(t + 20 > Ringsz/4){
 		while(t < Ringsz/4)
-			r[t++] = 0;
+			r0[t++] = 0;
 		t = 0;
 	}
+	r = r0 + t;
 	ts = Tstamp + 16*s->i;
 	s->seq = ++vd.seq;
 	s->busy = 1;
-	/* MI_FLUSH_DW: TLB and video caches dropped, the time stored by index */
-	r[t++] = 0x26<<23 | 1<<21 | 1<<18 | 3<<14 | 1<<7 | 1;
-	r[t++] = ts | 1<<2;
-	r[t++] = 0;
-	r[t++] = 0x31<<23 | 2<<6;	/* MI_BATCH_BUFFER_START, in the GTT */
-	r[t++] = s->batchga;
-	r[t++] = 0x26<<23 | 1<<21 | 3<<14 | 1;
-	r[t++] = ts+8 | 1<<2;
-	r[t++] = 0;
-	r[t++] = 0x26<<23 | 1<<21 | 1<<14 | 1;	/* the number stored */
-	r[t++] = Seqno | 1<<2;
-	r[t++] = s->seq;
-	r[t++] = 0;
+	r = flush(r, 1<<18 | 1<<7, 3, ts, 0);	/* TLB and video caches dropped */
+	*r++ = 0x31<<23 | (vd.gen == 9 ? 1 : 2<<6);	/* MI_BATCH_BUFFER_START, in the GTT */
+	*r++ = s->batchga;
+	if(vd.gen == 9)
+		*r++ = 0;
+	r = flush(r, 0, 3, ts+8, 0);
+	r = flush(r, 0, 1, Seqno, s->seq);
+	if((r-r0) & 1)
+		*r++ = 0;
+	t = r-r0;
 	coherence();
 
+	if(vd.gen == 9){
+		m[Rtail] = (t*4) % Ringsz;
+		USED(m[Rtail]);
+		return;
+	}
 	/* each move of the tail has to wake the ring first (gen6_bsd_submit_request) */
 	m[Psmi] = 1<<16 | 1;
 	m[Rncid] = 0;
@@ -205,6 +272,10 @@ hang(Stream *s)
 		vd.resets = 0;
 	vd.lastreset = t;
 	vd.init = 0;
+	if(vd.gen == 9){
+		m[Resetctl] = 1<<16 | 1;
+		regwait(Resetctl, 1<<1, 1<<1);
+	}
 	m[Gdrst] = 1<<2;
 	if(regwait(Gdrst, 1<<2, 0) < 0){
 		print("igfx: video off, the engine did not come out of reset\n");
@@ -214,6 +285,8 @@ hang(Stream *s)
 		print("igfx: video off, after %d resets\n", vd.resets-1);
 		vd.init = -1;
 	}
+	if(vd.gen == 9)
+		m[Resetctl] = 1<<16;
 	status(Seqno) = vd.seq;
 }
 
@@ -256,7 +329,11 @@ vidwait(Video *v, int)
 		v->bad++;
 	else{
 		ts = (uvlong*)(vd.fixed + Hws + Tstamp + 16*s->i);
-		ns = (uvlong)(u32int)(ts[1] - ts[0]) * Tsns;	/* the low words: right across a wrap */
+		ns = (u32int)(ts[1] - ts[0]);	/* the low words: right across a wrap */
+		if(vd.gen == 9)
+			ns = ns*1000/12;	/* 12 MHz */
+		else
+			ns *= 640;	/* an 80 ns counter without its low 3 bits */
 		v->busy += ns;
 		qlock(&vd);
 		videodev->busy += ns;
@@ -315,7 +392,7 @@ vidopen(Video *v)
 		return "video frame too big";
 	if(v->nsurf > Avcmaxsurf)
 		return "too many video surfaces";
-	ga = igfxvideo(&vd.mmio, &vd.swizzle);
+	ga = igfxvideo(&vd.mmio, &vd.swizzle, &vd.gen);
 	if(ga == 0 || vd.init < 0)
 		return "no video engine";
 	if(vd.fixed == nil){
@@ -345,6 +422,7 @@ vidopen(Video *v)
 	v->aux = s;
 
 	mb = v->mbw*v->mbh;
+	s->a.gen = vd.gen;
 	s->a.pitch = (v->mbw*16 + 127) & ~127;
 	s->a.uvrow = (v->mbh*16 + 31) & ~31;
 	surfsz = s->a.pitch*(s->a.uvrow + ((v->mbh*8 + 31) & ~31));
@@ -476,7 +554,7 @@ static Videodev igfxvid = {
 void
 igfxvidlink(void)
 {
-	static int did[] = {0x0102, 0x0106, 0x0112, 0x0116, 0x0122, 0x0126};	/* igfxtri.c's */
+	static int did[] = {0x0102, 0x0106, 0x0112, 0x0116, 0x0122, 0x0126, 0x1916};	/* igfxtri.c's */
 	int i;
 
 	for(i = 0; i < nelem(did); i++)

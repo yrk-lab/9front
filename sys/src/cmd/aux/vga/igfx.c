@@ -2346,11 +2346,22 @@ static void
 loadblitring(Igfx *igfx, Mode *m)
 {
 	int i;
+	u32int ack;
 
 	/* keep the GT awake (out of RC6) */
-	wr(igfx, 0xA18C, 1);		/* FORCEWAKE */
-	for(i = 0; i < 100 && (rr(igfx, 0x130090) & 1) == 0; i++)	/* FORCEWAKE_ACK */
+	if(igfx->type == TypeSKL){
+		wr(igfx, 0xA188, 1<<16 | 1);	/* FORCEWAKE_BLITTER, masked */
+		ack = 0x130044;
+	}else{
+		wr(igfx, 0xA18C, 1);		/* FORCEWAKE */
+		ack = 0x130090;
+	}
+	for(i = 0; i < 100 && (rr(igfx, ack) & 1) == 0; i++)
 		sleep(1);
+	if(igfx->type == TypeSKL){
+		wr(igfx, 0x2229C, 0x80080000);	/* no context lists, 32-bit addresses */
+		wr(igfx, 0x2209C, 0x01000000);	/* not stopped */
+	}
 
 	wr(igfx, 0x2203C, 0);		/* BCS_RINGBUF ctl: off */
 	wr(igfx, 0x22034, 0);		/* head */
@@ -2583,6 +2594,7 @@ load(Vga* vga, Ctlr* ctlr)
 	igfx = vga->private;
 	if(igfx->type == TypeSKL){
 		loadskl(igfx);
+		loadblitring(igfx, vga->mode);
 		ctlr->flag |= Fload;
 		return;
 	}
