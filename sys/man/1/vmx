@@ -40,7 +40,7 @@ kernel
 ]
 .SH DESCRIPTION
 .I Vmx
-uses Intel VT-x through
+uses Intel VT-x or AMD SVM through
 .IR vmx (3)
 to simulate a virtual PC, running the specified kernel (see below for supported formats).
 .PP
