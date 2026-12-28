@@ -2523,6 +2523,32 @@ reciprocal(u32int v)
 	return v != 0 ? 0xFFFFFFFFU / v : 0;
 }
 
+/*
+ * the rates the firmware may send acks at: the basic rates of
+ * the bss and the mandatory ones below them (802.11-2007 9.6).
+ * bit 0-3 are cck, 4-11 ofdm, as in iwlrates.
+ */
+static u32int
+ackrates(Wnode *bss)
+{
+	u32int cck, ofdm;
+
+	if(bss == nil)
+		return 0xFFF;
+	cck = bss->basicrates & 0xF;
+	if(cck != 0)
+		cck |= (cck & -cck) - 1;
+	cck |= 1;
+
+	ofdm = bss->basicrates>>4 & 0xFF;
+	if((ofdm & 0x1F) == 0)
+		ofdm |= 0x10;		/* 24 */
+	if((ofdm & 0x07) == 0)
+		ofdm |= 0x04;		/* 12 */
+	ofdm |= 0x01;			/* 6 */
+	return ofdm<<4 | cck;
+}
+
 static char*
 setmaccontext(Ether *edev, Ctlr *ctlr, int amr, Wnode *bss)
 {
@@ -2557,9 +2583,9 @@ setmaccontext(Ether *edev, Ctlr *ctlr, int amr, Wnode *bss)
 	memmove(p, ctlr->bssid, 6);
 	p += 8;
 
-	put32(p, bss == nil? 0xF : (bss->validrates & 0xF));
+	put32(p, ackrates(bss) & 0xF);
 	p += 4;
-	put32(p, bss == nil? 0xFF : (bss->validrates >> 4));
+	put32(p, ackrates(bss) >> 4);
 	p += 4;
 
 	put32(p, 0);	// protection flags
@@ -3901,7 +3927,7 @@ Broken:
 	if((w->a1[0] & 1) == 0){
 		flags |= TFlagNeedACK;
 
-		if(BLEN(b) > 512-4)
+		if(ctlr->family < 7000 && BLEN(b) > 512-4)
 			flags |= TFlagNeedRTS;
 
 		if((w->fc[0] & 0x0c) == 0x08 &&	ctlr->bss.id != -1){
