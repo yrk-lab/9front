@@ -575,7 +575,7 @@ hyst(int *h, int v)
  * 1, 3 or 2 the same way, by the fingers down when it clicks,
  * and while it is held any finger drags.  A finger landing within
  * Tdrag of a tap drags too, through a menu if the tap was button 2
- * or 3: the tap's button stays down that long, so it is one press
+ * or 3, when as many as tapped may land: the button stays down that long, so it is one press
  * and not a click before it, which would make it a double click.
  * Two fingers scroll;
  * three or more make a gesture for the desktop, as on a
@@ -716,26 +716,26 @@ touchpad(Fingers *f, Slots *p)
 	}
 	if(n > t->most)
 		t->most = n;
-	if(t->most > 1 && t->b != 0){
-		/* not to drag, then */
+	if(t->b != 0 && t->most > (t->b == 1 ? 1 : t->b == 4 ? 2 : 3)){
+		/* more than tapped: not to drag, then */
 		t->b = 0;
 		mousein(f, 'm', 0, 0, 0);
 	}
 	if(t->travel < Tslop)
 		t->travel += d;
 
+	if(t->most == 1 || t->b != 0){
+		/* a landing finger wobbles: keep still till it means to move */
+		if(t->travel >= (f->still != 0 ? f->still : Tstill))
+			padmove(f, t, dx, dy);
+		return;
+	}
 	if(t->most >= 3){
 		scrollend(f, t, 'c', now);
 		/* a tap is no gesture: wait for some travel */
 		if(t->g == 0 && t->travel < Tslop)
 			return;
 		fingers3(f, t, n, sx, sy);
-		return;
-	}
-	if(t->most == 1){
-		/* a landing finger wobbles: keep still till it means to move */
-		if(t->travel >= (f->still != 0 ? f->still : Tstill))
-			padmove(f, t, dx, dy);
 		return;
 	}
 	if(n < 2){
