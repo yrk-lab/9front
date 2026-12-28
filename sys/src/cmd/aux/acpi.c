@@ -442,10 +442,58 @@ amlwrite(Amlio *io, int addr, int wid, uvlong v)
 	(*io->write)(io, b, 1<<(wid-1), addr);
 }
 
+/*
+ * Until the system takes over with ACPI mode, the firmware picks up
+ * the embedded controller's events itself.
+ */
+static int
+acpimode(void)
+{
+	uchar b[2];
+	int i;
+
+	if(!facp.ok || facp.pm1aspace != IoSpace)
+		return -1;
+	for(i = 0; i < 100; i++){
+		if(pread(iofd[2], b, 2, facp.pm1a) != 2)
+			return -1;
+		if(b[0] & SCI_EN)
+			return 0;
+		if(i == 0){
+			if(facp.smicmd == 0 || facp.acpienable == 0)
+				return -1;
+			b[0] = facp.acpienable;
+			if(pwrite(iofd[1], b, 1, facp.smicmd) != 1)
+				return -1;
+		}
+		sleep(10);
+	}
+	return -1;
+}
+
+/*
+ * Sleep type first, then the enable bit, all else in the register as
+ * it was: firmware that traps the enable bit may look at both.
+ */
+static void
+sleepctl(Amlio *io, int wid, int type)
+{
+	uchar b[8];
+	uint v;
+
+	memset(b, 0, sizeof(b));
+	(*io->read)(io, b, 1<<(wid-1), 0);
+	v = b[0] | b[1]<<8;
+	v = (v & ~(SLP_TM|SLP_EN)) | ((type << 10) & SLP_TM);
+	amlwrite(io, 0, wid, v);
+	amlwrite(io, 0, wid, v | SLP_EN);
+}
+
 static int
 poweroff(void)
 {
 	int n;
+	uchar b[2];
 	void *tts, *pts;
 	Amlio ioa, iob;
 
@@ -455,6 +503,9 @@ poweroff(void)
 	}
 
 	wirecpu0();
+
+	/* some firmware powers off only from ACPI mode */
+	acpimode();
 
 	/* The ACPI spec requires we call _TTS and _PTS to prepare
 	 * the system to go to _S5 state. If they fail, too bad,
@@ -484,15 +535,23 @@ poweroff(void)
 		amlwrite(&iob, n, facp.gpe1wid, ~0);
 	}
 
+	/* what woke the machine before */
+	if(facp.pm1sts != 0 && facp.pm1aspace == IoSpace){
+		b[0] = b[1] = 0xff;
+		pwrite(iofd[2], b, 2, facp.pm1sts);
+	}
+
 	ioa.space = facp.pm1aspace;
 	iob.space = facp.pm1bspace;
 	ioa.off = facp.pm1a;
 	iob.off = facp.pm1b;
 	amlmapio(&ioa);
-	amlmapio(&iob);
+	if(facp.pm1b != 0)
+		amlmapio(&iob);
 
-	amlwrite(&ioa, 0, facp.pm1awid, ((facp.slpa << 10) & SLP_TM) | SLP_EN);
-	amlwrite(&iob, 0, facp.pm1bwid, ((facp.slpb << 10) & SLP_TM) | SLP_EN);
+	sleepctl(&ioa, facp.pm1awid, facp.slpa);
+	if(facp.pm1b != 0)
+		sleepctl(&iob, facp.pm1bwid, facp.slpb);
 	sleep(100);
 
 	/*
@@ -506,8 +565,9 @@ poweroff(void)
 	 */
 
 	facp.slpa |= facp.slpb;
-	amlwrite(&ioa, 0, facp.pm1awid, ((facp.slpa << 10) & SLP_TM) | SLP_EN);
-	amlwrite(&iob, 0, facp.pm1bwid, ((facp.slpa << 10) & SLP_TM) | SLP_EN);
+	sleepctl(&ioa, facp.pm1awid, facp.slpa);
+	if(facp.pm1b != 0)
+		sleepctl(&iob, facp.pm1bwid, facp.slpa);
 	sleep(100);
 
 	werrstr("acpi failed");
@@ -573,35 +633,6 @@ fswrite(Req *r)
 	}
 	r->ofcall.count = r->ifcall.count;
 	respond(r, nil);
-}
-
-/*
- * Until the system takes over with ACPI mode, the firmware picks up
- * the embedded controller's events itself.
- */
-static int
-acpimode(void)
-{
-	uchar b[2];
-	int i;
-
-	if(!facp.ok || facp.pm1aspace != IoSpace)
-		return -1;
-	for(i = 0; i < 100; i++){
-		if(pread(iofd[2], b, 2, facp.pm1a) != 2)
-			return -1;
-		if(b[0] & SCI_EN)
-			return 0;
-		if(i == 0){
-			if(facp.smicmd == 0 || facp.acpienable == 0)
-				return -1;
-			b[0] = facp.acpienable;
-			if(pwrite(iofd[1], b, 1, facp.smicmd) != 1)
-				return -1;
-		}
-		sleep(10);
-	}
-	return -1;
 }
 
 static void
