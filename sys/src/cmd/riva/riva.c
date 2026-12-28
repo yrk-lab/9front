@@ -2010,15 +2010,26 @@ deskunder(Point p)
 	return barmini(p);
 }
 
+/* the graph on the bar at p, -1 if none or the bar is not there */
+static int
+graphunder(Point p)
+{
+	setmon(monat(p));
+	if(!barunder(p))
+		return -1;
+	return graphat(p);
+}
+
 /*
  * the window clicked with button 3; with d not nil, a click on a
- * desktop on the bar sets *d to it instead
+ * desktop on the bar sets *d to it instead, and with g not nil, one
+ * on a graph there *g
  */
 static Window*
-pointat(int wait, int *d)
+pointat(int wait, int *d, int *g)
 {
 	Window *w;
-	int e;
+	int e, k;
 
 	menuing = TRUE;
 	riosetcursor(&sightcursor);
@@ -2029,6 +2040,7 @@ pointat(int wait, int *d)
 	}
 	w = nil;
 	e = -1;
+	k = -1;
 	if(mouse->buttons == menubut){
 		e = deskunder(mouse->xy);
 		/* the bar may be down over a fullscreen window: not that */
@@ -2036,13 +2048,16 @@ pointat(int wait, int *d)
 			w = wpointto(mouse->xy);
 		if(d == nil)
 			e = -1;
+		if(g != nil)
+			k = graphunder(mouse->xy);
 	}
 	if(wait){
 		while(mouse->buttons){
-			if(mouse->buttons!=menubut && (w!=nil || e>=0)){	/* cancel */
+			if(mouse->buttons!=menubut && (w!=nil || e>=0 || k>=0)){	/* cancel */
 				riosetcursor(nil);
 				w = nil;
 				e = -1;
+				k = -1;
 			}
 			readmouse(mousectl);
 		}
@@ -2050,33 +2065,42 @@ pointat(int wait, int *d)
 			w = nil;
 		if(e >= 0 && deskunder(mouse->xy) != e)
 			e = -1;
+		if(k >= 0 && graphunder(mouse->xy) != k)
+			k = -1;
 	}
 	riosetcursor(nil);
 	menuing = FALSE;
 	if(d != nil)
 		*d = e;
+	if(g != nil)
+		*g = k;
 	return w;
 }
 
 Window*
 pointto(int wait)
 {
-	return pointat(wait, nil);
+	return pointat(wait, nil, nil);
 }
 
 /*
  * Delete: the window clicked goes.  A desktop clicked on the bar
  * goes as wsys/ctl's delete does, its windows to its neighbour's,
  * unless it is the last; a fullscreen space's window goes as the
- * window would
+ * window would.  A graph clicked there is dropped
  */
 void
 delete(void)
 {
 	Window *w;
-	int d, i, n;
+	int d, g, i, n;
 
-	w = pointat(TRUE, &d);
+	w = pointat(TRUE, &d, &g);
+	if(g >= 0){
+		graphdrop(g);
+		barchanged();
+		return;
+	}
 	if(d >= 0 && deskfrom[d] != 0)
 		w = spacewin(d);
 	else if(d >= 0){
@@ -2375,7 +2399,7 @@ resize(void)
 	Image *i;
 	int d;
 
-	w = pointat(TRUE, &d);
+	w = pointat(TRUE, &d, nil);
 	if(d >= 0)
 		w = spacewin(d);
 	if(w == nil)
@@ -2450,7 +2474,7 @@ move(void)
 	Image *i;
 	int d;
 
-	w = pointat(FALSE, &d);
+	w = pointat(FALSE, &d, nil);
 	if(d >= 0){
 		deskdrag(d);
 		return;
