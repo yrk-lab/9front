@@ -1720,16 +1720,55 @@ portreset(Hci *hp, int port, int on)
 	iunlock(ctlr);
 }
 
+/*
+ * run both schedules and take all ports.
+ * ctlr must be ilocked.
+ */
+static void
+start(Ctlr *ctlr)
+{
+	Eopio *opio;
+
+	opio = ctlr->opio;
+	opio->cmd |= Cpse;
+	coherence();
+	opio->cmd |= Case;
+	coherence();
+	ehcirun(ctlr, 1);
+
+	/* route all ports to us */
+	opio->config = Callmine;
+	coherence();
+}
+
 static int
 portstatus(Hci *hp, int port)
 {
 	int s, r;
+	ulong cmd;
 	Eopio *opio;
 	Ctlr *ctlr;
 
 	ctlr = hp->aux;
 	opio = ctlr->opio;
 	ilock(ctlr);
+	/*
+	 * Some firmware halts the controller and gives its ports away
+	 * when the machine is switched to ACPI mode, which can happen
+	 * long after we started.  Take it back; usbd then finds the
+	 * devices gone and attaches them again.  Our own shutdown
+	 * leaves no interrupts enabled.
+	 */
+	if(opio->config == 0 && opio->intr != 0){
+		iprint("ehci %#p: stopped by firmware, restarting\n", ctlr->capio);
+		cmd = opio->cmd & ~(Crun|Cpse|Case|Ciasync);
+		ehcirun(ctlr, 0);
+		opio->cmd = cmd;
+		/* it may have stopped at a qh that is no longer ours */
+		opio->link = PADDR(ctlr->qhs)|Lqh;
+		coherence();
+		start(ctlr);
+	}
 	s = opio->portsc[port-1];
 	if(s & (Psstatuschg | Pschange))
 		opio->portsc[port-1] = s;
@@ -3289,14 +3328,7 @@ init(Hci *hp)
 	 */
 	opio->intr = Iusb|Ierr|Iportchg|Ihcerr|Iasync;
 	coherence();
-	opio->cmd |= Cpse;
-	coherence();
-	opio->cmd |= Case;
-	coherence();
-	ehcirun(ctlr, 1);
-
-	/* route all ports to us */
-	opio->config = Callmine;
+	start(ctlr);
 	iunlock(ctlr);
 	if(ehcidebug > 1)
 		dump(hp);
