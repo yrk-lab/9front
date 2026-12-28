@@ -7,356 +7,490 @@
 #include <bio.h>
 #include "usb.h"
 #include "uvc.h"
+#include "planes.h"
 #include "dat.h"
 #include "fns.h"
 
+/*
+ * Two procs run while a file of frames is open.  Capproc only puts the
+ * camera's packets together, as the kernel holds about 30 ms of them.
+ * Cvtproc makes the newest frame into what is read, once there is a read
+ * for it; frames that no one is in time for are dropped.
+ */
+
 enum {
-	NFrames = 20, /* frames to buffer */
+	Stack	= 16*1024,
+
+	/* bits of a payload header's second byte */
+	Hfid	= 1<<0,		/* flips from frame to frame */
+	Heof	= 1<<1,		/* the frame's last payload */
+	Herr	= 1<<6,
+
+	Hdrsz	= 256,		/* room for the text before a frame */
 };
 
-VFrame *
-grabframe(Cam *c)
+static int
+planesize(Planes *p)
 {
-	VFrame *v;
-	VFrame **l;
+	return p->stride * (p->h+15 & ~15);
+}
 
-	qlock(&c->qulock);
-	if(c->freel != nil)
-		l = &c->freel;
-	else{
-		assert(c->actl != nil);
-		if(c->actl->p == 0)
-			l = &c->actl;
-		else
-			l = &c->actl->next;
+/* the frame in b as c->kind wants it, into c->out; returns its size */
+static int
+convert(Cam *c, Buf *b)
+{
+	Planes *o;
+	char *s, *e, *chroma;
+
+	if(c->kind == Kmjpeg){
+		memmove(c->out, b->p, b->n);
+		return b->n;
 	}
-	assert(*l != nil);
-	v = *l;
-	*l = v->next;
-	qunlock(&c->qulock);
-	v->next = nil;
-	v->n = 60;
-	v->p = 0;
-	return v;
-}
-
-void
-pushframe(Cam *c, VFrame *v)
-{
-	VFrame **l;
-	Req *r;
-	
-	v->next = nil;
-	qlock(&c->qulock);
-	for(l = &c->actl; *l != nil; l = &(*l)->next)
-		;
-	*l = v;
-	while(c->delreq != nil && c->actl != nil){
-		r = c->delreq;
-		c->delreq = (Req*)r->qu.next;
-		videoread(r, c, 0);
+	o = &c->pic;
+	if(c->fmt->mjpeg){
+		if(jpegplanes(b->p, b->n, o) < 0)
+			return -1;
+	}else
+		yuy2planes(b->p, o);
+	s = (char*)c->out;
+	e = s+Hdrsz;
+	if(c->kind != Kyuv){
+		s = seprint(s, e, "%11s %11d %11d %11d %11d ", "b8g8r8", 0, 0, o->w, o->h);
+		return s-(char*)c->out + planesrgb(o, (uchar*)s);
 	}
-	qunlock(&c->qulock);
-}
-
-void
-yuy2convert(Format *, VSUncompressedFrame *g, uchar *in, VFrame *out)
-{
-	int y, x, w, h;
-	int R₀, G₀, B₀, R₁, G₁, B₁;
-	int Cb, Cr, z, Y₀, Y₁;
-	uchar *op;
-
-	w = GET2(g->wWidth);
-	h = GET2(g->wHeight);
-	op = out->d + out->n;
-	for(y = 0; y < h; y++)
-		for(x = 0; x < w; x += 2, in += 4){
-			Y₀ = in[0] * 0x10101;
-			Cb = in[1] - 0x80;
-			Y₁ = in[2] * 0x10101;
-			Cr = in[3] - 0x80;
-			z = 22554*Cb + 46802*Cr;
-			Cb *= 116130;
-			Cr *= 91881;
-			R₀ = Y₀ + Cr;
-			G₀ = Y₀ - z;
-			B₀ = Y₀ + Cb;
-			R₁ = Y₁ + Cr;
-			G₁ = Y₁ - z;
-			B₁ = Y₁ + Cb;
-			*op++ = (R₀>>24) ? ~(R₀>>31) : (R₀>>16);
-			*op++ = (G₀>>24) ? ~(G₀>>31) : (G₀>>16);
-			*op++ = (B₀>>24) ? ~(B₀>>31) : (B₀>>16);
-			*op++ = (R₁>>24) ? ~(R₁>>31) : (R₁>>16);
-			*op++ = (G₁>>24) ? ~(G₁>>31) : (G₁>>16);
-			*op++ = (B₁>>24) ? ~(B₁>>31) : (B₁>>16);
-		}
-	out->n = op - out->d;
-}
-
-struct Converter {
-	uchar guid[16];
-	void (*fn)(Format *, VSUncompressedFrame *, uchar *, VFrame *);
-} converters[] = {
-	{{0x59,0x55,0x59,0x32, 0x00,0x00,0x10,0x00, 0x80,0x00,0x00,0xAA, 0x00,0x38,0x9B,0x71}, yuy2convert},
-};
-
-struct Converter *
-getconverter(Format *f)
-{
-	struct Converter *c;
-	uchar *guid;
-	
-	guid = f->desc->guidFormat;
-	for(c = converters; c < converters + nelem(converters); c++)
-		if(memcmp(guid, c->guid, 16) == 0)
-			return c;
-	werrstr("unknown format %.2X%.2X%.2X%.2X %.2X%.2X%.2X%.2X %.2X%.2X%.2X%.2X %.2X%.2X%.2X%.2X",
-		guid[0], guid[1], guid[2], guid[3],
-		guid[4], guid[5], guid[6], guid[7],
-		guid[8], guid[9], guid[10], guid[11],
-		guid[12], guid[13], guid[14], guid[15]);
-	return nil;
-}
-
-static void
-freeframes(VFrame **fp)
-{
-	VFrame *f, *g;
-	
-	for(f = *fp; f != nil; f = g){
-		g = f->next;
-		free(f);
+	if(c->outn == 0){
+		chroma = "444";
+		if(o->ch != o->h)
+			chroma = "420jpeg";
+		else if(o->cw != o->w)
+			chroma = "422";
+		s = seprint(s, e, "YUV4MPEG2 W%d H%d F10000000:%ud Ip A1:1 C%s XCOLORRANGE=%s\n",
+			o->w, o->h, GET4(c->pc.dwFrameInterval), chroma, o->full ? "FULL" : "LIMITED");
 	}
-	*fp = nil;
+	s = seprint(s, e, "FRAME Xseq=%lud Xnsec=%lld\n", b->seq, b->time);
+	return s-(char*)c->out + planespack(o, (uchar*)s);
 }
 
-void
-cvtproc(void *v)
+/* answers r if there is something to; qulock is held */
+static int
+answer(Cam *c, Req *r)
 {
-	int frsz;
-	Cam *c;
-	Format *f;
-	VSUncompressedFrame *g;
-	uchar *fbuf;
 	int n;
-	int rc;
-	uchar buf[3*1024];
-	struct Converter *cvt;
-	int bufn;
-	int ob;
-	VFrame *of;
-	
-	c = v;
-	assert(getframedesc(c, c->pc.bFormatIndex, c->pc.bFrameIndex, &f, &g) >= 0);
-	cvt = getconverter(f);
-	assert(cvt != nil);
-	frsz = GET2(g->wWidth) * GET2(g->wHeight) * f->desc->bBitsPerPixel / 8;
-	fbuf = emallocz(frsz, 1);
-	bufn = 0;
-	ob = 0;
-	for(;;){
-		if(c->abort) break;
-		rc = read(c->ep->dfd, buf, sizeof(buf));
-		if(c->abort || rc < 0) break;
-		if(rc == 0) continue;
-		if((ob ^ buf[1]) & 1){
-			if(bufn == frsz){
-				of = grabframe(c);
-				cvt->fn(f, g, fbuf, of);
-				pushframe(c, of);
-			}
-			bufn = 0;
-		}
-		ob = buf[1];
-		n = rc - buf[0];
-		if(n > frsz - bufn) n = frsz - bufn;
-		if(n > 0){
-			memcpy(fbuf + bufn, buf + buf[0], n);
-			bufn += n;
-		}
-			
-	}
-	qlock(&c->qulock);
-	freeframes(&c->actl);
-	freeframes(&c->freel);
-	c->abort = 1;
-	free(fbuf);
-	closedev(c->ep);
-	setalt(c->dev, c->iface);
-	c->ep = nil;
-	c->active = 0;
-	c->abort = 0;
-	qunlock(&c->qulock);
-}
 
-static Ep*
-selbw(Cam *c, ProbeControl *pc, Ep *ep)
-{
-	uvlong bw, bw1, minbw;
-	Format *fo;
-	VSUncompressedFrame *f;
-	Ep *mink;
-
-	if(getframedesc(c, pc->bFormatIndex, pc->bFrameIndex, &fo, &f) < 0){
-		werrstr("selaltc: PROBE_CONTROL returned invalid bFormatIndex,bFrameIndex=%d,%d",
-			pc->bFormatIndex, pc->bFrameIndex);
-		return nil;
+	if(c->eof){
+		c->eof = 0;
+		r->ofcall.count = 0;
+		return 1;
 	}
-	mink = nil;
-	minbw = ~0ULL;
-	bw = (uvlong)GET2(f->wWidth) * GET2(f->wHeight) * fo->desc->bBitsPerPixel * 10e6 / GET4(c->pc.dwFrameInterval);
-	for(;ep != nil; ep = ep->next){
-		if(ep->iface->id != c->iface->id)
-			continue;
-		bw1 = ep->maxpkt * ep->ntds * 8 * 1000 * 8;
-		if(bw1 >= bw && GET4(c->pc.dwMaxPayloadTransferSize) <= ep->maxpkt*ep->ntds) {
-			if(mink == nil || bw1 < minbw){
-				mink = ep;
-				minbw = bw1;
-			}
-		}
-	}
-	if(mink == nil){
-		werrstr("device does not have enough bandwidth (need %lld bit/s)", bw);
-		return nil;
-	}
-	return mink;
+	n = c->outn - c->outp;
+	if(n == 0)
+		return 0;
+	if(n > r->ifcall.count)
+		n = r->ifcall.count;
+	memmove(r->ofcall.data, c->out + c->outp, n);
+	r->ofcall.count = n;
+	c->outp += n;
+	if(c->outp == c->outn && c->kind == Kframe)
+		c->eof = 1;
+	return 1;
 }
 
 static void
-mkframes(Cam *c)
+freestream(Cam *c)
 {
 	int i;
-	VSUncompressedFrame *f;
-	int frsz;
-	VFrame *v;
 
-	assert(getframedesc(c, c->pc.bFormatIndex, c->pc.bFrameIndex, nil, &f) >= 0);
-	frsz = GET2(f->wWidth) * GET2(f->wHeight) * 3;
-	for(i = 0; i < NFrames; i++){
-		v = emallocz(sizeof(VFrame) + 60 + frsz, 1);
-		sprint((char*)&v[1], "%11s %11d %11d %11d %11d ", "b8g8r8", 0, 0, GET2(f->wWidth), GET2(f->wHeight));
-		v->d = (uchar*)&v[1];
-		v->sz = frsz;
-		v->n = 60;
-		v->next = c->freel;
-		c->freel = v;
+	for(i = 0; i < Nbuf; i++){
+		free(c->buf[i].p);
+		c->buf[i].p = nil;
 	}
+	free(c->pic.y);
+	c->pic.y = nil;
+	free(c->out);
+	c->out = nil;
+	c->freeb = nil;
+	c->ready = nil;
 }
 
-int
-videoopen(Cam *c, int fr)
+static int
+mkstream(Cam *c, VSUncompressedFrame *f)
+{
+	int i, n;
+	uint max;
+	Planes *o;
+
+	o = &c->pic;
+	memset(o, 0, sizeof *o);
+	o->w = GET2(f->wWidth);
+	o->h = GET2(f->wHeight);
+	if(o->w == 0 || o->h == 0){
+		werrstr("camera gives no size");
+		return -1;
+	}
+	o->stride = o->w+15 & ~15;
+	n = planesize(o);
+
+	c->frsz = o->w*o->h*2;
+	if(c->fmt->mjpeg){
+		max = GET4(c->pc.dwMaxVideoFrameSize);
+		if(max > 2*c->frsz)
+			max = 2*c->frsz;
+		if(max > c->frsz)
+			c->frsz = max;
+	}
+	o->y = malloc(3*n);
+	c->out = malloc(Hdrsz + (c->frsz > 3*n ? c->frsz : 3*n));
+	if(o->y == nil || c->out == nil)
+		goto Err;
+	o->u = o->y + n;
+	o->v = o->u + n;
+	for(i = 0; i < Nbuf; i++){
+		c->buf[i].p = malloc(c->frsz);
+		if(c->buf[i].p == nil)
+			goto Err;
+		c->buf[i].next = c->freeb;
+		c->freeb = &c->buf[i];
+	}
+	c->outp = c->outn = 0;
+	c->eof = 0;
+	c->err[0] = 0;
+	return 0;
+Err:
+	freestream(c);
+	return -1;
+}
+
+/* a frame ends in b: if it is whole, it is now the newest; returns what to fill next */
+static Buf*
+frame(Cam *c, Buf *b, int bad)
+{
+	Buf *n;
+
+	if(c->fmt->mjpeg){
+		if(b->n < 2 || b->p[0] != 0xFF || b->p[1] != 0xD8)
+			bad = 1;
+	}else if(b->n != c->frsz)
+		bad = 1;
+	if(bad){
+		b->n = 0;
+		return b;
+	}
+	b->time = nsec();
+	qlock(&c->qulock);
+	n = c->ready;
+	if(n == nil){
+		n = c->freeb;
+		c->freeb = n->next;
+	}
+	c->ready = b;
+	rwakeup(&c->work);
+	qunlock(&c->qulock);
+	n->n = 0;
+	return n;
+}
+
+static void
+capproc(void *v)
+{
+	Cam *c;
+	Buf *b;
+	uchar *buf;
+	int n, sz, fid, bad;
+	ulong seq;
+
+	c = v;
+	threadsetname("capture");
+	sz = c->ep->maxpkt * c->ep->ep->ntds;
+	buf = emallocz(sz, 0);
+	qlock(&c->qulock);
+	b = c->freeb;
+	c->freeb = b->next;
+	qunlock(&c->qulock);
+	b->n = 0;
+	seq = 0;
+	fid = -1;
+	bad = 0;
+	while(!c->abort){
+		n = read(c->ep->dfd, buf, sz);
+		if(n < 0)
+			break;
+		if(n == 0){
+			/* usbxhci doesn't wait for packets */
+			sleep(1);
+			continue;
+		}
+		if(n < 2 || buf[0] < 2 || buf[0] > n){
+			bad = 1;
+			continue;
+		}
+		if((buf[1] & Hfid) != fid){
+			/* the last frame had no Heof */
+			if(b->n > 0){
+				b->seq = seq++;
+				b = frame(c, b, bad);
+			}
+			bad = 0;
+			fid = buf[1] & Hfid;
+		}
+		if(buf[1] & Herr)
+			bad = 1;
+		n -= buf[0];
+		if(n > c->frsz - b->n){
+			n = c->frsz - b->n;
+			bad = 1;
+		}
+		memmove(b->p + b->n, buf + buf[0], n);
+		b->n += n;
+		if((buf[1] & Heof) && b->n > 0){
+			b->seq = seq++;
+			b = frame(c, b, bad);
+			bad = 0;
+		}
+	}
+	free(buf);
+	qlock(&c->qulock);
+	if(!c->abort)
+		rerrstr(c->err, sizeof c->err);
+	rwakeup(&c->work);
+	qunlock(&c->qulock);
+
+	/* videoclose interrupts us, so be here */
+	while(!c->abort)
+		sleep(100);
+	qlock(&c->qulock);
+	c->capturing = 0;
+	rwakeup(&c->work);
+	qunlock(&c->qulock);
+}
+
+static void
+cvtproc(void *v)
+{
+	Cam *c;
+	Buf *b;
+	Req *r;
+	int n;
+
+	c = v;
+	threadsetname("convert");
+	qlock(&c->qulock);
+	while(c->capturing){
+		r = c->delreq;
+		if(r != nil && (c->err[0] != 0 || answer(c, r))){
+			c->delreq = (Req*)r->qu.next;
+			/* may close the file, so not with the lock */
+			qunlock(&c->qulock);
+			respond(r, c->err[0] != 0 ? c->err : nil);
+			qlock(&c->qulock);
+			continue;
+		}
+		if(r == nil || c->ready == nil){
+			rsleep(&c->work);
+			continue;
+		}
+		b = c->ready;
+		c->ready = nil;
+		qunlock(&c->qulock);
+		n = convert(c, b);
+		qlock(&c->qulock);
+		b->next = c->freeb;
+		c->freeb = b;
+		if(n > 0){
+			c->outp = 0;
+			c->outn = n;
+		}
+	}
+	while((r = c->delreq) != nil){
+		c->delreq = (Req*)r->qu.next;
+		respond(r, "camera closed");
+	}
+	qunlock(&c->qulock);
+
+	closedev(c->ep);
+	c->ep = nil;
+	qlock(&ctllock);
+	setalt(c->dev, c->iface);
+	qunlock(&ctllock);
+	freestream(c);
+
+	qlock(&c->qulock);
+	c->active = 0;
+	rwakeupall(&c->idle);
+	qunlock(&c->qulock);
+}
+
+/* the smallest endpoint with room for the payloads the camera asks for */
+static Ep*
+selbw(Cam *c, Ep *ep)
+{
+	Ep *best;
+	int need, n, min;
+
+	need = GET4(c->pc.dwMaxPayloadTransferSize);
+	best = nil;
+	min = 0;
+	for(; ep != nil; ep = ep->next){
+		if(ep->iface->id != c->iface->id || ep->type != Eiso)
+			continue;
+		n = ep->maxpkt * ep->ntds;
+		if(need == 0){
+			/* it doesn't say: the largest */
+			if(n > min){
+				best = ep;
+				min = n;
+			}
+		}else if(n >= need && (best == nil || n < min)){
+			best = ep;
+			min = n;
+		}
+	}
+	if(best == nil)
+		werrstr("no bandwidth for payloads of %d bytes", need);
+	return best;
+}
+
+/* agree with the camera on c->pc */
+static int
+probe(Cam *c)
+{
+	ProbeControl *pc;
+	Dev *d;
+	int n;
+
+	d = c->dev;
+	pc = &c->pc;
+	/* its size is that of the camera's version */
+	n = 48;
+	if(uvcver < 0x150)
+		n = 34;
+	if(uvcver < 0x110)
+		n = 26;
+
+	/* what an earlier answer said is not asked for again */
+	memset((uchar*)pc + 8, 0, sizeof *pc - 8);
+	PUT2(pc->bmHint, 1);	/* keep the frame interval */
+	if(usbcmd(d, 0x21, SET_CUR, VS_PROBE_CONTROL << 8, c->iface->id, (uchar*)pc, n) < n
+	|| usbcmd(d, 0xA1, GET_CUR, VS_PROBE_CONTROL << 8, c->iface->id, (uchar*)pc, n) < 26
+	|| usbcmd(d, 0x21, SET_CUR, VS_COMMIT_CONTROL << 8, c->iface->id, (uchar*)pc, n) < n)
+		return -1;
+	return 0;
+}
+
+static int
+start(Cam *c)
 {
 	Dev *d;
 	Ep *e;
-	Format *f;
+	VSUncompressedFrame *f;
+
+	d = c->dev;
+	if(setalt(d, c->iface) < 0 || probe(c) < 0)
+		return -1;
+	if(getframedesc(c, c->pc.bFormatIndex, c->pc.bFrameIndex, &c->fmt, &f) < 0){
+		werrstr("camera wants an unknown format %d,%d", c->pc.bFormatIndex, c->pc.bFrameIndex);
+		return -1;
+	}
+	if(c->kind == Kmjpeg && !c->fmt->mjpeg){
+		werrstr("the format is not MJPG");
+		return -1;
+	}
+	if((e = selbw(c, d->usb->ep[c->hdr->bEndpointAddress & Epmax])) == nil)
+		return -1;
+	if(mkstream(c, f) < 0)
+		return -1;
+	if(setalt(d, e->iface) < 0)
+		goto Err;
+	c->ep = openep(d, e);
+	if(c->ep == nil)
+		goto Err;
+	devctl(c->ep, "uframes 1");
+	if(opendevdata(c->ep, OREAD) < 0){
+		closedev(c->ep);
+		c->ep = nil;
+		goto Err;
+	}
+	return 0;
+Err:
+	freestream(c);
+	return -1;
+}
+
+int
+videoopen(Cam *c, int kind)
+{
+	char err[ERRMAX];
+	int r;
 
 	qlock(&c->qulock);
+	while(c->active && c->abort)
+		rsleep(&c->idle);
 	if(c->active){
 		qunlock(&c->qulock);
 		werrstr("already in use");
 		return -1;
 	}
-	if(getframedesc(c, c->pc.bFormatIndex, c->pc.bFrameIndex, &f, nil) < 0){
-err:
-		qunlock(&c->qulock);
-		return -1;
+	c->kind = kind;
+	qlock(&ctllock);
+	r = start(c);
+	if(r < 0){
+		rerrstr(err, sizeof err);
+		setalt(c->dev, c->iface);
+		errstr(err, sizeof err);
 	}
-	if(getconverter(f) == nil) goto err;
-	d = c->dev;
-	if(setalt(d, c->iface) < 0) goto err;
-	if(usbcmd(d, 0x21, SET_CUR, VS_PROBE_CONTROL << 8, c->iface->id, (uchar *) &c->pc, sizeof(ProbeControl)) < sizeof(ProbeControl)) goto err;
-	if(usbcmd(d, 0xA1, GET_CUR, VS_PROBE_CONTROL << 8, c->iface->id, (uchar *) &c->pc, sizeof(ProbeControl)) < 0) goto err;
-	if(usbcmd(d, 0x21, SET_CUR, VS_COMMIT_CONTROL << 8, c->iface->id, (uchar *) &c->pc, sizeof(ProbeControl)) < sizeof(ProbeControl)) goto err;
-	e = selbw(c, &c->pc, d->usb->ep[c->hdr->bEndpointAddress & Epmax]);
-	if(e == nil || setalt(c->dev, e->iface) < 0)
-		return -1;
-	c->ep = openep(d, e);
-	if(c->ep == nil){
-		setalt(d, c->iface);
-		goto err;
+	qunlock(&ctllock);
+	if(r == 0){
+		c->abort = 0;
+		c->active = 1;
+		c->capturing = 1;
 	}
-	devctl(c->ep, "uframes 1");
-	if(opendevdata(c->ep, OREAD) < 0){
-		closedev(c->ep);
-		setalt(d, c->iface);
-		goto err;
-	}
-	mkframes(c);
-	c->active = 1;
-	c->framemode = fr;
 	qunlock(&c->qulock);
-	c->cvtid = proccreate(cvtproc, c, 16384);
+	if(r < 0)
+		return -1;
+	c->capid = proccreate(capproc, c, Stack);
+	proccreate(cvtproc, c, Stack);
 	return 0;
 }
 
+/* respond may call this from cvtproc: it can't wait for anything */
 void
 videoclose(Cam *c)
 {
-	if(c->active == 0 || c->abort)
-		return;
-	c->abort = -1;
-	threadint(c->cvtid);
+	c->abort = 1;
+	threadint(c->capid);
 }
 
 void
-videoread(Req *r, Cam *c, int lock)
+videoread(Req *r, Cam *c)
 {
-	VFrame *v;
-	int n;
-	Req **rp;
+	Req **l;
 
-	if(lock) qlock(&c->qulock);
-	if(c->active == 0 || c->abort){
-		if(lock) qunlock(&c->qulock);
-		respond(r, "the front fell off");
-		return;
-	}
-	if(c->framemode == 2){
-		c->framemode = 1;
-		if(lock) qunlock(&c->qulock);
-		r->ofcall.count = 0;
+	qlock(&c->qulock);
+	if(c->delreq == nil && c->err[0] == 0 && answer(c, r)){
+		qunlock(&c->qulock);
 		respond(r, nil);
 		return;
 	}
-	if(c->actl == nil){
-		for(rp = &c->delreq; *rp != nil; rp = (Req**)&(*rp)->qu.next)
-			;
-		r->qu.next = nil;
-		*rp = r;
-		if(lock) qunlock(&c->qulock);
-		return;
-	}
-	v = c->actl;
-	n = v->n - v->p;
-	if(n > r->ifcall.count) n = r->ifcall.count;
-	memcpy(r->ofcall.data, v->d + v->p, n);
-	v->p += n;
-	if(v->p == v->n){
-		if(c->framemode)
-			c->framemode = 2;
-		c->actl = v->next;
-		v->next = c->freel;
-		c->freel = v;
-	}
-	if(lock) qunlock(&c->qulock);
-	r->ofcall.count = n;
-	respond(r, nil);
+	for(l = &c->delreq; *l != nil; l = (Req**)&(*l)->qu.next)
+		;
+	r->qu.next = nil;
+	*l = r;
+	rwakeup(&c->work);
+	qunlock(&c->qulock);
 }
 
 void
 videoflush(Req *r, Cam *c)
 {
-	Req **rp;
+	Req **l;
 
 	qlock(&c->qulock);
-	for(rp = &c->delreq; *rp != nil; rp = (Req**)&(*rp)->qu.next)
-		if(*rp == r){
-			*rp = (Req *) r->qu.next;
-			respond(r, "interrupted");
-			break;
-		}
+	for(l = &c->delreq; *l != nil && *l != r; l = (Req**)&(*l)->qu.next)
+		;
+	if(*l != nil)
+		*l = (Req*)r->qu.next;
+	else
+		r = nil;
 	qunlock(&c->qulock);
+	if(r != nil)
+		respond(r, "interrupted");
 }

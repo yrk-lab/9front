@@ -176,9 +176,11 @@ the decrement and increment keys.
 acts on the volume and mute keys of any keyboard and works with any
 .IR audio (3)
 driver, so other machines with such keys can run it too.
-The brightness keys, where there is no
-.BR /dev/light ,
-set the
+The brightness keys set
+.B lcd
+in
+.B /dev/light
+or, where there is none, the
 .B brightness
 of
 .B /dev/vgactl

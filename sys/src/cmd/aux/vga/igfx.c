@@ -28,7 +28,7 @@ enum {
 	TypeSNB,		/* Sandy Bridge (unfinished) */
 	TypeIVB,		/* Ivy Bridge */
 	TypeHSW,		/* Haswell */
-	TypeSKL,		/* Skylake: keeps the firmware's mode */
+	TypeSKL,		/* Skylake: keeps the firmware's mode; HDMI beside it */
 };
 
 enum {
@@ -343,7 +343,9 @@ snarfpipe(Igfx *igfx, int x)
 		break;
 	case TypeSKL:
 		p->dpctl = snarfreg(igfx, o + 0x400);	/* TRANS_DDI_FUNC_CTL_x */
-		if(x == 3){
+		if(x != 3)
+			p->clksel = snarfreg(igfx, 0x46140 + x*4);
+		else{
 			switch(p->dpctl.v>>12 & 7){	/* the pipe that feeds it */
 			case 5:
 				x = 1;
@@ -548,7 +550,7 @@ dspinfo(Vga *vga, Igfx *igfx)
 	for(x=PortDPA; x<=PortDPD; x++){
 		d = x - PortDPA;
 		dp = &igfx->dp[d];
-		if(dp->auxctl.a == 0 && vga->edid[x] == nil)
+		if(dp->auxctl.a == 0 && vga->edid[x] == nil && (dp->bufctl.v & 1<<31) == 0)
 			continue;
 		vga->dspname[x] = dp->hdmi ? hdminame[d] : dpname[d];
 		if(igfx->type == TypeHSW || igfx->type == TypeSKL){
@@ -709,7 +711,17 @@ snarf(Vga* vga, Ctlr* ctlr)
 	case TypeSKL:
 		igfx->npipe = 4;	/* A,B,C,eDP */
 
-		/* the panel's port only: B and C need their power wells first */
+		igfx->dpll[0].ctrl	= snarfreg(igfx, 0x46010);	/* LCPLL1_CTL */
+		igfx->dpll[1].ctrl	= snarfreg(igfx, 0x46014);	/* LCPLL2_CTL */
+		for(x=2; x<4; x++){
+			igfx->dpll[x].ctrl = snarfreg(igfx, 0x46040 + 0x20*(x-2));	/* WRPLL_CTL */
+			igfx->dpll[x].fp0 = snarfreg(igfx, 0x6C040 + 8*(x-1));	/* DPLL_CFGCR1 */
+			igfx->dpll[x].fp1 = snarfreg(igfx, 0x6C044 + 8*(x-1));	/* DPLL_CFGCR2 */
+		}
+
+		/* B, C, D: HDMI only; their DisplayPort needs the ports' power first */
+		for(x=1; x<4; x++)
+			igfx->dp[x].bufctl = snarfreg(igfx, 0x64000 + 0x100*x);
 		igfx->dp[0].bufctl	= snarfreg(igfx, 0x64000);
 		igfx->dp[0].ctl		= snarfreg(igfx, 0x64040);
 		igfx->dp[0].auxctl	= snarfreg(igfx, 0x64010);
@@ -719,6 +731,9 @@ snarf(Vga* vga, Ctlr* ctlr)
 		igfx->ppstatus		= snarfreg(igfx, 0xC7200);
 		igfx->ppcontrol		= snarfreg(igfx, 0xC7204);
 		igfx->vgacntrl		= snarfreg(igfx, 0x41000);
+		for(x=0; x<5; x++)
+			igfx->gmbus[x]	= snarfreg(igfx, 0xC5100 + x*4);
+		igfx->gmbus[x]	= snarfreg(igfx, 0xC5120);
 		break;
 
 	PCHcommon:
@@ -778,8 +793,14 @@ snarf(Vga* vga, Ctlr* ctlr)
 	for(x=0; x<nelem(vga->edid); x++){
 		Modelist *l;
 
-		if(igfx->type == TypeSKL && x != PortDPA)
-			continue;
+		if(igfx->type == TypeSKL){
+			if(x < PortDPA || x > PortDPD)
+				continue;
+			/* nothing plugged in (SDE_ISR), nor lit: its wires would take seconds to give up */
+			if(x != PortDPA && (rr(igfx, 0xC4000) & 1<<21+x-PortDPB) == 0
+			&& (igfx->dp[x-PortDPA].bufctl.v & 1<<31) == 0)
+				continue;
+		}
 
 		/* on the G45 type, the slots of ports B and C are SDVO's */
 		if(igfx->type == TypeG45 && (x == PortDPB || x == PortDPC)){
@@ -815,6 +836,8 @@ snarf(Vga* vga, Ctlr* ctlr)
 				continue;
 		case PortDPB:
 		case PortDPC:
+			if(igfx->type == TypeSKL && x != PortDPA)
+				break;
 			vga->edid[x] = snarfdpedid(igfx, &igfx->dp[x-PortDPA], 0x50);
 			break;
 		default:
@@ -1730,6 +1753,11 @@ canmirror(Igfx *igfx, int port)
 	case TypeSNB:
 	case TypeIVB:
 		break;
+	case TypeSKL:	/* HDMI, beside the panel on pipe A */
+		return port > PortDPA && port <= PortDPD && igfx->dp[port-PortDPA].hdmi
+			&& (igfx->pipe[3].conf.v & 1<<31) != 0
+			&& (igfx->pipe[3].dpctl.v>>12 & 7) != 5
+			&& (igfx->pipe[3].dpctl.v>>12 & 7) != 6;
 	default:
 		return 0;
 	}
@@ -1776,91 +1804,446 @@ mirrormode(Vga *vga, int port, Mode *m, int scale)
 }
 
 static int	samemode(Igfx*);
+void	checkgtt(Igfx*, Mode*);
+static void	loadblitring(Igfx*, Mode*);
 
 /*
- * Skylake: the firmware set the mode (or a kernel before this one
- * kept it), and only that one can be had: the pipe that shows it
+ * Skylake: the firmware set the panel's mode (or a kernel before this
+ * one kept it), and only that one can be had: the pipe that shows it
  * stays as it is.  But the firmware leaves the cursor no part of the
  * display buffer, and without one it does not show: it gets the last
  * 32 blocks of the plane's, as many as Linux gives it.  Both take
  * pixels at the same rate, so the plane's watermarks do for it.
+ *
+ * A monitor on HDMI goes on pipe B, from a PLL the panel does not
+ * use.  Each pipe gets half of the display buffer then.  The order
+ * things are switched on in is the PRM's, and Linux's.
  */
 enum {
+	Hdmipll		= 2,
 	Curblocks	= 32,
+	Halfblocks	= 446,		/* the display buffer has 892 */
 	Wmon		= 1<<31,
+
+	Pwrwell		= 0x45404,	/* PWR_WELL_CTL2: requests, and beside them the states */
+	Pllctl1		= 0x6C058,	/* DPLL_CTRL1 */
+	Pllctl2		= 0x6C05C,	/* DPLL_CTRL2 */
+	Pllstat		= 0x6C060,	/* DPLL_STATUS */
+	Balance		= 0x6C00C,	/* DISPIO_CR_TX_BMU_CR0 */
+	Pcode		= 0x138124,	/* GEN6_PCODE_MAILBOX, its data after it */
+	Hdmitrans	= 9,		/* the DDI's buffer translation for HDMI */
 };
+
+/* the plane and the cursor share n blocks of the display buffer from start */
+static void
+initsklbuf(Pipe *p, int start, int n)
+{
+	int i, end;
+
+	end = start+n-1;
+	p->cur->buf.v = end<<16 | end-Curblocks+1;
+	end -= Curblocks;
+	p->dsp->buf.v = end<<16 | start;
+	for(i=0; i<nelem(p->dsp->wm); i++){
+		if((p->dsp->wm[i].v & 0x3FF) >= Curblocks || (p->dsp->wm[i].v & 0x3FF) > end-start)
+			p->dsp->wm[i].v &= ~Wmon;
+		p->cur->wm[i].v = p->dsp->wm[i].v;
+	}
+}
+
+/*
+ * The PLL: 24 MHz times an integer and a fraction is near a central
+ * frequency, at most 1% above it or 6% below, and that divided by
+ * p0 p1 p2 is five times the dot clock.  Even dividers are preferred.
+ */
+static int
+initsklpll(Dpll *d, int freq)
+{
+	static uchar div[] = {
+		4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 30, 32, 36, 40, 42, 44,
+		48, 52, 54, 56, 60, 64, 66, 68, 70, 72, 76, 78, 80, 84, 88, 90,
+		92, 96, 98, 0, 3, 5, 7, 9, 15, 21, 35, 0,
+	};
+	static struct { vlong hz; int code; } mid[] = {
+		8400000000LL, 3,
+		9000000000LL, 1,
+		9600000000LL, 0,
+	};
+	static uchar kcode[] = { 0, 3, 1, 2, 0, 0 }, pcode[] = { 0, 0, 1, 2, 0, 0, 0, 4 };
+	int i, j, p, best, bmid, p0, p1, p2;
+	vlong dco, dev, bdev;
+
+	best = bmid = 0;
+	bdev = 0;
+	for(i=0; i<nelem(div) && (div[i] != 0 || best == 0); i++){
+		p = div[i];
+		dco = 5LL*freq*p;
+		for(j=0; j<nelem(mid); j++){
+			dev = (dco - mid[j].hz)*10000/mid[j].hz;
+			if(dev > 100 || dev < -600)
+				continue;
+			if(dev < 0)
+				dev = -dev;
+			if(best == 0 || dev < bdev){
+				bdev = dev;
+				best = p;
+				bmid = j;
+			}
+		}
+	}
+	if(best == 0)
+		return -1;
+
+	/* p0 is 1, 2, 3 or 7; p2 1, 2, 3 or 5; p1 not 1 only with p0 2 or p2 2 */
+	p1 = 1;
+	if(best%2 != 0){
+		p0 = best%7 == 0 ? 7 : best%3 == 0 ? 3 : 1;
+		p2 = best/p0;
+	}else if(best <= 6 || best == 10){
+		p0 = 2;
+		p2 = best/2;
+	}else{
+		p2 = 2;
+		p0 = best%4 == 0 ? 2 : best%3 == 0 ? 3 : 7;
+		p1 = best/2/p0;
+	}
+	dco = 5LL*freq*best;
+	i = dco/(24*MHz);
+	j = (dco - i*(24LL*MHz))*0x8000/(24*MHz);
+	d->fp0.v = 1<<31 | j<<9 | i;
+	d->fp1.v = p1<<8 | (p1 != 1)<<7 | kcode[p2]<<5 | pcode[p0]<<2 | mid[bmid].code;
+	d->ctrl.v |= 1<<31;
+	return 0;
+}
+
+/* the PLL port d (A is 0) takes its clock from */
+static int
+sklpll(Igfx *igfx, int d)
+{
+	return rr(igfx, Pllctl2)>>3*d+1 & 3;
+}
+
+/* the monitor on port in mode m, on pipe B, showing the screen from ox, oy */
+static void
+initsklhdmi(Igfx *igfx, Mode *m, int port, int ox, int oy)
+{
+	Pipe *p, *a;
+	int d, n;
+
+	d = port - PortDPA;
+	p = &igfx->pipe[1];
+	a = &igfx->pipe[3];
+
+	if(sklpll(igfx, 0) == Hdmipll)
+		error("%s: the panel has PLL %d\n", igfx->ctlr->name, Hdmipll);
+	if(m->frequency > 300*MHz || initsklpll(&igfx->dpll[Hdmipll], m->frequency) < 0)
+		error("%s: frequency %d out of range\n", igfx->ctlr->name, m->frequency);
+	inittrans(p, m);
+	p->src.v = (m->x - 1)<<16 | (m->y - 1);
+	p->clksel.v = d+1<<29;
+	/* the port, DVI signalling (no infoframes), 8 bits a colour, sync polarity */
+	p->dpctl.v = 1<<31 | d<<28 | 1<<24;
+	if(m->vsync != '-')
+		p->dpctl.v |= 1<<17;
+	if(m->hsync != '-')
+		p->dpctl.v |= 1<<16;
+
+	p->dsp->cntr.v = a->dsp->cntr.v;
+	p->dsp->stride.v = a->dsp->stride.v;
+	p->dsp->pos.v = 0;
+	p->dsp->size.v = (m->y - 1)<<16 | (m->x - 1);
+	p->dsp->tileoff.v = oy<<16 | ox;
+	p->dsp->surf.v = 0;
+	p->cur->cntr.v = 0;
+
+	/* the first watermark: 8 µs of pixels, in blocks and in lines */
+	n = 8LL*m->frequency*4/MHz/512 + 2;
+	for(d=0; d<nelem(p->dsp->wm); d++)
+		p->dsp->wm[d].v = 0;
+	p->dsp->wm[0].v = Wmon | (8LL*m->frequency/MHz/m->ht + 1)<<14 | n;
+	initsklbuf(p, Halfblocks, Halfblocks);
+
+	igfx->dp[port-PortDPA].bufctl.v |= 1<<31;
+}
 
 static void
 initskl(Vga *vga, Ctlr *ctlr)
 {
 	Igfx *igfx;
-	Mode *m;
+	Mode *m, *m2;
 	Pipe *p;
-	int i, x, w, h, start, end;
+	char *val, *mirror, *extend;
+	int x, w, h, port, start, end;
 
 	igfx = vga->private;
 	m = vga->mode;
-	p = nil;
-	for(x=0; x<igfx->npipe; x++)
-		if(igfx->pipe[x].conf.v & 1<<31){
-			if(p != nil)
-				error("%s: more than one display is on\n", ctlr->name);
-			p = &igfx->pipe[x];
-		}
-	if(p == nil)
+
+	/* the panel's pipe, or else the first that is on; the others go off */
+	p = &igfx->pipe[3];
+	for(x=0; x<igfx->npipe && (p->conf.v & 1<<31) == 0; x++)
+		p = &igfx->pipe[x];
+	if((p->conf.v & 1<<31) == 0)
 		error("%s: no display is on\n", ctlr->name);
+	for(x=0; x<igfx->npipe; x++)
+		if(p != &igfx->pipe[x])
+			igfx->pipe[x].conf.v &= ~(1<<31);
+	if(p == &igfx->pipe[3]){
+		for(x=1; x<nelem(igfx->dp); x++)
+			igfx->dp[x].bufctl.v &= ~(1<<31);
+		if((val = dbattr(m->attr, "display")) != nil && atoi(val)-1 != PortDPA)
+			error("%s: display #%s can only be beside the panel\n", ctlr->name, val);
+	}
+
+	mirror = dbattr(m->attr, "mirror");
+	if(mirror != nil && !canmirror(igfx, atoi(mirror)-1)){
+		if(!vga->automirror)
+			error("%s: display #%s can't mirror the panel\n", ctlr->name, mirror);
+		trace("%s: no mirror on display #%s\n", ctlr->name, mirror);
+		mirror = nil;
+	}
+	extend = dbattr(m->attr, "extend");
+	if(extend != nil && (vga->extmode == nil || !canmirror(igfx, atoi(extend)-1)))
+		error("%s: display #%s can't extend the screen\n", ctlr->name, extend);
 
 	w = (p->src.v>>16 & 0x1FFF) + 1;
 	h = (p->src.v & 0xFFF) + 1;
-	if(m->x != w || m->y != h || vga->virtx != w || vga->virty != h)
+	if(m->x != w || m->y != h || extend == nil && (vga->virtx != w || vga->virty != h))
 		error("%s: only the firmware's mode, %dx%d, can be set\n", ctlr->name, w, h);
 	if((p->dsp->cntr.v & (1<<31 | 15<<24 | 7<<10)) != (1<<31 | 4<<24)
-	|| (p->dsp->stride.v & 0x3FF)*64 != w*4
-	|| (p->dsp->surf.v & ~0xFFF) != 0 || p->dsp->tileoff.v != 0)
+	|| (p->dsp->surf.v & ~0xFFF) != 0)
 		error("%s: the firmware's framebuffer is not a plain one\n", ctlr->name);
+
+	/* the stride counts 64 bytes; an extended screen's spans both */
+	p->dsp->stride.v = (vga->virtx*4 + 63)/64;
+	vga->virtx = p->dsp->stride.v*64/4;
+	p->dsp->tileoff.v = vga->orgy[0]<<16 | vga->orgx[0];
 
 	/* first and last block */
 	start = p->dsp->buf.v & 0x3FF;
 	end = p->dsp->buf.v>>16 & 0x3FF;
-	if((p->cur->buf.v>>16 & 0x3FF) == 0){
-		p->cur->buf.v = end<<16 | end-Curblocks+1;
-		end -= Curblocks;
-		p->dsp->buf.v = end<<16 | start;
-		for(i=0; i<nelem(p->dsp->wm); i++){
-			if((p->dsp->wm[i].v & 0x3FF) >= Curblocks || (p->dsp->wm[i].v & 0x3FF) > end-start)
-				p->dsp->wm[i].v &= ~Wmon;
-			p->cur->wm[i].v = p->dsp->wm[i].v;
-		}
-		if((p->dsp->wm[0].v & Wmon) == 0)
-			error("%s: no room for the cursor in the display buffer\n", ctlr->name);
-	}
+	if((p->cur->buf.v>>16 & 0x3FF) > end)
+		end = p->cur->buf.v>>16 & 0x3FF;
+	if((mirror != nil || extend != nil) && end >= Halfblocks)
+		initsklbuf(p, 0, Halfblocks);
+	else if((p->cur->buf.v>>16 & 0x3FF) == 0)
+		initsklbuf(p, start, end-start+1);
+	if((p->dsp->wm[0].v & Wmon) == 0)
+		error("%s: no room for the cursor in the display buffer\n", ctlr->name);
 	p->cur->cntr.v = 0;
+
+	if(mirror != nil){
+		port = atoi(mirror)-1;
+		m2 = mirrormode(vga, port, m, 0);
+		trace("%s: mirror on display #%d, %d Hz dot clock\n", ctlr->name, port+1, m2->frequency);
+		initsklhdmi(igfx, m2, port, 0, 0);
+	}
+	if(extend != nil){
+		port = atoi(extend)-1;
+		m2 = vga->extmode;
+		trace("%s: extend on display #%d, %dx%d at %d,%d, %d Hz dot clock\n", ctlr->name,
+			port+1, m2->x, m2->y, vga->orgx[1], vga->orgy[1], m2->frequency);
+		initsklhdmi(igfx, m2, port, vga->orgx[1], vga->orgy[1]);
+	}
 	ctlr->flag |= Finit;
 }
 
+static int
+sklwait(Igfx *igfx, u32int a, u32int mask, u32int v)
+{
+	int i;
+
+	for(i=0; i<100; i++){
+		if((rr(igfx, a) & mask) == v)
+			return 0;
+		sleep(1);
+	}
+	trace("%s: %#ux is %#ux\n", igfx->ctlr->name, a, rr(igfx, a));
+	return -1;
+}
+
+/*
+ * With two pipes on, the memory's clock must not change under them
+ * (SAGV): the machine can hang.  Ask the power unit, until it agrees.
+ */
+static int
+sklkeepmem(Igfx *igfx)
+{
+	int i;
+
+	for(i=0; i<100; i++){
+		if(sklwait(igfx, Pcode, 1<<31, 0) < 0)
+			return -1;
+		wr(igfx, Pcode+4, 0);
+		wr(igfx, Pcode+8, 0);
+		wr(igfx, Pcode, 1<<31 | 0x21);
+		if(sklwait(igfx, Pcode, 1<<31, 0) < 0 || rr(igfx, Pcode) & 0xFF)
+			return -1;
+		if(rr(igfx, Pcode+4) & 1)
+			return 0;
+		sleep(1);
+	}
+	return -1;
+}
+
+/* a pipe off, B or C, and what fed it: the port, its power, its PLL */
 static void
-loadskl(Igfx *igfx)
+sklpipeoff(Igfx *igfx, int x)
 {
 	Pipe *p;
-	int i, x;
+	int d, k;
+
+	p = &igfx->pipe[x];
+	if((rr(igfx, p->conf.a) & 1<<31) == 0)
+		return;
+	d = rr(igfx, p->dpctl.a)>>28 & 7;
+	k = sklpll(igfx, d);
+	wr(igfx, p->cur->cntr.a, 0);
+	wr(igfx, p->cur->base.a, 0);	/* arm */
+	wr(igfx, p->dsp->cntr.a, 0);
+	wr(igfx, p->dsp->surf.a, 0);	/* arm */
+	sleep(50);			/* a frame */
+	csr(igfx, p->conf.a, 1<<31, 0);
+	sklwait(igfx, p->conf.a, 1<<30, 0);
+	wr(igfx, p->dpctl.a, 0);
+	if(d < 1 || d > 3)
+		return;
+	csr(igfx, igfx->dp[d].bufctl.a, 1<<31, 0);
+	sklwait(igfx, igfx->dp[d].bufctl.a, 1<<7, 1<<7);
+	wr(igfx, p->clksel.a, 0);
+	csr(igfx, Pllctl2, 0, 1<<15+d);
+	csr(igfx, Pwrwell, 2<<2+2*d, 0);
+	if(k != 0 && k != sklpll(igfx, 0))
+		csr(igfx, igfx->dpll[k].ctrl.a, 1<<31, 0);
+}
+
+/* a pipe's part of the display buffer, and its watermarks; its plane as init has it */
+static void
+loadsklplane(Igfx *igfx, Pipe *p)
+{
+	int i;
+
+	/* the cursor off, the plane out of its blocks, then the cursor's */
+	loadreg(igfx, p->cur->cntr);
+	wr(igfx, p->cur->base.a, 0);	/* arm */
+	for(i=0; i<nelem(p->dsp->wm); i++)
+		loadreg(igfx, p->dsp->wm[i]);
+	wr(igfx, p->dsp->wm[0].a+0x28, 0);	/* PLANE_WM_TRANS: off */
+	loadreg(igfx, p->dsp->buf);
+	loadreg(igfx, p->dsp->cntr);
+	loadreg(igfx, p->dsp->stride);
+	loadreg(igfx, p->dsp->tileoff);
+	loadreg(igfx, p->dsp->pos);
+	loadreg(igfx, p->dsp->size);
+	loadreg(igfx, p->dsp->surf);	/* arm */
+	sleep(50);			/* a frame */
+	for(i=0; i<nelem(p->cur->wm); i++)
+		loadreg(igfx, p->cur->wm[i]);
+	loadreg(igfx, p->cur->buf);
+	wr(igfx, p->cur->base.a, 0);	/* arm */
+}
+
+static int
+loadsklhdmi(Igfx *igfx)
+{
+	Pipe *p;
+	Dp *dp;
+	u32int cntr, a;
+	int d, k;
+
+	p = &igfx->pipe[1];
+	d = p->dpctl.v>>28 & 7;
+	dp = &igfx->dp[d];
+
+	if(sklkeepmem(igfx) < 0){
+		trace("%s: the memory's clock can't be kept: %#ux\n", igfx->ctlr->name, rr(igfx, Pcode));
+		return -1;
+	}
+
+	/* power: well 2, then the port's lanes */
+	csr(igfx, Pwrwell, 0, 1<<31);
+	if(sklwait(igfx, Pwrwell, 1<<30, 1<<30) < 0)
+		return -1;
+	csr(igfx, Pwrwell, 0, 2<<2+2*d);
+	if(sklwait(igfx, Pwrwell, 1<<2+2*d, 1<<2+2*d) < 0)
+		return -1;
+
+	/* the PLL in HDMI mode; the port's clock from it, and the pipe's from the port */
+	k = Hdmipll;
+	csr(igfx, Pllctl1, 0x3F<<6*k, 1<<6*k+5 | 1<<6*k);
+	loadreg(igfx, igfx->dpll[k].fp0);
+	loadreg(igfx, igfx->dpll[k].fp1);
+	loadreg(igfx, igfx->dpll[k].ctrl);
+	if(sklwait(igfx, Pllstat, 1<<8*k, 1<<8*k) < 0)
+		return -1;
+	csr(igfx, Pllctl2, 1<<15+d | 3<<3*d+1, k<<3*d+1 | 1<<3*d);
+	loadreg(igfx, p->clksel);
+
+	loadreg(igfx, p->ht);
+	loadreg(igfx, p->hb);
+	loadreg(igfx, p->hs);
+	loadreg(igfx, p->vt);
+	loadreg(igfx, p->vb);
+	loadreg(igfx, p->vs);
+	loadreg(igfx, p->vss);
+	wr(igfx, 0x6102C, 0);		/* TRANS_MULT */
+	wr(igfx, 0x71030, 0);		/* PIPE_MISC: 8 bits a colour */
+	loadreg(igfx, p->src);
+	loadreg(igfx, p->dpctl);
+	loadreg(igfx, p->conf);
+
+	/* black until show */
+	cntr = p->dsp->cntr.v;
+	p->dsp->cntr.v &= ~(1<<31);
+	loadsklplane(igfx, p);
+	p->dsp->cntr.v = cntr;
+
+	/* the port: 800 mV, no emphasis, boosted */
+	a = 0x64E00 + 0x60*d + 8*Hdmitrans;	/* DDI_BUF_TRANS */
+	wr(igfx, a, 0x80003015);
+	wr(igfx, a+4, 0xCD);
+	csr(igfx, Balance, 7<<8+3*d | 1<<23+d, 1<<8+3*d);
+	/* an erratum: pulse the lanes' training override first */
+	a = 0x420C0 + 4*(d-1);		/* CHICKEN_TRANS */
+	csr(igfx, a, 0, 3<<18);
+	rr(igfx, a);
+	sleep(1);
+	csr(igfx, a, 3<<18, 0);
+	wr(igfx, dp->bufctl.a, 1<<31);
+	return sklwait(igfx, dp->bufctl.a, 1<<7, 0);
+}
+
+static int
+loadskl(Vga *vga, Igfx *igfx)
+{
+	Mode box;
+	Pipe *p;
+	int x, hdmi;
+
+	/* beside the panel, pipe B is set up from scratch; else the first pipe on is all there is */
+	hdmi = (igfx->pipe[3].conf.v & 1<<31) != 0;
+	for(x=1; x<3; x++)
+		if(hdmi || (igfx->pipe[x].conf.v & 1<<31) == 0)
+			sklpipeoff(igfx, x);
+
+	box = *vga->mode;
+	box.x = vga->virtx;
+	box.y = vga->virty;
+	checkgtt(igfx, &box);
+	loadblitring(igfx, &box);
 
 	for(x=0; x<igfx->npipe; x++){
 		p = &igfx->pipe[x];
-		if((p->conf.v & 1<<31) == 0)
-			continue;
-		/* the cursor off, the plane out of its blocks, then the cursor's */
-		loadreg(igfx, p->cur->cntr);
-		wr(igfx, p->cur->base.a, 0);	/* arm */
-		for(i=0; i<nelem(p->dsp->wm); i++)
-			loadreg(igfx, p->dsp->wm[i]);
-		loadreg(igfx, p->dsp->buf);
-		loadreg(igfx, p->dsp->surf);	/* arm */
-		sleep(50);			/* a frame */
-		for(i=0; i<nelem(p->cur->wm); i++)
-			loadreg(igfx, p->cur->wm[i]);
-		loadreg(igfx, p->cur->buf);
-		wr(igfx, p->cur->base.a, 0);	/* arm */
+		if((p->conf.v & 1<<31) != 0 && (x != 1 || !hdmi))
+			loadsklplane(igfx, p);
 	}
+	if(hdmi && (igfx->pipe[1].conf.v & 1<<31) != 0 && loadsklhdmi(igfx) < 0){
+		sklpipeoff(igfx, 1);
+		igfx->pipe[1].conf.v &= ~(1<<31);
+		/* the panel is right: go on with it, if the monitor was only found */
+		if(!vga->automirror)
+			return -1;
+	}
+	return 0;
 }
 
 static void
@@ -2097,8 +2480,6 @@ show(Vga* vga, Ctlr*)
 	int x;
 
 	igfx = vga->private;
-	if(igfx->type == TypeSKL)
-		return;
 	for(x = 0; x < igfx->npipe; x++){
 		p = &igfx->pipe[x];
 		if((p->conf.v & 1<<31) == 0)
@@ -2346,11 +2727,22 @@ static void
 loadblitring(Igfx *igfx, Mode *m)
 {
 	int i;
+	u32int ack;
 
 	/* keep the GT awake (out of RC6) */
-	wr(igfx, 0xA18C, 1);		/* FORCEWAKE */
-	for(i = 0; i < 100 && (rr(igfx, 0x130090) & 1) == 0; i++)	/* FORCEWAKE_ACK */
+	if(igfx->type == TypeSKL){
+		wr(igfx, 0xA188, 1<<16 | 1);	/* FORCEWAKE_BLITTER, masked */
+		ack = 0x130044;
+	}else{
+		wr(igfx, 0xA18C, 1);		/* FORCEWAKE */
+		ack = 0x130090;
+	}
+	for(i = 0; i < 100 && (rr(igfx, ack) & 1) == 0; i++)
 		sleep(1);
+	if(igfx->type == TypeSKL){
+		wr(igfx, 0x2229C, 0x80080000);	/* no context lists, 32-bit addresses */
+		wr(igfx, 0x2209C, 0x01000000);	/* not stopped */
+	}
 
 	wr(igfx, 0x2203C, 0);		/* BCS_RINGBUF ctl: off */
 	wr(igfx, 0x22034, 0);		/* head */
@@ -2582,7 +2974,8 @@ load(Vga* vga, Ctlr* ctlr)
 
 	igfx = vga->private;
 	if(igfx->type == TypeSKL){
-		loadskl(igfx);
+		if(loadskl(vga, igfx) < 0)
+			ctlr->flag |= Ferror;
 		ctlr->flag |= Fload;
 		return;
 	}
@@ -3367,6 +3760,9 @@ gmbuslock(Igfx *igfx)
 {
 	int t;
 
+	/* an erratum: the unit's clock must not stop meanwhile */
+	if(igfx->type == TypeSKL)
+		csr(igfx, 0xC2020, 0, 1<<31);
 	for(t=0; t<200; t++){
 		if((rr(igfx, igfx->gmbus[GMBUSST].a) & 1<<15) == 0)
 			return;
@@ -3385,6 +3781,8 @@ gmbusunlock(Igfx *igfx)
 	}
 	wr(igfx, igfx->gmbus[GMBUSCP].a, 0);
 	wr(igfx, igfx->gmbus[GMBUSST].a, 1<<15);
+	if(igfx->type == TypeSKL)
+		csr(igfx, 0xC2020, 1<<31, 0);
 }
 
 static int gmbusread1(Igfx*, int, int, uchar*, int);

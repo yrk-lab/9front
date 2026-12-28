@@ -13,6 +13,7 @@ dev
 	shr
 	dup
 	rtc
+	tpm
 	tls
 	cap
 	kprof
@@ -98,7 +99,7 @@ link
 	pmmc		pci
 
 	virglcheck	virgltri
-	igfxtri
+	igfxtri		igfx6 igfx9
 	igfxvid		mfxavc
 	i915tri
 	gcnpc		pci gcn gcntri

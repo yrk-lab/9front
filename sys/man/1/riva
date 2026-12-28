@@ -623,6 +623,14 @@ wheel steps it.
 to
 .BR brightness/ctl :
 the built-in panel's light, as
+.B lcd
+in
+.B /dev/light
+where there is one (see
+.IR acpi (8)
+and
+.IR reform (1)),
+or
 .B brightness
 in
 .IR vga (3),

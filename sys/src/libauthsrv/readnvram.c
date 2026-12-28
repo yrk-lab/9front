@@ -64,7 +64,7 @@ static char *nvrfile = nil, *cputype = nil;
 
 /* returns with *locp filled in and locp->fd open, if possible */
 static void
-findnvram(Nvrwhere *locp)
+finddev(Nvrwhere *locp)
 {
 	char *nvrlen, *nvroff, *v[2];
 	int fd, i, safelen;
@@ -138,6 +138,48 @@ findnvram(Nvrwhere *locp)
 	locp->fd = fd;
 	locp->safelen = safelen;
 	locp->safeoff = safeoff;
+}
+
+/*
+ *  open the device that holds the nvram, for nvramfs(4).
+ *  off and len say where on it; len is a sector unless $nvrlen is set.
+ */
+int
+nvramdev(vlong *off, int *len)
+{
+	Nvrwhere loc;
+	char *s;
+
+	memset(&loc, 0, sizeof loc);
+	finddev(&loc);
+	if(loc.fd < 0){
+		werrstr("couldn't find nvram");
+		return -1;
+	}
+	*off = loc.safeoff;
+	*len = 512;
+	if((s = getenv("nvrlen")) != nil){
+		*len = loc.safelen;
+		free(s);
+	}
+	return loc.fd;
+}
+
+/* the file of nvramfs(4) if it is there, else the device */
+static void
+findnvram(Nvrwhere *locp)
+{
+	int fd;
+
+	fd = open("/mnt/nvram/nvram", ORDWR|OCEXEC);
+	if(fd < 0){
+		finddev(locp);
+		return;
+	}
+	nvrfile = "/mnt/nvram/nvram";
+	locp->fd = fd;
+	locp->safelen = sizeof(Nvrsafe);
+	locp->safeoff = 0;
 }
 
 static int

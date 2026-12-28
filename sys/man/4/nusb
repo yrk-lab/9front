@@ -338,7 +338,7 @@ under a directory named
 It provides the following files:
 .BR desc ,
 showing all of the device's internal descriptors and their values;
-.BR format ,
+.BR formats ,
 listing admissible image resolutions and framerates;
 .BR ctl ,
 the picture settings control file;
@@ -346,9 +346,38 @@ the picture settings control file;
 which captures and outputs a single video frame as an
 .IR image (6)
 file;
+.BR video ,
+streaming video in a preset format, resolution and framerate,
+as one such image after another;
+.BR yuv ,
+the same as a YUV4MPEG2 stream, for
+.I yuvdraw
+(see
+.IR draw (2)):
+a line of text that gives the size and layout, then for each frame
+a line of text and its planes of Y, Cb and Cr samples;
+and, for a camera that has the format,
+.BR mjpeg ,
+its JPEGs as they arrive.
+Only one of
+.BR frame ,
+.BR video ,
+.B yuv
 and
-.IR video ,
-streaming video in a preset format, resolution and framerate.
+.B mjpeg
+can be open at a time, and the camera runs only while one is.
+A reader gets the newest frame that is complete;
+frames it is too slow for are dropped.
+In the lines before
+.BR yuv 's
+frames,
+.B Xseq
+counts the camera's frames, dropped ones too, and
+.B Xnsec
+is when the frame had arrived, as
+.IR nsec (2)
+tells it.
+.PP
 In particular, reading from the
 .B ctl
 file yields a space-separated list of parameter settings,
@@ -357,7 +386,15 @@ and an optional fourth column corresponds to the range of possible numerical val
 (formatted as
 .IR minimum / increment / maximum ).
 The same pairs can be written to the file to configure the camera.
-Currently, only the YUY2 video format is supported.
+The formats supported are YUY2 and MJPEG
+.RB ( MJPG ,
+baseline JPEGs), which needs less bandwidth and so has the higher framerates
+at large sizes, as in
+.BR "format 1280x720-MJPG" .
+.IR Nusbrc (8)
+starts
+.I cam
+for any camera of the USB video class.
 .SS Debugging
 .I Dump
 prints information about any currently unused USB device,

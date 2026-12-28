@@ -139,7 +139,7 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 
 /*
  * Monitors plugged in or out, on Sandy and Ivy Bridge's PCH
- * (Cougar/Panther Point): its hotplug detect raises the display
+ * (Cougar/Panther Point) and Skylake's: its hotplug detect raises the display
  * engine's PCH event, which reaches us as the device's interrupt.
  * Only that is unmasked; vgaevent tells #v/vgaevent's reader which
  * connectors changed, numbered as aux/vga's displays.
@@ -152,6 +152,7 @@ enum {
 	Gtier	= 0x4401C/4,
 	Pmiir	= 0x44028/4,
 	Pmier	= 0x4402C/4,
+	Gen8master	= 0x44200/4,	/* Gen8 on: the top of the interrupts */
 	Sdeimr	= 0xC4004/4,
 	Sdeiir	= 0xC4008/4,
 	Sdeier	= 0xC400C/4,
@@ -163,6 +164,7 @@ enum {
 	/* CRT detect on, as Linux sets it: period 128, warm-up 10 ms, sample 4 s, voltage 50 */
 	Crthp	= 1<<23 | 1<<22 | 1<<21 | 1<<20 | 1<<18,
 	Crthpmask	= 0x7F<<17,
+	Gen8pch	= 1<<23,
 };
 
 /* SDE bit (CPT), aux/vga display number - 1 */
@@ -178,13 +180,51 @@ static struct {
 
 static u32int hpdpch;	/* DE's PCH event bit */
 
+/* the PCH's hotplug bits, cleared, as display numbers */
+static ulong
+hpdports(u32int *r)
+{
+	u32int sde;
+	ulong ports;
+	int i;
+
+	sde = r[Sdeiir];
+	r[Pchhp] = r[Pchhp];
+	r[Sdeiir] = sde;
+	ports = 0;
+	for(i=0; i<nelem(hpdbits); i++)
+		if(sde & hpdbits[i].bit)
+			ports |= 1<<hpdbits[i].port;
+	return ports;
+}
+
+static void
+igfxintr8(Ureg*, void *a)
+{
+	VGAscr *scr;
+	u32int *r, iir;
+	ulong ports;
+
+	scr = a;
+	r = (u32int*)scr->mmio;
+	iir = r[Gen8master];
+	if((iir & ~Master) == 0)
+		return;
+	r[Gen8master] = 0;
+	ports = 0;
+	if(iir & Gen8pch)
+		ports = hpdports(r);
+	r[Gen8master] = Master;
+	if(ports != 0)
+		vgaevent(ports);
+}
+
 static void
 igfxintr(Ureg*, void *a)
 {
 	VGAscr *scr;
-	u32int *r, de, iir, sde;
+	u32int *r, de, iir;
 	ulong ports;
-	int i;
 
 	scr = a;
 	r = (u32int*)scr->mmio;
@@ -192,20 +232,45 @@ igfxintr(Ureg*, void *a)
 	r[Deier] = de & ~Master;
 	iir = r[Deiir];
 	ports = 0;
-	if(iir & hpdpch){
-		sde = r[Sdeiir];
-		r[Pchhp] = r[Pchhp];
-		r[Sdeiir] = sde;
-		for(i=0; i<nelem(hpdbits); i++)
-			if(sde & hpdbits[i].bit)
-				ports |= 1<<hpdbits[i].port;
-	}
+	if(iir & hpdpch)
+		ports = hpdports(r);
 	r[Gtiir] = r[Gtiir];
 	r[Pmiir] = r[Pmiir];
 	r[Deiir] = iir;
 	r[Deier] = de;
 	if(ports != 0)
 		vgaevent(ports);
+}
+
+/* the interrupt enables of everything but the PCH: GT, pipes, port, misc, power unit */
+static ulong ier8[] = {
+	0x4430C, 0x4431C, 0x4432C, 0x4433C, 0x4440C, 0x4441C, 0x4442C,
+	0x4444C, 0x4446C, 0x444EC,
+};
+
+static void
+igfxhotplug8(VGAscr *scr)
+{
+	Pcidev *p;
+	u32int *r, sde;
+	int i;
+
+	p = scr->pci;
+	r = (u32int*)scr->mmio;
+	sde = 0;
+	for(i=1; i<nelem(hpdbits); i++)	/* no VGA port */
+		sde |= hpdbits[i].bit;
+	r[Gen8master] = 0;
+	for(i=0; i<nelem(ier8); i++)
+		r[ier8[i]/4] = 0;
+	r[Pchhp] |= Hpden;
+	r[Sdeimr] = ~sde;
+	r[Sdeier] = sde;
+	r[Sdeiir] = ~0;
+	pcisetbme(p);		/* an MSI is a write of its own */
+	intrenable(p->intl, igfxintr8, scr, p->tbdf, "igfx");
+	vgahotplug = 1;
+	r[Gen8master] = Master;
 }
 
 static void
@@ -226,6 +291,9 @@ igfxhotplug(VGAscr *scr)
 	case 0x0160:
 		hpdpch = 1<<28;
 		break;
+	case 0x1910:	/* Skylake */
+		igfxhotplug8(scr);	/* it has MSI, and no line */
+		return;
 	default:
 		return;
 	}
@@ -324,19 +392,25 @@ igfxblank(VGAscr *scr, int blank)
 		scr->mmio[off/4] |= 0x5;
 }
 
-/* the panel's light is pulsed by the PCH: the period and how much of it is lit */
+/*
+ * the panel's light is pulsed by the PCH: the period and how much of
+ * it is lit, which Sandy Bridge's PCH takes from the CPU's side
+ */
 static int
 igfxbrightness(VGAscr *scr, int pct)
 {
-	u32int v, max;
+	u32int v, max, duty;
 
-	v = scr->mmio[0xC8254/4];
-	max = v>>16;
+	duty = 0xC8254/4;
+	if(scr->pci->did == 0x0126)
+		duty = 0x48254/4;
+	max = scr->mmio[0xC8254/4]>>16;
 	if(max == 0)
 		return 0;
+	v = scr->mmio[duty];
 	if(pct > 0){
-		v = max<<16 | (max*pct + 50)/100;
-		scr->mmio[0xC8254/4] = v;
+		v = (v & ~0xFFFF) | (max*pct + 50)/100;
+		scr->mmio[duty] = v;
 	}
 	return ((v & 0xFFFF)*100 + max/2) / max;
 }
@@ -356,7 +430,8 @@ enum {
  * (RPn: 650 MHz on Sandy Bridge's HD 3000, where the top, RP0, is
  * 1300), and the 3D engine draws about a sixth slower then. Ask for RP0
  * while the GPU draws, and RPn again once nothing was sent for
- * Clkidle ms. Sandy and Ivy Bridge (GEN6_RPNSWREQ).
+ * Clkidle ms. Sandy and Ivy Bridge (GEN6_RPNSWREQ); Skylake counts in
+ * thirds of 50 MHz, at bit 23.
  */
 enum {
 	Rpnswreq	= 0xA008/4,	/* frequency request, 50 MHz units at bit 25 */
@@ -366,7 +441,7 @@ enum {
 
 static struct {
 	u32int	*mmio;
-	int	lo, hi;		/* RPn, RP0 */
+	u32int	lo, hi;		/* the requests for RPn, RP0 */
 	int	fast;		/* RP0 asked for */
 	int	used;		/* something sent since the last tick */
 } clk;
@@ -380,7 +455,7 @@ igfxclkup(void)
 	clk.used = 1;
 	if(!clk.fast){
 		clk.fast = 1;
-		clk.mmio[Rpnswreq] = clk.hi<<25;
+		clk.mmio[Rpnswreq] = clk.hi;
 	}
 }
 
@@ -389,7 +464,7 @@ clktick(void)
 {
 	if(clk.fast && !clk.used){
 		clk.fast = 0;
-		clk.mmio[Rpnswreq] = clk.lo<<25;
+		clk.mmio[Rpnswreq] = clk.lo;
 	}
 	clk.used = 0;
 }
@@ -398,14 +473,18 @@ static void
 clkinit(VGAscr *scr)
 {
 	u32int cap;
+	int skl;
 
-	if(clk.mmio != nil || (scr->pci->did>>8) != 0x01)
+	skl = scr->pci->did == 0x1916;
+	if(clk.mmio != nil || (scr->pci->did>>8) != 0x01 && !skl)
 		return;
 	cap = ((u32int*)scr->mmio)[Rpcap];
 	clk.hi = cap & 0xFF;
 	clk.lo = cap>>16 & 0xFF;
 	if(clk.lo == 0 || clk.hi < clk.lo)
 		return;
+	clk.lo = skl ? clk.lo*3<<23 : clk.lo<<25;
+	clk.hi = skl ? clk.hi*3<<23 : clk.hi<<25;
 	clk.mmio = (u32int*)scr->mmio;
 	addclock0link(clktick, Clkidle);
 }
@@ -421,11 +500,11 @@ clkinit(VGAscr *scr)
 enum {
 	Nbq	= 32,		/* blits in flight */
 	Minblt	= 128*128,	/* pixels: smaller ones the CPU does as fast (Sandy Bridge) */
-	Tsns	= 80,		/* ns a timestamp tick */
 };
 
 static struct {
 	VGAscr	*scr;
+	int	wide;		/* Gen9: 64-bit addresses */
 	u32int	*ts;		/* 4 words a slot: start, end timestamps (low words), done; ~0 till written */
 	ulong	tsga;		/* its graphics address */
 	int	pend[Nbq];
@@ -511,13 +590,24 @@ igfxbltbusy(void)
 		if(bq.pend[k] && s[2] != ~0 && s[0] != ~0 && s[1] != ~0)
 			b += s[1] - s[0];
 	}
-	return b*Tsns;
+	return bq.wide ? b*1000/12 : b*80;	/* 12 MHz, 80 ns a tick */
 }
 
 /* a flush, with fence writes bypassed around it; then the timestamp to ga */
 static int
 bltflush(u32int *ring, int t, ulong ga)
 {
+	if(bq.wide){
+		ring[t++] = 0x26<<23 | 2;	/* MI_FLUSH_DW, no post-sync write */
+		ring[t++] = 0;
+		ring[t++] = 0;
+		ring[t++] = 0;
+		ring[t++] = 0x24<<23 | 1<<22 | 2;	/* MI_STORE_REGISTER_MEM, global GTT */
+		ring[t++] = 0x22358;		/* BCS_TIMESTAMP, its low word */
+		ring[t++] = ga;
+		ring[t++] = 0;
+		return t;
+	}
 	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
 	ring[t++] = 0x2209C;		/* BCS_MI_MODE */
 	ring[t++] = 0x00020002;		/* bypass fence write */
@@ -538,8 +628,11 @@ static int
 bltstore(u32int *ring, int t, ulong ga, u32int v)
 {
 	ring[t++] = 0x20<<23 | 1<<22 | 2;	/* MI_STORE_DATA_IMM, global GTT */
-	ring[t++] = 0;
+	if(!bq.wide)
+		ring[t++] = 0;
 	ring[t++] = ga;
+	if(bq.wide)
+		ring[t++] = 0;
 	ring[t++] = v;
 	return t;
 }
@@ -587,38 +680,50 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	return 1;
 }
 
+/* the screen's graphics address, 0 */
+static u32int*
+scraddr(u32int *p)
+{
+	*p++ = 0;
+	if(bq.wide)
+		*p++ = 0;
+	return p;
+}
+
 static int
 igfxfill(VGAscr *scr, Rectangle r, ulong color)
 {
-	u32int cmd[6];
+	u32int cmd[7], *p;
 
 	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
-	cmd[0] = 2<<29 | 0x50<<22 | 3<<20 | 4;	/* XY_COLOR_BLT, all 4 channels */
-	cmd[1] = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
-	cmd[2] = r.min.y<<16 | r.min.x;
-	cmd[3] = r.max.y<<16 | r.max.x;
-	cmd[4] = 0;				/* screen at graphics address 0 */
-	cmd[5] = color;
-	return igfxblt(scr, cmd, nelem(cmd));
+	p = cmd;
+	*p++ = 2<<29 | 0x50<<22 | 3<<20 | 4+bq.wide;	/* XY_COLOR_BLT, all 4 channels */
+	*p++ = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
+	*p++ = r.min.y<<16 | r.min.x;
+	*p++ = r.max.y<<16 | r.max.x;
+	p = scraddr(p);
+	*p++ = color;
+	return igfxblt(scr, cmd, p-cmd);
 }
 
 static int
 igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
 {
-	u32int cmd[8];
+	u32int cmd[10], *p;
 
 	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
-	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
-	cmd[1] = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
-	cmd[2] = r.min.y<<16 | r.min.x;
-	cmd[3] = r.max.y<<16 | r.max.x;
-	cmd[4] = 0;
-	cmd[5] = sr.min.y<<16 | sr.min.x;
-	cmd[6] = scr->pitch;
-	cmd[7] = 0;
-	return igfxblt(scr, cmd, nelem(cmd));
+	p = cmd;
+	*p++ = 2<<29 | 0x53<<22 | 3<<20 | 6+2*bq.wide;	/* XY_SRC_COPY_BLT, all 4 channels */
+	*p++ = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
+	*p++ = r.min.y<<16 | r.min.x;
+	*p++ = r.max.y<<16 | r.max.x;
+	p = scraddr(p);
+	*p++ = sr.min.y<<16 | sr.min.x;
+	*p++ = scr->pitch;
+	p = scraddr(p);
+	return igfxblt(scr, cmd, p-cmd);
 }
 
 /*
@@ -647,7 +752,7 @@ igfxdrawinit(VGAscr *scr)
 	u32int *mmio, start;
 
 	scr->blank = igfxblank;
-	if(scr->mmio != nil && scr->pci->did == 0x1916)
+	if(scr->mmio != nil && (scr->pci->did == 0x1916 || scr->pci->did == 0x0126))
 		scr->brightness = igfxbrightness;
 	if(i915drawinit != nil && scr->mmio != nil && i915drawinit(scr))
 		return;
@@ -657,7 +762,8 @@ igfxdrawinit(VGAscr *scr)
 	if(mmio == nil)
 		return;
 	clkinit(scr);
-	if(scr->gscreen->depth != 32 || isgen8(scr->pci))
+	bq.wide = scr->pci->did == 0x1916;
+	if(scr->gscreen->depth != 32 || isgen8(scr->pci) && !bq.wide)
 		return;
 	start = mmio[Rstart] & ~0xFFF;
 	if((mmio[Rctl] & 0x1FF001) != 1
@@ -790,6 +896,8 @@ igfxpipesize(VGAscr* scr, int pipe)
 	if(eqpt(igfxplaneorg(scr, 0), ZP) && eqpt(igfxplaneorg(scr, 1), ZP)
 	&& eqpt(igfxplaneorg(scr, 2), ZP))
 		return ZP;
+	if(pipe == 3)	/* the panel's transcoder, on pipe A */
+		pipe = 0;
 	v = scr->mmio[(0x6001c | pipe*0x1000)/4];
 	return Pt((v>>16 & 0xFFF) + 1, (v & 0xFFF) + 1);
 }
@@ -799,11 +907,18 @@ igfxplaneorg(VGAscr* scr, int pipe)
 {
 	u32int o, stride, off;
 
+	if(pipe == 3 && scr->pci->did == 0x1916)	/* the panel's transcoder, on pipe A */
+		pipe = 0;
 	if(scr->mmio == nil || pipe > 2)
 		return ZP;
 	o = pipe*0x1000;
 	stride = scr->mmio[(0x70188 | o)/4];
 	switch(scr->pci->did){
+	case 0x1916:	/* PLANE_CTL and PLANE_OFFSET: y, x */
+		if((scr->mmio[(0x70180 | o)/4] & 1<<31) == 0)
+			return ZP;
+		off = scr->mmio[(0x701a4 | o)/4];
+		return Pt(off & 0x1FFF, off>>16 & 0x1FFF);
 	case 0x2582:	/* 915 and 945: DSPxADDR alone */
 	case 0x2592:
 	case 0x2772:
@@ -910,7 +1025,6 @@ igfxblankleft(Point org)
 static void
 igfxcurenable(VGAscr* scr)
 {
-	u32int *r;
 	int i;
 
 	igfxenable(scr);

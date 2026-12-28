@@ -12,8 +12,10 @@
  * All are in one image, the full size first, as the texture units of
  * Intel's Gen3 to Gen6 want them: level 1 below level 0, level 2 to the
  * right of level 1, and each later one below the one before, on
- * multiples of 4 columns and 2 rows.
+ * multiples of 4 columns and 2 rows, or as many as the GPU's driver
+ * says.
  */
+int	memmiprows = 2;
 
 enum
 {
@@ -79,7 +81,7 @@ layout(Memmips *m, Rectangle r)
 		if(k == 1)
 			p.x += up(w, 4);
 		else
-			p.y += up(h, 2);
+			p.y += up(h, memmiprows);
 		if(w > 1)
 			w /= 2;
 		if(h > 1)
@@ -112,7 +114,7 @@ mips(Memimage *i)
 
 	chan = i->flags & Falpha ? RGBA32 : XRGB32;
 	m = i->data->mips;
-	if(m != nil && (!eqrect(m->r, i->r) || m->i->chan != chan)){
+	if(m != nil && (!eqrect(m->r, i->r) || m->i->chan != chan || m->rows != memmiprows)){
 		_memfreemips(i->data);
 		m = nil;
 	}
@@ -124,6 +126,7 @@ mips(Memimage *i)
 			return nil;
 		r = layout(m, i->r);
 		m->r = i->r;
+		m->rows = memmiprows;
 		m->i = allocmemimage(r, chan);
 		if(m->i == nil){
 			free(m);

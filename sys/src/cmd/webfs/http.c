@@ -27,7 +27,7 @@ struct Hconn
 	int	cancel;
 	int	tunnel;
 	int	len;
-	char	addr[128];
+	char	addr[Domlen+64];	/* scheme!host!port */
 	char	buf[IOUNIT+2];
 };
 
@@ -76,34 +76,43 @@ static int
 tlswrap(int fd, char *servername)
 {
 	TLSconn conn;
+	int tfd;
 
 	memset(&conn, 0, sizeof(conn));
+	conn.trust = inittrust("/sys/lib/tls/ca.pem",
+		"/sys/lib/tls/webfs", "/sys/lib/tls/webfs.exclude");
+	if(conn.trust == nil){
+		close(fd);
+		return -1;
+	}
 	if(debug)
 		conn.trace = tlstrace;
-	if(servername != nil)
-		conn.serverName = smprint("%N", servername);
-	if((fd = tlsClient(fd, &conn)) < 0){
+	conn.serverName = smprint("%N", servername);
+	if((tfd = tlsClient(fd, &conn)) < 0){
 		if(debug) fprint(2, "tlsClient: %r\n");
+		close(fd);
 	}
 	free(conn.cert);
 	free(conn.sessionID);
 	free(conn.serverName);
-	return fd;
+	freetrust(conn.trust);
+	return tfd;
 }
 
 static Hconn*
 hdial(Url *u, int cached)
 {
-	char addr[128];
+	char addr[Domlen+64], name[Domlen+64];
+	Url *d;
 	Hconn *h, *p;
 	int fd, ctl;
 
-	snprint(addr, sizeof(addr), "tcp!%s!%s", u->host, u->port ? u->port : u->scheme);
+	snprint(name, sizeof(name), "%s!%s!%s", u->scheme, u->host, u->port ? u->port : u->scheme);
 
 	qlock(&hpool);
 	if(cached){
 		for(p = nil, h = hpool.head; h; p = h, h = h->next){
-			if(strcmp(h->addr, addr) == 0){
+			if(strcmp(h->addr, name) == 0){
 				if(p)
 					p->next = h->next;
 				else
@@ -118,22 +127,15 @@ hdial(Url *u, int cached)
 	qunlock(&hpool);
 
 	if(debug)
-		fprint(2, "hdial [%d] %s\n", hpool.active, addr);
+		fprint(2, "hdial [%d] %s\n", hpool.active, name);
 
-	if(proxy)
-		snprint(addr, sizeof(addr), "tcp!%s!%s",
-			proxy->host, proxy->port ? proxy->port : proxy->scheme);
-
+	d = proxy ? proxy : u;
+	snprint(addr, sizeof(addr), "tcp!%s!%s", d->host, d->port ? d->port : d->scheme);
 	if((fd = dial(addr, 0, 0, &ctl)) < 0)
 		return nil;
 
-	if(proxy){
-		if(strcmp(proxy->scheme, "https") == 0)
-			fd = tlswrap(fd, proxy->host);
-	} else {
-		if(strcmp(u->scheme, "https") == 0)
-			fd = tlswrap(fd, u->host);
-	}
+	if(strcmp(d->scheme, "https") == 0)
+		fd = tlswrap(fd, d->host);
 	if(fd < 0){
 		close(ctl);
 		return nil;
@@ -143,17 +145,13 @@ hdial(Url *u, int cached)
 	h->next = nil;
 	h->time = 0;
 	h->cancel = 0;
-	h->tunnel = 0;
+	h->tunnel = proxy && strcmp(u->scheme, "https") == 0;
 	h->keep = cached;
 	h->len = 0;
 	h->fd = fd;
 	h->ctl = ctl;
 
-	if(proxy){
-		h->tunnel = strcmp(u->scheme, "https") == 0;
-		snprint(addr, sizeof(addr), "tcp!%s!%s", u->host, u->port ? u->port : u->scheme);
-	}
-	nstrcpy(h->addr, addr, sizeof(h->addr));
+	nstrcpy(h->addr, name, sizeof(h->addr));
 
 	return h;
 }
@@ -713,8 +711,11 @@ http(char *m, Url *u, Key *shdr, Buq *qbody, Buq *qpost, Buq *qerror)
 		}
 
 		for(k = shdr; k; k = k->next){
-			/* only send proxy headers when establishing tunnel */
-			if(h->tunnel && cistrncmp(k->key, "Proxy-", 6) != 0)
+			/* proxy headers are for the proxy, others not */
+			if(cistrncmp(k->key, "Proxy-", 6) == 0){
+				if(!h->tunnel && strcmp(u->scheme, "https") == 0)
+					continue;
+			} else if(h->tunnel)
 				continue;
 			if(n > 0){
 				if(debug)
@@ -792,7 +793,7 @@ http(char *m, Url *u, Key *shdr, Buq *qbody, Buq *qpost, Buq *qerror)
 					if(cistrcmp(s, "ICY"))
 						break;
 				}
-				if(x[0])
+				if(x && x[0])
 					nstrcpy(status, x, sizeof(status));
 				continue;
 			}
@@ -827,6 +828,9 @@ http(char *m, Url *u, Key *shdr, Buq *qbody, Buq *qpost, Buq *qerror)
 		nobody = !cistrcmp(method, "HEAD");
 		if((i = atoi(status)) < 0)
 			i = 0;
+		/* the proxy can't speak for the server */
+		if(h->tunnel && i >= 300 && i != 407)
+			goto Error;
 		Status:
 		switch(i){
 		default:
@@ -992,6 +996,8 @@ http(char *m, Url *u, Key *shdr, Buq *qbody, Buq *qpost, Buq *qerror)
 		 * then the proxy server has established the connection.
 		 */
 		if(h->tunnel && !retry && (i/100) == 2){
+			strcpy(status, "0 No status");
+			h->len = 0;
 			if((h->fd = tlswrap(h->fd, host)) < 0)
 				break;
 

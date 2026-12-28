@@ -2,6 +2,7 @@
 #include <libc.h>
 #include <mp.h>
 #include <libsec.h>
+#include <ctype.h>
 
 /*=============================================================*/
 /*  general ASN1 declarations and parsing
@@ -199,8 +200,10 @@ decode(uchar* a, int alen, Elem* pelem)
 	int err;
 
 	err = ber_decode(&p, &a[alen], pelem, 0);
-	if(err == ASN_OK && p != &a[alen])
+	if(err == ASN_OK && p != &a[alen]){
+		freevalfields(&pelem->val);
 		err = ASN_EVALLEN;
+	}
 	return err;
 }
 
@@ -639,7 +642,7 @@ uint7_decode(uchar** pp, uchar* pend, int* pint)
 		more = v&0x80;
 		num |= (v&0x7F);
 	}
-	if(p == pend)
+	if(more && p == pend)
 		err = ASN_ESHORT;
 	*pint = num;
 	*pp = p;
@@ -1440,7 +1443,7 @@ elistlen(Elist* el)
 	return ans;
 }
 
-/* Frees elist, but not fields inside values of constituent elems */
+/* free el and the values in it */
 static void
 freeelist(Elist* el)
 {
@@ -1448,6 +1451,7 @@ freeelist(Elist* el)
 
 	while(el != nil) {
 		next = el->tl;
+		freevalfields(&el->hd.val);
 		free(el);
 		el = next;
 	}
@@ -1457,8 +1461,6 @@ freeelist(Elist* el)
 static void
 freevalfields(Value* v)
 {
-	Elist* el;
-	Elist* l;
 	if(v == nil)
 		return;
 	switch(v->tag) {
@@ -1484,16 +1486,10 @@ freevalfields(Value* v)
 		free(v->u.stringval);
 		break;
 	case VSeq:
-		el = v->u.seqval;
-		for(l = el; l != nil; l = l->tl)
-			freevalfields(&l->hd.val);
-		freeelist(el);
+		freeelist(v->u.seqval);
 		break;
 	case VSet:
-		el = v->u.setval;
-		for(l = el; l != nil; l = l->tl)
-			freevalfields(&l->hd.val);
-		freeelist(el);
+		freeelist(v->u.setval);
 		break;
 	}
 	memset(v, 0, sizeof(*v));
@@ -3137,6 +3133,550 @@ X509digestSPKI(uchar *cert, int ncert, DigestState* (*fun)(uchar*, ulong, uchar*
 	digestSPKI(c->publickey_alg, c->publickey->data, c->publickey->len, fun, digest);
 	freecert(c);
 	return 0;
+}
+
+/*
+ * Certificate chains.
+ *
+ * Issuers are found by name, as parse_name writes it.  That is only
+ * a hint: what makes an issuer is its key verifying the signature.
+ */
+enum {
+	Maxchain	= 16,	/* certificates taken from the server */
+	Maxpath		= 8,	/* CAs in a path */
+	Maxverify	= 32,	/* signatures checked */
+	Minrsa		= 2048,
+
+	/* kinds of GeneralName */
+	Ndns		= 2,
+	Nip		= 7,
+
+	/* index in ext_oid_tab */
+	Xusage		= 0,
+	Xaltname,
+	Xbasic,
+	Xconstr,
+	Xextusage,
+	Xpolicies,	/* not looked at, but may be critical */
+};
+
+typedef struct Cert Cert;
+typedef struct Chain Chain;
+
+struct Cert {
+	uchar	*data;
+	int	len;
+	CertX509	*x;
+	Elem	alt;		/* subjectAltName */
+	Elem	constr;		/* nameConstraints */
+	int	isca;
+	int	cansign;	/* certificates */
+	int	pathlen;	/* CAs that may follow; -1: any number */
+	int	server;		/* may be a TLS server, or sign for one */
+	int	used;		/* in the path being tried */
+};
+
+struct Chain {
+	Cert	cert[Maxchain];	/* the server's own first */
+	int	ncert;
+	PEMChain	*roots;
+	Bytes	*host;		/* name or address of the server */
+	int	kind;		/* Ndns or Nip */
+	char	now[16];
+	int	nverify;
+	char	*err;
+};
+
+static Ints15 oid_keyUsage = {4, 2, 5, 29, 15 };
+static Ints15 oid_basicConstraints = {4, 2, 5, 29, 19 };
+static Ints15 oid_nameConstraints = {4, 2, 5, 29, 30 };
+static Ints15 oid_certificatePolicies = {4, 2, 5, 29, 32 };
+static Ints15 oid_extKeyUsage = {4, 2, 5, 29, 37 };
+static Ints15 oid_anyExtendedKeyUsage = {5, 2, 5, 29, 37, 0 };
+static Ints15 oid_serverAuth = {9, 1, 3, 6, 1, 5, 5, 7, 3, 1 };
+
+static Ints *ext_oid_tab[] = {
+	(Ints*)&oid_keyUsage,
+	(Ints*)&oid_subjectAltName,
+	(Ints*)&oid_basicConstraints,
+	(Ints*)&oid_nameConstraints,
+	(Ints*)&oid_extKeyUsage,
+	(Ints*)&oid_certificatePolicies,
+	nil
+};
+
+/* note what an extension says; -1 if it makes no sense */
+static int
+setext(Cert *c, int ext, Elem *e)
+{
+	Elist *el;
+	Bits *bits;
+	Ints *oid;
+
+	if(ext == Xusage){
+		if(!is_bitstring(e, &bits))
+			return -1;
+		c->cansign = bits->len > 0 && (bits->data[0] & 0x04) != 0;
+		return 0;
+	}
+	if(!is_seq(e, &el))
+		return -1;
+	switch(ext){
+	case Xaltname:
+		c->alt = *e;
+		memset(e, 0, sizeof *e);	/* transfer ownership */
+		break;
+	case Xconstr:
+		c->constr = *e;
+		memset(e, 0, sizeof *e);
+		break;
+	case Xbasic:
+		if(el != nil && el->hd.val.tag == VBool){
+			c->isca = el->hd.val.u.boolval;
+			el = el->tl;
+		}
+		if(el != nil && (!is_int(&el->hd, &c->pathlen) || c->pathlen < 0))
+			return -1;
+		break;
+	case Xextusage:
+		c->server = 0;
+		for(; el != nil; el = el->tl)
+			if(is_oid(&el->hd, &oid)
+			&& (ints_eq(oid, (Ints*)&oid_serverAuth)
+			|| ints_eq(oid, (Ints*)&oid_anyExtendedKeyUsage)))
+				c->server = 1;
+		break;
+	}
+	return 0;
+}
+
+static char*
+getexts(Cert *c)
+{
+	Elem e, v;
+	Elist *el, *l;
+	Ints *oid;
+	Bytes *b;
+	char *err;
+	int crit, i, seen;
+
+	if(c->x->ext == nil)
+		return nil;
+	err = "bad certificate extensions";
+	if(decode(c->x->ext->data, c->x->ext->len, &e) != ASN_OK)
+		return err;
+	if(!is_seq(&e, &el))
+		goto out;
+	seen = 0;
+	for(; el != nil; el = el->tl){
+		if(!is_seq(&el->hd, &l) || elistlen(l) < 2 || !is_oid(&l->hd, &oid))
+			goto out;
+		l = l->tl;
+		crit = 0;
+		if(l->hd.val.tag == VBool){
+			crit = l->hd.val.u.boolval;
+			l = l->tl;
+		}
+		if(l == nil || !is_octetstring(&l->hd, &b))
+			goto out;
+		i = oid_lookup(oid, ext_oid_tab);
+		if(i < 0){
+			if(!crit)
+				continue;
+			err = "unknown critical extension in certificate";
+			goto out;
+		}
+		if(seen & 1<<i || decode(b->data, b->len, &v) != ASN_OK)
+			goto out;
+		seen |= 1<<i;
+		i = setext(c, i, &v);
+		freevalfields(&v.val);
+		if(i < 0)
+			goto out;
+	}
+	err = nil;
+out:
+	freevalfields(&e.val);
+	return err;
+}
+
+static void
+closecert(Cert *c)
+{
+	freecert(c->x);
+	freevalfields(&c->alt.val);
+	freevalfields(&c->constr.val);
+	memset(c, 0, sizeof *c);
+}
+
+static char*
+opencert(Cert *c, PEMChain *p)
+{
+	memset(c, 0, sizeof *c);
+	c->data = p->pem;
+	c->len = p->pemlen;
+	c->pathlen = -1;
+	c->cansign = 1;
+	c->server = 1;
+	if((c->x = decode_cert(c->data, c->len)) == nil)
+		return "cannot decode certificate";
+	return getexts(c);
+}
+
+/* YYMMDDhhmmssZ made YYYYMMDDhhmmssZ, so that times compare as strings */
+static int
+fulltime(char *t, char buf[16])
+{
+	int n;
+
+	n = strlen(t);
+	if(n != 13 && n != 15 || strspn(t, "0123456789") != n-1 || t[n-1] != 'Z')
+		return -1;
+	snprint(buf, 16, "%s%s", n == 15 ? "" : t[0] < '5' ? "20" : "19", t);
+	return 0;
+}
+
+static char*
+checktime(Cert *c, char *now)
+{
+	char start[16], end[16];
+
+	if(fulltime(c->x->validity_start, start) < 0
+	|| fulltime(c->x->validity_end, end) < 0)
+		return "bad date in certificate";
+	if(strcmp(now, start) < 0)
+		return "certificate not valid yet, or clock is wrong";
+	if(strcmp(now, end) > 0)
+		return "certificate expired, or clock is wrong";
+	return nil;
+}
+
+/* the contents of e if it is tagged [num] */
+static Bytes*
+tagged(Elem *e, int num)
+{
+	if(e->tag.class != Context || e->tag.num != num || e->val.tag != VOctets)
+		return nil;
+	return e->val.u.octetsval;
+}
+
+/* the last n bytes of b are s, whatever the case */
+static int
+hastail(Bytes *b, uchar *s, int n)
+{
+	uchar *p;
+
+	if(n > b->len)
+		return 0;
+	for(p = b->data + b->len - n; n > 0; n--)
+		if(tolower(*p++) != tolower(*s++))
+			return 0;
+	return 1;
+}
+
+/* name, from a certificate, is host; a leading "*" stands for one label */
+static int
+ishost(int kind, Bytes *name, Bytes *host)
+{
+	uchar *p;
+	int n;
+
+	p = name->data;
+	n = name->len;
+	if(kind == Nip)
+		return n == host->len && memcmp(p, host->data, n) == 0;
+	if(n > 2 && p[0] == '*' && p[1] == '.' && memchr(p+2, '.', n-2) != nil){
+		p++;
+		n--;
+		/* what the "*" stands for */
+		if(memchr(host->data, '.', host->len) != host->data + host->len - n)
+			return 0;
+		return host->len > n && hastail(host, p, n);
+	}
+	return n == host->len && hastail(host, p, n);
+}
+
+/* host lies in the subtree base of a name constraint */
+static int
+within(int kind, Bytes *host, Bytes *base)
+{
+	int i, n;
+
+	n = host->len;
+	if(kind == Nip){
+		/* address and mask */
+		if(base->len != 2*n)
+			return 0;
+		for(i = 0; i < n; i++)
+			if((host->data[i] ^ base->data[i]) & base->data[n+i])
+				return 0;
+		return 1;
+	}
+	if(!hastail(host, base->data, base->len))
+		return 0;
+	return base->len == 0 || base->len == n || base->data[0] == '.'
+		|| host->data[n - base->len - 1] == '.';
+}
+
+/*
+ * The name constraints of ca let it vouch for host.  Constraints on
+ * other kinds of names don't matter, as those names are never used.
+ */
+static int
+checkconstr(Chain *ch, Cert *ca)
+{
+	Elist *el, *trees, *t, *l;
+	Bytes *b;
+	uchar *p;
+	int excluded, some, hit;
+
+	if(!is_seq(&ca->constr, &el))
+		return 1;
+	for(; el != nil; el = el->tl){
+		/* [0] permitted, [1] excluded */
+		excluded = el->hd.tag.num == 1;
+		if((b = tagged(&el->hd, excluded)) == nil)
+			return 0;
+		p = b->data;
+		if(seq_decode(&p, p + b->len, b->len, 1, &trees, 0) != ASN_OK)
+			return 0;
+		some = hit = 0;
+		for(t = trees; t != nil; t = t->tl){
+			if(!is_seq(&t->hd, &l) || l == nil){
+				freeelist(trees);
+				return 0;
+			}
+			if((b = tagged(&l->hd, ch->kind)) != nil){
+				some = 1;
+				hit |= within(ch->kind, ch->host, b);
+			}
+		}
+		freeelist(trees);
+		if(excluded ? hit : some && !hit)
+			return 0;
+	}
+	return 1;
+}
+
+/* c is signed with ca's key */
+static char*
+checksig(Cert *c, Cert *ca)
+{
+	RSApub *rsa;
+	ECpub *ec;
+	ECdomain dom;
+	char *err;
+
+	switch(c->x->signature_alg){
+	case ALG_sha256WithRSAEncryption:
+	case ALG_sha384WithRSAEncryption:
+	case ALG_sha512WithRSAEncryption:
+	case ALG_sha256WithECDSA:
+	case ALG_sha384WithECDSA:
+	case ALG_sha512WithECDSA:
+		break;
+	default:
+		return "certificate signed with a weak or unknown algorithm";
+	}
+	if((rsa = X509toRSApub(ca->data, ca->len, nil, 0)) != nil){
+		err = "RSA key too short";
+		if(mpsignif(rsa->n) >= Minrsa)
+			err = X509rsaverify(c->data, c->len, rsa);
+		rsapubfree(rsa);
+		return err;
+	}
+	if((ec = X509toECpub(ca->data, ca->len, nil, 0, &dom)) != nil){
+		err = X509ecdsaverify(c->data, c->len, &dom, ec);
+		ecpubfree(ec);
+		ecdomfree(&dom);
+		return err;
+	}
+	return "bad CA key";
+}
+
+/* ca signed c, and may do so with ncas CAs below it */
+static int
+isissuer(Chain *ch, Cert *c, Cert *ca, int ncas)
+{
+	char *err;
+
+	if(ca->x->subject == nil || strcmp(c->x->issuer, ca->x->subject) != 0)
+		return 0;
+	if((err = checktime(ca, ch->now)) == nil){
+		if(!ca->isca || !ca->cansign || !ca->server)
+			err = "certificate signed by one that is not a CA for servers";
+		else if(ca->pathlen >= 0 && ncas > ca->pathlen)
+			err = "certificate chain longer than its CA allows";
+		else if(!checkconstr(ch, ca))
+			err = "CA is not allowed to sign for this name";
+		else if(ch->nverify++ >= Maxverify)
+			err = "certificate chain takes too long to check";
+		else
+			err = checksig(c, ca);
+	}
+	if(err != nil)
+		ch->err = err;
+	return err == nil;
+}
+
+/* is there a way from c, with ncas CAs below it, to a root? */
+static int
+findroot(Chain *ch, Cert *c, int ncas)
+{
+	PEMChain *r;
+	Cert root, *ca;
+	int ok;
+
+	for(r = ch->roots; r != nil; r = r->next){
+		ok = 0;
+		if(opencert(&root, r) == nil){
+			if(root.x->ext == nil)
+				root.isca = 1;	/* old roots don't say */
+			ok = isissuer(ch, c, &root, ncas);
+		}
+		closecert(&root);
+		if(ok)
+			return 1;
+	}
+	if(ncas >= Maxpath)
+		return 0;
+	for(ca = ch->cert+1; ca < ch->cert+ch->ncert; ca++){
+		if(ca->used || !isissuer(ch, c, ca, ncas))
+			continue;
+		ca->used = 1;
+		if(findroot(ch, ca, ncas+1))
+			return 1;
+		ca->used = 0;
+	}
+	return 0;
+}
+
+static char*
+checkserver(Chain *ch)
+{
+	Cert *c;
+	Elist *el;
+	Bytes *name;
+	RSApub *rsa;
+	char *err;
+	int n;
+
+	c = &ch->cert[0];
+	if((err = checktime(c, ch->now)) != nil)
+		return err;
+	if(!is_seq(&c->alt, &el))
+		el = nil;
+	for(; el != nil; el = el->tl)
+		if((name = tagged(&el->hd, ch->kind)) != nil && ishost(ch->kind, name, ch->host))
+			break;
+	if(el == nil)
+		return "certificate is for another name";
+	if(!c->server)
+		return "certificate is not for servers";
+	if((rsa = X509toRSApub(c->data, c->len, nil, 0)) != nil){
+		n = mpsignif(rsa->n);
+		rsapubfree(rsa);
+		if(n < Minrsa)
+			return "RSA key too short";
+	}
+	ch->err = "certificate not signed by a trusted CA";
+	if(!findroot(ch, c, 0))
+		return ch->err;
+	return nil;
+}
+
+/* parse an IP address; returns its length, 0 if s isn't one */
+static int
+parseaddr(char *s, uchar ip[16])
+{
+	int i, n, gap, v6;
+	ulong v;
+
+	v6 = strchr(s, ':') != nil;
+	gap = -1;
+	n = 0;
+	for(;;){
+		if(v6 && gap < 0 && s[0] == ':' && s[1] == ':'){
+			gap = n;
+			s += 2;
+			if(*s == '\0')
+				break;
+		} else if(n > 0 && *s++ != (v6 ? ':' : '.'))
+			return 0;
+		i = strspn(s, v6 ? "0123456789abcdefABCDEF" : "0123456789");
+		if(i < 1 || i > (v6 ? 4 : 3) || n >= (v6 ? 16 : 4))
+			return 0;
+		if(!v6 && i > 1 && *s == '0')
+			return 0;	/* octal, to dial */
+		for(v = 0; i > 0; i--, s++)
+			v = v*(v6 ? 16 : 10) + (*s <= '9' ? *s - '0' : (*s|0x20) - 'a' + 10);
+		if(v6)
+			ip[n++] = v>>8;
+		else if(v > 255)
+			return 0;
+		ip[n++] = v;
+		if(*s == '\0')
+			break;
+	}
+	if(gap >= 0){
+		memmove(ip+16-(n-gap), ip+gap, n-gap);
+		memset(ip+gap, 0, 16-n);
+		n = 16;
+	}
+	return n == (v6 ? 16 : 4) ? n : 0;
+}
+
+/*
+ * Check that the first certificate of chain is good for host now,
+ * going up through the others to one of roots.
+ */
+char*
+X509verifychain(PEMChain *chain, PEMChain *roots, char *host)
+{
+	Chain *ch;
+	char *err, name[Domlen];
+	uchar ip[16];
+	Tm *tm;
+	int n;
+
+	if(chain == nil)
+		return "no certificate";
+	if(host == nil || utf2idn(host, name, sizeof name) < 0)
+		return "bad host name";
+	n = strlen(name);
+	if(n > 0 && name[n-1] == '.')
+		name[--n] = '\0';
+	if(n == 0)
+		return "bad host name";
+
+	ch = emalloc(sizeof *ch);
+	ch->roots = roots;
+	ch->kind = Ndns;
+	if((n = parseaddr(name, ip)) > 0){
+		ch->kind = Nip;
+		ch->host = makebytes(ip, n);
+	} else
+		ch->host = makebytes((uchar*)name, strlen(name));
+	tm = gmtime(time(nil));
+	snprint(ch->now, sizeof ch->now, "%.4d%.2d%.2d%.2d%.2d%.2dZ",
+		tm->year+1900, tm->mon+1, tm->mday, tm->hour, tm->min, tm->sec);
+
+	err = opencert(&ch->cert[0], chain);
+	ch->ncert = 1;
+	if(err == nil){
+		/* what can't be used may not be needed */
+		while((chain = chain->next) != nil && ch->ncert < Maxchain)
+			if(opencert(&ch->cert[ch->ncert], chain) == nil)
+				ch->ncert++;
+			else
+				closecert(&ch->cert[ch->ncert]);
+		err = checkserver(ch);
+	}
+	while(ch->ncert > 0)
+		closecert(&ch->cert[--ch->ncert]);
+	freebytes(ch->host);
+	free(ch);
+	return err;
 }
 
 static char*

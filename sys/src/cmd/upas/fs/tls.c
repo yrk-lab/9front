@@ -19,17 +19,16 @@ wraptls(int ofd, char *host)
 	}
 	if (nocertcheck) {
 		syslog(0, "mail", "ignoring cert for %s", host);
-		return fd;
+		goto out;
 	}
 	thumb = initThumbprints("/sys/lib/tls/mail", "/sys/lib/tls/mail.exclude", "x509");
-	if(thumb != nil){
-		if(!okCertificate(conn.cert, conn.certlen, thumb)){
-			werrstr("cert for %s not recognized: %r", host);
-			close(fd);
-			fd = -1;
-		}
-		freeThumbprints(thumb);
+	if(thumb == nil || !okCertificate(conn.cert, conn.certlen, thumb)){
+		werrstr("cert for %s not recognized: %r", host);
+		close(fd);
+		fd = -1;
 	}
+	freeThumbprints(thumb);
+out:
 	free(conn.cert);
 	free(conn.sessionID);
 	return fd;

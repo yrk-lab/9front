@@ -300,7 +300,7 @@ Reading
 .B vgactl
 shows it where the driver can set it, as
 .B igfx
-can on Skylake.
+can on Sandy Bridge and Skylake.
 .TP
 .BI linear " size align"
 Use a linear screen aperture of size

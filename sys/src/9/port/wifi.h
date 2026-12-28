@@ -4,6 +4,7 @@ typedef struct Wifi Wifi;
 typedef struct Wifipkt Wifipkt;
 typedef struct Wht Wht;
 typedef struct Rxba Rxba;
+typedef struct Txba Txba;
 
 enum {
 	Essidlen = 32,
@@ -53,6 +54,16 @@ struct Wht
 	 * ssn is negative.  returns -1 when the card refused.
 	 */
 	int	(*rxba)(Wifi*, Wnode*, int tid, int ssn, int win);
+
+	/*
+	 * most frames the card sends without waiting for the ap to
+	 * acknowledge them, or 0.  when set, the driver may send the
+	 * QoS data for a node in batches while wn->txba.win isn't 0,
+	 * reports each batch with wifitxagg and frames sent alone with
+	 * wifitxdone, and calls wifitxbar when it gave up on one or
+	 * more before the given sequence number.
+	 */
+	int	txba;
 };
 
 /* a block-ack session: puts the ap's frames back in order */
@@ -63,6 +74,17 @@ struct Rxba
 	int	n;		/* frames held */
 	ulong	time;		/* since when we wait for ssn */
 	Block	*b[Nrxba];	/* held frames, by sequence number */
+};
+
+/* a block-ack session for what we send; it all has tid 0 */
+struct Txba
+{
+	int	win;		/* frames that may be in flight, 0 when closed */
+	int	asked;		/* waiting for the ap's answer */
+	int	token;		/* of the last request */
+	ulong	time;		/* when we asked, or it was closed */
+	int	wait;		/* seconds until we ask again */
+	int	bar;		/* 1<<12 | sequence number the ap is to move on to */
 };
 
 struct Wnode
@@ -119,6 +141,7 @@ struct Wnode
 	int	ht40;		/* second channel is above (1), below (-1) or not used */
 	uint	txseq[Ntid];
 	Rxba	*rxba[Ntid];
+	Txba	txba;
 
 	int	mcs;		/* to send with when ht is set */
 	int	mcsidx;		/* mcs as index into the ladder of rates */
@@ -164,6 +187,11 @@ struct Wifi
 	ulong	balost;		/* frames given up on */
 	ulong	baold;		/* frames that came too late or twice */
 
+	ulong	tabatch;	/* batches sent */
+	ulong	tasent;		/* frames in them */
+	ulong	talost;		/* those not acknowledged at once */
+	ulong	tabar;		/* frames given up on */
+
 	/* effective base station */
 	Wnode	*bss;
 
@@ -191,7 +219,10 @@ void wifiiq(Wifi*, Block*);
 void wifirssi(Wifi*, Block*, int);
 int wifihdrlen(Wifipkt*);
 void wifitxfail(Wifi*, Block*);
+void wifitxslower(Wifi*, Block*);
 void wifitxdone(Wifi*, Block*, int, int);
+void wifitxagg(Wifi*, Block*, int, int);
+void wifitxbar(Wifi*, Block*, int);
 int wifihtsgi(Wifi*, Wnode*);
 
 char *wifistat(Wifi*, char*, char*);

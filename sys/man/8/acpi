@@ -7,7 +7,7 @@ acpi \- Advanced Configuration and Power Interface
 .PP
 .B aux/acpi
 [
-.B -H
+.B -Hb
 ]
 [
 .B -m
@@ -35,6 +35,11 @@ With the
 option,
 .I aux/acpi
 will turn off the power immediately.
+.PP
+With the
+.B -b
+option, it takes over the power button on any machine, as it does by
+itself on the Thinkpads below.
 .PP
 The directory contains the following files.
 .TP
@@ -71,8 +76,20 @@ to
 will set the upper and lower limit for charging a battery. bat is either
 .B "all"
 for all batteries or starts with 0.
+.TP
+.B light
+The light of the built-in panel, only where the embedded controller
+sets it, as on some Fujitsu-Siemens laptops.
+Reading gives
+.B lcd
+and a percentage; writing
+.BI lcd " n"
+sets it, and with a sign before
+.I n
+changes it by that much.
+It has ten levels; a change moves it by one at least.
 .PP
-On Thinkpads since about 2016 the brightness keys are not reported by the keyboard but
+On Thinkpads the brightness keys are not reported by the keyboard but
 by the embedded controller;
 .I aux/acpi
 reads its events from
@@ -90,6 +107,16 @@ in
 runs
 .IR fshalt (8).
 Holding the button still turns the power off.
+On Thinkpads before about 2016 the firmware sets the light by itself
+outside ACPI mode; there
+.I aux/acpi
+does all this only if the display driver has a
+.B brightness
+control (see
+.IR vga (3)).
+The laptops with a
+.B light
+file are treated as the newer Thinkpads are.
 .SH SOURCE
 .B /sys/src/cmd/aux/acpi.c
 .SH SEE ALSO
