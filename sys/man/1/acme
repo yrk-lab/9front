@@ -482,6 +482,11 @@ causes the selection to be sent as standard input to the command; and
 .B |
 does both at once, `piping' the selection through the command and
 replacing it with the output.
+For example,
+.B "|tfont R"
+in the tag makes the styled letters that
+.IR man (1)
+writes plain in the selected text.
 .PP
 A common place to store text for commands is in the tag; in fact
 .I acme

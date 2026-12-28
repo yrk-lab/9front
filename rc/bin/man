@@ -61,7 +61,7 @@ fn page {
 
 # names as it wrote them, sent back by the plumber or the mouse
 if(~ $"* *[𝗔-𝚣𝟬-𝟿]*)
-	*=`{echo $* | tr '𝗔-𝗭𝗮-𝘇𝘈-𝘡𝘢-𝘻𝘼-𝙕𝙖-𝙯𝙰-𝚉𝚊-𝚣𝟬-𝟵𝟶-𝟿' 'A-Za-zA-Za-zA-Za-zA-Za-z0-90-9'}
+	*=`{echo $* | tfont R}
 
 search=yes
 while(~ $d 0) {
