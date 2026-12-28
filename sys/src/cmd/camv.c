@@ -5,13 +5,14 @@
 #include <bio.h>
 #include <mouse.h>
 #include <keyboard.h>
+#include "nusb/cam/planes.h"
 
 Screen *scr;
 Image *disp;
 Mousectl *mc;
 Keyboardctl *kc;
 int ctlfd;
-char *videoname, *yuvname;
+char *videoname, *yuvname, *jpegname;
 
 typedef struct Control Control;
 struct Control {
@@ -30,6 +31,20 @@ struct Video {
 	int cw, ch;	/* chroma's size */
 	int flags;	/* yuvdraw's */
 	Image *plane[3];
+};
+
+/* a frame of the mjpeg file */
+typedef struct Frame Frame;
+struct Frame {
+	uchar *p;
+	int n, max;
+	int w, h;
+};
+
+typedef struct Reader Reader;
+struct Reader {
+	Biobuf *b;
+	Channel *empty, *full;	/* Frame*; a nil in full is the end */
 };
 
 void *
@@ -58,7 +73,7 @@ screeninit(void)
 void
 usage(void)
 {
-	fprint(2, "usage: %s cam-device\n", argv0);
+	fprint(2, "usage: %s [-j] cam-device\n", argv0);
 	threadexitsall("usage");
 }
 
@@ -121,6 +136,7 @@ opencamera(char *dir)
 	readctls();
 	videoname = smprint("%s/video", dir);
 	yuvname = smprint("%s/yuv", dir);
+	jpegname = smprint("%s/mjpeg", dir);
 }
 
 void
@@ -211,6 +227,8 @@ fit(int w, int h)
 	return Rpt(p, addpt(p, Pt(dx, dy)));
 }
 
+enum { Bufsz = 128*1024 };
+
 /* what the first line of YUV4MPEG2 says */
 int
 yuvheader(Video *v, char *s)
@@ -281,17 +299,45 @@ Err:
 	return -1;
 }
 
+void
+freeplanes(Video *v)
+{
+	int i;
+
+	lockdisplay(display);
+	for(i = 0; i < 3; i++)
+		freeimage(v->plane[i]);
+	unlockdisplay(display);
+}
+
+/* the three planes at p, one after another, into the window */
+void
+show(Video *v, uchar *p)
+{
+	int n, m;
+
+	n = v->w*v->h;
+	m = v->cw*v->ch;
+	rlockdisplay(display);
+	loadimage(v->plane[0], v->plane[0]->r, p, n);
+	loadimage(v->plane[1], v->plane[1]->r, p+n, m);
+	loadimage(v->plane[2], v->plane[2]->r, p+n+m, m);
+	/* yuvdraw's sr is 16.16 */
+	yuvdraw(disp, fit(v->w, v->h), v->plane[0], v->plane[1], v->plane[2],
+		Rect(0, 0, v->w<<16, v->h<<16), v->flags);
+	flushimage(display, 1);
+	runlockdisplay(display);
+}
+
 /* show the yuv file until it ends; -1 if that is not possible */
 int
 playyuv(void)
 {
 	Biobufhdr b;
 	Video v;
-	Rectangle sr;
 	uchar *buf, *p;
 	char *s;
-	int i, n, fd;
-	enum { Bufsz = 128*1024 };
+	int n, fd;
 
 	fd = open(yuvname, OREAD);
 	if(fd < 0)
@@ -306,30 +352,201 @@ playyuv(void)
 		return -1;
 	}
 	free(s);
-	sr = Rect(0, 0, v.w<<16, v.h<<16);	/* yuvdraw's are 16.16 */
 	n = v.w*v.h + 2*v.cw*v.ch;
 	p = emalloc(n);
 	while((s = Brdstr(&b, '\n', 1)) != nil){
 		free(s);
 		if(Bread(&b, p, n) != n)
 			break;
-		rlockdisplay(display);
-		loadimage(v.plane[0], v.plane[0]->r, p, v.w*v.h);
-		loadimage(v.plane[1], v.plane[1]->r, p + v.w*v.h, v.cw*v.ch);
-		loadimage(v.plane[2], v.plane[2]->r, p + v.w*v.h + v.cw*v.ch, v.cw*v.ch);
-		yuvdraw(disp, fit(v.w, v.h), v.plane[0], v.plane[1], v.plane[2], sr, v.flags);
-		flushimage(display, 1);
-		runlockdisplay(display);
+		show(&v, p);
 	}
 	fprint(2, "%s: %s: %r\n", argv0, yuvname);
-	lockdisplay(display);
-	for(i = 0; i < 3; i++)
-		freeimage(v.plane[i]);
-	unlockdisplay(display);
+	freeplanes(&v);
 	free(p);
 	free(buf);
 	close(fd);
 	return 0;
+}
+
+static void
+put(Frame *f, int c)
+{
+	if(f->n == f->max){
+		f->max = 2*f->max + 65536;
+		f->p = realloc(f->p, f->max);
+		if(f->p == nil)
+			sysfatal("realloc: %r");
+	}
+	f->p[f->n++] = c;
+}
+
+/*
+ * The next whole JPEG in b. They follow each other with no length, so
+ * go from marker to marker; one that was cut short is skipped.
+ */
+static int
+readjpeg(Biobuf *b, Frame *f)
+{
+	int c, i, m, n;
+
+Again:
+	f->n = 0;
+	for(m = 0; m != 0xD8; m = c){
+		do
+			c = Bgetc(b);
+		while(m != 0xFF && c >= 0 && c != 0xFF);
+		if(c < 0)
+			return -1;
+	}
+Start:
+	f->n = 0;
+	f->w = f->h = 0;
+	put(f, 0xFF);
+	put(f, 0xD8);
+	c = Bgetc(b);
+	for(;;){
+		if(c != 0xFF){
+			if(c < 0)
+				return -1;
+			goto Again;
+		}
+		do
+			m = Bgetc(b);
+		while(m == 0xFF);
+		if(m < 0)
+			return -1;
+		if(m == 0xD8)
+			goto Start;
+		put(f, 0xFF);
+		put(f, m);
+		if(m == 0xD9)
+			return 0;
+		n = Bgetc(b)<<8;
+		n |= Bgetc(b);
+		if(n < 2)
+			goto Again;
+		put(f, n>>8);
+		put(f, n);
+		for(i = 2; i < n; i++){
+			c = Bgetc(b);
+			if(c < 0)
+				return -1;
+			put(f, c);
+		}
+		if(m >= 0xC0 && m <= 0xC2 && n >= 8){
+			f->h = f->p[f->n-n+3]<<8 | f->p[f->n-n+4];
+			f->w = f->p[f->n-n+5]<<8 | f->p[f->n-n+6];
+		}
+		c = Bgetc(b);
+		if(m != 0xDA)
+			continue;
+		/* the picture's bits, to a marker that is not part of them */
+		while(c >= 0){
+			if(c == 0xFF){
+				c = Bgetc(b);
+				if(c != 0 && (c < 0xD0 || c > 0xD7)){
+					if(c >= 0)
+						Bungetc(b);
+					c = 0xFF;
+					break;
+				}
+				put(f, 0xFF);
+			}
+			put(f, c);
+			c = Bgetc(b);
+		}
+	}
+}
+
+/* reads ahead by a frame, as the network may take as long as decoding */
+static void
+readproc(void *v)
+{
+	Reader *r;
+	Frame *f;
+
+	r = v;
+	threadsetname("read");
+	do{
+		f = recvp(r->empty);
+		if(readjpeg(r->b, f) < 0)
+			f = nil;
+	}while(sendp(r->full, f) > 0 && f != nil);
+	threadexits(nil);
+}
+
+/* show the mjpeg file until it ends; -1 if that is not possible */
+int
+playjpeg(void)
+{
+	static Frame frame[2];
+	static Reader r;
+	Frame *f;
+	Planes o;
+	Video v;
+	uchar *p;
+	int i, n, bad;
+
+	r.b = Bopen(jpegname, OREAD);
+	if(r.b == nil)
+		return -1;
+	r.empty = chancreate(sizeof(Frame*), nelem(frame));
+	r.full = chancreate(sizeof(Frame*), nelem(frame));
+	for(i = 0; i < nelem(frame); i++)
+		sendp(r.empty, &frame[i]);
+	proccreate(readproc, &r, mainstacksize);
+
+	memset(&o, 0, sizeof o);
+	memset(&v, 0, sizeof v);
+	p = nil;
+	bad = 0;
+	for(; (f = recvp(r.full)) != nil; sendp(r.empty, f)){
+		if(p == nil){
+			if(f->w <= 0 || f->h <= 0 || f->w > 8192 || f->h > 8192)
+				continue;
+			o.w = f->w;
+			o.h = f->h;
+			o.stride = o.w+15 & ~15;
+			n = o.stride*(o.h+15 & ~15);
+			o.y = emalloc(3*n);
+			o.u = o.y + n;
+			o.v = o.u + n;
+			p = emalloc(3*n);
+		}
+		if(jpegplanes(f->p, f->n, &o) < 0){
+			if(bad++ == 0)
+				fprint(2, "%s: %s: %r\n", argv0, jpegname);
+			continue;
+		}
+		if(v.w == 0){
+			v.w = o.w;
+			v.h = o.h;
+			v.cw = o.cw;
+			v.ch = o.ch;
+			v.flags = Ysmooth|Yfull;
+			if(mkplanes(&v) < 0)
+				sysfatal("yuvdraw: %r");
+		}
+		planespack(&o, p);
+		show(&v, p);
+	}
+	fprint(2, "%s: %s ended\n", argv0, jpegname);
+	if(v.w != 0)
+		freeplanes(&v);
+	free(p);
+	free(o.y);
+	Bterm(r.b);
+	chanfree(r.empty);
+	chanfree(r.full);
+	return 0;
+}
+
+void
+jpegproc(void *)
+{
+	while(playjpeg() == 0)
+		;
+	sysfatal("open: %r");
 }
 
 void
@@ -367,6 +584,7 @@ void
 threadmain(int argc, char **argv)
 {
 	Rune r;
+	int jpeg;
 	enum { AMOUSE, AKEY, AEND };
 	Alt a[] = {
 		[AMOUSE] {nil, nil, CHANRCV},
@@ -374,7 +592,11 @@ threadmain(int argc, char **argv)
 		[AEND] {nil, nil, CHANEND},
 	};
 
+	jpeg = 0;
 	ARGBEGIN {
+	case 'j':
+		jpeg = 1;
+		break;
 	default: usage();
 	} ARGEND;
 	
@@ -391,7 +613,7 @@ threadmain(int argc, char **argv)
 	mc = initmouse(nil, screen);
 	if(mc == nil) sysfatal("initmouse: %r");
 	threadcreate(resizethread, nil, mainstacksize);
-	proccreate(videoproc, nil, mainstacksize);
+	proccreate(jpeg ? jpegproc : videoproc, nil, mainstacksize);
 	flushimage(display, 1);
 	unlockdisplay(display);
 	a[AMOUSE].c = mc->c;

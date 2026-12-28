@@ -3,6 +3,9 @@
 camv \- USB camera display
 .SH SYNOPSIS
 .B camv
+[
+.B -j
+]
 .I cam-device
 .SH DESCRIPTION
 .I Camv
@@ -23,6 +26,20 @@ it plays the
 .B video
 file instead, at the size the camera gives.
 .PP
+Under
+.BR -j ,
+.I camv
+reads the
+.B mjpeg
+file, the frames as the camera compressed them,
+and decodes them itself.
+That is for a camera on another machine:
+the network carries far less than with
+.BR yuv .
+The camera's format must be an MJPG one,
+and the draw device must have
+.IR yuvdraw .
+.PP
 The middle mouse button menu shows and allows editing the current picture settings.
 While it lists resolution, format and framerate per second,
 those must be set manually before starting
@@ -37,6 +54,15 @@ Show the only camera at 1280x720:
 % echo format 1280x720-MJPG >/dev/cam*/ctl
 % echo fps 30 >/dev/cam*/ctl
 % camv /dev/cam*
+.EE
+.PP
+Show the camera of another machine:
+.IP
+.EX
+% rimport other '#σ/usb' /n/usb
+% echo format 1280x720-MJPG >/n/usb/cam*/ctl
+% echo fps 30 >/n/usb/cam*/ctl
+% camv -j /n/usb/cam*
 .EE
 .PP
 Initialize and configure a camera before starting
