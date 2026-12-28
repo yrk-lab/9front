@@ -326,7 +326,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 	ulong chan;
 	Cmdtab *ct;
 	extern VGAdev *vgadev[];
-	extern VGAcur *vgacur[];
+	extern VGAcur *vgacur[], vgasoftcur;
 
 	ct = lookupcmd(cb, vgactlmsg, nelem(vgactlmsg));
 	switch(ct->index){
@@ -352,6 +352,8 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 			if(scr->cur && scr->cur->disable)
 				scr->cur->disable(scr);
 			scr->cur = vgacur[i];
+			if(gpucur != nil && hwaccel && scr->cur == &vgasoftcur)
+				scr->cur = gpucur;	/* as vgavesa has none */
 			if(scr->cur->enable)
 				scr->cur->enable(scr);
 			cursoron();
