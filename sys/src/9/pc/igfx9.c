@@ -86,8 +86,12 @@ wake(void)
 	}
 	ig.mmio[Gfxmode] = (1<<15 | 1<<3)<<16;
 	ig.mmio[Mimode] = 1<<8<<16;
-	/* entry 0 of the table, every GTT entry's: write-back, in the LLC */
-	ig.mmio[Gttpat] = ig.mmio[Gttpat] & ~0xFF | 1<<2 | 3;
+	/*
+	 * Entry 0 of the table, every GTT entry's: uncached, for the
+	 * display does not look in the caches; what is not the screen's
+	 * asks for them by Mcached.
+	 */
+	ig.mmio[Gttpat] &= ~0xFF;
 	/* cacheability 1 none, 3 write-back; where, 2 the LLC; age 3 */
 	ig.mmio[Mocs+0] = 2<<2 | 1;
 	ig.mmio[Mocs+1] = 3<<4 | 2<<2 | 3;
