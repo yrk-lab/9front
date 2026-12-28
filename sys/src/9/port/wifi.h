@@ -168,6 +168,7 @@ struct Wnode
 	uint	txgood;		/* good periods in a row */
 	uint	txneed;		/* good periods needed to go faster */
 	int	txprobe;	/* just went faster */
+	int	txyield[12];	/* what each step of the ladder of rates got through */
 };
 
 struct Wifi

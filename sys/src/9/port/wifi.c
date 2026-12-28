@@ -256,9 +256,9 @@ static schar vhtmcs2[] = {
 	0, 1, 2, 3, 4, 5, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, -1
 };
 
-/* rate in Mb/s, long guard interval */
+/* rate of wn->mcs in 100kb/s, long guard interval */
 static int
-mcsmbps(Wnode *wn)
+mcsrate(Wnode *wn)
 {
 	/* for one stream at 20MHz, with 52 subcarriers */
 	static ushort rate[10] = { 65, 130, 195, 260, 390, 520, 585, 650, 780, 867 };
@@ -273,7 +273,7 @@ mcsmbps(Wnode *wn)
 	}
 	if(i >= nelem(rate))
 		return 0;
-	return rate[i] * n * (wn->center80 ? 234 : wn->ht40 ? 108 : 52) / 520;
+	return rate[i] * n * (wn->center80 ? 234 : wn->ht40 ? 108 : 52) / 52;
 }
 
 /* highest 802.11ac mcs the ap receives with so many streams, or -1 */
@@ -330,18 +330,21 @@ htrateinit(Wifi *wifi, Wnode *wn)
 	wn->txgood = 0;
 	wn->txneed = 1;
 	wn->txprobe = 0;
+	memset(wn->txyield, 0, sizeof(wn->txyield));
 }
 
 /*
- * go faster after some periods with few retries and slower after
- * one with many.  when going faster turns out bad at once, wait
+ * go faster after some periods without many retries.  go
+ * slower after one with very many, or when the rate below
+ * did better.  when going faster turns out bad at once, wait
  * longer before the next try (AMRR).
  */
 static void
 htrate(Wifi *wifi, Wnode *wn)
 {
-	int m;
+	int i, m, slower;
 	uint n, r;
+	long y;
 	ulong now;
 
 	now = MACHP(0)->ticks;
@@ -352,26 +355,37 @@ htrate(Wifi *wifi, Wnode *wn)
 	wn->txtries = wn->txretries = 0;
 	wn->txperiod = now;
 
-	if(r*3 > n){
+	/*
+	 * what got through.  a lost frame costs about two, as
+	 * the next batches are shorter until it is resent.
+	 */
+	i = wn->mcsidx;
+	y = r*2 < n ? (vlong)mcsrate(wn)*(n - r*2)/n : 0;
+	if(wn->txprobe || wn->txyield[i] == 0)
+		wn->txyield[i] = y;
+	else
+		wn->txyield[i] = (3*wn->txyield[i] + y)/4;
+	slower = i > 0 && wn->txyield[i-1] > wn->txyield[i];
+
+	if(r*3 > n || slower){
 		if(wn->txprobe){
 			wn->txneed *= 2;
 			if(wn->txneed > 64)
 				wn->txneed = 64;
-		} else
+		} else if(r*3 > n)
 			wn->txneed = 1;
 		wn->txgood = 0;
 		if(wn->mcsidx > 0)
 			wn->mcsidx--;
 		wn->txprobe = 0;
-	} else if(r*10 < n){
+	} else {
 		wn->txprobe = 0;
-		if(++wn->txgood >= wn->txneed && mcsstep(wifi, wn, wn->mcsidx+1) >= 0){
+		if(r*4 < n && ++wn->txgood >= wn->txneed && mcsstep(wifi, wn, i+1) >= 0){
 			wn->txgood = 0;
 			wn->mcsidx++;
 			wn->txprobe = 1;
 		}
-	} else
-		wn->txprobe = 0;
+	}
 	/* the ladder may change under us when the connection ends */
 	if((m = mcsstep(wifi, wn, wn->mcsidx)) >= 0)
 		wn->mcs = m;
@@ -1822,7 +1836,7 @@ Scan:
 	while((wn = wifi->bss) != nil){
 		if(wn->status == Sassoc || wn->status == Sblocked){
 			if(wn->ht)
-				ethersetspeed(ether, mcsmbps(wn)/2);
+				ethersetspeed(ether, mcsrate(wn)/20);
 			else if((rate = wn->actrate) != nil)
 				ethersetspeed(ether, ((*rate & 0x7f)+3)/4);
 			ethersetlink(ether, 1);
