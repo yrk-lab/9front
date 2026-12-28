@@ -524,9 +524,9 @@ monmap(Rectangle r, Rectangle o, Rectangle n)
 
 /*
  * Unplugged and back.  The windows of a monitor unplugged move to
- * the first, scaled to it and to its dpi: those of its desktop shown onto the
- * first's desktop shown, those of its other desktops onto desktops
- * added for them, fullscreen ones onto spaces of their own.  Each
+ * the first, scaled to it (see monfirst): those of its desktop shown
+ * onto the first's desktop shown, those of its other desktops onto
+ * desktops added for them, fullscreen ones onto spaces of their own.  Each
  * keeps where it was; when a monitor of the same size comes back
  * in the same place, they go back to it as they were.
  */
@@ -617,6 +617,27 @@ monlost(Mon *old, int oldn, Rectangle *oldr)
 }
 
 /*
+ * r of a window on o, now gone, which was at or: its middle where it
+ * was, by the monitors' sizes, and on the first's desktop.  With
+ * another dpi there it is the size it measured on o, else it is
+ * scaled as its place is
+ */
+static Rectangle
+monfirst(Rectangle r, Mon *o, Rectangle or)
+{
+	Rectangle m;
+	Mon *n;
+
+	n = &mon[0];
+	m = monmap(r, or, n->r);
+	if(o->sdpi > 0 && o->sdpi != n->sdpi){
+		r = rectaddpt(r, subpt(divpt(addpt(m.min, m.max), 2), divpt(addpt(r.min, r.max), 2)));
+		m = monscale(r, o, n);
+	}
+	return rectonscreen(m);
+}
+
+/*
  * where w goes now the monitors are as they are, from old: kept on
  * its monitor, moved off one gone, or back to its own; *moved if it
  * changed monitor, *full if it is fullscreen there
@@ -653,13 +674,12 @@ monmove(Window *w, Mon *old, int oldn, Rectangle *oldr, int *movedp)
 		t = deskmap[g][base];
 		if(w->homefull && (s = monadd(&mon[0], t+1, 0)) >= 0){
 			w->desk = s;
-			w->normr = monscale(monmap(w->normr, oldr[g], mon[0].r), o, &mon[0]);
+			w->normr = monfirst(w->normr, o, oldr[g]);
 			return insetrect(mon[0].r, -Selborder);
 		}
 		w->fullscreen = 0;
 		w->desk = t;
-		/* where it was on the first, at the size it measured there */
-		return monscale(monmap(nr, oldr[g], mon[0].r), o, &mon[0]);
+		return monfirst(nr, o, oldr[g]);
 	}
 	i = w->home-1;
 	if(i >= oldn && i < nmon && back[i]){
