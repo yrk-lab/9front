@@ -1409,7 +1409,7 @@ vmxnew(void)
 {
 	Vmx *vmx;
 	Vmx **newtab;
-	int i, mi, mv;
+	int i, mi, n[MAXMACH];
 	
 	vmx = mallocalign(sizeof(Vmx), 4096, 0, 0);
 	if(vmx == nil)
@@ -1450,13 +1450,15 @@ vmxnew(void)
 		vmxtab[nvmxtab] = vmx;
 		vmx->index = nvmxtab++;
 	}
+	/* the processor with the fewest VMs, counting those yet to start */
+	memset(n, 0, sizeof(n));
+	for(i = 0; i < nvmxtab; i++)
+		if(vmxtab[i] != nil && vmxtab[i] != vmx)
+			n[vmxtab[i]->machno]++;
 	mi = 0;
-	mv = 0x7fffffff;
-	for(i = 0; i < conf.nmach; i++)
-		if(vmxmachp(i)->vms < mv){
+	for(i = 1; i < conf.nmach; i++)
+		if(n[i] < n[mi])
 			mi = i;
-			mv = vmxmachp(i)->vms;
-		}
 	vmx->machno = mi;
 	kproc("kvmx", vmxproc, vmx);
 	qunlock(&vmxtablock);
