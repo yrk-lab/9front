@@ -84,7 +84,7 @@ of its bold, italic and Mono fonts.
 Then comes the font most like it by what the fonts say of themselves:
 sans-serif, serif or monospace, then slant, weight and number of characters.
 All ideographs come from the font with the most characters.
-Type 1 fonts are not borrowed from.
+Of Type 1 fonts only Lucida Sans Unicode is borrowed from.
 .SH EXAMPLES
 List the fonts on the system:
 .IP
@@ -112,6 +112,20 @@ using the same font:
 .TP
 .B /sys/lib/fontsrv.map
 Font definitions.
+The one installed also has the standard PostScript names, such as
+.B Times-Roman
+and
+.BR Helvetica-Bold ,
+and
+.BR sans ,
+.B serif
+and
+.BR mono ,
+each alone and with
+.BR -Italic ,
+.B -Bold
+and
+.BR -BoldItalic .
 .SH SOURCE
 .B https://github.com/yrk-lab/fontsrv
 .SH SEE ALSO
