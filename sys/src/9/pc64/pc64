@@ -101,6 +101,7 @@ link
 	igfxtri
 	igfxvid		mfxavc
 	i915tri
+	gcnpc		pci gcn gcntri
 
 misc
 	pci		pcipc
@@ -138,6 +139,7 @@ misc
 #	vgageode	+cur
 #	vgahiqvideo	+cur
 #	vgai81x		+cur
+	vgagcn		+cur
 	vgaigfx		+cur
 #	vgamach64xx	+cur
 #	vgamga2164w	+cur

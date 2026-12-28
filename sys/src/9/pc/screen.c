@@ -208,6 +208,9 @@ attachscreen(Rectangle* r, ulong* chan, int* d, int* width, int *softscreen)
 	return scr->gscreendata;
 }
 
+/* a GPU that has the screen's newest pixels shows r itself: 1 if it did */
+int (*gpushow)(VGAscr*, Rectangle);
+
 void
 flushmemscreen(Rectangle r)
 {
@@ -219,6 +222,8 @@ flushmemscreen(Rectangle r)
 	if(scr->gscreen == nil || scr->useflush == 0)
 		return;
 	if(rectclip(&r, scr->gscreen->clipr) == 0)
+		return;
+	if(gpushow != nil && gpushow(scr, r))
 		return;
 	memsync(scr->gscreen, r, Mread);	/* a GPU may still draw there */
 
@@ -565,7 +570,16 @@ vgalinearaddr0(VGAscr *scr, uvlong paddr, vlong size)
 	 * later, let's assume that we can just allocate the
 	 * entire window to start with.
 	 */
-	if(scr->paddr == paddr && size <= scr->apsize)
+	x = paddr&(BY2PG-1);
+	nsize = PGROUND(size+x);
+
+	/*
+	 * Don't bother trying to map more than 4000x4000x32 = 64MB.
+	 * We only have a 256MB window.
+	 */
+	if(nsize > 64*MB)
+		nsize = 64*MB;
+	if(scr->paddr == paddr && nsize <= scr->apsize)
 		return nil;
 
 	if(scr->paddr){
@@ -576,17 +590,7 @@ vgalinearaddr0(VGAscr *scr, uvlong paddr, vlong size)
 		return "cannot grow vga frame buffer";
 	}
 
-	/* round to page boundary, just in case */
-	x = paddr&(BY2PG-1);
-	npaddr = paddr-x;
-	nsize = PGROUND(size+x);
-
-	/*
-	 * Don't bother trying to map more than 4000x4000x32 = 64MB.
-	 * We only have a 256MB window.
-	 */
-	if(nsize > 64*MB)
-		nsize = 64*MB;
+	npaddr = paddr-x;	/* to a page boundary, just in case */
 	scr->vaddr = vmap(npaddr, nsize);
 	if(scr->vaddr == nil)
 		return "cannot map vga frame buffer";
