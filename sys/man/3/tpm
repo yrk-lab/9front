@@ -1,0 +1,44 @@
+.TH TPM 3
+.SH NAME
+tpm \- trusted platform module
+.SH SYNOPSIS
+.nf
+.B bind -a #T /dev
+
+.B /dev/tpm
+.fi
+.SH DESCRIPTION
+The
+.I tpm
+device gives access to the trusted platform module of a PC,
+a chip that keeps keys which cannot be read out of it.
+Versions 1.2 and 2.0 are supported,
+when the chip is reached through the TIS (FIFO) registers
+and the ACPI tables list it.
+Without such a chip the directory is empty.
+.PP
+A write to
+.B tpm
+sends one whole command to the chip.
+The next read waits for the reply and returns it;
+a reply longer than the read is continued by further reads.
+A write before the reply has been read discards it.
+Interrupting the read, or closing the file, cancels the command.
+Commands and replies are those of the Trusted Computing Group's
+specifications, at most 4096 bytes long.
+.PP
+The file belongs to the host owner and only one process
+can have it open at a time.
+Programs use it through
+.IR tpm (2).
+.SH SOURCE
+.B /sys/src/9/pc/devtpm.c
+.SH SEE ALSO
+.IR tpm (2),
+.IR tpm (8)
+.SH DIAGNOSTICS
+At boot the driver prints the version, vendor and revision of the chip,
+or that it has no driver for its interface.
+.SH BUGS
+Many chips of version 2.0, those inside the processor in particular,
+only have the CRB interface, for which there is no driver.
