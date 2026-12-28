@@ -671,7 +671,7 @@ segfreemap(Segment *s, uintptr from, uintptr to)
 	poff = (soff & (PTEMAPMEM-1))/BY2PG;
 	for(i = soff/PTEMAPMEM; i < s->mapsize; i++, poff = 0) {
 		if((pte = s->map[i]) == nil) {
-			from = (from | (PTEMAPMEM-1))+1;
+			from = s->base + (uintptr)(i+1)*PTEMAPMEM;
 			if(from >= to)
 				goto done;
 			continue;
