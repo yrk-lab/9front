@@ -654,6 +654,8 @@ struct Ctlr {
 		int	ret;
 		int	type;
 		int	sts;
+
+		int	nochan;	/* reading the channels failed */
 	} nvm;
 
 	struct {
@@ -2377,19 +2379,20 @@ readnvmchannels(Ctlr *ctlr)
 		96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
 		149, 153, 157, 161, 165,
 	};
-	uchar buf[2*nelem(chans8000)], *l, *p, *q;
+	/* the firmware crashes when asked for a length like 94 */
+	uchar buf[128], *l, *p, *q;
 	int i, c, n, r, f;
 
 	if(ctlr->family == 7000){
 		l = chans7000;
 		n = nelem(chans7000);
-		r = readnvmsect(ctlr, 1, buf, 2*n, 0x20<<1);
+		r = readnvmsect(ctlr, 1, buf, sizeof(buf), 0x20<<1);
 	} else {
 		l = chans8000;
 		n = nelem(chans8000);
-		r = readnvmsect(ctlr, 3, buf, 2*n, 0);
+		r = readnvmsect(ctlr, 3, buf, sizeof(buf), 0);
 	}
-	if(r != 2*n)
+	if(r < 2*n)
 		return "can't read channels from nvm";
 
 	p = ctlr->channels;
@@ -2449,13 +2452,17 @@ readnvmconfig(Ctlr *ctlr)
 
 		ctlr->eeprom.sku = get32(buf + 4);
 	}
-	if(ctlr->family < 9000)
-		if((err = readnvmchannels(ctlr)) != nil){
-			/* the 2.4GHz ones will do */
-			print("iwl: %s\n", err);
-			ctlr->channels[0] = 0;
-			ctlr->pairs[0] = 0;
+	if(ctlr->family < 9000 && !ctlr->nvm.nochan){
+		/* if this breaks the firmware, do without the next time */
+		ctlr->nvm.nochan = 1;
+		if((err = readnvmchannels(ctlr)) == nil)
+			ctlr->nvm.nochan = 0;
+		else {
+			print("#l%d: %s\n", ctlr->edev->ctlrno, err);
+			if(ctlr->broken)
+				return err;
 		}
+	}
 	if(ctlr->family >= 8000){
 		if(readnvmsect(ctlr, 11, ea, Eaddrlen, 0x01<<1) != Eaddrlen){
 			u32int a0, a1;
@@ -4665,6 +4672,7 @@ iwlattach(Ether *edev)
 	FWImage *fw;
 	Ctlr *ctlr;
 	char *err;
+	int nochan;
 
 	ctlr = edev->ctlr;
 	eqlock(ctlr);
@@ -4716,10 +4724,14 @@ iwlattach(Ether *edev)
 			ctlr->rfcfg.rxantmask = u & 15;
 		}
 
-		if((err = reset(ctlr)) != nil)
-			error(err);
-		if((err = boot(ctlr)) != nil)
-			error(err);
+		nochan = ctlr->nvm.nochan;
+		if((err = reset(ctlr)) != nil || (err = boot(ctlr)) != nil){
+			/* once more, without the channels */
+			if(ctlr->nvm.nochan == nochan)
+				error(err);
+			if((err = reset(ctlr)) != nil || (err = boot(ctlr)) != nil)
+				error(err);
+		}
 
 		if(ctlr->wifi == nil){
 			ctlr->wifi = wifiattach(edev, transmit);
