@@ -1,0 +1,130 @@
+.TH TOP 1
+.SH NAME
+top \- see and stop the programs using the machine
+.SH SYNOPSIS
+.B top
+[
+.B -T
+.I sleepsecs
+]
+.SH DESCRIPTION
+.I Top
+shows in a window which programs are using the machine now.
+Each row is a program: the processes of one note group,
+named after the first of them,
+or after the first that is not an interactive
+.IR rc (1).
+The kernel's own processes share one row,
+.BR kernel .
+A process that is
+.B Broken
+has a red row of its own, always at the top.
+.PP
+From left to right a row shows
+.TP
+.B cpu
+the percentage of one processor used in the last interval;
+a program that keeps two processors busy shows 200.
+The time of children that came and went in the interval is included,
+so the row of a shell running
+.IR mk (1)
+counts the compilers too.
+.TP
+.B last minute
+the same for the last 60 intervals.
+The top of the strip is one busy processor.
+It is left out of a narrow window.
+.TP
+.B size
+the memory of the largest process.
+The sizes are not added up, because the processes of a program often
+share their memory.
+.TP
+.B program
+the command and its arguments.
+.TP
+.B processes
+how many there are.
+.PP
+The display is updated every second, or every
+.I sleepsecs
+seconds with
+.BR -T .
+Rows stay in place while the mouse moves over them and for 5 seconds after.
+.PP
+Typing letters keeps only the programs whose processes have them
+in their commands;
+.B Esc
+or
+.B ^U
+shows all again.
+The arrow and page keys, the wheel and the scroll bar scroll.
+.B Del
+exits.
+.PP
+Button 1 on a heading sorts by it.
+On a row it opens it to show the processes, each with its process id
+and state, or closes it again.
+.PP
+Text is selected by sweeping it with button 1,
+or a word or number by a double click.
+The display is still while there is a selection.
+Button 2 then offers
+.BR snarf ,
+which copies the text to
+.B /dev/snarf
+and drops the selection;
+a click drops it too.
+.PP
+Button 3 presents a menu of things to do to a program.
+Choose one, then point at a row and click button 3 again;
+any other button cancels.
+On an opened row the lines below the first stand for single processes.
+.TP
+.B interrupt
+send the note
+.BR interrupt ,
+as
+.B Del
+does in the program's window.
+.TP
+.B kill
+send the note
+.BR kill .
+.TP
+.B slay
+kill the processes through their
+.B ctl
+files,
+which also works for those that catch notes.
+.TP
+.B files
+plumb the list of open files to an editor.
+.TP
+.B acid
+start
+.IR acid (1)
+on the process in a new window.
+.TP
+.B exit
+leave
+.IR top .
+.SH FILES
+.TF /proc/*/status
+.TP
+.B /proc/*/status
+.SH SOURCE
+.B /sys/src/cmd/top.c
+.SH SEE ALSO
+.IR acid (1),
+.IR kill (1),
+.IR plumb (1),
+.IR ps (1),
+.IR proc (3),
+.IR stats (8)
+.SH BUGS
+A child started with
+.B RFNOWAIT
+(see
+.IR fork (2))
+that comes and goes within an interval is not counted.
