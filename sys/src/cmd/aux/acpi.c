@@ -92,7 +92,7 @@ enum {
 	SLP_TM = 0x1c00,
 };
 
-static int ec, mem, iofd[5], nbats, ntherms, brightkeys;
+static int ec, mem, iofd[5], nbats, ntherms, brightkeys, powerkey;
 static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
@@ -189,6 +189,23 @@ enumtmp(void *dot, void *)
 	return 1;
 }
 
+/* can the display driver set the panel's light? */
+static int
+lightctl(void)
+{
+	char buf[2048];
+	int fd, n;
+
+	if((fd = open("#v/vgactl", OREAD)) < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf)-1);
+	close(fd);
+	if(n <= 0)
+		return 0;
+	buf[n] = 0;
+	return strstr(buf, "\nbrightness ") != nil;
+}
+
 static int
 enumtp(void *dot, void *)
 {
@@ -224,6 +241,8 @@ enumtp(void *dot, void *)
 		brightkeys = 1;
 		break;
 	case 1:
+		/* the firmware sets the light, but not in ACPI mode */
+		brightkeys = lightctl();
 		break;
 	default:
 		return 1;
@@ -599,9 +618,10 @@ sendkey(int fd, Rune r)
 }
 
 /*
- * Thinkpads since about 2016 (version 2 of their hot key interface)
- * report the brightness keys as events of the embedded controller,
- * not as scan codes: make keys of them.
+ * Thinkpads report the brightness keys as events of the embedded
+ * controller, not as scan codes: make keys of them. Before about 2016
+ * (version 2 of their hot key interface) the firmware takes them and
+ * sets the light, until ACPI mode.
  */
 static void
 ecproc(void *a)
@@ -671,7 +691,8 @@ buttons(void)
 		close(fd);
 		return;
 	}
-	proccreate(ecproc, (void*)(uintptr)fd, 8192);
+	if(brightkeys)
+		proccreate(ecproc, (void*)(uintptr)fd, 8192);
 	if(facp.pm1sts != 0)
 		proccreate(powerproc, (void*)(uintptr)fd, 8192);
 }
@@ -679,7 +700,7 @@ buttons(void)
 static void
 usage(void)
 {
-	fprint(2, "usage: aux/acpi [-DHp] [-m mountpoint] [-s service]\n");
+	fprint(2, "usage: aux/acpi [-DHbp] [-m mountpoint] [-s service]\n");
 	exits("usage");
 }
 
@@ -704,6 +725,9 @@ threadmain(int argc, char **argv)
 	ARGBEGIN{
 	case 'D':
 		chatty9p = 1;
+		break;
+	case 'b':
+		powerkey = 1;
 		break;
 	case 'm':
 		mtpt = EARGF(usage());
@@ -839,7 +863,7 @@ threadmain(int argc, char **argv)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
 
-	if(brightkeys)
+	if(brightkeys || powerkey)
 		buttons();
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);

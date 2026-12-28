@@ -193,6 +193,7 @@ struct Memmips
 	int	old;	/* the image has changed since */
 	int	n;	/* levels after 0, the full size */
 	Rectangle	level[32];	/* where each is in i */
+	int	rows;	/* the memmiprows they lie by */
 };
 
 struct Memtriparam
@@ -219,6 +220,7 @@ extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
 extern void	memtridraw(Memtriparam*, Rectangle, Point);
 extern void	_memtridraw(Memtriparam*, Rectangle, Point);
 extern void	memtrimips(Memtriparam*);
+extern int	memmiprows;	/* mipmap levels start on multiples of it */
 extern void	memtrisync(Memtriparam*, Rectangle, Point);
 extern int	hwtriangles(Memtriparam*);
 extern int	_memtripast(Memtriparam*, int);

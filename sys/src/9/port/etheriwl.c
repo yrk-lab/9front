@@ -26,7 +26,7 @@ enum {
 	Ntx		= 1<<Ntxlog,
 	Ntxqmax		= MaxQueue/1500,
 
-	Aggqid		= 10,		/* queue for batches (< 7000 family) */
+	Aggqid		= 10,		/* queue for batches */
 	Naggwin		= 64,		/* most frames the ap may have to acknowledge */
 	Naggmax		= 2*Naggwin,
 
@@ -334,6 +334,13 @@ enum {
 	SchedSttsOff		= 0x6A0,		// +q*16
 
 	SchedTransTblOff	= 0x7E0,		// +q*2
+};
+
+/*
+ * uCode TLV flags
+ */
+enum {
+	UcodeFlagDwords	= 1<<4,		/* scheduler wants lengths in 4 bytes */
 };
 
 /*
@@ -768,7 +775,7 @@ txq(Ctlr *ctlr, uint qid)
 {
 	if(qid < nelem(ctlr->tx))
 		return &ctlr->tx[qid];
-	if(qid == Aggqid && ctlr->family < 7000 && ctlr->type != Type4965)
+	if(qid == Aggqid && (ctlr->family >= 7000 || ctlr->type != Type4965))
 		return &ctlr->agg;
 	return nil;
 }
@@ -2587,6 +2594,7 @@ enum {
 	/* >= 7000 family, sizes and density as above */
 	Htsta7000Fat40		= 1<<26,
 	Htsta7000Mimo2		= 1<<28,
+	Htsta7000Drain		= 1<<12,
 	Htsta7000Mask		= 7<<HtstaSizeShift | 7<<HtstaDensityShift | 3<<26 | 3<<28,
 };
 
@@ -2694,6 +2702,23 @@ setstation(Ctlr *ctlr, int id, int type, uchar addr[6], u32int htflags, Station 
 	return nil;
 }
 
+/* change the ap's station (>= 7000 family) */
+static char*
+updatestation7000(Ctlr *ctlr, uchar *c)
+{
+	char *err;
+
+	c[0] = 1;			/* update */
+	put32(c+4, ctlr->macid);
+	c[16] = ctlr->bss.id;
+	ctlr->stastatus = 0;
+	if((err = cmd(ctlr, 24, c, (ctlr->fw->api[0] & UcodeApiSta) ? 48 : 44)) != nil)
+		return err;
+	if((ctlr->stastatus & 0xff) != 1)
+		return "station update refused";
+	return nil;
+}
+
 static char*
 setrxba7000(Ctlr *ctlr, int tid, int ssn, int win)
 {
@@ -2701,9 +2726,6 @@ setrxba7000(Ctlr *ctlr, int tid, int ssn, int win)
 	char *err;
 
 	memset(c, 0, sizeof(c));
-	c[0] = 1;			/* update */
-	put32(c+4, ctlr->macid);
-	c[16] = ctlr->bss.id;
 	if(ssn >= 0){
 		c[17] = 1<<3;		/* set add ba */
 		c[28] = tid;
@@ -2713,11 +2735,8 @@ setrxba7000(Ctlr *ctlr, int tid, int ssn, int win)
 		c[17] = 1<<4;		/* set del ba */
 		c[29] = tid;
 	}
-	ctlr->stastatus = 0;
-	if((err = cmd(ctlr, 24, c, (ctlr->fw->api[0] & UcodeApiSta) ? 48 : 44)) != nil)
+	if((err = updatestation7000(ctlr, c)) != nil)
 		return err;
-	if((ctlr->stastatus & 0xff) != 1)
-		return "block-ack session refused";
 	if(ssn >= 0)
 		ctlr->openba |= 1<<tid;
 	else
@@ -3982,6 +4001,7 @@ aggsched(Ctlr *ctlr, int i, int len)
 	uchar *p;
 
 	p = ctlr->sched.s + 2*((Ntx+64)*Aggqid + i);
+	len |= ctlr->bss.id<<12;
 	put16(p, len);
 	dmaflush(1, p, 2);
 	if(i < 64){
@@ -4021,7 +4041,7 @@ aggfree(Ctlr *ctlr, int ssn)
 		i = q->ssn % Ntx;
 		freeblist(q->b[i]);
 		q->b[i] = nil;
-		aggsched(ctlr, i, ctlr->bss.id<<12 | 1);
+		aggsched(ctlr, i, 1);
 		q->ssn = (q->ssn + 1) & 0xfff;
 		q->n--;
 	}
@@ -4033,26 +4053,27 @@ aggfree(Ctlr *ctlr, int ssn)
 static void
 aggdone(Ctlr *ctlr, int i, uchar *d, int len)
 {
-	int n, ssn, fail;
+	int n, ssn, fail, o;
 	Block *b;
 	TXQ *q;
 
 	q = &ctlr->agg;
 	n = d[0];
-	if(!q->open || n == 0 || len < 32+n*4+4)
+	o = ctlr->family >= 7000 ? 36 : 32;	/* status of the frames */
+	if(!q->open || n == 0 || len < o+n*4+4)
 		return;
 	if(n > 1){
 		/* a batch went out; its block-ack comes on its own */
-		for(d += 32; n > 0; n--, d += 4)
+		for(d += o; n > 0; n--, d += 4)
 			if((get16(d) & 0xfff) == 0 && d[3] == Aggqid)
 				q->sent[d[2]] = 1;
 		return;
 	}
 
 	/* the last try for a frame is made alone */
-	ssn = get32(d+36) & 0xfff;
+	ssn = get32(d+o+4) & 0xfff;
 	if((b = q->b[i]) != nil){
-		fail = d[32] != 1 && d[32] != 2;
+		fail = d[o] != 1 && d[o] != 2;
 		wifitxdone(ctlr->wifi, b, d[3] + q->sent[i], fail);
 		q->sent[i] = 0;
 		if(fail)
@@ -4082,23 +4103,124 @@ aggempty(void *arg)
 }
 
 static char*
-aggclose(Ctlr *ctlr)
+aggsetup7000(Ctlr *ctlr, int on, int ssn, int win)
 {
-	char *err;
-	TXQ *q;
+	uchar c[12];
+
+	memset(c, 0, sizeof(c));
+	c[1] = ctlr->bss.id;
+	c[3] = Aggqid;
+	if(on){
+		c[4] = 1;		/* enable */
+		c[5] = 1;		/* aggregate */
+		c[6] = 1;		/* fifo for best effort */
+		c[7] = win;
+		put16(c+8, ssn);
+	}
+	return cmd(ctlr, 29, c, sizeof(c));
+}
+
+/* let tid 0 use the batch queue, or no longer */
+static char*
+aggstation7000(Ctlr *ctlr, int on)
+{
+	uchar c[48];
+
+	memset(c, 0, sizeof(c));
+	put16(c+2, on ? 0xffff & ~1 : 0xffff);
+	c[17] = 1<<7 | 1<<1;		/* set queues, disabled tids */
+	put32(c+40, 1<<Aggqid | 1<<0);
+	return updatestation7000(ctlr, c);
+}
+
+/* have the card give up on what is queued, or no longer */
+static char*
+aggdrain7000(Ctlr *ctlr, int on)
+{
+	uchar c[48];
+
+	memset(c, 0, sizeof(c));
+	put32(c+20, on ? Htsta7000Drain : 0);
+	put32(c+24, Htsta7000Drain);
+	return updatestation7000(ctlr, c);
+}
+
+static int
+aggwait(Ctlr *ctlr, TXQ *q)
+{
 	int i;
 
-	q = &ctlr->agg;
-	if(!q->open)
-		return nil;
-
-	/* what isn't sent by then is lost */
 	for(i = 0; i < 10 && q->n != 0 && !ctlr->broken; i++){
 		if(!waserror()){
 			tsleep(&up->sleep, aggempty, q, 10);
 			poperror();
 		}
 	}
+	return q->n == 0;
+}
+
+static char*
+aggclose7000(Ctlr *ctlr, TXQ *q)
+{
+	char *err;
+
+	err = nil;
+	if(!aggwait(ctlr, q)){
+		if((err = aggdrain7000(ctlr, 1)) == nil){
+			aggwait(ctlr, q);
+			err = aggdrain7000(ctlr, 0);
+		}
+	}
+	if(err == nil && (err = aggstation7000(ctlr, 0)) == nil)
+		err = aggsetup7000(ctlr, 0, 0, 0);
+	ilock(ctlr);
+	aggfree(ctlr, q->ssn + q->n);
+	q->open = 0;
+	iunlock(ctlr);
+	return err;
+}
+
+static char*
+aggopen7000(Ctlr *ctlr, TXQ *q, int ssn, int win)
+{
+	char *err;
+
+	/*
+	 * the scheduler gets stuck when its pointer moves by a
+	 * multiple of 64: wait for the next frame.
+	 */
+	if(q->i != ssn && ((ssn - q->i) & 0x3f) == 0)
+		return nil;
+
+	ilock(ctlr);
+	q->n = 0;
+	q->ssn = ssn;
+	q->i = ssn % Ntx;
+	csr32w(ctlr, HbusTargWptr, Aggqid<<8 | q->i);
+	iunlock(ctlr);
+
+	if((err = aggsetup7000(ctlr, 1, ssn, win)) != nil
+	|| (err = aggstation7000(ctlr, 1)) != nil)
+		return err;
+	q->open = 1;
+	return nil;
+}
+
+static char*
+aggclose(Ctlr *ctlr)
+{
+	char *err;
+	TXQ *q;
+
+	q = &ctlr->agg;
+	if(!q->open)
+		return nil;
+
+	if(ctlr->family >= 7000)
+		return aggclose7000(ctlr, q);
+
+	/* what isn't sent by then is lost */
+	aggwait(ctlr, q);
 
 	ilock(ctlr);
 	q->open = 0;
@@ -4132,6 +4254,9 @@ aggopen(Ctlr *ctlr, int ssn, int win)
 	u32int v;
 	TXQ *q;
 	int i;
+
+	if(ctlr->family >= 7000)
+		return aggopen7000(ctlr, &ctlr->agg, ssn, win);
 
 	/* let tid 0 through */
 	memset(c, 0, sizeof(c));
@@ -4212,8 +4337,17 @@ aggready(Ctlr *ctlr, Wnode *wn, Block *b)
 		return err;
 	if(wn->txba.win == 0)
 		return nil;
-	if((err = aggopen(ctlr, seq, wn->txba.win)) != nil)
-		return err;
+	if((err = aggopen(ctlr, seq, wn->txba.win)) != nil){
+		if(ctlr->family < 7000 || ctlr->broken)
+			return err;
+		/* go on without */
+		print("#l%d: iwl: can't open block-ack queue: %s\n", ctlr->edev->ctlrno, err);
+		ctlr->ht.txba = 0;
+		wn->txba.win = 0;
+		return nil;
+	}
+	if(!q->open)
+		return nil;
 	if(q->token == wn->txba.token){
 		/* not the first time in this session: some frames were lost */
 		ilock(ctlr);
@@ -4329,7 +4463,10 @@ qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block)
 	if(q == &ctlr->agg){
 		q->sent[q->i] = 0;
 		/* length on air: with crc and delimiter */
-		aggsched(ctlr, q->i, ctlr->bss.id<<12 | get16(data) + 8);
+		size = get16(data) + 8;
+		if(ctlr->family >= 7000 && (ctlr->fw->flags & UcodeFlagDwords) != 0)
+			size = (size+3)/4;
+		aggsched(ctlr, q->i, size);
 	}
 	coherence();
 
@@ -4411,6 +4548,10 @@ rxoff7000(Ether *edev, Ctlr *ctlr)
 	char *err;
 	int i;
 
+	if((err = aggclose(ctlr)) != nil){
+		print("can't close block-ack queue: %s\n", err);
+		return err;
+	}
 	for(i = 0; i < nelem(ctlr->tx); i++)
 		if((err = flushq(ctlr, i)) != nil){
 			print("can't flush queue %d: %s\n", i, err);
@@ -4783,7 +4924,7 @@ Broken:
 		if(ctlr->lqmcs != wn->mcs && setlinkq(ctlr, wn) != nil)
 			goto Broken;
 		flags |= TFlagLinkq;
-		if(ctlr->family < 7000 && (w->fc[0] & 0xfc) == 0x88){
+		if((w->fc[0] & 0xfc) == 0x88){
 			if(aggready(ctlr, wn, b) != nil)
 				goto Broken;
 			if(ctlr->agg.open)
@@ -4985,8 +5126,7 @@ sethtcaps(Ctlr *ctlr)
 		h->ntx = 1;	/* two streams need the choice of two antennas */
 	h->pairs = ctlr->pairs;
 	h->rxba = iwlrxba;
-	if(ctlr->family < 7000)
-		h->txba = Naggwin;
+	h->txba = Naggwin;
 	ctlr->wifi->ht = h;
 }
 
@@ -5177,6 +5317,10 @@ receive(Ctlr *ctlr)
 			if(ctlr->family >= 7000){
 				if(len <= 36)
 					break;
+				if(qid == Aggqid){
+					aggdone(ctlr, idx, d, len);
+					break;
+				}
 				if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88){
 					/* QoS data, sent by the rate table */
 					wifitxdone(ctlr->wifi, bb, d[3], d[36] != 1 && d[36] != 2);
@@ -5360,8 +5504,7 @@ receive(Ctlr *ctlr)
 			wifiiq(ctlr->wifi, b);
 			break;
 		case 197:	/* rx compressed ba */
-			if(ctlr->family < 7000)
-				aggack(ctlr, d, len);
+			aggack(ctlr, d, len);
 			break;
 		}
 		freeblist(bb);

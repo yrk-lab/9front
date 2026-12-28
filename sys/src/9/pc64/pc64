@@ -100,7 +100,7 @@ link
 	pmmc		pci
 
 	virglcheck	virgltri
-	igfxtri
+	igfxtri		igfx6 igfx9
 	igfxvid		mfxavc
 	i915tri
 
