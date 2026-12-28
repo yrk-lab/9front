@@ -556,8 +556,8 @@ does, from three sources, the Y, Cb and Cr planes.
 .I U
 and
 .I v
-are in the coordinates of the Y plane.
-All three have the same
+are in the coordinates of the Y plane;
+the others count from their own
 .IR r.min .
 The twelve args are three rows, for red, green and blue, of
 .IR a0 ,
@@ -569,6 +569,10 @@ the color is
 .IR a0 \(muY+ a1 \(muCb+ a2 \(muCr+
 .IR a3 ,
 all from 0 to 255.
+.I Yuvdraw
+sends this: a rectangle at whole pixels, with its matrices exactly,
+is drawn by the faster code of
+.BR V .
 .RE
 .IP
 The whole message is checked before anything is drawn.

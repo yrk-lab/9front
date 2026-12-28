@@ -1212,10 +1212,11 @@ to scale bilinearly and not take the nearest sample.
 .IP
 The picture is opaque.
 The
-.B clipr
-and
 .B repl
-of the three images are ignored, and none may be a window.
+of the three images is ignored; none may be a window, or have
+a
+.B clipr
+that cuts it.
 The draw device refuses other images, flags or an empty
 .I sr
 by failing the next flush.

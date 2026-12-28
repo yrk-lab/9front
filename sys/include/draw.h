@@ -341,6 +341,7 @@ struct Display
 	int		basedpi;	/* the screen's: its first monitor's */
 	int		vblankfd;	/* -1 before the first waitvblank */
 	int		subpix;	/* the order of its stripes: 0 (not known), Subrgb, Subbgr */
+	Image		*yuvprog[4];	/* yuvdraw's, by matrix, once it has wanted them */
 };
 
 struct Vblank
