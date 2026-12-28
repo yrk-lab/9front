@@ -95,13 +95,13 @@ struct Textwin{
 	int sel0, sel1;			/* selection */
 	Point *loc, *eloc;		/* ul corners of visible runes (+1 more at end!) */
 	Image *b;			/* bitmap the text is drawn in */
-	Rectangle r;			/* rectangle the text is drawn in */
+	Rectangle all;			/* rectangle the text is drawn in */
+	Rectangle r;			/* rectangle it is laid out in, less a margin for overhang */
 	Font *font;			/* font text is drawn in */
 	int hgt;			/* same as font->height */
 	int tabstop;			/* tab settings are every tabstop pixels */
 	int mintab;			/* the minimum size of a tab */
 };
-#define	TWBLEED	4	/* room left of a textwin, where letters may reach */
 Textwin *twnew(Image *, Font *, Rune *, int);
 void twfree(Textwin *);
 void twhilite(Textwin *, int, int, int);

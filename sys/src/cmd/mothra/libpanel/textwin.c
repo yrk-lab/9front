@@ -154,7 +154,8 @@ static void tw_paint(Textwin *t, Point ul, Point ur){
 		if(y==ul.y) r.min.x=ul.x;
 		if(y==ur.y && ur.x<r.max.x) r.max.x=ur.x;
 		if(r.min.x<r.max.x){
-			if(r.min.x==t->r.min.x) r.min.x-=TWBLEED;
+			if(r.min.x==t->r.min.x) r.min.x=t->all.min.x;
+			if(r.max.x==t->r.max.x) r.max.x=t->all.max.x;
 			pl_clr(t->b, r);
 			tw_drawline(t, t->top+i, t->top+e, r);
 		}
@@ -178,7 +179,7 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 	int y;
 	if(tw_before(t, ur, ul)){ swap=ul; ul=ur; ur=swap;}
 	y=ul.y+t->hgt;
-	if(y>t->r.max.y) y=t->r.max.y;
+	if(y>t->r.max.y) return;	/* that line isn't shown */
 	if(ul.y==ur.y)
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	else{
@@ -187,7 +188,7 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 		pl_highlight(t->b, Rpt(ul, Pt(t->r.max.x, ur.y)));
 		ul=Pt(t->r.min.x, ur.y);
 		y=ur.y+t->hgt;
-		if(y>t->r.max.y) y=t->r.max.y;
+		if(y>t->r.max.y) return;	/* that line isn't shown */
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	}
 }
@@ -271,7 +272,7 @@ void tw_clrend(Textwin *t){
 	y=ul.y+t->hgt;
 	if(y>t->r.max.y) y=t->r.max.y;
 	tw_paint(t, ul, Pt(t->r.max.x, ul.y));
-	pl_clr(t->b, Rpt(Pt(t->r.min.x-TWBLEED, y), t->r.max));
+	pl_clr(t->b, Rpt(Pt(t->all.min.x, y), t->all.max));
 }
 /*
  * Move part of a line of text, truncating the source or padding
@@ -417,9 +418,9 @@ void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 	if(1 || t->bot<=r0+nins){	/* no useful text on screen below r0 */
 		if(r0<=t->top)	/* no useful text above, either */
 			t->top=r0;
-		t->bot=tw_setloc(t, r0, nlen, t->loc[r0-t->top]);
 		/* from where the ink of the first, old or new, can reach */
-		ul=t->loc[r0-t->top];
+		ul=t->loc[r0-t->top];	/* the new one may wrap, never the reverse */
+		t->bot=tw_setloc(t, r0, nlen, ul);
 		ul.x-=t->hgt;
 		if(ul.x<t->r.min.x) ul.x=t->r.min.x;
 		tw_paint(t, ul, t->loc[t->bot-t->top]);
@@ -441,6 +442,13 @@ void twscroll(Textwin *t, int top){
 	tw_clrend(t);
 }
 void twreshape(Textwin *t, Rectangle r){
+	int m;
+	t->all=r;
+	m=(stringwidth(t->font, "m")+1)/2;	/* no letter reaches farther */
+	if(r.max.x-r.min.x>4*m){
+		r.min.x+=m;
+		r.max.x-=m;
+	}
 	t->r=r;
 	t->bot=tw_setloc(t, t->top, t->etext-t->text, t->r.min);
 	tw_draw(t, t->top, t->bot);
@@ -478,6 +486,7 @@ void twfree(Textwin *t){
  */
 void twmove(Textwin *t, Point d){
 	Point *lp;
+	t->all = rectaddpt(t->all, d);
 	t->r = rectaddpt(t->r, d);
 	for(lp=t->loc; lp<t->eloc; lp++)
 		*lp = addpt(*lp, d);

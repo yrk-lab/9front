@@ -33,7 +33,6 @@ struct Edit{
 void pl_drawedit(Panel *p){
 	Edit *ep;
 	Panel *sb;
-	Rectangle r;
 	ep=p->data;
 	if(ep->t==0){
 		ep->t=twnew(p->b, font, ep->text, ep->ntext);
@@ -43,10 +42,7 @@ void pl_drawedit(Panel *p){
 		}
 	}
 	ep->t->b=p->b;
-	r=p->r;
-	pl_clr(p->b, r);
-	r.min.x+=TWBLEED;
-	twreshape(ep->t, r);
+	twreshape(ep->t, p->r);
 	twhilite(ep->t, ep->sel0, ep->sel1, 1);
 	sb=p->yscroller;
 	if(sb && sb->setscrollbar)
