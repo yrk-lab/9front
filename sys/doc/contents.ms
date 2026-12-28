@@ -173,6 +173,8 @@
 .Au "Joseph F. Ossanna and Brian W. Kernighan
 .Co updated
 .De "The old warhorse, updated for Unicode characters.
+.Ti 0 md/md "Writing Plan 9 Documents in Markdown
+.De "Papers and manual pages from Markdown, with tables, equations, diagrams and pictures.
 .bp
 .Ti 373 spin "Using SPIN
 .Au "Gerard Holzmann

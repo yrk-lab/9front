@@ -1,0 +1,17 @@
+</sys/doc/fonts
+
+all:V: md.ps md.pdf
+
+md.ms:D:	md.md fig1.png
+	md -ms md.md >$target
+
+md.ps:D:	md.ms
+	{echo $FONTS; cat md.ms} | pic | tbl | eqn | troff -ms | lp -dstdout >$target
+	../cleanps $target
+
+md.html:D:	md.md fig1.png
+	md -h md.md >$target
+
+%.pdf:D: %.ps
+	cat ../docfonts $stem.ps >_$stem.ps
+	ps2pdf _$stem.ps $stem.pdf && rm -f _$stem.ps
