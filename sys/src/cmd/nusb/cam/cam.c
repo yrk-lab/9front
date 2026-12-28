@@ -7,6 +7,7 @@
 #include <bio.h>
 #include "usb.h"
 #include "uvc.h"
+#include "planes.h"
 #include "dat.h"
 #include "fns.h"
 
@@ -16,6 +17,9 @@ Cam *cams;
 int nunit;
 VCUnit **unit;
 Iface **unitif;
+
+int uvcver;
+QLock ctllock;
 
 int debug;
 
@@ -34,16 +38,61 @@ getframedesc(Cam *c, int i, int j, Format **fp, VSUncompressedFrame **gp)
 	return 0;
 }
 
+/* YUY2's GUID; the other uncompressed formats are not for us */
+static uchar yuy2[16] = {
+	0x59, 0x55, 0x59, 0x32, 0x00, 0x00, 0x10, 0x00,
+	0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+};
+
+static Format*
+addformat(Cam *c, int i)
+{
+	Format *f;
+
+	if(i >= c->nformat){
+		c->format = realloc(c->format, (i + 1) * sizeof(void *));
+		if(c->format == nil)
+			sysfatal("realloc: %r");
+		memset(c->format + c->nformat, 0, (i + 1 - c->nformat) * sizeof(void *));
+		c->nformat = i + 1;
+	}
+	f = emallocz(sizeof(Format), 1);
+	c->format[i] = f;
+	if(c->pc.bFormatIndex == 0)
+		c->pc.bFormatIndex = i;
+	return f;
+}
+
+static void
+addframe(Format *f, VSUncompressedFrame *g)
+{
+	int i, n;
+
+	/* a range is three intervals */
+	n = g->bLength < 26 ? 0 : g->bFrameIntervalType == 0 ? 3 : g->bFrameIntervalType;
+	if(n == 0 || g->bLength < 26+4*n)
+		return;
+	i = g->bFrameIndex;
+	if(i >= f->nframe){
+		f->frame = realloc(f->frame, (i + 1) * sizeof(void *));
+		if(f->frame == nil)
+			sysfatal("realloc: %r");
+		memset(f->frame + f->nframe, 0, (i + 1 - f->nframe) * sizeof(void *));
+		f->nframe = i + 1;
+	}
+	f->frame[i] = g;
+}
+
 static void
 parsevcdesc(Dev *dev, Desc *d)
 {
 	VCDescriptor *vdp;
+	VSUncompressedFormat *u;
 	static Cam *cam;
 	static Format *format;
 	int i;
-	Format *f;
-	
-	if(d == nil) return;
+
+	if(d == nil || d->iface == nil) return;
 	vdp = (VCDescriptor *) &d->data;
 	if(vdp->bDescriptorType != 0x24) return;
 	if(Class(d->iface->csp) != CC_VIDEO) return;
@@ -56,38 +105,50 @@ parsevcdesc(Dev *dev, Desc *d)
 			cam->dev = dev;
 			cam->iface = d->iface;
 			cam->hdr = (VSInputHeader *) vdp;
+			cam->work.l = cam->idle.l = &cam->qulock;
 			cam->next = cams;
 			cams = cam;
 			break;
 		case VS_FORMAT_UNCOMPRESSED:
-			if(cam == nil) return;
-			f = emallocz(sizeof(Format), 1);
-			f->desc = (void*)vdp;
-			i = f->desc->bFormatIndex;
-			if(i >= cam->nformat){
-				cam->format = realloc(cam->format, (i + 1) * sizeof(void *));
-				memset(cam->format + cam->nformat, 0, (i - cam->nformat) * sizeof(void *));
-				cam->nformat = i + 1;
-			}
-			cam->format[i] = f;
-			if(format == nil) cam->pc.bFormatIndex = i;
-			format = f;
+			format = nil;
+			u = (VSUncompressedFormat*)vdp;
+			if(cam == nil || u->bLength < 27 || memcmp(u->guidFormat, yuy2, sizeof yuy2) != 0)
+				break;
+			format = addformat(cam, u->bFormatIndex);
+			strcpy(format->name, "YUY2");
+			format->bpp = u->bBitsPerPixel;
+			format->defframe = u->bDefaultFrameIndex;
+			break;
+		case VS_FORMAT_MJPEG:
+			format = nil;
+			if(cam == nil || vdp->bLength < 11)
+				break;
+			format = addformat(cam, ((VSMJPEGFormat*)vdp)->bFormatIndex);
+			strcpy(format->name, "MJPG");
+			format->mjpeg = 1;
+			format->defframe = ((VSMJPEGFormat*)vdp)->bDefaultFrameIndex;
+			break;
+		case VS_FORMAT_MPEG2TS:
+		case VS_FORMAT_DV:
+		case VS_FORMAT_FRAME_BASED:
+		case VS_FORMAT_STREAM_BASED:
+		case VS_FORMAT_H264:
+		case VS_FORMAT_VP8:
+			format = nil;
 			break;
 		case VS_FRAME_UNCOMPRESSED:
-			if(cam == nil || cam->nformat == 0) return;
-			f = format;
-			i = ((VSUncompressedFrame*)vdp)->bFrameIndex;
-			if(i >= f->nframe){
-				f->frame = realloc(f->frame, (i + 1) * sizeof(void *));
-				memset(f->frame + f->nframe, 0, (i - f->nframe) * sizeof(void *));
-				f->nframe = i + 1;
-			}
-			f->frame[i] = (void*)vdp;
+		case VS_FRAME_MJPEG:
+			if(format != nil)
+				addframe(format, (VSUncompressedFrame*)vdp);
 			break;
 		}
 		break;
 	case SC_VIDEOCONTROL:
 		switch(vdp->bDescriptorSubtype){
+		case VC_HEADER:
+			if(vdp->bLength >= 5)
+				uvcver = GET2(((VCHeader*)vdp)->bcdUVC);
+			break;
 		case VC_INPUT_TERMINAL:
 		case VC_OUTPUT_TERMINAL:
 		case VC_SELECTOR_UNIT:
@@ -98,8 +159,8 @@ parsevcdesc(Dev *dev, Desc *d)
 			if(i >= nunit){
 				unit = realloc(unit, (i + 1) * sizeof(void *));
 				unitif = realloc(unitif, (i + 1) * sizeof(Iface *));
-				memset(unit + nunit, 0, (i - nunit) * sizeof(void *)); 
-				memset(unitif + nunit, 0, (i - nunit) * sizeof(void *));
+				memset(unit + nunit, 0, (i + 1 - nunit) * sizeof(void *));
+				memset(unitif + nunit, 0, (i + 1 - nunit) * sizeof(void *));
 				nunit = i + 1;
 			}
 			unit[i] = (void*)vdp;
@@ -115,6 +176,7 @@ createfiles(File *root, char *devname, Cam *c)
 {
 	char buf[512];
 	File *d;
+	int i;
 	
 	snprint(buf, sizeof(buf), "cam%s.%d", devname, c->iface->id);
 	d = createfile(root, buf, user, DMDIR|0555, c);
@@ -122,6 +184,12 @@ createfiles(File *root, char *devname, Cam *c)
 	c->formatsfile = createfile(d, "formats", user, 0444, c);
 	c->videofile = createfile(d, "video", user, 0444, c);
 	c->framefile = createfile(d, "frame", user, 0444, c);
+	c->yuvfile = createfile(d, "yuv", user, 0444, c);
+	for(i = 0; i < c->nformat; i++)
+		if(c->format[i] != nil && c->format[i]->mjpeg){
+			c->mjpegfile = createfile(d, "mjpeg", user, 0444, c);
+			break;
+		}
 	c->descfile = createfile(d, "desc", user, 0444, c);
 }
 
@@ -132,17 +200,17 @@ formatread(Cam *c)
 	Fmt fmt;
 	Format *f;
 	VSUncompressedFrame *g;
-	char buf[5];
 	
 	fmtstrinit(&fmt);
 	for(i = 0; i < c->nformat; i++){
 		f = c->format[i];
 		if(f == nil) continue;
-		memcpy(buf, f->desc->guidFormat, 4);
-		buf[4] = 0;
 		for(j = 0; j < f->nframe; j++){
 			if((g = f->frame[j]) == nil) continue;
-			fmtprint(&fmt, "%dx%dx%d-%s ", GET2(g->wWidth), GET2(g->wHeight), f->desc->bBitsPerPixel, buf);
+			fmtprint(&fmt, "%dx%d", GET2(g->wWidth), GET2(g->wHeight));
+			if(f->bpp != 0)
+				fmtprint(&fmt, "x%d", f->bpp);
+			fmtprint(&fmt, "-%s ", f->name);
 			if(g->bFrameIntervalType == 0)
 				fmtprint(&fmt, "%.2f-%.2f\n", 10e6 / (u32int)GET4(g->dwFrameInterval[0]), 10e6 / (u32int)GET4(g->dwFrameInterval[1]));
 			else
@@ -200,6 +268,26 @@ strread(Req *req, char *str, int len)
 	req->fid->aux = rs;
 }
 
+/* the kind of frames that f gives, or -1 */
+static int
+framekind(File *f)
+{
+	Cam *c;
+
+	if(f == nil || f->aux == nil)
+		return -1;
+	c = f->aux;
+	if(f == c->videofile)
+		return Kvideo;
+	if(f == c->framefile)
+		return Kframe;
+	if(f == c->yuvfile)
+		return Kyuv;
+	if(f == c->mjpegfile)
+		return Kmjpeg;
+	return -1;
+}
+
 static void
 fsread(Req *req)
 {
@@ -213,17 +301,19 @@ fsread(Req *req)
 	}
 	f = req->fid->file;
 	c = f->aux;
+	if(framekind(f) >= 0){
+		videoread(req, c);
+		return;
+	}
 	if(req->fid->aux == nil || req->ifcall.offset == 0)
 		if(f == c->formatsfile)
 			strread(req, formatread(c), -1);
-		else if(f == c->ctlfile)
+		else if(f == c->ctlfile){
+			qlock(&ctllock);
 			strread(req, ctlread(c), -1);
-		else if(f == c->descfile)
+			qunlock(&ctllock);
+		}else if(f == c->descfile)
 			strread(req, descread(c), -1);
-		else if(f == c->videofile || f == c->framefile){
-			videoread(req, c, 1);
-			return;
-		}
 	if((rs = req->fid->aux) == nil){
 		respond(req, "the front fell off");
 		return;
@@ -255,7 +345,10 @@ err:		respond(req, "the front fell off");
 	memcpy(s, req->ifcall.data, n);
 	s[n] = 0;
 	werrstr("invalid argument");
-	if(ctlwrite(c, s) < 0)
+	qlock(&ctllock);
+	n = ctlwrite(c, s);
+	qunlock(&ctllock);
+	if(n < 0)
 		responderror(req);
 	else{
 		req->ofcall.count = req->ifcall.count;
@@ -276,15 +369,14 @@ fsdestroyfid(Fid *fid)
 		free(rs->buf);
 		free(rs);
 	}
-	if(fid->file != nil && fid->file->aux != nil && (fid->file == ((Cam*)fid->file->aux)->videofile || fid->file == ((Cam*)fid->file->aux)->framefile))
+	if(framekind(fid->file) >= 0)
 		videoclose(fid->file->aux);
 }
 
 static void
 fsopen(Req *req)
 {
-	File *f;
-	Cam *c;
+	int kind;
 
 	if((req->ofcall.qid.type & QTDIR) != 0){
 		respond(req, nil);
@@ -294,20 +386,18 @@ fsopen(Req *req)
 		respond(req, "the front fell off");
 		return;
 	}
-	f = req->fid->file;
-	c = f->aux;
-	if(f == c->videofile || f == c->framefile)
-		if(videoopen(c, f == c->framefile) < 0){
-			responderror(req);
-			return;
-		}
+	kind = framekind(req->fid->file);
+	if(kind >= 0 && videoopen(req->fid->file->aux, kind) < 0){
+		responderror(req);
+		return;
+	}
 	respond(req, nil);
 }
 
 static void
 fsflush(Req *req)
 {
-	if(req->oldreq->fid->file != nil && req->oldreq->fid->file->aux != nil && (((Cam*)req->oldreq->fid->file->aux)->videofile == req->oldreq->fid->file || ((Cam*)req->oldreq->fid->file->aux)->framefile == req->oldreq->fid->file))
+	if(req->oldreq->ifcall.type == Tread && framekind(req->oldreq->fid->file) >= 0)
 		videoflush(req->oldreq, req->oldreq->fid->file->aux);
 	respond(req, nil);
 }
@@ -335,6 +425,8 @@ threadmain(int argc, char* argv[])
 	Usbdev *ud;
 	char buf[512];
 	Cam *c;
+	Format *f;
+	VSUncompressedFrame *g;
 
 	ARGBEGIN{
 	case 'd':
@@ -353,12 +445,14 @@ threadmain(int argc, char* argv[])
 		parsevcdesc(d, ud->ddesc[i]);
 	if(cams == nil)
 		sysfatal("no input streams");
-	for(c = cams; c != nil; c = c->next)
-		if(c->nformat > 0){
-			c->pc.bFrameIndex = c->format[c->pc.bFormatIndex]->desc->bDefaultFrameIndex;
-			if(c->pc.bFrameIndex < c->format[c->pc.bFormatIndex]->nframe && c->format[c->pc.bFormatIndex]->frame[c->pc.bFrameIndex] != nil)
-				PUT4(c->pc.dwFrameInterval, GET4(c->format[c->pc.bFormatIndex]->frame[c->pc.bFrameIndex]->dwDefaultFrameInterval));
-		}
+	for(c = cams; c != nil; c = c->next){
+		if(c->nformat == 0)
+			continue;
+		f = c->format[c->pc.bFormatIndex];
+		c->pc.bFrameIndex = f->defframe;
+		if(getframedesc(c, c->pc.bFormatIndex, c->pc.bFrameIndex, nil, &g) == 0)
+			PUT4(c->pc.dwFrameInterval, GET4(g->dwDefaultFrameInterval));
+	}
 	fs.tree = alloctree(user, "usb", DMDIR|0555, nil);
 	for(c = cams; c != nil; c = c->next)
 		createfiles(fs.tree->root, d->hname, c);

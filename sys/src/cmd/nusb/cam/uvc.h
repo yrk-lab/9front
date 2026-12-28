@@ -8,7 +8,7 @@ typedef struct VCHeader {
 	uchar bLength;
 	uchar bDescriptorType;
 	uchar bDescriptorSubtype;
-	uchar bNumFormats;
+	uchar bcdUVC[2];
 	uchar wTotalLength[2];
 	uchar dwClockFrequency[4];
 	uchar bInCollection;
@@ -161,6 +161,21 @@ typedef struct VSUncompressedFormat {
 	uchar bCopyProtect;
 } VSUncompressedFormat;
 
+typedef struct VSMJPEGFormat {
+	uchar bLength;
+	uchar bDescriptorType;
+	uchar bDescriptorSubtype;
+	uchar bFormatIndex;
+	uchar bNumFrameDescriptors;
+	uchar bmFlags;
+	uchar bDefaultFrameIndex;
+	uchar bAspectRatioX;
+	uchar bAspectRatioY;
+	uchar bmInterlaceFlags;
+	uchar bCopyProtect;
+} VSMJPEGFormat;
+
+/* MJPEG's frames have the same */
 typedef struct VSUncompressedFrame {
 	uchar bLength;
 	uchar bDescriptorType;
@@ -203,6 +218,7 @@ typedef struct ProbeControl {
 	uchar bPreferedVersion;
 	uchar bMinVersion;
 	uchar bMaxVersion;
+	uchar bUsage;
 	uchar bBitDepthLuma;
 	uchar bmSettings;
 	uchar bMaxNumberOfRefFramesPlus1;
