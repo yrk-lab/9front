@@ -1727,10 +1727,12 @@ itemclick(Mouse *m)
  *	load	add temp, drop mem	a graph, by stats(1)'s name
  *	theme	dark, light, toggle
  *	displays	mirror, extend [left|right|above|below], only, panel
+ *	brightness	up [n], down [n], set n
  *	volume	up [n], down [n], set n, mute, unmute, toggle, panel
  */
 char *baritems[] = {
 	[Bbattery]	"battery",
+	[Bbrightness]	"brightness",
 	[Bclock]	"clock",
 	[Bdisplays]	"displays",
 	[Blayout]	"layout",
@@ -1791,6 +1793,9 @@ itemread(int i)
 	case Bdisplays:
 		free(fmtstrflush(&f));
 		return dispread();
+	case Bbrightness:
+		free(fmtstrflush(&f));
+		return lightread();
 	case Bvolume:
 		free(fmtstrflush(&f));
 		return volread();
@@ -1821,6 +1826,10 @@ itemwrite(int i, char *s)
 		if(nf != 1 && nf != 2)
 			return "bad displays control";
 		return dispwrite(f[0], nf > 1? f[1] : nil);
+	case Bbrightness:
+		if(nf > 2)
+			return "bad brightness control";
+		return lightwrite(f, nf);
 	case Bvolume:
 		if(nf > 2)
 			return "bad volume control";

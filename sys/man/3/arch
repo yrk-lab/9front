@@ -10,6 +10,7 @@ arch \- architecture-specific information and control
 .B /dev/cputype
 .B /dev/cputemp
 .B /dev/ec
+.B /dev/ecevent
 .B /dev/ioalloc
 .B /dev/iob
 .B /dev/iol
@@ -112,6 +113,14 @@ Known commands include
 and
 .LR pge .
 .
+.PP
+.I Ec
+holds the 256 registers of the embedded controller, where there is one.
+A read of
+.I ecevent
+waits for the controller's next event, such as a special key or the lid,
+and returns its number as two hexadecimal digits and a newline.
+Each event goes to one reader.
 .PP
 Reads from
 .I ioalloc

@@ -381,6 +381,7 @@ char	*themes[];
 enum	/* the bar's items as files */
 {
 	Bbattery,
+	Bbrightness,
 	Bclock,
 	Bdisplays,
 	Blayout,
@@ -417,6 +418,7 @@ enum
 	Cbardel,	/* Delete on the bar: the graph, desktop or space under the pointer goes */
 	Cdisplays,	/* Super-P: the displays panel */
 	Cvolshow,	/* the level under the volume item, after a change */
+	Clightshow,	/* the panel's light there, after a change */
 	Cvolhide,	/* that gone */
 	Cvolpanel,	/* the volume panel */
 	Cinput,	/* the current window went: another */

@@ -4,6 +4,7 @@
 #include <thread.h>
 #include <9p.h>
 #include <aml.h>
+#include <keyboard.h>
 
 typedef struct Batstat Batstat;
 typedef struct Bat Bat;
@@ -71,6 +72,11 @@ struct FACP {
 
 	ulong slpa;
 	ulong slpb;
+
+	ulong smicmd;
+	int acpienable;
+	ulong pm1sts;
+	ulong pm1en;
 };
 
 enum {
@@ -80,11 +86,13 @@ enum {
 	Battery,
 	Pmctl,
 
+	PWRBTN = 0x0100,
+	SCI_EN = 0x0001,
 	SLP_EN = 0x2000,
 	SLP_TM = 0x1c00,
 };
 
-static int ec, mem, iofd[5], nbats, ntherms;
+static int ec, mem, iofd[5], nbats, ntherms, brightkeys;
 static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
@@ -212,8 +220,10 @@ enumtp(void *dot, void *)
 		return 1;
 
 	switch((uint)amlint(r) >> 8){
-	case 1:
 	case 2:
+		brightkeys = 1;
+		break;
+	case 1:
 		break;
 	default:
 		return 1;
@@ -546,6 +556,126 @@ fswrite(Req *r)
 	respond(r, nil);
 }
 
+/*
+ * Until the system takes over with ACPI mode, the firmware picks up
+ * the embedded controller's events itself.
+ */
+static int
+acpimode(void)
+{
+	uchar b[2];
+	int i;
+
+	if(!facp.ok || facp.pm1aspace != IoSpace)
+		return -1;
+	for(i = 0; i < 100; i++){
+		if(pread(iofd[2], b, 2, facp.pm1a) != 2)
+			return -1;
+		if(b[0] & SCI_EN)
+			return 0;
+		if(i == 0){
+			if(facp.smicmd == 0 || facp.acpienable == 0)
+				return -1;
+			b[0] = facp.acpienable;
+			if(pwrite(iofd[1], b, 1, facp.smicmd) != 1)
+				return -1;
+		}
+		sleep(10);
+	}
+	return -1;
+}
+
+static void
+sendkey(int fd, Rune r)
+{
+	char buf[16];
+	int n;
+
+	/* down and up */
+	n = snprint(buf, sizeof(buf), "r%C", r) + 1;
+	write(fd, buf, n);
+	buf[0] = 'R';
+	write(fd, buf, n);
+}
+
+/*
+ * Thinkpads since about 2016 (version 2 of their hot key interface)
+ * report the brightness keys as events of the embedded controller,
+ * not as scan codes: make keys of them.
+ */
+static void
+ecproc(void *a)
+{
+	char buf[16];
+	int fd, kfd, n;
+
+	threadsetname("ecproc");
+	kfd = (int)(uintptr)a;
+	if((fd = open("/dev/ecevent", OREAD)) < 0
+	&& (fd = open("#P/ecevent", OREAD)) < 0)
+		threadexits(nil);
+	while((n = read(fd, buf, sizeof(buf)-1)) > 0){
+		buf[n] = 0;
+		switch(strtol(buf, nil, 16)){
+		case 0x14:
+			sendkey(kfd, Kbrtup);
+			break;
+		case 0x15:
+			sendkey(kfd, Kbrtdn);
+			break;
+		}
+	}
+	threadexits(nil);
+}
+
+/*
+ * In ACPI mode the power button only sets a status bit: make a key
+ * of that too.  A one written clears the bit.  Some machines set it
+ * only while the button is enabled.
+ */
+static void
+powerproc(void *a)
+{
+	uchar b[2];
+	int kfd, first;
+
+	threadsetname("powerproc");
+	kfd = (int)(uintptr)a;
+	if(facp.pm1en != facp.pm1sts && pread(iofd[2], b, 2, facp.pm1en) == 2){
+		b[1] |= PWRBTN>>8;
+		pwrite(iofd[2], b, 2, facp.pm1en);
+	}
+	for(first = 1; pread(iofd[2], b, 2, facp.pm1sts) == 2; first = 0){
+		if(b[1] & PWRBTN>>8){
+			b[0] = 0;
+			b[1] = PWRBTN>>8;
+			if(pwrite(iofd[2], b, 2, facp.pm1sts) != 2)
+				break;
+			/* what was there at the start is an old press */
+			if(!first)
+				sendkey(kfd, Kpower);
+		}
+		sleep(250);
+	}
+	threadexits(nil);
+}
+
+static void
+buttons(void)
+{
+	int fd;
+
+	if((fd = open("/dev/kbdin", OWRITE)) < 0)
+		return;
+	if(acpimode() < 0){
+		close(fd);
+		return;
+	}
+	proccreate(ecproc, (void*)(uintptr)fd, 8192);
+	if(facp.pm1sts != 0)
+		proccreate(powerproc, (void*)(uintptr)fd, 8192);
+}
+
 static void
 usage(void)
 {
@@ -633,6 +763,10 @@ threadmain(int argc, char **argv)
 			amlload(t->data, l);
 		}else if(memcmp("FACP", t->sig, 4) == 0){
 			facp.ok = 1;
+			facp.pm1sts = get32(((uchar*)t) + 56);
+			facp.pm1en = facp.pm1sts + *(((uchar*)t) + 88)/2;
+			facp.smicmd = get32(((uchar*)t) + 48);
+			facp.acpienable = *(((uchar*)t) + 52);
 			if(t->rev >= 3) {
 				/* try the ACPI 2.0 method */
 				facp.pm1aspace = *(((uchar*)t) + 172);
@@ -704,6 +838,9 @@ threadmain(int argc, char **argv)
 	if(ntherms > 0)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
+
+	if(brightkeys)
+		buttons();
 
 	threadpostmountsrv(&fs, srv, mtpt, MAFTER);
 	threadexits(nil);

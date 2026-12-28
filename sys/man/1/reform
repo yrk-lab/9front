@@ -176,6 +176,23 @@ the decrement and increment keys.
 acts on the volume and mute keys of any keyboard and works with any
 .IR audio (3)
 driver, so other machines with such keys can run it too.
+The brightness keys, where there is no
+.BR /dev/light ,
+set the
+.B brightness
+of
+.B /dev/vgactl
+(see
+.IR vga (3)).
+Under
+.I riva
+they go to its
+.BR /dev/wsys/bar/brightness/ctl ,
+which shows the change.
+The power button, where it comes as a key, as
+.IR acpi (8)
+makes one on newer Thinkpads, runs
+.IR fshalt (8).
 Where the driver has no mute switch of its own,
 mute sets the volume to 0 and unmute (or a volume key)
 brings back the old level.

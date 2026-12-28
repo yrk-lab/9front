@@ -63,16 +63,16 @@ setvol(int v[2])
 }
 
 /*
- * riva's volume item, if there is one: it keeps the level and the
- * mute, and shows a change
+ * an item of riva's bar, volume or brightness, if there is one: it
+ * makes the change and shows it, and keeps the level when muted
  */
 static int
-rivavol(char *fmt, ...)
+rivaitem(char *file, char *fmt, ...)
 {
 	va_list arg;
 	int f, n;
 
-	if((f = open("/dev/wsys/bar/volume/ctl", OWRITE)) < 0)
+	if((f = open(file, OWRITE)) < 0)
 		return 0;
 	va_start(arg, fmt);
 	n = vfprint(f, fmt, arg);
@@ -86,7 +86,7 @@ stepvol(int d)
 {
 	int v[2];
 
-	if(rivavol("%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
+	if(rivaitem("/dev/wsys/bar/volume/ctl", "%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
 		return;
 
 	if(getvol(v) < 0)
@@ -106,7 +106,7 @@ togglemute(void)
 {
 	int v[2];
 
-	if(rivavol("toggle"))
+	if(rivaitem("/dev/wsys/bar/volume/ctl", "toggle"))
 		return;
 	/* audio drivers with a mute switch of their own */
 	if(fprint(actl, "master toggle") > 0)
@@ -123,6 +123,61 @@ togglemute(void)
 		unmute[1] = v[1];
 		v[0] = v[1] = 0;
 		setvol(v);
+	}
+}
+
+/*
+ * the panel's light by d percent: /dev/light, or where there is none
+ * the display driver's brightness, which takes 1 to 100
+ */
+static void
+steplight(int d)
+{
+	char b[1024], *p;
+	int f, n;
+
+	if(light >= 0){
+		fprint(light, "lcd %+d", d);
+		return;
+	}
+	if(rivaitem("/dev/wsys/bar/brightness/ctl", "%s %d", d < 0 ? "down" : "up", d < 0 ? -d : d))
+		return;
+	if((f = open("/dev/vgactl", ORDWR)) < 0 && (f = open("#v/vgactl", ORDWR)) < 0)
+		return;
+	if((n = pread(f, b, sizeof(b)-1, 0)) > 0){
+		b[n] = 0;
+		if((p = strstr(b, "\nbrightness ")) != nil){
+			n = atoi(p+12) + d;
+			if(n < 1)
+				n = 1;
+			if(n > 100)
+				n = 100;
+			fprint(f, "brightness %d", n);
+		}
+	}
+	close(f);
+}
+
+/*
+ * the power button: a clean end, once
+ */
+static void
+poweroff(void)
+{
+	static int done;
+
+	if(done)
+		return;
+	done = 1;
+	switch(rfork(RFPROC|RFFDG|RFNOTEG|RFNOWAIT)){
+	case 0:
+		dup(open("/dev/null", OREAD), 0);
+		dup(open("/dev/cons", OWRITE), 1);
+		dup(1, 2);
+		execl("/bin/rc", "rc", "/rc/bin/fshalt", nil);
+		exits("exec");
+	case -1:
+		done = 0;
 	}
 }
 
@@ -148,9 +203,11 @@ process(char *s)
 
 		if(skip = (*s == 'c')){
 			if(r == Kbrtdn)
-				fprint(light, "lcd %+d", -lightstep);
+				steplight(-lightstep);
 			else if(r == Kbrtup)
-				fprint(light, "lcd %+d", lightstep);
+				steplight(lightstep);
+			else if(r == Kpower)
+				poweroff();
 			else if(r == Kmute)
 				togglemute();
 			else if(r == Ksbwd)

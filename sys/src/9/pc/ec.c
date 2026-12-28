@@ -113,6 +113,51 @@ out:
 	return r;
 }
 
+/*
+ * the number of the event the controller has waiting, 0 if none.
+ */
+static int
+ecquery(void)
+{
+	int r;
+
+	r = 0;
+	lock(&ec);
+	if((ecrr(EC_SC) & SCI_EVT) == 0)
+		goto out;
+	if(ecwait(IBF, 0))
+		goto out;
+	ecwr(EC_SC, QR_EC);
+	if(ecwait(OBF, OBF))
+		goto out;
+	r = ecrr(EC_DATA);
+	ecwait(OBF, 0);
+out:
+	unlock(&ec);
+	return r;
+}
+
+/*
+ * wait for the next event and return its number in hex.  The
+ * controller's interrupt is a general purpose event of ACPI, which
+ * nothing here takes, so look at the status port, and only while
+ * someone reads.  Outside ACPI mode the firmware gets there first.
+ */
+static long
+eceventread(Chan*, void *a, long n, vlong)
+{
+	char buf[8];
+	int q;
+
+	while((q = ecquery()) == 0)
+		tsleep(&up->sleep, return0, nil, 100);
+	snprint(buf, sizeof(buf), "%.2x\n", q);
+	if(n > 3)
+		n = 3;
+	memmove(a, buf, n);
+	return n;
+}
+
 static long
 ecarchread(Chan*, void *a, long n, vlong off)
 {
@@ -169,6 +214,7 @@ ecinit(int cmdport, int dataport)
 	unlock(&ec);
 
 	addarchfile("ec", 0660, ecarchread, ecarchwrite);
+	addarchfile("ecevent", 0440, eceventread, nil);
 
 	return 0;
 }
