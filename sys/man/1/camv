@@ -27,7 +27,9 @@ The middle mouse button menu shows and allows editing the current picture settin
 While it lists resolution, format and framerate per second,
 those must be set manually before starting
 .IR camv (1).
-One can quit the program from the right mouse button menu.
+To quit, type
+.B q
+or Del, or use the right mouse button menu.
 .SH EXAMPLES
 Show the only camera at 1280x720:
 .IP

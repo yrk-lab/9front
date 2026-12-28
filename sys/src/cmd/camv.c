@@ -366,6 +366,14 @@ restart:
 void
 threadmain(int argc, char **argv)
 {
+	Rune r;
+	enum { AMOUSE, AKEY, AEND };
+	Alt a[] = {
+		[AMOUSE] {nil, nil, CHANRCV},
+		[AKEY] {nil, &r, CHANRCV},
+		[AEND] {nil, nil, CHANEND},
+	};
+
 	ARGBEGIN {
 	default: usage();
 	} ARGEND;
@@ -386,7 +394,20 @@ threadmain(int argc, char **argv)
 	proccreate(videoproc, nil, mainstacksize);
 	flushimage(display, 1);
 	unlockdisplay(display);
-	while(recv(mc->c, &mc->Mouse) >= 0){
+	a[AMOUSE].c = mc->c;
+	a[AMOUSE].v = &mc->Mouse;
+	a[AKEY].c = kc->c;
+	for(;;){
+		switch(alt(a)){
+		case AKEY:
+			if(r == 'q' || r == Kdel)
+				threadexitsall(nil);
+			continue;
+		case AMOUSE:
+			break;
+		default:
+			threadexitsall("alt");
+		}
 		if(mc->buttons == 0)
 			continue;
 		rlockdisplay(display);
