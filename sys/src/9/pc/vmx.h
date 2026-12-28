@@ -1,6 +1,6 @@
 /*
  * vmx(3): what devvmx.c and its back ends share.  A back end drives one
- * vendor's virtualization: vmxvtx.c is Intel's VT-x.
+ * vendor's virtualization: vmxvtx.c is Intel's VT-x, vmxsvm.c AMD's SVM.
  */
 typedef struct VmxMach VmxMach;
 typedef struct Vmx Vmx;
@@ -37,7 +37,7 @@ struct VmMem {
 };
 
 struct VmxMach {
-	uchar hw[4096]; /* the back end's; has to be at the start for alignment */
+	uchar hw[2*4096]; /* the back end's; has to be at the start for alignment */
 	QLock;
 	int vms;
 	Vmx *active;
