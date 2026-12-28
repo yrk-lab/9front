@@ -217,10 +217,14 @@ struct Gcn {
 	ulong	scratch;	/* a page for what must point somewhere */
 	ulong	work;		/* from here on, gcntri.c's */
 
-	uvlong	fence;		/* card address of 64 bits, seq; then the card's clock */
+	uvlong	fence;		/* card address of a page: seq, then the jobs' times */
 	ulong	wp;		/* next word in the ring */
 	u32int	seq;
 	int	on;
+
+	u32int	counted;	/* the last job whose time is in busy */
+	uvlong	lastend;	/* when it ended, by the card's clock */
+	uvlong	busy;		/* ticks of the card's clock that jobs took */
 };
 extern Gcn gc;
 
@@ -248,6 +252,7 @@ u32int	gcvrd(uvlong);		/* 4 bytes of card memory, by offset, that the CPU reache
 void	gcvwr(uvlong, u32int);
 void	gcvwrite(uvlong, void*, ulong);
 u32int	gcseq(void);		/* the last job done */
+uvlong	gctime(ulong);		/* 8 bytes of the page at gc.fence */
 int	gcnon(void);		/* the engine started, if it can be */
 void	gcnpages(void);		/* what the table always maps */
 void	gcnhang(char*);		/* started again after a hang, all jobs over */
@@ -268,7 +273,9 @@ void	gcemit(u32int);
 void	gcemitn(u32int*, int);
 int	gcroom(int);
 void	gckick(void);
+void	gcbegin(void);
 u32int	gcfence(void);
+uvlong	gcbusyus(void);
 int	gcwait(u32int, int);
 void	gccopy(uvlong, uvlong, ulong, int);
 void	gcfill(uvlong, u32int, ulong);

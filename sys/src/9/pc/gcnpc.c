@@ -22,6 +22,7 @@ extern int (*gputri)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
 extern int gpuleft(char*);
 extern int hwaccel;
+extern uvlong (*gpubusy)(void);
 extern int gpu2d;
 extern VGAcur vgagcncur;
 
@@ -95,6 +96,12 @@ u32int
 gcseq(void)
 {
 	return *(volatile u32int*)pg.seq;
+}
+
+uvlong
+gctime(ulong o)
+{
+	return *(volatile uvlong*)((uchar*)pg.seq + o);
 }
 
 /* n bytes of memory at a, where the card sees them */
@@ -326,6 +333,13 @@ gcn2d(Memdrawparam *par)
 	return otherdraw != nil ? otherdraw(par) : 0;
 }
 
+/* vgactl's gpubusy; the last jobs count when the next one is sent */
+static uvlong
+gcnbusy(void)
+{
+	return pg.init > 0 ? gcbusyus() : 0;
+}
+
 /* gpushow: the screen's r, where the card has its pixels */
 static int
 gcnshow(VGAscr *scr, Rectangle r)
@@ -345,5 +359,6 @@ gcnpclink(void)
 	otherdraw = gpudraw;
 	gpudraw = gcn2d;
 	gpushow = gcnshow;
+	gpubusy = gcnbusy;
 	gpucur = &vgagcncur;
 }

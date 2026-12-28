@@ -338,7 +338,7 @@ gcroom(int n)
 	int us;
 
 	for(us = 0; us < 2000000; us += 10){
-		if(((gcrd(CpRb0rptr) - gc.wp - 1) & (gc.nring-1)) >= n+16)
+		if(((gcrd(CpRb0rptr) - gc.wp - 1) & (gc.nring-1)) >= n+64)
 			return 0;
 		microdelay(10);
 	}
@@ -357,14 +357,82 @@ gckick(void)
 }
 
 /*
+ * Each job's beginning and end by the card's clock, for how busy it is:
+ * two 64-bit times for each of the last Njob, after the jobs' number.
+ */
+enum {
+	Njob	= 128,
+	Times	= 64,
+};
+#define	TIMES(seq)	(Times + ((seq)&(Njob-1))*16)
+
+/* value: 1 the 32 bits of v, 3 the clock; event 20 empties caches too, 40 doesn't */
+static void
+eop(int event, uvlong a, int value, u32int v)
+{
+	gcemit(PKT(Peop, 5));
+	gcemit(5<<8 | event);
+	gcemit(a);
+	gcemit(a>>32 & 0xff | value<<29);
+	gcemit(v);
+	gcemit(0);
+}
+
+/* the job that gcfence ends begins, when those before are done */
+void
+gcbegin(void)
+{
+	eop(40, gc.fence + TIMES(gc.seq+1 != 0 ? gc.seq+1 : 1), 3, 0);
+}
+
+/* add the times of the jobs that ended */
+static void
+count(void)
+{
+	uvlong b, e;
+	u32int s, done;
+
+	done = gcseq();
+	if((int)(done - gc.counted) > Njob-32)
+		gc.counted = done - (Njob-32);	/* older ones may be written over */
+	for(s = gc.counted; (int)(done - s) > 0;){
+		if(++s == 0)
+			continue;
+		b = gctime(TIMES(s));
+		e = gctime(TIMES(s)+8);
+		if(b < gc.lastend)
+			b = gc.lastend;
+		if(e > b){
+			gc.busy += e - b;
+			gc.lastend = e;
+		}
+	}
+	gc.counted = done;
+}
+
+/* microseconds the engine worked, up to the jobs seen done at the last one's end */
+uvlong
+gcbusyus(void)
+{
+	static ulong khz;
+
+	if(khz == 0){
+		khz = 27000;
+		if(gcrd(ClkpinCntl2) & 1<<8)
+			khz = 10000;
+		else if(gcrd(ClkpinCntl) & 1<<1)
+			khz /= 4;
+	}
+	return gc.busy*1000/khz;
+}
+
+/*
  * After all before it: caches written back, those that read emptied,
- * then the number of the job and the time into memory.
+ * then the time and the number of the job into memory.
  */
 u32int
 gcfence(void)
 {
-	uvlong a;
-
 	gcemit(PKT(Psetconf, 2));
 	gcemit((CpCoher2-CONF)/4);
 	gcemit(0);
@@ -373,21 +441,11 @@ gcfence(void)
 	gcemit(0xffffffff);
 	gcemit(0);
 	gcemit(10);
-	a = gc.fence;
-	gcemit(PKT(Peop, 5));		/* the clock first */
-	gcemit(5<<8 | 20);
-	gcemit(a+8);
-	gcemit((a+8)>>32 & 0xff | 3<<29);
-	gcemit(0);
-	gcemit(0);
 	if(++gc.seq == 0)
 		gc.seq = 1;
-	gcemit(PKT(Peop, 5));
-	gcemit(5<<8 | 20);
-	gcemit(a);
-	gcemit(a>>32 & 0xff | 1<<29);
-	gcemit(gc.seq);
-	gcemit(0);
+	eop(20, gc.fence + TIMES(gc.seq)+8, 3, 0);
+	eop(20, gc.fence, 1, gc.seq);
+	count();
 	return gc.seq;
 }
 
@@ -483,7 +541,10 @@ cpstart(void)
 		gcndump("no answer");
 		return -1;
 	}
-	if(gcwait((gcfence(), gckick(), gc.seq), 100) < 0){
+	gcbegin();
+	gcfence();
+	gckick();
+	if(gcwait(gc.seq, 100) < 0){
 		gcndump("no fence");
 		return -1;
 	}
@@ -503,7 +564,7 @@ gcnstart(Fw *f)
 		return 0;
 	mcinit();
 	engineinit();
-	gc.seq = gcseq();
+	gc.seq = gc.counted = gcseq();
 	rlcstart(&f[Frlc]);
 	cphalt();
 	cpload(&f[Fpfp], CpPfpaddr, CpPfpdata);

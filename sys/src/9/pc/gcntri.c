@@ -201,9 +201,18 @@ room(int n)
 }
 
 static void
+openjob(void)
+{
+	if(gt.open)
+		return;
+	gt.open = 1;
+	gcbegin();
+}
+
+static void
 use(Img *v)
 {
-	gt.open = 1;
+	openjob();
 	v->seq = thisjob();
 }
 
@@ -333,7 +342,7 @@ xfer(Img *v, Rectangle r, int up)
 		return 0;
 	if(room(Drawroom) < 0)
 		return -1;
-	gt.open = 1;
+	openjob();
 	if(gt.synced != gt.op)
 		sync();
 	n = 0;
@@ -1149,7 +1158,7 @@ drawv(Call *c, float *g, int n)
 	gcvwrite(a, tab, sizeof tab);
 	gcvwrite(a+Tabsz, g, n*Vsize);
 
-	gt.open = 1;
+	openjob();
 	if(!gt.set)
 		common();
 	a += gc.base;
@@ -1232,7 +1241,7 @@ bring(Img **v, int n)
 		if(v[i] != nil && (long)(v[i]->drew - gt.synced) > 0)
 			stale = 1;
 	if(stale){
-		gt.open = 1;
+		openjob();
 		sync();
 	}
 	gt.op++;
