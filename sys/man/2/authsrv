@@ -158,7 +158,7 @@ struct Nvrsafe
 If
 .IR nvramfs (4)
 is running, the information is in its file
-.BR /mnt/nvram/nvram .
+.BR /mnt/tpm/nvram .
 Otherwise,
 on Sparc, MIPS, and SGI machines this information is
 in non-volatile ram, accessible in the file

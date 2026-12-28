@@ -371,8 +371,8 @@ main(int argc, char **argv)
 	int pflag;
 
 	pflag = 0;
-	srv = "nvram";
-	mtpt = "/mnt/nvram";
+	srv = "tpm";
+	mtpt = "/mnt/tpm";
 	ARGBEGIN{
 	case 'D':
 		chatty9p++;

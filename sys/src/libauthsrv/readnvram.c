@@ -171,12 +171,12 @@ findnvram(Nvrwhere *locp)
 {
 	int fd;
 
-	fd = open("/mnt/nvram/nvram", ORDWR|OCEXEC);
+	fd = open("/mnt/tpm/nvram", ORDWR|OCEXEC);
 	if(fd < 0){
 		finddev(locp);
 		return;
 	}
-	nvrfile = "/mnt/nvram/nvram";
+	nvrfile = "/mnt/tpm/nvram";
 	locp->fd = fd;
 	locp->safelen = sizeof(Nvrsafe);
 	locp->safeoff = 0;

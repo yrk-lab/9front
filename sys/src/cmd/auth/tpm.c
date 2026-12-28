@@ -6,7 +6,7 @@
 #include <libc.h>
 #include <authsrv.h>
 
-char ctl[] = "/mnt/nvram/ctl";
+char ctl[] = "/mnt/tpm/ctl";
 
 void
 usage(void)

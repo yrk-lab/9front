@@ -115,7 +115,7 @@ fn main{
 		unmount '#I' /net >[2]/dev/null
 
 		# the nvram, for a tpm to seal
-		if(test -e '#T/tpm' && test -x /bin/auth/nvramfs && ! test -e /srv/nvram){
+		if(test -e '#T/tpm' && test -x /bin/auth/nvramfs && ! test -e /srv/tpm){
 			x=auth/nvramfs
 			if(~ $service cpu)
 				x=($x -p)

@@ -32,11 +32,11 @@ of the machine that wrote it can open it.
 It posts itself as
 .BI /srv/ srv
 (default
-.BR nvram )
+.BR tpm )
 and mounts itself on
 .I mtpt
 (default
-.BR /mnt/nvram ).
+.BR /mnt/tpm ).
 Only the user who started it, the host owner, can read the files:
 .TP
 .B nvram
@@ -104,7 +104,7 @@ A machine whose chip can't be used needs that to store its keys.
 .SH BUGS
 Once the pin is given, every process of the host owner
 that can open
-.B /srv/nvram
+.B /srv/tpm
 can read the keys.
 .PP
 Without a pin, whoever has the whole machine
