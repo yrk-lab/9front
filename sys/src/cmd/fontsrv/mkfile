@@ -1,0 +1,25 @@
+# fontsrv(4): a copy, in src, of the fontsrv port of plan9port's,
+# kept on its own at $REPO; built and installed from there.
+# mk vendor takes $BRANCH of $REPO afresh into src, its commit in
+# src/VENDORED; commit the change.
+
+REPO=https://github.com/yrk-lab/fontsrv
+BRANCH=next
+
+all install installall clean nuke:V:
+	@{ cd src && mk $target }
+
+vendor:V:
+	@{
+		rfork e
+		t=/tmp/fontsrv.$pid
+		git/clone -b $BRANCH $REPO $t || exit clone
+		h=`{cd $t && git/query HEAD} || exit query
+		rm -rf $t/.git
+		rm -rf src
+		mkdir src
+		dircp $t src
+		echo $h >src/VENDORED
+		rm -rf $t
+		echo fontsrv $BRANCH $h
+	}
