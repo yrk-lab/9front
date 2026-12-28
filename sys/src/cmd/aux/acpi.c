@@ -85,6 +85,7 @@ enum {
 	Temp = 1,
 	Battery,
 	Pmctl,
+	Light,
 
 	PWRBTN = 0x0100,
 	SCI_EN = 0x0001,
@@ -97,6 +98,8 @@ static char *uid = "pm", *units[] = {"mW", "mA"};
 static Therm therms[16];
 static Bat bats[4];
 static void *bccs, *bcss;
+static void *lightlevel, *lightup, *lightdown;
+static int brighter = 0x14, darker = 0x15;	/* the brightness keys' events */
 static FACP facp;
 
 static int
@@ -112,7 +115,52 @@ enumec(void *dot, void *)
 	p = amlwalk(dot, "^_REG");
 	if(p != nil)
 		amleval(p, "ii", 0x3, 1, nil);
+
+	/*
+	 * Fujitsu-Siemens: the controller sets the light by its BRLV,
+	 * 0 the brightest and 9 the darkest, which these methods step.
+	 */
+	if((lightlevel = amlwalk(dot, "^BRLV")) != nil
+	&& (lightdown = amlwalk(dot, "^_Q90")) != nil
+	&& (lightup = amlwalk(dot, "^_Q91")) != nil){
+		brighter = 0x91;
+		darker = 0x90;
+		brightkeys = 1;
+	}else
+		lightlevel = nil;
 	return 1;
+}
+
+static int
+getlight(void)
+{
+	/* the name's field, and what is in it */
+	return 100 - 10*amlint(amlval(amlval(lightlevel)));
+}
+
+/* percent, or by how much with a sign: at least a level then */
+static void
+setlight(char *s)
+{
+	int n, v, w;
+
+	v = getlight()/10;
+	n = atoi(s);
+	if(*s == '+' || *s == '-'){
+		w = n/10;
+		if(w == 0 && n != 0)
+			w = n > 0 ? 1 : -1;
+		w += v;
+	}else
+		w = (n+5)/10;
+	if(w < 1)
+		w = 1;
+	if(w > 10)
+		w = 10;
+	for(; v < w; v++)
+		amleval(lightup, "", nil);
+	for(; v > w; v--)
+		amleval(lightdown, "", nil);
 }
 
 static int
@@ -597,6 +645,8 @@ fsread(Req *r)
 			batteryread(s, e);
 		else if(aux == (void*)Pmctl)
 			pmctlread(s, e);
+		else if(aux == (void*)Light)
+			snprint(msg, sizeof(msg), "lcd %d\n", getlight());
 	}
 
 	readstr(r, msg);
@@ -630,6 +680,12 @@ fswrite(Req *r)
 			respond(r, "invalid ctl message");
 			return;
 		}
+	}else if(aux == (void*)Light){
+		if(nf != 2 || strcmp(f[0], "lcd") != 0){
+			respond(r, "invalid ctl message");
+			return;
+		}
+		setlight(f[1]);
 	}
 	r->ofcall.count = r->ifcall.count;
 	respond(r, nil);
@@ -667,14 +723,11 @@ ecproc(void *a)
 		threadexits(nil);
 	while((n = read(fd, buf, sizeof(buf)-1)) > 0){
 		buf[n] = 0;
-		switch(strtol(buf, nil, 16)){
-		case 0x14:
+		n = strtol(buf, nil, 16);
+		if(n == brighter)
 			sendkey(kfd, Kbrtup);
-			break;
-		case 0x15:
+		else if(n == darker)
 			sendkey(kfd, Kbrtdn);
-			break;
-		}
 	}
 	threadexits(nil);
 }
@@ -904,6 +957,8 @@ threadmain(int argc, char **argv)
 	if(ntherms > 0)
 		createfile(fs.tree->root, "cputemp", uid, 0444, (void*)Temp);
 	createfile(fs.tree->root, "pmctl", uid, 0666, (void*)Pmctl);
+	if(lightlevel != nil)
+		createfile(fs.tree->root, "light", uid, 0666, (void*)Light);
 
 	if(brightkeys || powerkey || lightwait)
 		proccreate(buttonproc, nil, 8192);
