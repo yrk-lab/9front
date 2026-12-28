@@ -121,6 +121,7 @@ devvga.$O:			../port/video.h
 vgavesa.$O:			/386/include/ureg.h
 vgavirtio.$O:			virtiogpu.h virgl.h ../port/virtio10.h
 virgltri.$O:			virgl.h
+devvmx.$O vmxvtx.$O:		vmx.h
 devfloppy.$O: 			floppy.h
 mp.$O:				apbootstrap.i
 apic.$O archmp.$O mp.$O:	mp.h
