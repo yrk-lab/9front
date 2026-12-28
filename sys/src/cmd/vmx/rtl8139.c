@@ -42,7 +42,6 @@ enum {
 	/* Isr, Imr */
 	Rok = 0x0001,
 	Tok = 0x0004,
-	Rxovw = 0x0010,
 
 	/* Tsd */
 	Own = 0x2000,
@@ -76,6 +75,7 @@ enum {
 typedef struct Rtl Rtl;
 struct Rtl {
 	QLock;
+	Rendez room;	/* the receive ring may have room again */
 	PCIDev *pci;
 	int fd;
 	uchar mac[6];
@@ -87,6 +87,7 @@ struct Rtl {
 	int eemode, eetick, eeaddr, eesk, eedo;
 	u16int eein, eeout;
 	uintptr mmio;
+	int intr;	/* what rtlirq last asked for */
 };
 
 static Rtl *rtls[8];
@@ -122,10 +123,30 @@ rtlirq_(void *a)
 	pciirq(d->pci, (GET16(d->r, Isr) & GET16(d->r, Imr)) != 0);
 }
 
+/*
+ * Is the interrupt line to change?  Called with d locked; when it returns
+ * 1, call sendnotif(rtlirq_, d), which looks at the registers again, so
+ * the last one of several gets it right.  Most packets find the
+ * line up already and need no switch to the main proc.
+ */
+static int
+intrchange(Rtl *d)
+{
+	int s;
+
+	s = (GET16(d->r, Isr) & GET16(d->r, Imr)) != 0;
+	if(s == d->intr)
+		return 0;
+	d->intr = s;
+	return 1;
+}
+
+/* from the guest's accesses, with d locked: these run in the exit proc */
 static void
 rtlirq(Rtl *d)
 {
-	sendnotif(rtlirq_, d);
+	if(intrchange(d))
+		sendnotif(rtlirq_, d);
 }
 
 static int
@@ -227,7 +248,11 @@ rxput(Rtl *d, int off, uchar *b, int n)
 	}
 }
 
-/* put a packet into the receive ring; does it call for an interrupt? */
+/*
+ * Put a packet into the receive ring; -1 if there is no room for it now.
+ * A real card drops it then, but to the guest's TCP a loss means a slow
+ * network, and here the packets can wait in the ethernet's queue.
+ */
 static int
 rtlrx(Rtl *d, uchar *b, int n)
 {
@@ -263,11 +288,8 @@ rtlrx(Rtl *d, uchar *b, int n)
 	size = rxsize(d);
 	used = (d->cbr - ((GET16(d->r, Capr) + 16 & 0xffff) % size) + size) % size;
 	need = n + 8 + 3 & ~3;
-	if(need >= size - used){
-		PUT16(d->r, Isr, GET16(d->r, Isr) | Rxovw);
-		PUT32(d->r, Mpc, GET32(d->r, Mpc) + 1);
-		return 1;
-	}
+	if(need >= size - used)
+		return -1;
 	vmdebug("rtl8139: rx %d bytes at %#ux", n, d->cbr);
 	PUT16(hdr, 0, st | Rxsok);
 	PUT16(hdr, 2, n + 4);
@@ -279,7 +301,7 @@ rtlrx(Rtl *d, uchar *b, int n)
 	d->cbr = (d->cbr + need) % size;
 	d->r[Cr] &= ~Bufe;
 	PUT16(d->r, Isr, GET16(d->r, Isr) | Rok);
-	return 1;
+	return 0;
 }
 
 static void
@@ -300,10 +322,12 @@ rtlrproc(void *a)
 		if(n < 14)
 			continue;
 		qlock(d);
-		irq = rtlrx(d, buf, n);
+		while(rtlrx(d, buf, n) < 0)
+			rsleep(&d->room);
+		irq = intrchange(d);
 		qunlock(d);
 		if(irq)
-			rtlirq(d);
+			sendnotif(rtlirq_, d);	/* not with d locked */
 	}
 }
 
@@ -464,6 +488,8 @@ rtlio(int isin, u16int port, u32int val, int sz, void *a)
 				rtltx(d, i);
 		if(port < Capr + 2 && port + sz > Capr || port < Cr + 1 && port + sz > Cr)
 			setbufe(d);
+		if(port < Rcr + 4 && port + sz > Rbstart)
+			rwakeup(&d->room);
 		if(port < Isr + 2 && port + sz > Imr)
 			rtlirq(d);
 	}
@@ -513,6 +539,7 @@ mkrtl8139(char *net)
 		werrstr("rtl8139: no hdr! backend");
 		return -1;
 	}
+	d->room.l = d;
 	d->ee[0] = 0x8129;
 	d->ee[1] = 0x10ec;
 	d->ee[2] = 0x8139;

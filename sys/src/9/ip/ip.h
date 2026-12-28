@@ -736,6 +736,7 @@ extern Medium*	ipfindmedium(char *name);
 extern void	addipmedium(Medium *med);
 extern void	ipifcoput(Ipifc *ifc, Block *bp, int version, uchar *ip, Routehint *rh);
 extern int	ipforme(Fs*, uchar *addr);
+extern int	ipaccept(Fs*, Ipifc*, uchar *addr);
 extern Ipifc*	findipifc(Fs*, uchar *local, uchar *remote, int type);
 extern Ipifc*	findipifcdev(Fs *f, char *dev);
 extern Ipifc*	findipifcstr(Fs *f, char *s);
