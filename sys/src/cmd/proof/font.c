@@ -5,13 +5,12 @@
 #include <bio.h>
 #include "proof.h"
 
-char	fname[NFONT][20];	/* font names */
-char lastload[NFONT][20];	/* last file name prefix loaded for this font */
+char	*fname[NFONT];		/* font names: prefixes from the map */
 Font	*fonttab[NFONT][NSIZE];	/* pointers to fonts */
 int	fmap[NFONT];		/* what map to use with this font */
 
 static void	loadfont(int, int);
-static void	fontlookup(int, char *);
+static int	fontlookup(char *);
 static void	buildxheight(Biobuf*);
 static void	buildmap(Biobuf*);
 static void	buildtroff(char *);
@@ -114,6 +113,20 @@ static int log2[] = {
 	-1, -1, -1, -1, -1, -1, -1, 4 /* BUG */, -1, -1, -1, -1, -1, -1, -1, 5
 };
 
+/*
+ * a prefix that is a full path is a font of fontsrv(4), which has
+ * every size: opened for an em of so many pixels
+ */
+static Font*
+openscaled(char *prefix, double em)
+{
+	char file[256];
+
+	/* fontsrv takes an inch to be 96 pixels; ours have the dpi in them */
+	snprint(file, sizeof file, "%s/%da/font", prefix, (int)(em*72/96 + 0.5));
+	return openfontdpi(display, file, DefaultDPI, display->subpix);
+}
+
 static void
 loadfont(int n, int s)
 {
@@ -123,12 +136,15 @@ loadfont(int n, int s)
 	Subfont *f;
 	Font *ff;
 
-	try[0] = fname[n];
+	if (fname[n] && fname[n][0] == '/')
+		if (fonttab[n][s] = openscaled(fname[n], s*ppi/72))
+			return;
+	try[0] = fname[n] ? fname[n] : "";
 	for (t = 0; t < 3; t++){
-		i = s * mag * charmap[fmap[n]].xheight/0.72;	/* a pixel is 0.72 points */
+		i = s * ppi * charmap[fmap[n]].xheight/72;
 		if (i < MINSIZE)
 			i = MINSIZE;
-		dprint(2, "size %d, i %d, mag %g\n", s, i, mag);
+		dprint(2, "size %d, i %d, ppi %g\n", s, i, ppi);
 		for(; i >= MINSIZE; i--){
 			/* if .font file exists, take that */
 			snprint(file, sizeof file, "%s/%s%d.font",
@@ -167,28 +183,34 @@ loadfont(int n, int s)
 	exits("no font");
 }
 
+static void
+freefonts(int n)
+{
+	int i;
+
+	for (i = 0; i < NSIZE; i++)
+		if (fonttab[n][i]){
+			freefont(fonttab[n][i]);
+			fonttab[n][i] = 0;
+		}
+}
+
 void
 loadfontname(int n, char *s)
 {
 	int i;
-	Font *f, *g = 0;
 
-	if (strcmp(s, fname[n]) == 0)
+	if (fname[n] && eq(s, fontmap[pos2fontmap[n]].troffname))
 		return;
-	if(fname[n] && fname[n][0]){
-		if(lastload[n] && strcmp(lastload[n], fname[n]) == 0)
-			return;
-		strcpy(lastload[n], fname[n]);
-	}
-	fontlookup(n, s);
-	for (i = 0; i < NSIZE; i++)
-		if (f = fonttab[n][i]){
-			if (f != g) {
-				freefont(f);
-				g = f;
-			}
-			fonttab[n][i] = 0;
-		}
+	if ((i = fontlookup(s)) < 0)
+		return;		/* god help us if this font isn't there */
+	freefonts(n);
+	fname[n] = fontmap[i].prefix;
+	fmap[n] = fontmap[i].map;
+	pos2fontmap[n] = i;
+	if (eq(s, "S"))
+		specfont = n;
+	dprint(2, "font %d %s is %s\n", n, s, fname[n]);
 }
 
 void
@@ -197,7 +219,7 @@ allfree(void)
 	int i;
 
 	for (i=0; i<NFONT; i++)
-		loadfontname(i, "??");
+		freefonts(i);
 }
 
 
@@ -312,22 +334,25 @@ buildtroff(char *buf)	/* map troff names into bitmap filenames */
 	nfontmap++;
 }
 
-static void
-fontlookup(int n, char *s)	/* map troff name of s into position n */
+static int
+fontlookup(char *s)	/* find troff name s: from fontsrv if it has the font, else the first */
 {
-	int i;
+	int i, first;
+	Font *f;
 
-	for(i = 0; i < nfontmap; i++)
-		if (eq(s, fontmap[i].troffname)) {
-			strcpy(fname[n], fontmap[i].prefix);
-			fmap[n] = fontmap[i].map;
-			pos2fontmap[n] = i;
-			if (eq(s, "S"))
-				specfont = n;
-			dprint(2, "font %d %s is %s\n", n, s, fname[n]);
-			return;
-		}
-	/* god help us if this font isn't there */
+	first = -1;
+	for(i = 0; i < nfontmap; i++){
+		if (!eq(s, fontmap[i].troffname))
+			continue;
+		if (fontmap[i].prefix[0] == '/'){
+			if ((f = openscaled(fontmap[i].prefix, 16)) != 0){
+				freefont(f);
+				return i;
+			}
+		}else if (first < 0)
+			first = i;
+	}
+	return first;
 }
 
 
