@@ -3288,41 +3288,23 @@ static char*
 setbindingquotas(Ctlr *ctlr, int bindid)
 {
 	uchar c[4*(4*4)], *p;
-	int i, v2;
+	int i;
 
 	/* else the firmware shares out the time itself */
 	if((ctlr->fw->capa[1] & UcodeCapQuota) != 0)
 		return nil;
 
-	v2 = (ctlr->fw->api[1] & UcodeApiQuota2) != 0;
-
-	i = 0;
-	p = c;
-
-	if(bindid != -1){
-		put32(p, bindid);
+	/* all the time for the first of four bindings, or for none */
+	memset(p = c, 0, sizeof(c));
+	for(i = 0; i < 4; i++){
+		put32(p, i == 0 ? bindid : -1);
 		p += 4;
-		put32(p, 128);
+		if(i == 0 && bindid != -1)
+			put32(p, 128);
 		p += 4;
-		put32(p, 0);
-		p += 4;
-		if(v2){
-			put32(p, 0);	/* low latency */
-			p += 4;
-		}
-		i++;
-	}
-	for(; i < 4; i++){
-		put32(p, -1);
-		p += 4;
-		put32(p, 0);
-		p += 4;
-		put32(p, 0);
-		p += 4;
-		if(v2){
-			put32(p, 0);
-			p += 4;
-		}
+		p += 4;		/* longest time, 0 for any */
+		if((ctlr->fw->api[1] & UcodeApiQuota2) != 0)
+			p += 4;	/* low latency */
 	}
 
 	return cmd(ctlr, 44, c, p - c);
@@ -4071,17 +4053,16 @@ aggfree(Ctlr *ctlr, int ssn)
 	wakeup(q);
 }
 
-/* tx done for the batch queue, called ilocked */
+/* tx done for the batch queue, status of the frames at d+o; called ilocked */
 static void
-aggdone(Ctlr *ctlr, int i, uchar *d, int len)
+aggdone(Ctlr *ctlr, int i, uchar *d, int len, int o)
 {
-	int n, ssn, fail, o;
+	int n, ssn, fail;
 	Block *b;
 	TXQ *q;
 
 	q = &ctlr->agg;
 	n = d[0];
-	o = ctlr->family >= 7000 ? 36 : 32;	/* status of the frames */
 	if(!q->open || n == 0 || len < o+n*4+4)
 		return;
 	if(n > 1){
@@ -5298,7 +5279,7 @@ receive(Ctlr *ctlr)
 	dmaflush(0, rx->s, Rstatsize);
 	hw = get16(rx->s);
 	for(hw %= Nrx; rx->i != hw; rx->i = (rx->i + 1) % Nrx){
-		int type, flags, idx, qid, len;
+		int type, flags, idx, qid, len, o, fail;
 
 		b = rx->b[rx->i];
 		if(b == nil)
@@ -5334,39 +5315,24 @@ receive(Ctlr *ctlr)
 			ctlr->stastatus = get32(d);
 			break;
 		case 28:	/* tx done */
-			if(ctlr->family >= 7000){
-				if(len <= 36)
-					break;
-				if(qid == Aggqid){
-					aggdone(ctlr, idx, d, len);
-					break;
-				}
-				if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88){
-					/* QoS data, sent by the rate table */
-					wifitxdone(ctlr->wifi, bb, d[3], d[36] != 1 && d[36] != 2);
-					break;
-				}
-				if(d[36] == 1 || d[36] == 2)
-					break;
-			} else if(ctlr->type == Type4965){
-				if(len <= 20 || d[20] == 1 || d[20] == 2)
-					break;
-			} else {
-				if(len <= 32)
-					break;
-				if(qid == Aggqid){
-					aggdone(ctlr, idx, d, len);
-					break;
-				}
-				if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88){
-					/* QoS data, sent by the rate table */
-					wifitxdone(ctlr->wifi, bb, d[3], d[32] != 1 && d[32] != 2);
-					break;
-				}
-				if(d[32] == 1 || d[32] == 2)
-					break;
+			/* where the status is */
+			if(ctlr->family >= 7000)
+				o = 36;
+			else if(ctlr->type == Type4965)
+				o = 20;
+			else
+				o = 32;
+			if(len <= o)
+				break;
+			if(qid == Aggqid){
+				aggdone(ctlr, idx, d, len, o);
+				break;
 			}
-			if(ctlr->wifi != nil)
+			fail = d[o] != 1 && d[o] != 2;
+			if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88)
+				/* QoS data, sent by the rate table */
+				wifitxdone(ctlr->wifi, bb, d[3], fail);
+			else if(fail && ctlr->wifi != nil)
 				wifitxfail(ctlr->wifi, bb);
 			break;
 		case 41:

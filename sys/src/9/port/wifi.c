@@ -46,7 +46,7 @@ static uchar basicrates[] = {
 static Block* wifidecrypt(Wifi *, Wnode *, Block *);
 static Block* wifiencrypt(Wifi *, Wnode *, Block *);
 static void freewifikeys(Wifi *, Wnode *);
-static void rxbastop(Wifi *, Wnode *, int);
+static void rxbaclear(Wnode *);
 
 static uchar*
 srcaddr(Wifipkt *w)
@@ -357,11 +357,11 @@ wifitx(Wifi *wifi, Wnode *wn, Block *b)
 	wn->lastsend = MACHP(0)->ticks;
 
 	w = (Wifipkt*)b->rp;
-	if(qosctl(w) != nil && wn->ht && wn->status == Sassoc)
-		txbaask(wifi, wn);
-	if((q = qosctl(w)) != nil)
+	if((q = qosctl(w)) != nil){
+		if(wn->ht && wn->status == Sassoc)
+			txbaask(wifi, wn);
 		seq = wn->txseq[q[0] & Ntid-1]++;
-	else
+	} else
 		seq = incref(&wifi->txseq);
 	seq <<= 4;
 
@@ -395,7 +395,6 @@ static Wnode*
 nodelookup(Wifi *wifi, uchar *bssid, int new)
 {
 	Wnode *wn, *nn;
-	int i;
 
 	if(memcmp(bssid, wifi->ether->bcast, Eaddrlen) == 0)
 		return nil;
@@ -417,8 +416,7 @@ nodelookup(Wifi *wifi, uchar *bssid, int new)
 	if(!new)
 		return nil;
 	freewifikeys(wifi, nn);
-	for(i=0; i<Ntid; i++)
-		rxbastop(wifi, nn, i);
+	rxbaclear(nn);
 	memset(nn, 0, sizeof(Wnode));
 	memmove(nn->bssid, bssid, Eaddrlen);
 	return nn;
@@ -692,6 +690,13 @@ ccmporclear(Wnode *wn)
 	return wn->rsnelen >= 14 && wn->rsne[0] == 48 && memcmp(&wn->rsne[10], ccmp, 4) == 0;
 }
 
+/* do both sides have 802.11n?  it is not allowed together with tkip */
+static int
+canht(Wifi *wifi, Wnode *wn)
+{
+	return wifi->ht != nil && wn->hashtcap && wn->hashtop && wn->qos && ccmporclear(wn);
+}
+
 /* do both sides have 802.11ac?  it is for 5GHz only */
 static int
 canvht(Wifi *wifi, Wnode *wn)
@@ -699,17 +704,14 @@ canvht(Wifi *wifi, Wnode *wn)
 	return wifi->ht->quads != nil && wn->hasvhtcap && wn->channel > 14;
 }
 
-/*
- * ask for 802.11n, and 802.11ac, if both sides have it.  it is
- * not allowed together with tkip.
- */
+/* ask for what both sides have */
 static uchar*
 puthtcap(uchar *p, Wifi *wifi, Wnode *wn)
 {
 	static uchar wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };
 	int cap;
 
-	if(wifi->ht == nil || !wn->hashtcap || !wn->hashtop || !wn->qos || !ccmporclear(wn))
+	if(!canht(wifi, wn))
 		return p;
 
 	cap = wifi->ht->cap;
@@ -863,7 +865,7 @@ recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 		wn->aid = d[0] | d[1]<<8;
 		wn->ht = 0;
 		wn->vht = 0;
-		if(wifi->ht != nil && wn->hashtcap && wn->hashtop && wn->qos && ccmporclear(wn))
+		if(canht(wifi, wn))
 			for(x = d+2; x+2 <= e && x+2+x[1] <= e; x += 2+x[1]){
 				if(x[0] == 45)
 					wn->ht = 1;
@@ -1276,12 +1278,11 @@ rxbatimeout(Wifi *wifi)
 
 /* forget a session and the frames it holds */
 static void
-rxbastop(Wifi *wifi, Wnode *wn, int tid)
+rxbastop(Wnode *wn, int tid)
 {
 	Rxba *a;
 	int i;
 
-	USED(wifi);
 	if((a = wn->rxba[tid]) == nil)
 		return;
 	wn->rxba[tid] = nil;
@@ -1292,12 +1293,12 @@ rxbastop(Wifi *wifi, Wnode *wn, int tid)
 
 /* the sessions of an association end with it */
 static void
-rxbaclear(Wifi *wifi, Wnode *wn)
+rxbaclear(Wnode *wn)
 {
 	int i;
 
 	for(i=0; i<Ntid; i++)
-		rxbastop(wifi, wn, i);
+		rxbastop(wn, i);
 }
 
 static Block*
@@ -1448,7 +1449,7 @@ recvaction(Wifi *wifi, Wnode *wn, uchar *d, int len)
 			win = Nrxba;
 		if(tid < Ntid){
 			if(wn->rxba[tid] != nil){
-				rxbastop(wifi, wn, tid);
+				rxbastop(wn, tid);
 				(*wifi->ht->rxba)(wifi, wn, tid, -1, 0);
 			}
 			a = nil;
@@ -1496,7 +1497,7 @@ recvaction(Wifi *wifi, Wnode *wn, uchar *d, int len)
 		}
 		if((param & 1<<11) == 0 || tid >= Ntid || wn->rxba[tid] == nil)
 			break;
-		rxbastop(wifi, wn, tid);
+		rxbastop(wn, tid);
 		(*wifi->ht->rxba)(wifi, wn, tid, -1, 0);
 		break;
 	}
@@ -1578,7 +1579,7 @@ wifiproc(void *arg)
 				continue;
 			wn->lastseen = MACHP(0)->ticks;
 			if(!wn->ht)
-				rxbaclear(wifi, wn);
+				rxbaclear(wn);
 			else if((w->a1[0] & 1) == 0 && (q = qosctl(w)) != nil
 			&& (q[0] & 15) < Ntid && (a = wn->rxba[q[0] & 15]) != nil){
 				rxbaiq(wifi, wn, a, b);
@@ -1627,7 +1628,7 @@ wifiproc(void *arg)
 		case 0x10:	/* assoc response */
 		case 0x30:	/* reassoc response */
 			b->rp += wifihdrlen(w);
-			rxbaclear(wifi, wn);
+			rxbaclear(wn);
 			recvassoc(wifi, wn, b->rp, BLEN(b));
 			/* notify driver about node aid association */
 			if(wn == wifi->bss)
@@ -1683,7 +1684,7 @@ wifietheroq(Wifi *wifi, Block *b)
 	} else if(wn->status != Sassoc)
 		goto drop;
 
-	h.fc[0] = 0x08;	/* data */
+	h.fc[0] = wn->ht ? 0x88 : 0x08;	/* QoS data, data */
 	memmove(h.a1, wn->bssid, Eaddrlen);
 	if(memcmp(e.s, wifi->ether->ea, Eaddrlen) == 0) {
 		h.fc[1] = 0x01;	/* STA->AP */
@@ -1695,16 +1696,10 @@ wifietheroq(Wifi *wifi, Block *b)
 	memmove(srcaddr(&h), e.s, Eaddrlen);
 
 	hdrlen = wifihdrlen(&h);
-	if(wn->ht)
-		hdrlen += 2;
 	b = padblock(b, hdrlen + SNAPHDRSIZE);
-	if(wn->ht){
-		h.fc[0] |= 0x80;	/* QOS */
-		memmove(b->rp, &h, hdrlen-2);
-		b->rp[hdrlen-2] = 0;	/* tid */
-		b->rp[hdrlen-1] = 0;
-	} else
-		memmove(b->rp, &h, hdrlen);
+	memmove(b->rp, &h, sizeof(h));
+	if(wn->ht)
+		memset(b->rp + hdrlen-2, 0, 2);	/* tid 0 */
 	s = (SNAP*)(b->rp + hdrlen);
 	s->dsap = s->ssap = 0xAA;
 	s->control = 0x03;
