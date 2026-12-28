@@ -14,7 +14,7 @@ all install installall clean nuke:V:
 install installall:V:	/sys/lib/fontsrv.map
 /sys/lib/fontsrv.map:D:
 	awk '
-		/^#Go.* \/lib\/font\/ttf\//{ sub(/^#/, "") }
+		/^#.* \/lib\/font\/ttf\/Go-/{ sub(/^#/, "") }
 		{ print }
 		/^GoRegular /{
 			print "GoBold /lib/font/ttf/Go-Bold.ttf"
