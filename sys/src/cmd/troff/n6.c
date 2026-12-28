@@ -57,7 +57,7 @@ int n_findft(int i)
 {
 	int k;
 
-	if ((k = i - '0') >= 0 && k <= nfonts && k < smnt)
+	if ((k = i - '0') >= 0 && k <= nfonts && k <= smnt)
 		return(k);
 	for (k = 0; fontlab[k] != i; k++)
 		if (k > nfonts)

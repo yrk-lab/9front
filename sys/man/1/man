@@ -44,6 +44,24 @@ The options are:
 (Default)
 Print the pages on the standard output using
 .IR nroff .
+On a terminal, if
+.B $font
+is one of
+.IR fontsrv (4)'s,
+in
+.BR /mnt/font ,
+bold, italic and literal text are in the styled letters
+of Unicode, displayed examples excepted,
+which
+.I man
+also takes in a
+.IR title ,
+and the rules in
+.B /sys/lib/plumb/basic
+turn back into plain ones.
+Set
+.B NROFFTERM=utf
+for plain ones.
 .TP
 .B -b
 Print the pages using

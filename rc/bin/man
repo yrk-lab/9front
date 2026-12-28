@@ -59,6 +59,10 @@ fn page {
 }
 
 
+# names as it wrote them, sent back by the plumber or the mouse
+if(~ $"* *[𝗔-𝚣𝟬-𝟿]*)
+	*=`{echo $* | tr '𝗔-𝗭𝗮-𝘇𝘈-𝘡𝘢-𝘻𝘼-𝙕𝙖-𝙯𝙰-𝚉𝚊-𝚣𝟬-𝟵𝟶-𝟿' 'A-Za-zA-Za-zA-Za-zA-Za-z0-90-9'}
+
 search=yes
 while(~ $d 0) {
 	if(~ $#* 0) {
@@ -113,6 +117,9 @@ if(~ $#fils 0) {
 		exit 'no man'
 	}
 }
+# styled letters, on a terminal whose font is of fontsrv's, which has them
+if(~ $cmd n && ~ $font /mnt/font/* && ~ $#NROFFTERM 0 && /bin/test -t 1)
+	NROFFTERM=rich
 switch($cmd) {
 case p; out=proof
 case P; out=page
