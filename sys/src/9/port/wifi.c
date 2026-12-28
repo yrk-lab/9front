@@ -330,6 +330,8 @@ htrate(Wifi *wifi, Wnode *wn)
 	wn->mcs = l[wn->mcsidx];
 }
 
+static void txbaask(Wifi*, Wnode*);
+
 static void
 wifitx(Wifi *wifi, Wnode *wn, Block *b)
 {
@@ -340,6 +342,8 @@ wifitx(Wifi *wifi, Wnode *wn, Block *b)
 	wn->lastsend = MACHP(0)->ticks;
 
 	w = (Wifipkt*)b->rp;
+	if(qosctl(w) != nil && wn->ht && wn->status == Sassoc)
+		txbaask(wifi, wn);
 	if((q = qosctl(w)) != nil)
 		seq = wn->txseq[q[0] & Ntid-1]++;
 	else
@@ -493,6 +497,42 @@ wifitxdone(Wifi *wifi, Block *b, int retries, int fail)
 		wn->txretries++;
 	if(fail)
 		wn->txerror++;
+}
+
+/* sent a batch starting with b, of which the ap got so many */
+void
+wifitxagg(Wifi *wifi, Block *b, int sent, int acked)
+{
+	Wnode *wn;
+
+	if(b == nil || sent <= 0)
+		return;
+	if((wn = nodelookup(wifi, ((Wifipkt*)b->rp)->a1, 0)) == nil)
+		return;
+	if(acked > sent)
+		acked = sent;
+	wn->txtries += sent;
+	wn->txretries += sent - acked;
+	wifi->tabatch++;
+	wifi->tasent += sent;
+	wifi->talost += sent - acked;
+}
+
+/*
+ * the driver gave up on b.  the ap still waits for it, and has to
+ * be told to move on to sequence number ssn.
+ */
+void
+wifitxbar(Wifi *wifi, Block *b, int ssn)
+{
+	Wnode *wn;
+
+	if(b == nil || (wn = nodelookup(wifi, ((Wifipkt*)b->rp)->a1, 0)) == nil)
+		return;
+	wifi->tabar++;
+	wn->txba.bar = 1<<12 | ssn & 0xfff;
+	if((b = iallocb(0)) != nil)
+		qpass(wifi->iq, b);	/* wake up wifiproc */
 }
 
 static uchar*
@@ -754,6 +794,7 @@ recvassoc(Wifi *wifi, Wnode *wn, uchar *d, int len)
 				if(x[0] == 45){
 					wn->ht = 1;
 					memset(wn->txseq, 0, sizeof(wn->txseq));
+					memset(&wn->txba, 0, sizeof(wn->txba));
 					htrateinit(wifi, wn);
 					break;
 				}
@@ -934,6 +975,7 @@ wifideauth(Wifi *wifi, Wnode *wn)
 	freewifikeys(wifi, wn);
 	wn->aid = 0;
 	wn->ht = 0;
+	wn->txba.win = 0;
 
 	if(wn != wifi->bss)
 		return;
@@ -1170,8 +1212,8 @@ rxbaclear(Wifi *wifi, Wnode *wn)
 		rxbastop(wifi, wn, i);
 }
 
-static void
-sendaddbaresp(Wifi *wifi, Wnode *wn, int token, int status, int param)
+static Block*
+actionframe(Wifi *wifi, Wnode *wn, int action)
 {
 	Wifipkt *w;
 	Block *b;
@@ -1187,7 +1229,19 @@ sendaddbaresp(Wifi *wifi, Wnode *wn, int token, int status, int param)
 	b->wp += WIFIHDRSIZE;
 	p = b->wp;
 	*p++ = 3;		/* block ack */
-	*p++ = Addbaresp;
+	*p++ = action;
+	b->wp = p;
+	return b;
+}
+
+static void
+sendaddbaresp(Wifi *wifi, Wnode *wn, int token, int status, int param)
+{
+	Block *b;
+	uchar *p;
+
+	b = actionframe(wifi, wn, Addbaresp);
+	p = b->wp;
 	*p++ = token;
 	*p++ = status;
 	*p++ = status>>8;
@@ -1197,6 +1251,93 @@ sendaddbaresp(Wifi *wifi, Wnode *wn, int token, int status, int param)
 	*p++ = 0;
 	b->wp = p;
 	wifitx(wifi, wn, b);
+}
+
+/* not now; ask again later */
+static void
+txbaclose(Wnode *wn)
+{
+	Txba *a;
+
+	a = &wn->txba;
+	a->win = 0;
+	a->asked = 0;
+	a->wait = a->wait == 0 ? 1 : a->wait >= 32 ? 64 : 2*a->wait;
+	a->time = MACHP(0)->ticks;
+}
+
+/*
+ * called before sending each QoS frame: ask the ap for a block-ack
+ * session if there is none.  the frames we send until it answers
+ * count for it already.
+ */
+static void
+txbaask(Wifi *wifi, Wnode *wn)
+{
+	Txba *a;
+	Block *b;
+	uchar *p;
+	ulong dt;
+	int n;
+
+	a = &wn->txba;
+	if(wifi->ht->txba == 0 || a->win != 0)
+		return;
+	dt = TK2MS(MACHP(0)->ticks - a->time);
+	if(a->asked){
+		if(dt > 1000)
+			txbaclose(wn);
+		return;
+	}
+	if(dt < a->wait*1000)
+		return;
+	a->token = a->token % 255 + 1;
+	a->time = MACHP(0)->ticks;
+	a->asked = 1;
+
+	b = actionframe(wifi, wn, Addbareq);
+	p = b->wp;
+	*p++ = a->token;
+	n = 2 | wifi->ht->txba<<6;	/* immediate, tid 0 */
+	*p++ = n;
+	*p++ = n>>8;
+	*p++ = 0;		/* no timeout */
+	*p++ = 0;
+	n = (wn->txseq[0] & 0xfff)<<4;
+	*p++ = n;
+	*p++ = n>>8;
+	b->wp = p;
+	wifitx(wifi, wn, b);
+}
+
+/* tell the ap to not wait for frames before the one wanted by wifitxbar */
+static void
+sendbar(Wifi *wifi)
+{
+	Wifipkt *w;
+	Wnode *wn;
+	Block *b;
+	int ssn;
+
+	if((wn = wifi->bss) == nil || (ssn = wn->txba.bar) == 0)
+		return;
+	wn->txba.bar = 0;
+	if(wn->txba.win == 0)
+		return;
+	b = allocb(WIFIHDRSIZE);
+	w = (Wifipkt*)b->wp;
+	w->fc[0] = 0x84;	/* block-ack request */
+	w->fc[1] = 0;
+	w->dur[0] = w->dur[1] = 0;
+	memmove(w->a1, wn->bssid, Eaddrlen);
+	memmove(w->a2, wifi->ether->ea, Eaddrlen);
+	w->a3[0] = 4;		/* compressed, tid 0 */
+	w->a3[1] = 0;
+	ssn = (ssn & 0xfff)<<4;
+	w->a3[2] = ssn;
+	w->a3[3] = ssn>>8;
+	b->wp += 20;
+	(*wifi->transmit)(wifi, wn, b);
 }
 
 static void
@@ -1241,11 +1382,30 @@ recvaction(Wifi *wifi, Wnode *wn, uchar *d, int len)
 		}
 		sendaddbaresp(wifi, wn, d[2], 37, param & ~1);	/* declined */
 		break;
+	case Addbaresp:
+		if(len < 9 || !wn->txba.asked || d[2] != wn->txba.token)
+			break;
+		param = d[5] | d[6]<<8;
+		win = param>>6;
+		if((d[3] | d[4]<<8) != 0 || (param & 2) == 0 || (param>>2 & 15) != 0 || win == 1){
+			txbaclose(wn);	/* declined */
+			break;
+		}
+		if(win == 0 || win > wifi->ht->txba)
+			win = wifi->ht->txba;
+		wn->txba.asked = 0;
+		wn->txba.wait = 0;
+		wn->txba.win = win;
+		break;
 	case Delba:
 		if(len < 6)
 			break;
 		param = d[2] | d[3]<<8;
 		tid = param>>12;
+		if((param & 1<<11) == 0 && tid == 0 && wn->txba.win != 0){
+			txbaclose(wn);
+			break;
+		}
 		if((param & 1<<11) == 0 || tid >= Ntid || wn->rxba[tid] == nil)
 			break;
 		rxbastop(wifi, wn, tid);
@@ -1320,6 +1480,7 @@ wifiproc(void *arg)
 			break;
 		if(BLEN(b) == 0){
 			rxbatimeout(wifi);
+			sendbar(wifi);
 			continue;
 		}
 		w = (Wifipkt*)b->rp;
@@ -1854,6 +2015,9 @@ wifistat(Wifi *wifi, char *p, char *e)
 				if(wn->rxba[i] != nil)
 					p = seprint(p, e, " %d", i);
 			p = seprint(p, e, " lost %lud old %lud\n", wifi->balost, wifi->baold);
+			if(wifi->ht->txba != 0)
+				p = seprint(p, e, "send block-ack: %d batches %lud frames %lud lost %lud gave up %lud\n",
+					wn->txba.win, wifi->tabatch, wifi->tasent, wifi->talost, wifi->tabar);
 		}
 
 		/* only print key ciphers and key length */

@@ -26,6 +26,10 @@ enum {
 	Ntx		= 1<<Ntxlog,
 	Ntxqmax		= MaxQueue/1500,
 
+	Aggqid		= 10,		/* queue for batches (< 7000 family) */
+	Naggwin		= 64,		/* most frames the ap may have to acknowledge */
+	Naggmax		= 2*Naggwin,
+
 	Nrxlog		= 8,
 	Nrx		= 1<<Nrxlog,
 
@@ -525,6 +529,14 @@ struct TXQ
 	uchar	*c;
 
 	uint	lastcmd;
+	uint	max;		/* wait when n gets there */
+
+	/* for batches: b[i] has sequence number i mod Ntx */
+	int	open;
+	int	ssn;		/* of the first of the n frames */
+	int	token;		/* session it was opened for */
+	ulong	time;		/* of the last progress */
+	uchar	sent[Ntx];	/* was part of a batch */
 
 	Rendez;
 	QLock;
@@ -609,6 +621,7 @@ struct Ctlr {
 
 	RXQ rx;
 	TXQ tx[7];
+	TXQ agg;	/* Aggqid */
 
 	int ndma;
 	int ntxq;
@@ -750,9 +763,20 @@ static char *fwname[32] = {
 	[Type2000] "iwn-2000",
 };
 
+static TXQ*
+txq(Ctlr *ctlr, uint qid)
+{
+	if(qid < nelem(ctlr->tx))
+		return &ctlr->tx[qid];
+	if(qid == Aggqid && ctlr->family < 7000 && ctlr->type != Type4965)
+		return &ctlr->agg;
+	return nil;
+}
+
 static char *qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block);
 static char *flushq(Ctlr *ctlr, uint qid);
 static char *cmd(Ctlr *ctlr, uint code, uchar *data, int size);
+static char *aggclose(Ctlr *ctlr);
 
 #define csr32r(c, r)	(*((c)->nic+((r)/4)))
 #define csr32w(c, r, v)	(*((c)->nic+((r)/4)) = (v))
@@ -1873,8 +1897,9 @@ initmem(Ctlr *ctlr)
 	memset(ctlr->sched.s, 0, (256+64)*2 * ctlr->ntxq);
 	dmaflush(1, ctlr->sched.s, (256+64)*2 * ctlr->ntxq);
 
-	for(q=0; q < nelem(ctlr->tx); q++){
-		tx = &ctlr->tx[q];
+	for(q=0; q < ctlr->ntxq; q++){
+		if((tx = txq(ctlr, q)) == nil)
+			continue;
 		if(tx->b == nil)
 			tx->b = malloc(sizeof(Block*) * Ntx);
 		if(tx->d == nil)
@@ -1896,6 +1921,8 @@ initmem(Ctlr *ctlr)
 		tx->i = 0;
 		tx->n = 0;
 		tx->lastcmd = 0;
+		tx->max = tx == &ctlr->agg ? Naggmax : Ntxqmax;
+		tx->open = 0;
 	}
 
 	if(ctlr->kwpage == nil)
@@ -1913,6 +1940,7 @@ reset(Ctlr *ctlr)
 {
 	char *err;
 	int q, i;
+	TXQ *tx;
 
 	if(ctlr->power)
 		poweroff(ctlr);
@@ -2057,13 +2085,14 @@ reset(Ctlr *ctlr)
 
 	csr32w(ctlr, FhKwAddr, PCIWADDR(ctlr->kwpage) >> 4);
 	for(q = 0; q < ctlr->ntxq; q++){
-		i = q < nelem(ctlr->tx) ? q : nelem(ctlr->tx)-1;
+		if((tx = txq(ctlr, q)) == nil)
+			tx = &ctlr->tx[nelem(ctlr->tx)-1];
 		if(q < 16)
-			csr32w(ctlr, FhCbbcQueue0 + q*4, PCIWADDR(ctlr->tx[i].d) >> 8);
+			csr32w(ctlr, FhCbbcQueue0 + q*4, PCIWADDR(tx->d) >> 8);
 		else if(q < 20)
-			csr32w(ctlr, FhCbbcQueue16 + (q-16)*4, PCIWADDR(ctlr->tx[i].d) >> 8);
+			csr32w(ctlr, FhCbbcQueue16 + (q-16)*4, PCIWADDR(tx->d) >> 8);
 		else
-			csr32w(ctlr, FhCbbcQueue20 + (q-20)*4, PCIWADDR(ctlr->tx[i].d) >> 8);
+			csr32w(ctlr, FhCbbcQueue20 + (q-20)*4, PCIWADDR(tx->d) >> 8);
 	}
 
 	if(ctlr->family >= 7000 || ctlr->type >= Type6000)
@@ -2720,6 +2749,25 @@ setrxba(Ctlr *ctlr, int tid, int ssn, int win)
 		c[85] = tid;
 	}
 	return cmd(ctlr, 24, c, sizeof(c));
+}
+
+/*
+ * how soon and for how long to send when the channel is free: what
+ * best effort traffic is due, for all queues (< 7000 family)
+ */
+static char*
+setedca(Ctlr *ctlr)
+{
+	uchar c[4+4*8], *p;
+
+	memset(c, 0, sizeof(c));
+	put32(c, 1);			/* update */
+	for(p = c+4; p < c+sizeof(c); p += 8){
+		put16(p, 15);		/* least and most slots to wait */
+		put16(p+2, 1023);
+		p[4] = 3;		/* after that many, always */
+	}				/* one batch at a time */
+	return cmd(ctlr, 19, c, sizeof(c));
 }
 
 static int
@@ -3620,10 +3668,10 @@ postboot(Ctlr *ctlr)
 
 	prphwrite(ctlr, dramaddr, PCIWADDR(ctlr->sched.s)>>10);
 
-	if(ctlr->family >= 7000) {
+	if(ctlr->family >= 7000)
 		prphwrite(ctlr, SchedEnCtrl, 0);
+	if(ctlr->family >= 7000 || ctlr->type != Type4965)
 		prphwrite(ctlr, SchedChainExtEn, 0);
-	}
 
 	for(i = 0; i < nelem(ctlr->tx); i++){
 		if(i == 4 && ctlr->family < 7000 && ctlr->type == Type4965)
@@ -3927,11 +3975,260 @@ boot(Ctlr *ctlr)
 	return postboot(ctlr);
 }
 
+/* tell the scheduler how long frame i of the batch queue is */
+static void
+aggsched(Ctlr *ctlr, int i, int len)
+{
+	uchar *p;
+
+	p = ctlr->sched.s + 2*((Ntx+64)*Aggqid + i);
+	put16(p, len);
+	dmaflush(1, p, 2);
+	if(i < 64){
+		p += 2*Ntx;
+		put16(p, len);
+		dmaflush(1, p, 2);
+	}
+}
+
+/* no frame was done for long: have the card reset.  called ilocked */
+static int
+aggstuck(Ctlr *ctlr, TXQ *q)
+{
+	if(q != &ctlr->agg || !q->open || q->n == 0
+	|| TK2SEC(MACHP(0)->ticks - q->time) < 5)
+		return 0;
+	print("#l%d: iwl: block-ack queue stuck\n", ctlr->edev->ctlrno);
+	ctlr->broken = 1;
+	return 1;
+}
+
+/*
+ * the card is done with all frames in the batch queue before
+ * sequence number ssn.  called ilocked.
+ */
+static void
+aggfree(Ctlr *ctlr, int ssn)
+{
+	TXQ *q;
+	int i, n;
+
+	q = &ctlr->agg;
+	n = (ssn - q->ssn) & 0xfff;
+	if(n == 0 || n > q->n)
+		return;
+	for(; n > 0; n--){
+		i = q->ssn % Ntx;
+		freeblist(q->b[i]);
+		q->b[i] = nil;
+		aggsched(ctlr, i, ctlr->bss.id<<12 | 1);
+		q->ssn = (q->ssn + 1) & 0xfff;
+		q->n--;
+	}
+	q->time = MACHP(0)->ticks;
+	wakeup(q);
+}
+
+/* tx done for the batch queue, called ilocked */
+static void
+aggdone(Ctlr *ctlr, int i, uchar *d, int len)
+{
+	int n, ssn, fail;
+	Block *b;
+	TXQ *q;
+
+	q = &ctlr->agg;
+	n = d[0];
+	if(!q->open || n == 0 || len < 32+n*4+4)
+		return;
+	if(n > 1){
+		/* a batch went out; its block-ack comes on its own */
+		for(d += 32; n > 0; n--, d += 4)
+			if((get16(d) & 0xfff) == 0 && d[3] == Aggqid)
+				q->sent[d[2]] = 1;
+		return;
+	}
+
+	/* the last try for a frame is made alone */
+	ssn = get32(d+36) & 0xfff;
+	if((b = q->b[i]) != nil){
+		fail = d[32] != 1 && d[32] != 2;
+		wifitxdone(ctlr->wifi, b, d[3] + q->sent[i], fail);
+		q->sent[i] = 0;
+		if(fail)
+			wifitxbar(ctlr->wifi, b, ssn);
+	}
+	aggfree(ctlr, ssn);
+}
+
+/* block-ack for a batch, called ilocked */
+static void
+aggack(Ctlr *ctlr, uchar *d, int len)
+{
+	TXQ *q;
+
+	q = &ctlr->agg;
+	if(!q->open || len < 26 || get16(d+20) != Aggqid || d[9] != 0)
+		return;
+	wifitxagg(ctlr->wifi, q->b[q->ssn % Ntx], d[24], d[25]);
+	aggfree(ctlr, get16(d+22) & 0xfff);
+}
+
+static int
+aggempty(void *arg)
+{
+	TXQ *q = arg;
+	return q->n == 0;
+}
+
+static char*
+aggclose(Ctlr *ctlr)
+{
+	char *err;
+	TXQ *q;
+	int i;
+
+	q = &ctlr->agg;
+	if(!q->open)
+		return nil;
+
+	/* what isn't sent by then is lost */
+	for(i = 0; i < 10 && q->n != 0 && !ctlr->broken; i++){
+		if(!waserror()){
+			tsleep(&up->sleep, aggempty, q, 10);
+			poperror();
+		}
+	}
+
+	ilock(ctlr);
+	q->open = 0;
+	if(ctlr->broken){
+		iunlock(ctlr);
+		return "aggclose: broken";
+	}
+	if((err = niclock(ctlr)) != nil){
+		iunlock(ctlr);
+		return err;
+	}
+	prphwrite(ctlr, SchedQueueStatus + Aggqid*4, 1<<19);
+	prphwrite(ctlr, SchedAggrSel, prphread(ctlr, SchedAggrSel) & ~(1<<Aggqid));
+	prphwrite(ctlr, SchedQueueStatus + Aggqid*4, 0x00ff0010 | 3);
+	nicunlock(ctlr);
+	aggfree(ctlr, q->ssn + q->n);
+	iunlock(ctlr);
+	return nil;
+}
+
+/*
+ * have the card collect the frames for the ap in batches, starting
+ * with sequence number ssn.  the card finds the frame for a sequence
+ * number at that place in the queue.
+ */
+static char*
+aggopen(Ctlr *ctlr, int ssn, int win)
+{
+	uchar c[92];
+	char *err;
+	u32int v;
+	TXQ *q;
+	int i;
+
+	/* let tid 0 through */
+	memset(c, 0, sizeof(c));
+	c[0] = 1;			/* update */
+	c[12] = ctlr->bss.id;
+	c[13] = 1<<1;			/* set disabled tids */
+	put16(c+80, 0xffff & ~1);
+	if((err = cmd(ctlr, 24, c, sizeof(c))) != nil)
+		return err;
+
+	q = &ctlr->agg;
+	ilock(ctlr);
+	if((err = niclock(ctlr)) != nil){
+		iunlock(ctlr);
+		return err;
+	}
+	for(i = 0; i < Ntx; i++){
+		if(q->b[i] != nil){
+			freeblist(q->b[i]);
+			q->b[i] = nil;
+		}
+	}
+	q->n = 0;
+	q->ssn = ssn;
+	q->i = ssn % Ntx;
+
+	prphwrite(ctlr, SchedQueueStatus + Aggqid*4, 1<<19);
+
+	/* station and tid of the queue */
+	i = ctlr->sched.base + SchedTransTblOff + Aggqid*2;
+	v = memread(ctlr, i & ~3);
+	if(i & 2)
+		v = v & 0xffff | (ctlr->bss.id<<4)<<16;
+	else
+		v = v & 0xffff0000 | ctlr->bss.id<<4;
+	memwrite(ctlr, i & ~3, v);
+
+	prphwrite(ctlr, SchedQChainSel, prphread(ctlr, SchedQChainSel) | 1<<Aggqid);
+	prphwrite(ctlr, SchedAggrSel, prphread(ctlr, SchedAggrSel) | 1<<Aggqid);
+	csr32w(ctlr, HbusTargWptr, Aggqid<<8 | q->i);
+	prphwrite(ctlr, SchedQueueRdptr + Aggqid*4, ssn);
+	memwrite(ctlr, ctlr->sched.base + SchedCtxOff + Aggqid*8, 0);
+	memwrite(ctlr, ctlr->sched.base + SchedCtxOff + Aggqid*8 + 4, win<<16 | win);
+	prphwrite(ctlr, SchedIntrMask, prphread(ctlr, SchedIntrMask) | 1<<Aggqid);
+	prphwrite(ctlr, SchedQueueStatus + Aggqid*4, 0x00ff0018 | 3);
+	nicunlock(ctlr);
+	q->open = 1;
+	iunlock(ctlr);
+	return nil;
+}
+
+/*
+ * have the batch queue ready for frame b, or closed when the ap
+ * doesn't do block-ack.
+ */
+static char*
+aggready(Ctlr *ctlr, Wnode *wn, Block *b)
+{
+	char *err;
+	Wifipkt *w;
+	TXQ *q;
+	int ok, seq;
+
+	w = (Wifipkt*)b->rp;
+	seq = (w->seq[0] | w->seq[1]<<8)>>4;
+
+	q = &ctlr->agg;
+	ilock(ctlr);
+	if(aggstuck(ctlr, q)){
+		iunlock(ctlr);
+		return "stuck";
+	}
+	ok = q->open && ((q->ssn + q->n) & 0xfff) == seq;
+	iunlock(ctlr);
+	if(ok && wn->txba.win != 0)
+		return nil;
+	if(q->open && (err = aggclose(ctlr)) != nil)
+		return err;
+	if(wn->txba.win == 0)
+		return nil;
+	if((err = aggopen(ctlr, seq, wn->txba.win)) != nil)
+		return err;
+	if(q->token == wn->txba.token){
+		/* not the first time in this session: some frames were lost */
+		ilock(ctlr);
+		wifitxbar(ctlr->wifi, b, seq);
+		iunlock(ctlr);
+	}
+	q->token = wn->txba.token;
+	return nil;
+}
+
 static int
 txqready(void *arg)
 {
 	TXQ *q = arg;
-	return q->n < Ntxqmax;
+	return q->n < q->max;
 }
 
 static char*
@@ -3943,7 +4240,7 @@ qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block)
 	uchar *d, *c;
 	TXQ *q;
 
-	assert(qid < ctlr->ntxq);
+	assert(txq(ctlr, qid) != nil);
 
 	if((code & 0xFF00) != 0)
 		hdrlen = 8;
@@ -3956,8 +4253,10 @@ qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block)
 		bcmd = nil;
 
 	ilock(ctlr);
-	q = &ctlr->tx[qid];
-	while(q->n >= Ntxqmax && !ctlr->broken){
+	q = txq(ctlr, qid);
+	while(q->n >= q->max && !ctlr->broken){
+		if(aggstuck(ctlr, q))
+			break;
 		iunlock(ctlr);
 		qlock(q);
 		if(!waserror()){
@@ -3977,7 +4276,8 @@ qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block)
 			iunlock(ctlr);
 			return err;
 		}
-	q->n++;
+	if(q->n++ == 0)
+		q->time = MACHP(0)->ticks;
 	q->lastcmd = code;
 
 	q->b[q->i] = block;
@@ -4026,6 +4326,11 @@ qcmd(Ctlr *ctlr, uint qid, uint code, uchar *data, int size, Block *block)
 		put16(d+14, size << 4);
 	}
 	dmaflush(1, d, Tdscsize);
+	if(q == &ctlr->agg){
+		q->sent[q->i] = 0;
+		/* length on air: with crc and delimiter */
+		aggsched(ctlr, q->i, ctlr->bss.id<<12 | get16(data) + 8);
+	}
 	coherence();
 
 	q->i = (q->i+1) % Ntx;
@@ -4266,6 +4571,9 @@ rxon(Ether *edev, Wnode *bss)
 		if((err = rxoff7000(edev, ctlr)) != nil)
 			goto Out;
 
+	if((err = aggclose(ctlr)) != nil)
+		goto Out;
+
 	ctlr->rxfilter = FilterNoDecrypt | FilterMulticast | FilterBeacon;
 	if(ctlr->family >= 7000)
 		ctlr->rxfilter |= FilterNoDecryptMcast;
@@ -4352,6 +4660,10 @@ rxon(Ether *edev, Wnode *bss)
 			}
 		}
 
+		if(ctlr->family < 7000 && bss->ht)
+			if((err = setedca(ctlr)) != nil)
+				goto Out;
+
 		if(bss->ht)
 			for(tid = 0; tid < Ntid; tid++){
 				/* still open, as after a reset */
@@ -4368,7 +4680,7 @@ Out:
 static void
 transmit(Wifi *wifi, Wnode *wn, Block *b)
 {
-	int flags, rate, ant, ht, moved, n;
+	int flags, rate, ant, ht, moved, n, qid;
 	uchar c[Tcmdsize], *p;
 	Ether *edev;
 	Station *sta;
@@ -4429,6 +4741,7 @@ Broken:
 	}
 	flags = 0;
 	ht = 0;
+	qid = 0;
 	sta = &ctlr->bcast;
 	p = wn->minrate;
 	w = (Wifipkt*)b->rp;
@@ -4442,6 +4755,9 @@ Broken:
 			sta = &ctlr->bss;
 			p = wn->actrate;
 			ht = wn->ht;
+		} else if(w->fc[0] == 0x84){
+			sta = &ctlr->bss;	/* block-ack request */
+			flags |= TFlagImmBa;
 		}
 
 		if(flags & (TFlagNeedRTS|TFlagNeedCTS)){
@@ -4467,6 +4783,12 @@ Broken:
 		if(ctlr->lqmcs != wn->mcs && setlinkq(ctlr, wn) != nil)
 			goto Broken;
 		flags |= TFlagLinkq;
+		if(ctlr->family < 7000 && (w->fc[0] & 0xfc) == 0x88){
+			if(aggready(ctlr, wn, b) != nil)
+				goto Broken;
+			if(ctlr->agg.open)
+				qid = Aggqid;
+		}
 	}
 
 	memset(p = c, 0, sizeof(c));
@@ -4523,7 +4845,7 @@ Broken:
 	p += 2;		/* txop */
 	qunlock(ctlr);
 
-	if((err = qcmd(ctlr, 0, 28, c, p - c, b)) != nil){
+	if((err = qcmd(ctlr, qid, 28, c, p - c, b)) != nil){
 		print("#l%d: transmit %s\n", edev->ctlrno, err);
 		freeb(b);
 	}
@@ -4663,6 +4985,8 @@ sethtcaps(Ctlr *ctlr)
 		h->ntx = 1;	/* two streams need the choice of two antennas */
 	h->pairs = ctlr->pairs;
 	h->rxba = iwlrxba;
+	if(ctlr->family < 7000)
+		h->txba = Naggwin;
 	ctlr->wifi->ht = h;
 }
 
@@ -4831,8 +5155,9 @@ receive(Ctlr *ctlr)
 
 		tx = nil;
 		bb = nil;
-		if((qid & 0x80) == 0 && qid < ctlr->ntxq){
-			tx = &ctlr->tx[qid];
+		if((qid & 0x80) == 0 && (tx = txq(ctlr, qid)) == &ctlr->agg)
+			tx = nil;	/* aggdone does it */
+		if(tx != nil){
 			bb = tx->b[idx];
 			tx->b[idx] = nil;
 		}
@@ -4865,6 +5190,10 @@ receive(Ctlr *ctlr)
 			} else {
 				if(len <= 32)
 					break;
+				if(qid == Aggqid){
+					aggdone(ctlr, idx, d, len);
+					break;
+				}
 				if(bb != nil && (((Wifipkt*)bb->rp)->fc[0] & 0xfc) == 0x88){
 					/* QoS data, sent by the rate table */
 					wifitxdone(ctlr->wifi, bb, d[3], d[32] != 1 && d[32] != 2);
@@ -5031,6 +5360,8 @@ receive(Ctlr *ctlr)
 			wifiiq(ctlr->wifi, b);
 			break;
 		case 197:	/* rx compressed ba */
+			if(ctlr->family < 7000)
+				aggack(ctlr, d, len);
 			break;
 		}
 		freeblist(bb);
