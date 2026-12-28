@@ -174,12 +174,26 @@ image), it will start up an appropriate viewer, for example
 (see
 .IR page (1))
 for most image files.
+.PP
+Pages are set in the fonts of
+.IR fontsrv (4)
+if it is there: in the family of
+.B $font
+if that is one of its fonts, at sizes that go by
+.BR $font 's,
+otherwise in its
+.B sans
+and
+.BR mono ,
+or Go.
+Without it they are set in bitmap fonts.
 .SH FILES
 .B $home/lib/mothra/hit.html 
 the hit list
 .SH SOURCE
 .B /sys/src/cmd/mothra
 .SH "SEE ALSO"
+.IR fontsrv (4),
 .IR webfs (4)
 .SH BUGS
 Files are saved in the form received,
