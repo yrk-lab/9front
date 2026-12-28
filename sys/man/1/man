@@ -54,7 +54,10 @@ bold and italic are in the styled letters of Unicode,
 which
 .I man
 also takes in a
-.IR title .
+.IR title ,
+and the rules in
+.B /sys/lib/plumb/basic
+turn back into plain ones.
 Set
 .B NROFFTERM=utf
 for plain ones.

@@ -60,7 +60,7 @@ fn page {
 
 
 # names as it wrote them, sent back by the plumber or the mouse
-if(~ $"* *[𝗔-𝟵]*)
+if(~ $"* *[𝗔-𝙯𝟬-𝟵]*)
 	*=`{echo $* | tr '𝗔-𝗭𝗮-𝘇𝘈-𝘡𝘢-𝘻𝘼-𝙕𝙖-𝙯𝟬-𝟵' 'A-Za-zA-Za-zA-Za-z0-9'}
 
 search=yes
