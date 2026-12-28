@@ -1377,12 +1377,13 @@ wrmeta(int fd, Hdr *hdr)		/* update metadata */
 	nd.mtime = hdr->mtime;
 	nd.mode = hdr->mode;
 	dirfwstat(fd, &nd);
-	if (hdr->gid) {
+	/* an empty name changes nothing, and asks for a sync: see stat(5) */
+	if(hdr->gid != nil && hdr->gid[0] != 0){
 		nulldir(&nd);
 		nd.gid = hdr->gid;
 		dirfwstat(fd, &nd);
 	}
-	if (hdr->uid){
+	if(hdr->uid != nil && hdr->uid[0] != 0){
 		nulldir(&nd);
 		nd.uid = hdr->uid;
 		dirfwstat(fd, &nd);
