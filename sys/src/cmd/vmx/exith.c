@@ -329,7 +329,7 @@ cpuid(ExitInfo *ei)
 	case 0x80000002: goto literal; /* brand string */
 	case 0x80000003: goto literal; /* brand string */
 	case 0x80000004: goto literal; /* brand string */
-	case 0x80000005: goto zero; /* reserved */
+	case 0x80000005: goto literal; /* AMD: L1 cache and tlb; Intel: reserved, zero */
 	case 0x80000006: goto literal; /* cache info */
 	case 0x80000007: goto zero; /* invariant tsc */
 	case 0x80000008: /* address bits; AMD has more here, the host's cores for one */
