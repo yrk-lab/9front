@@ -10,7 +10,8 @@ all install installall clean nuke:V:
 	@{ cd src && mk $target }
 
 # with no map yet: src's, its Go fonts live, as this tree has them,
-# and by the names riva, abaco and mothra ask for
+# and by the names riva, abaco and mothra ask for; then the
+# fonts of symbols and emoji, for what the others lack
 install installall:V:	/sys/lib/fontsrv.map
 /sys/lib/fontsrv.map:D:
 	awk '
@@ -19,6 +20,8 @@ install installall:V:	/sys/lib/fontsrv.map
 		/^GoRegular /{
 			print "GoBold /lib/font/ttf/Go-Bold.ttf"
 			print "GoItalic /lib/font/ttf/Go-Italic.ttf"
+			print "JuliaMono /lib/font/ttf/JuliaMono.ttf"
+			print "NotoEmoji /lib/font/ttf/NotoEmoji.ttf"
 		}
 	' src/lib/fontsrv >$target
 
