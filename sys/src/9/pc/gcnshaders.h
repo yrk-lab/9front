@@ -1,4 +1,4 @@
-/* from shaders.s by mkshaders */
+/* made by draw3d's demo/gcn/sh/mk */
 static u32int shvs[] = {
 	0xe0382000, 0x80000400, /* buffer_load_dwordx4 v[4:7], v0, s[0:3], 0 idxen */
 	0xe0382010, 0x80000800, /* buffer_load_dwordx4 v[8:11], v0, s[0:3], 0 idxen offset:16 */
