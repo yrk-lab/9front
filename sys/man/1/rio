@@ -456,6 +456,13 @@ If the selection is empty, it sends the white-space-delimited text
 containing the selection (typing cursor).
 A typical use of this feature is to tell the editor to find the source of an error
 by plumbing the file and line information in a compiler's diagnostic.
+.PP
+The
+.B unformat
+menu item turns bold, italic, monospace and other styled letters and digits
+of Unicode in the selected text, such as
+.IR man (1)
+writes, into plain ones, in place.
 .SS Raw text windows
 Opening or manipulating certain files served by
 .IR rio

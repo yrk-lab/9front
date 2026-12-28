@@ -1,0 +1,48 @@
+#!/bin/rc
+
+# boot method image!disk: a container in vmx(1).  The disk is a tar
+# of its files; $run, another disk, is an rc script to run in them.
+# The exit status goes to the second serial line.
+
+fn configimage{
+	img=$1
+	bind -c '#e' /env
+	run=`''{cat $run}
+	ramfs -m /root
+	@{cd /root && tar xTf $img} || fatal image: $img
+	mkdir -p /root/lib/ndb /root/^(bin dev env fd mnt net proc srv tmp)
+	if(! test -f /root/lib/ndb/local)
+		echo 'database=file=/lib/ndb/local' >/root/lib/ndb/local
+	bind -b /root/lib /lib
+	if(~ $#ipaddr 2)
+		ip/ipconfig -g $ipaddr(2) ether /net/ether0 add $ipaddr(1) 255.255.255.0
+	if not
+		ip/ipconfig ether /net/ether0
+	if(! ~ $#dns 0)
+		echo 'dns='^$dns >>/net/ndb
+	ndb/cs
+	ndb/dns -r
+	if(! ~ $#sysname 0)
+		echo -n $sysname >/dev/sysname
+	bind '#c' /root/dev
+	bind '#d' /root/fd
+	bind -c '#e' /root/env
+	bind '#p' /root/proc
+	bind -c '#s' /root/srv
+	bind /net /root/net
+	if(test -d /root/$cputype/bin)
+		bind /root/$cputype/bin /root/bin
+	if(test -d /root/rc/bin)
+		bind -a /root/rc/bin /root/bin
+	echo image: start
+	@{
+		rfork en
+		bind /root /
+		eval $run
+	}
+	st=$status
+	echo exit $"st >/dev/eia1
+	while() sleep 60
+}
+mimage=(configimage)
+mt=(mimage $mt)

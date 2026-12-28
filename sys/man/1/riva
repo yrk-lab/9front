@@ -156,7 +156,7 @@ down take it away.
 .PP
 A status bar along the top of the screen shows the overview mark, a
 miniature of each desktop and the current window's label, and,
-from the right, a sun and moon switch, the date and time, a power
+from the right, a sun and moon switch, the time, a power
 button, the battery
 .RB ( /mnt/acpi/battery
 or
@@ -184,9 +184,9 @@ or
 .B fshalt -r
 with that file, which starts it without the firmware and the boot
 loader.
-Button 1 on the date drops a month calendar under it; a click
+Button 1 on the time drops a month calendar under it; a click
 elsewhere or Escape takes it away.
-Button 2 on it shows the time alone, or the date again.
+Button 2 on it adds the date, or shows the time alone again.
 Button 1 on the layout goes to the next of
 .B us
 and
@@ -345,6 +345,10 @@ Another button pressed with the one the menu was opened with
 cancels it.
 A tap of button 1, let go where it went down, picks nothing: the
 menu stays for a tap on an item, and a tap elsewhere puts it away.
+The menus of buttons 2 and 3 stay so too after a quick click; button 1
+then picks the item, and sweeps and drags for it.
+Held a little longer and let go on the spot, they pick the item they
+came up on, the last one chosen.
 The rubber band of
 .B New
 is faintly filled with its own colour and its cursor has a plus;
@@ -573,7 +577,7 @@ Writing changes those that can change, and the bar follows:
 .BR long ", " short
 to
 .BR clock/ctl :
-the date and time, as at start, or the time alone.
+the date and time, or the time alone, as at start.
 .TP
 .BI layouts " name ..."
 to

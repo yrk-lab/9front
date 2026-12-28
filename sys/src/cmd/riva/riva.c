@@ -61,6 +61,7 @@ enum
 	Plumb,
 	Look,
 	Send,
+	Unformat,
 	Scroll,
 };
 
@@ -71,6 +72,7 @@ char		*menu2str[] = {
  [Plumb]		"plumb",
  [Look]		"look",
  [Send]		"send",
+ [Unformat]	"unformat",
  [Scroll]		"scroll",
 			nil
 };
@@ -162,6 +164,7 @@ threadmain(int argc, char *argv[])
 	initstr = nil;
 	kbdin = nil;
 	maxtab = 0;
+	clockshort = 1;
 	ARGBEGIN{
 	case 't':
 		s = EARGF(usage());
@@ -1211,8 +1214,10 @@ menuwith(int but)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	menubut = 1<<(but-1);
-	switch(i = rmenuhit(but, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0)){
+	i = rmenuhit(but, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0);
+	/* it sweeps and drags with the button that picked it */
+	menubut = menupick;
+	switch(i){
 	case -1:
 		break;
 	case New:
@@ -1279,6 +1284,11 @@ button2menu(Window *w)
 
 	case Send:
 		wsend(w);
+		break;
+
+	case Unformat:
+		wunformat(w);
+		wscrdraw(w);
 		break;
 
 	case Scroll:

@@ -35,6 +35,7 @@ enum
 	Menuscrollwid = 12,	/* width of scroll bar */
 	Sep = 9,		/* the rule between the groups and round it */
 	Sepin = 10,		/* the rule from the frame */
+	Ttap = 400,		/* ms a tap of button 2 or 3 may last */
 };
 
 static int	group;	/* the second group's first item, 0 for none */
@@ -178,6 +179,8 @@ menuscrollpaint(Image *b, Rectangle scrollr, int off, int nitem, int nitemdrawn,
 /* where a second tap puts a tapped menu away, as on the button that opened it */
 Rectangle	menuaway;
 
+int	menupick;	/* the button the last menu's item was picked with, as in buttons */
+
 /*
  * a menu left up by a tap: the next button down, 1; or Escape, 0,
  * which puts it away as a tap elsewhere does
@@ -225,16 +228,25 @@ tapwait(Mousectl *mc)
 	return r;
 }
 
+static int
+near(Point p, Point p0, Point p1)
+{
+	return abs(p.x-p0.x) <= 3 && abs(p.y-p0.y) <= 3
+		|| abs(p.x-p1.x) <= 3 && abs(p.y-p1.y) <= 3;
+}
+
 int
 rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
-	int scrolling, lit, tapped;
+	int scrolling, lit, tapped, here;
+	ulong t0;
 	Rectangle r, menur, sc, textr, scrollr, mr;
 	Image *b, *save;
 	Point pt, p0, p1;
 	char *item;
 
+	t0 = mc->msec;
 	sc = screen->clipr;
 	replclipr(screen, 0, screen->r);
 	/* the menu stays on the monitor the pointer is on */
@@ -348,24 +360,25 @@ Again:
 	if(mc->buttons != 0)
 		lasti = -1;
 	/*
-	 * button 1 let go where it went down: a tap, which picks
-	 * nothing; the menu stays for a tap on an item, a tap
-	 * elsewhere or another button putting it away.  A touch screen
+	 * let go where it went down: a tap, which picks nothing; the
+	 * menu stays for a tap of button 1 on an item, a tap elsewhere
+	 * or another button putting it away.  Button 2 or 3 held longer
+	 * than a tap picks the item the menu came up on.  A touch screen
 	 * lets go where the finger is (p1), not where moveto() put it
 	 */
-	if(but == 1 && !tapped && mc->buttons == 0
-	&& (abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
-	|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
+	if(!tapped && mc->buttons == 0 && near(mc->xy, p0, p1)
+	&& (but == 1 || mc->msec-t0 < Ttap)){
 		tapped = 1;
+		here = tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur);
 		/*
-		 * a second tap where the first was puts it away, as a
-		 * button tapped twice: the item there, under the first
-		 * tap, is not picked by it
+		 * a second tap of button 1 where the first was puts it
+		 * away, as a button tapped twice: the item there, under
+		 * the first tap, is not picked by it
 		 */
-		if(tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur)
-		&& !ptinrect(mc->xy, menuaway)
-		&& !(abs(mc->xy.x-p0.x) <= 3 && abs(mc->xy.y-p0.y) <= 3
-		|| abs(mc->xy.x-p1.x) <= 3 && abs(mc->xy.y-p1.y) <= 3)){
+		if(but == 1 && (ptinrect(mc->xy, menuaway) || near(mc->xy, p0, p1)))
+			here = 0;
+		if(here){
+			but = 1;
 			if(lasti >= 0)
 				paintitem(b, menu, textr, off, lasti, 0, nil, save);
 			lasti = menusel(textr, mc->xy);
@@ -381,6 +394,7 @@ Again:
 	/* cancelled: a button still down is no new click */
 	while(mc->buttons)
 		readmouse(mc);
+	menupick = 1<<(but-1);
 	if(lasti >= 0){
 		menu->lasthit = lasti+off;
 		return menu->lasthit;

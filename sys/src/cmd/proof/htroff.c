@@ -109,9 +109,9 @@ void eresized(int new)
 }
 
 static void
-setscale(void)	/* the paper measures the same at any dpi */
+setscale(void)	/* at mag 1 an inch of paper is an inch of the screen */
 {
-	ppi = 100*mag * display->dpi/DefaultDPI;
+	ppi = mag * display->dpi;
 	DIV = res/ppi;
 }
 
@@ -123,20 +123,29 @@ scale(Point p)
 	return addpt(xyoffset, addpt(offset,p));
 }
 
+/*
+ * the number of the page that starts here: troff's own, or the next
+ * after the last if that isn't higher, as when several documents follow
+ * one another, each from page 1
+ */
 static int
 addpage(int n)
 {
 	int i;
+	long adr;
 
+	adr = offsetc();
 	for (i = 0; i < npagenums; i++)
-		if (n == pagenums[i].num)
-			return i;
-	if (npagenums < NPAGENUMS-1) {
+		if (adr == pagenums[i].adr)
+			return pagenums[i].num;
+	if (i > 0 && n <= pagenums[i-1].num)
+		n = pagenums[i-1].num + 1;
+	if (npagenums < NPAGENUMS) {
 		pagenums[npagenums].num = n;
-		pagenums[npagenums].adr = offsetc();
+		pagenums[npagenums].adr = adr;
 		npagenums++;
 	}
-	return npagenums;
+	return n;
 }
 
 void
@@ -163,8 +172,7 @@ readpage(void)
 			}
 			exits(0);
 		case 'p':	/* new page */
-			lastp = getn();
-			addpage(lastp);
+			lastp = addpage(getn());
 			if (first++ > 0) {
 				esetcursor(0);
 				botpage(lastp);
@@ -346,11 +354,12 @@ skipto(int gotop, int curp)
 	if (gotop == curp)
 		return 1;
 	for (i = 0; i < npagenums; i++)
-		if (pagenums[i].num == gotop) {
+		if (pagenums[i].num == gotop && pagenums[i].adr <= offsetc()) {
 			if (seekc(pagenums[i].adr) == Beof) {
 				fprint(2, "can't rewind input\n");
 				return 0;
 			}
+			lastp = gotop;
 			return 1;
 		}
 	if (gotop <= curp) {
@@ -369,8 +378,8 @@ skipto(int gotop, int curp)
 			}
 			return 0;
 		} else if (*p == 'p') {
-			lastp = curp = atoi(p+1);
-			addpage(lastp);	/* maybe 1 too high */
+			ungetc();	/* the newline: where readpage has it */
+			lastp = curp = addpage(atoi(p+1));
 			if (curp>=gotop)
 				return 1;
 		}

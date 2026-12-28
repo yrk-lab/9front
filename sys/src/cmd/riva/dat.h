@@ -251,6 +251,7 @@ void		wsetorigin(Window*, uint, int);
 void		wsetpid(Window*, int, int);
 void		wshow(Window*, uint);
 void		wsnarf(Window*);
+void		wunformat(Window*);
 void 		wscrsleep(Window*, uint);
 
 struct Dirtab

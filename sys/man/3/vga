@@ -180,6 +180,7 @@ is one of
 .BR ct65545hwgc ,
 .BR cyber938xhwgc ,
 .BR et4000hwgc ,
+.BR gcnhwgc ,
 .BR geodehwgc ,
 .BR hiqvideohwgc ,
 .BR i81xhwgc ,
@@ -221,6 +222,26 @@ enable or disable whether hardware acceleration
 used by the graphics engine.
 The default setting is
 .BR on .
+.IP
+On AMD's Radeon HD 7950 and 7970 the display stays
+.BR vesa 's,
+and with
+.B on
+the 3D engine draws the triangles of
+.IR draw (3),
+fills and copies, and the cursor is the card's.
+The engine needs the files
+.BR tahiti_mc.bin ,
+.BR tahiti_pfp.bin ,
+.BR tahiti_me.bin ,
+.B tahiti_ce.bin
+and
+.B tahiti_rlc.bin
+in
+.B /lib/firmware
+or
+.BR /boot ;
+without them the processor draws.
 .TP
 .BI dpi " n"
 The screen's resolution in dots per inch, which

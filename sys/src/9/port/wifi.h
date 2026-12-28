@@ -36,7 +36,7 @@ struct Wkey
 };
 
 /*
- * what a card can do of 802.11n.  a driver that sets wifi->ht
+ * what a card can do of 802.11n and 802.11ac.  a driver that sets wifi->ht
  * must send the data for a node with wn->ht set with wn->mcs,
  * and report each such frame with wifitxdone.
  */
@@ -47,6 +47,7 @@ struct Wht
 	int	nrx;		/* streams received */
 	int	ntx;		/* streams sent */
 	uchar	*pairs;		/* lower channels of the 40MHz ones allowed, 0 terminated */
+	uchar	*quads;		/* lowest ones of the 80MHz ones; nil without 802.11ac */
 
 	/*
 	 * open a block-ack session for the frames the ap sends with
@@ -139,11 +140,23 @@ struct Wnode
 	uchar	htop[22];	/* HT operation element */
 	int	ht;		/* agreed on in the association */
 	int	ht40;		/* second channel is above (1), below (-1) or not used */
+
+	/* 802.11ac */
+	uchar	hasvhtcap;
+	uchar	vhtcap[12];	/* VHT capabilities element */
+	uchar	vhtwide;	/* ap uses 80MHz or more */
+	int	vht;		/* agreed on in the association; ht is set too */
+
+	/* what we may send with when ht is set */
+	int	width;		/* 20MHz<<width */
+	int	streams;	/* 1 or 2 */
+	int	lastidx;	/* end of the ladder of rates */
+
 	uint	txseq[Ntid];
 	Rxba	*rxba[Ntid];
 	Txba	txba;
 
-	int	mcs;		/* to send with when ht is set */
+	int	mcs;		/* to send with: streams-1<<4 | mcs of one stream */
 	int	mcsidx;		/* mcs as index into the ladder of rates */
 	uint	txtries;	/* since txperiod, updated by wifitxdone */
 	uint	txretries;
@@ -151,6 +164,7 @@ struct Wnode
 	uint	txgood;		/* good periods in a row */
 	uint	txneed;		/* good periods needed to go faster */
 	int	txprobe;	/* just went faster */
+	int	txyield[12];	/* what each step of the ladder of rates got through */
 };
 
 struct Wifi

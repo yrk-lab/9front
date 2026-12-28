@@ -2,7 +2,7 @@
 #define NFONT	33
 #define NSIZE	40
 #define MINSIZE 4
-#define	DEFMAG	0.9
+#define	DEFMAG	1.0
 #define MAXVIEW 40
 
 #define	ONES	~0
