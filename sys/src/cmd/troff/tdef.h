@@ -74,6 +74,7 @@ extern	char	errbuf[];
 #define ULFONT	2	/* default underline font */
 #define	BDFONT	3	/* default emboldening font */
 #define	BIFONT	4	/* default bold italic font */
+#define	LITFONT	5	/* literal (constant width) font */
 #define	LL	(unsigned) 65*INCH/10	/* line length; 39picas=6.5in */
 #define	VS	((12*INCH)/72)	/* initial vert space */
 
@@ -651,7 +652,7 @@ struct Term {
 	char	*down;		/* ditto */
 	char	*right;		/* ditto */
 	char	*left;		/* ditto */
-	Rune	letters[BIFONT+1][3];	/* a font's own A, a and 0, if any */
+	Rune	letters[LITFONT+1][3];	/* a font's own A, a and 0, if any */
 
 	Font	tfont;		/* widths and other info, as in a troff font */
 };

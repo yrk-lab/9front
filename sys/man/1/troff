@@ -165,7 +165,7 @@ for the normal Plan 9
 .SM UTF
 encoding of the Unicode Standard character set (default),
 .B rich
-for the same with bold and italic in the styled letters
+for the same with bold, italic and literal text in the styled letters
 of its Mathematical Alphanumeric Symbols,
 .B 37
 for the

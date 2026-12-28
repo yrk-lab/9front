@@ -50,7 +50,8 @@ is one of
 .IR fontsrv (4)'s,
 in
 .BR /mnt/font ,
-bold and italic are in the styled letters of Unicode,
+bold, italic and literal text are in the styled letters
+of Unicode, examples excepted,
 which
 .I man
 also takes in a

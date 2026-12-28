@@ -295,6 +295,7 @@ void n_ptinit(void)
 		else if (is("bold")) letters(BDFONT, opt);
 		else if (is("italic")) letters(ULFONT, opt);
 		else if (is("bolditalic")) letters(BIFONT, opt);
+		else if (is("literal")) letters(LITFONT, opt);
 		else
 			ERROR "bad tab.%s file, %s %s", devname, cmd, opt WARN;
 	}
@@ -428,7 +429,7 @@ void ptout1(void)
 			}
 			oxfont = xfont;
 		}
-		own = xfont <= BIFONT && t.letters[xfont][0];
+		own = xfont <= LITFONT && t.letters[xfont][0];
 		if (!own && (xfont == ulfont || xfont == BIFONT) && !(*t.iton & 0377)) {
 			for (j = w / t.Char; j > 0; j--)
 				oput('_');
