@@ -95,7 +95,8 @@ struct Textwin{
 	int sel0, sel1;			/* selection */
 	Point *loc, *eloc;		/* ul corners of visible runes (+1 more at end!) */
 	Image *b;			/* bitmap the text is drawn in */
-	Rectangle r;			/* rectangle the text is drawn in */
+	Rectangle all;			/* rectangle the text is drawn in */
+	Rectangle r;			/* rectangle it is laid out in, less a margin for overhang */
 	Font *font;			/* font text is drawn in */
 	int hgt;			/* same as font->height */
 	int tabstop;			/* tab settings are every tabstop pixels */

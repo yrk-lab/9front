@@ -64,7 +64,18 @@ _string(Image *dst, Point pt, Image *src, Point sp, Font *f, char *s, Rune *r, i
 	char **sptr;
 	Rune **rptr, rune;
 	Subfont *sf;
+	Rectangle br;
 
+	if(bg != nil){
+		/*
+		 * All of it first: the text can go out in several messages,
+		 * and letters reach over their neighbours.
+		 */
+		wid = s!=nil? stringnwidth(f, s, len) : runestringnwidth(f, r, len);
+		br = Rect(pt.x, pt.y, pt.x+wid, pt.y+f->height);
+		if(rectclip(&br, clipr))
+			gendrawop(dst, br, bg, addpt(bgp, subpt(br.min, pt)), nil, ZP, op);
+	}
 	if(s == nil){
 		s = "";
 		sptr = nil;
@@ -111,27 +122,16 @@ _string(Image *dst, Point pt, Image *src, Point sp, Font *f, char *s, Rune *r, i
 			BPSHORT((uchar*)c, *c);
 
 		_lockdisplay(dst->display);
-		if(bg){
-			if(drawcmd(dst->display, "OblllllRPslP<", op,
-			    'x', dst->id, src->id, f->cacheimage->id, pt.x, pt.y+f->ascent,
-			    &clipr, &sp, n, bg->id, &bgp, 2*n, cbuf) < 0){
-				_unlockdisplay(dst->display);
-				fprint(2, "stringbg: %r\n");
-				break;
-			}
-		}else{
-			if(drawcmd(dst->display, "OblllllRPs<", op,
-			    's', dst->id, src->id, f->cacheimage->id, pt.x, pt.y+f->ascent,
-			    &clipr, &sp, n, 2*n, cbuf) < 0){
-				_unlockdisplay(dst->display);
-				fprint(2, "string: %r\n");
-				break;
-			}
+		if(drawcmd(dst->display, "OblllllRPs<", op,
+		    's', dst->id, src->id, f->cacheimage->id, pt.x, pt.y+f->ascent,
+		    &clipr, &sp, n, 2*n, cbuf) < 0){
+			_unlockdisplay(dst->display);
+			fprint(2, "string: %r\n");
+			break;
 		}
 		_unlockdisplay(dst->display);
 
 		pt.x += wid;
-		bgp.x += wid;
 		agefont(f);
 		len -= n;
 	}

@@ -69,7 +69,7 @@ sizetextfield(Lay *, Iformfield *i)
 	}
 	f = getfont(WFont);
 	i->width = runestringnwidth(f, L"0", 1)*w + 2*(Space+Border+Margin);
-	i->width += Scrollsize+Scrollgap;
+	i->width += Scrollsize+2*frmargin(f);
 	i->height = f->height*h + 2*(Space+Border+Margin);
 }
 
@@ -206,28 +206,40 @@ sizeitem(Lay *lay, Item *i)
 
 static
 void
-drawtext(Box *b, Page *p, Image *im)
+drawtextsel(Box *b, Page *p, Image *im)
 {
-	Rectangle r, r1;
-	Image *c;
-	Point pt;
+	Rectangle r;
 	Font *f;
 	Itext *i;
 	int q0, q1;
 
+	i = (Itext *)b->i;
+	f = getfont(i->fnt);
+	if(!istextsel(p, b->r, &q0, &q1, i->s, f))
+		return;
+	r = rectsubpt(b->r, p->pos);
+	if(q0 > 0)
+		r.min.x += runestringnwidth(f, i->s, q0);
+	if(q1 > 0)
+		r.max.x = r.min.x + runestringnwidth(f, i->s+q0, q1-q0);
+	draw(im, r, textcols[HIGH], nil, ZP);
+}
+
+static
+void
+drawtext(Box *b, Page *p, Image *im)
+{
+	Rectangle r;
+	Image *c;
+	Point pt;
+	Font *f;
+	Itext *i;
+
 	r = rectsubpt(b->r, p->pos);
 	i = (Itext *)b->i;
 	f = getfont(i->fnt);
-	if(istextsel(p, b->r, &q0, &q1, i->s, f)){
-		r1 = r;
-		if(q0 > 0)
-			r1.min.x += runestringnwidth(f, i->s, q0);
-		if(q1 > 0)
-			r1.max.x = r1.min.x + runestringnwidth(f, i->s+q0, q1-q0);
-		draw(im, r1, textcols[HIGH], nil, ZP);
-	}
 	c = pagecolor(i->fg);
-	runestringbg(im, r.min, c, ZP, f, i->s, im, addpt(r.min, im->r.min));
+	runestring(im, r.min, c, ZP, f, i->s);
 
 	if(i->ul == ULnone)
 		return;
@@ -974,6 +986,10 @@ drawline(Page *p, Image *im, Line *l)
 {
 	Box *b;
 
+	/* the selection first: letters reach into the next box */
+	for(b=l->boxes; b!=nil; b=b->next)
+		if(b->draw == drawtext)
+			drawtextsel(b, p, im);
 	for(b=l->boxes; b!=nil; b=b->next)
 		b->draw(b, p, im);
 }

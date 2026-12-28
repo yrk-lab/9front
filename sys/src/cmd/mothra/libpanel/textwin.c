@@ -121,46 +121,62 @@ int tw_setloc(Textwin *t, int first, int last, Point ul){
 	return r-t->text;
 }
 /*
+ * Paint the line at p from there to x: clear it, and draw all that
+ * falls in it, the letters that reach into it included.
+ */
+static void
+tw_paintline(Textwin *t, Point p, int x)
+{
+	Rectangle r;
+	Rune *s;
+	Point *lp;
+	int i, n, nchr;
+
+	if(p.x >= x || p.y + t->hgt > t->r.max.y)
+		return;
+	r = Rect(p.x, p.y, x, p.y + t->hgt);
+	if(p.x == t->r.min.x)
+		r.min.x = t->all.min.x;
+	if(!rectclip(&r, t->b->clipr))
+		return;
+	pl_clr(t->b, r);
+
+	/* the text between tabs and newlines goes out in one piece */
+	nchr = t->bot - t->top;
+	for(i = 0; i < nchr && t->loc[i].y <= p.y; i += n){
+		s = t->text + t->top + i;
+		lp = t->loc + i;
+		for(n = 0; i+n < nchr && lp[n].y == p.y; n++)
+			if(s[n] == '\n' || s[n] == '\t')
+				break;
+		if(n > 0)
+			_string(t->b, *lp, pl_text, ZP, t->font, nil, s, n, r, nil, ZP, SoverD);
+		else
+			n = 1;
+	}
+}
+
+/*
+ * Paint from ul to ur, in reading order.
+ */
+static void
+tw_paint(Textwin *t, Point ul, Point ur)
+{
+	while(ul.y < ur.y){
+		tw_paintline(t, ul, t->all.max.x);
+		ul = Pt(t->r.min.x, ul.y + t->hgt);
+	}
+	tw_paintline(t, ul, ur.x);
+}
+
+/*
  * Draw the given runes at their locations.
- * Bug -- saving up multiple characters would
- * reduce the number of calls to string,
- * and probably make this a lot faster.
  */
 void tw_draw(Textwin *t, int first, int last){
-	Rune *r, *er;
-	Point *lp, ul, ur;
-	char buf[UTFmax+1];
 	if(first<t->top) first=t->top;
 	if(last>t->bot) last=t->bot;
 	if(last<=first) return;
-	er=t->text+last;
-	for(r=t->text+first,lp=t->loc+(first-t->top);r!=er;r++,lp++){
-		if(lp->y+t->hgt>t->r.max.y){
-			fprint(2, "chr %C, index %zd of %d, loc %d %d, off bottom\n",
-				*r, lp-t->loc, t->bot-t->top, lp->x, lp->y);
-			return;
-		}
-		switch(*r){
-		case '\n':
-			ur=*lp;
-			break;
-		case '\t':
-			ur=*lp;
-			if(lp[1].y!=lp[0].y)
-				ul=Pt(t->r.min.x, lp[1].y);
-			else
-				ul=*lp;
-			pl_clr(t->b, Rpt(ul, Pt(lp[1].x, ul.y+t->hgt)));
-			break;
-		default:
-			buf[runetochar(buf, r)]='\0';
-	/***/		pl_clr(t->b, Rpt(*lp, addpt(*lp, stringsize(t->font, buf))));
-			ur=string(t->b, *lp, pl_text, ZP, t->font, buf);
-			break;
-		}
-		if(lp[1].y!=lp[0].y)
-	/***/		pl_clr(t->b, Rpt(ur, Pt(t->r.max.x, ur.y+t->hgt)));
-	}
+	tw_paint(t, t->loc[first-t->top], t->loc[last-t->top]);
 }
 /*
  * Hilight the characters with tops between ul and ur
@@ -170,16 +186,19 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
 	int y;
 	if(tw_before(t, ur, ul)){ swap=ul; ul=ur; ur=swap;}
 	y=ul.y+t->hgt;
-	if(y>t->r.max.y) y=t->r.max.y;
+	if(y > t->r.max.y)	/* that line isn't shown */
+		return;
 	if(ul.y==ur.y)
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	else{
-		pl_highlight(t->b, Rpt(ul, Pt(t->r.max.x, y)));
+		/* the margin stands for the line's end */
+		pl_highlight(t->b, Rpt(ul, Pt(t->all.max.x, y)));
 		ul=Pt(t->r.min.x, y);
-		pl_highlight(t->b, Rpt(ul, Pt(t->r.max.x, ur.y)));
+		pl_highlight(t->b, Rpt(ul, Pt(t->all.max.x, ur.y)));
 		ul=Pt(t->r.min.x, ur.y);
 		y=ur.y+t->hgt;
-		if(y>t->r.max.y) y=t->r.max.y;
+		if(y > t->r.max.y)	/* that line isn't shown */
+			return;
 		pl_highlight(t->b, Rpt(ul, Pt(ur.x, y)));
 	}
 }
@@ -188,7 +207,7 @@ void tw_hilitep(Textwin *t, Point ul, Point ur){
  */
 void twhilite(Textwin *t, int sel0, int sel1, int on){
 	Point ul, ur;
-	int swap, y;
+	int swap;
 	if(sel1<sel0){ swap=sel0; sel0=sel1; sel1=swap; }
 	if(sel1<t->top || t->bot<sel0) return;
 	if(sel0<t->top) sel0=t->top;
@@ -196,9 +215,7 @@ void twhilite(Textwin *t, int sel0, int sel1, int on){
 	if(!on){
 		if(sel1==sel0){
 			ul=t->loc[sel0-t->top];
-			y=ul.y+t->hgt;
-			if(y>t->r.max.y) y=t->r.max.y;
-			pl_clr(t->b, Rpt(ul, Pt(ul.x+1, y)));
+			tw_paint(t, ul, addpt(ul, Pt(1, 0)));
 		}else
 			tw_draw(t, sel0, sel1);
 		return;
@@ -264,9 +281,8 @@ void tw_clrend(Textwin *t){
 	ul=t->loc[t->bot-t->top];
 	y=ul.y+t->hgt;
 	if(y>t->r.max.y) y=t->r.max.y;
-	pl_clr(t->b, Rpt(ul, Pt(t->r.max.x, y)));
-	ul=Pt(t->r.min.x, y);
-	pl_clr(t->b, Rpt(ul, t->r.max));
+	tw_paint(t, ul, Pt(t->r.min.x, y));
+	pl_clr(t->b, Rpt(Pt(t->all.min.x, y), t->all.max));
 }
 /*
  * Move part of a line of text, truncating the source or padding
@@ -387,6 +403,7 @@ void tw_relocate(Textwin *t, int first, int last, Point dst){
  */
 void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 	int olen, nlen, tlen, dtop;
+	Point ul;
 	olen=t->etext-t->text;
 	nlen=olen+nins-(r1-r0);
 	tlen=t->eslack-t->text;
@@ -411,8 +428,14 @@ void twreplace(Textwin *t, int r0, int r1, Rune *ins, int nins){
 	if(1 || t->bot<=r0+nins){	/* no useful text on screen below r0 */
 		if(r0<=t->top)	/* no useful text above, either */
 			t->top=r0;
-		t->bot=tw_setloc(t, r0, nlen, t->loc[r0-t->top]);
-		tw_draw(t, r0, t->bot);
+		ul = t->loc[r0 - t->top];
+		t->bot = tw_setloc(t, r0, nlen, ul);
+
+		/* start further left: letters there may reach over the change */
+		ul.x -= t->hgt;
+		if(ul.x < t->r.min.x)
+			ul.x = t->r.min.x;
+		tw_paint(t, ul, t->loc[t->bot-t->top]);
 		tw_clrend(t);
 		return;
 	}
@@ -431,6 +454,14 @@ void twscroll(Textwin *t, int top){
 	tw_clrend(t);
 }
 void twreshape(Textwin *t, Rectangle r){
+	int m;
+
+	t->all = r;
+	m = (stringwidth(t->font, "m") + 1) / 2;	/* no letter reaches farther */
+	if(Dx(r) > 4*m){
+		r.min.x += m;
+		r.max.x -= m;
+	}
 	t->r=r;
 	t->bot=tw_setloc(t, t->top, t->etext-t->text, t->r.min);
 	tw_draw(t, t->top, t->bot);
@@ -468,6 +499,7 @@ void twfree(Textwin *t){
  */
 void twmove(Textwin *t, Point d){
 	Point *lp;
+	t->all = rectaddpt(t->all, d);
 	t->r = rectaddpt(t->r, d);
 	for(lp=t->loc; lp<t->eloc; lp++)
 		*lp = addpt(*lp, d);

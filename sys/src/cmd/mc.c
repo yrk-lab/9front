@@ -302,11 +302,14 @@ getwidth(void)
 		4 bit left edge
 		1 bit gap
 		12 bit scrollbar
-		4 bit gap
+		half an m gap (see frame(2))
 		text
+		half an m gap
+		1 bit gap
 		4 bit right edge
 	*/
-	linewidth = atoi(buf+3*12) - atoi(buf+1*12) - (4+1+12+4+4);
+	linewidth = atoi(buf+3*12) - atoi(buf+1*12) - (4+1+12+1+4);
+	linewidth -= 2*((stringwidth(font, "m")+1)/2);
 	mintab = stringwidth(font, "0");
 	if((p = getenv("tabstop")) != nil)
 		tabwidth = atoi(p)*stringwidth(font, "0");

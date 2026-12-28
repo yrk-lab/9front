@@ -89,8 +89,8 @@ flrect(Flayer *l, Rectangle r)
 	rectclip(&r, lDrect);
 	l->entire = r;
 	l->scroll = insetrect(r, FLMARGIN);
-	r.min.x =
-	 l->scroll.max.x = r.min.x+FLMARGIN+FLSCROLLWID+(FLGAP-FLMARGIN);
+	l->scroll.max.x = l->scroll.min.x+FLSCROLLWID;
+	r.min.x = l->scroll.max.x-FLMARGIN;	/* no gap: the frame has its own */
 	return r;
 }
 

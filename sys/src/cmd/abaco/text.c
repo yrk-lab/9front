@@ -23,7 +23,7 @@ textinit(Text *t, Image *b, Rectangle r, Font *f, Image *cols[NCOL])
 	t->scrollr = r;
 	t->scrollr.max.x = r.min.x+Scrollsize;
 	t->lastsr = ZR;
-	r.min.x += Scrollsize+Scrollgap;
+	r.min.x += Scrollsize;
 	t->rs.nr = 0;
 	memmove(t->Frame.cols, cols, sizeof t->Frame.cols);
 	textredraw(t, r, f, b);
@@ -35,8 +35,9 @@ textredraw(Text *t, Rectangle r, Font *f, Image *b)
 	Rectangle r1;
 
 	frinit(t, r, f, b, t->Frame.cols);
-	r1 = t->r;
-	r1.min.x -= Scrollsize+Scrollgap;	/* back fill to scroll bar */
+	r1 = t->entire;
+	r1.max.y = t->r.max.y;
+	r1.min.x -= Scrollsize;	/* back fill to scroll bar */
 	draw(t->b, r1, t->cols[BACK], nil, ZP);
 	t->maxtab = Maxtab*stringwidth(f, "0");
 	textfill(t);
@@ -55,7 +56,7 @@ textresize(Text *t, Image *b, Rectangle r)
 	t->scrollr = r;
 	t->scrollr.max.x = r.min.x+Scrollsize;
 	t->lastsr = ZR;
-	r.min.x += Scrollsize+Scrollgap;
+	r.min.x += Scrollsize;
 	frclear(t, 0);
 	textredraw(t, r, t->font, b);
 	if(t->what == Textarea)

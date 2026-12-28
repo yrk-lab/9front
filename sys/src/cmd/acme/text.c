@@ -27,7 +27,7 @@ textinit(Text *t, File *f, Rectangle r, Reffont *rf, Image *cols[NCOL])
 	t->scrollr = r;
 	t->scrollr.max.x = r.min.x+Scrollwid;
 	t->lastsr = nullrect;
-	r.min.x += Scrollwid+Scrollgap;
+	r.min.x += Scrollwid;
 	t->eq0 = ~0;
 	t->ncache = 0;
 	t->reffont = rf;
@@ -44,8 +44,9 @@ textredraw(Text *t, Rectangle r, Font *f, Image *b, int odx)
 	Rectangle rr;
 
 	frinit(t, r, f, b, t->Frame.cols);
-	rr = t->r;
-	rr.min.x -= Scrollwid+Scrollgap;	/* back fill to scroll bar */
+	rr = t->entire;
+	rr.max.y = t->r.max.y;
+	rr.min.x -= Scrollwid;	/* back fill to scroll bar */
 	draw(t->b, rr, t->cols[BACK], nil, ZP);
 	/* use no wider than 3-space tabs in a directory */
 	maxt = maxtab;
@@ -82,12 +83,11 @@ textresize(Text *t, Rectangle r, int fillfringe)
 	t->scrollr = r;
 	t->scrollr.max.x = r.min.x+Scrollwid;
 	t->lastsr = nullrect;
-	r.min.x += Scrollwid+Scrollgap;
+	r.min.x += Scrollwid;
 	frclear(t, 0);
 	textredraw(t, r, t->font, t->b, odx);
 	if(fillfringe && t->r.max.y < t->all.max.y){
 		/* draw background in bottom fringe of text window */
-		r.min.x -= Scrollgap;
 		r.min.y = t->r.max.y;
 		r.max.y = t->all.max.y;
 		draw(screen, r, t->cols[BACK], nil, ZP);		

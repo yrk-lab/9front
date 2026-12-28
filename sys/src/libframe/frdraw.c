@@ -5,33 +5,112 @@
 #include <mouse.h>
 #include <frame.h>
 
-void
-_frdrawtext(Frame *f, Point pt, Image *text, Image *back)
+/*
+ * A letter's ink can reach out of its cell, over the letters on
+ * either side: an italic f does so on both.  So text is painted by
+ * area, not by letter: the area is cleared, and all that falls in it
+ * is drawn, cut at its edges.
+ */
+
+/* paint what is in r, a piece of one line */
+static void
+paintrect(Frame *f, Rectangle r, Image *back, Image *text)
 {
 	Frbox *b;
-	int nb;
+	Point pt;
 
-	for(nb=0,b=f->box; nb<f->nbox; nb++, b++){
+	if(!rectclip(&r, f->b->clipr))
+		return;
+	draw(f->b, r, back, nil, r.min);
+	pt = f->r.min;
+	for(b = f->box; b < f->box + f->nbox; b++){
 		_frcklinewrap(f, &pt, b);
-		if(b->nrune >= 0){
-			/* the back to the line's height only, not the glyphs' */
-			draw(f->b, Rect(pt.x, pt.y, pt.x+b->wid, pt.y+f->font->height), back, nil, pt);
-			string(f->b, pt, text, ZP, f->font, (char*)b->ptr);
-		}
-		pt.x += b->wid;
+		if(pt.y > r.min.y)
+			break;
+		if(pt.y == r.min.y && b->nrune > 0)
+			_string(f->b, pt, text, ZP, f->font, (char*)b->ptr, nil, b->nrune, r, nil, ZP, SoverD);
+		_fradvance(f, &pt, b);
 	}
 }
 
-static int
-nbytes(char *s0, int nr)
+/*
+ * Paint the line at p from there to x.  The left margin comes with
+ * the line's beginning, but is never part of a selection.
+ */
+static void
+paintline(Frame *f, Point p, int x, Image *back, Image *text)
 {
-	char *s;
-	Rune r;
+	Rectangle r;
 
-	s = s0;
-	while(--nr >= 0)
-		s += chartorune(&r, s);
-	return s-s0;
+	if(p.x >= x || p.y >= f->r.max.y)
+		return;
+	r = Rect(p.x, p.y, x, p.y+f->font->height);
+	paintrect(f, r, back, text);
+	if(p.x == f->r.min.x){
+		r.min.x = f->entire.min.x;
+		r.max.x = f->r.min.x;
+		paintrect(f, r, f->cols[BACK], f->cols[TEXT]);
+	}
+}
+
+/*
+ * Paint from p0 to p1, in reading order.  The right margin stands
+ * for the end of a line, and is painted with it.
+ */
+static void
+paint(Frame *f, Point p0, Point p1, Image *back, Image *text)
+{
+	while(p0.y < p1.y){
+		paintline(f, p0, f->entire.max.x, back, text);
+		p0 = Pt(f->r.min.x, p0.y+f->font->height);
+	}
+	paintline(f, p0, p1.x, back, text);
+}
+
+/* where the text up to p ends: on the next line, if it wraps after p */
+static Point
+endofchar(Frame *f, ulong p)
+{
+	Point pt;
+
+	pt = frptofchar(f, p);
+	if(p >= f->nchars && f->lastlinefull && pt.x > f->r.min.x)
+		pt = Pt(f->r.min.x, pt.y+f->font->height);
+	return pt;
+}
+
+/* p, or the end of p0 to p1 that it is beyond */
+static Point
+clamp(Point p, Point p0, Point p1)
+{
+	if(p.y < p0.y || p.y == p0.y && p.x < p0.x)
+		return p0;
+	if(p.y > p1.y || p.y == p1.y && p.x > p1.x)
+		return p1;
+	return p;
+}
+
+/*
+ * The text from p0 to p1 has changed: paint it, and as far to both
+ * sides as a letter can reach, with the selection.
+ */
+void
+_frrepaint(Frame *f, Point p0, Point p1)
+{
+	Point s0, s1;
+
+	p0.x -= f->font->height;
+	if(p0.x < f->r.min.x)
+		p0.x = f->r.min.x;
+	p1.x += f->font->height;
+	if(p1.x >= f->r.max.x)
+		p1 = Pt(f->r.min.x, p1.y+f->font->height);
+	paint(f, p0, p1, f->cols[BACK], f->cols[TEXT]);
+	if(f->p0 < f->p1){
+		s0 = clamp(frptofchar(f, f->p0), p0, p1);
+		s1 = clamp(endofchar(f, f->p1), p0, p1);
+		paint(f, s0, s1, f->cols[HIGH], f->cols[HTEXT]);
+	}
 }
 
 void
@@ -61,84 +140,28 @@ frdrawsel(Frame *f, Point pt, ulong p0, ulong p1, int issel)
 Point
 frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 {
-	Frbox *b;
-	int nb, nr, w, x, trim;
-	Point qt;
-	uint p;
-	char *ptr;
+	Point pt1;
 
-	p = 0;
-	b = f->box;
-	trim = 0;
-	for(nb=0; nb<f->nbox && p<p1; nb++){
-		nr = b->nrune;
-		if(nr < 0)
-			nr = 1;
-		if(p+nr <= p0)
-			goto Continue;
-		if(p >= p0){
-			qt = pt;
-			_frcklinewrap(f, &pt, b);
-			/* fill in the end of a wrapped line */
-			if(pt.y > qt.y)
-				draw(f->b, Rect(qt.x, qt.y, f->r.max.x, pt.y), back, nil, qt);
-		}
-		ptr = (char*)b->ptr;
-		if(p < p0){	/* beginning of region: advance into box */
-			ptr += nbytes(ptr, p0-p);
-			nr -= (p0-p);
-			p = p0;
-		}
-		trim = 0;
-		if(p+nr > p1){	/* end of region: trim box */
-			nr -= (p+nr)-p1;
-			trim = 1;
-		}
-		if(b->nrune<0 || nr==b->nrune)
-			w = b->wid;
-		else
-			w = stringnwidth(f->font, ptr, nr);
-		x = pt.x+w;
-		if(x > f->r.max.x)
-			x = f->r.max.x;
-		draw(f->b, Rect(pt.x, pt.y, x, pt.y+f->font->height), back, nil, pt);
-		if(b->nrune >= 0)
-			stringn(f->b, pt, text, ZP, f->font, ptr, nr);
-		pt.x += w;
-	    Continue:
-		b++;
-		p += nr;
-	}
-	/* if this is end of last plain text box on wrapped line, fill to end of line */
-	if(p1>p0 &&  b>f->box && b<f->box+f->nbox && b[-1].nrune>0 && !trim){
-		qt = pt;
-		_frcklinewrap(f, &pt, b);
-		if(pt.y > qt.y)
-			draw(f->b, Rect(qt.x, qt.y, f->r.max.x, pt.y), back, nil, qt);
-	}
-	return pt;
+	if(p0 >= p1)
+		return pt;
+	pt1 = endofchar(f, p1);
+	paint(f, pt, pt1, back, text);
+	if(p1 >= f->nchars)	/* the last letter's ink past the end */
+		paint(f, pt1, Pt(f->r.min.x, pt1.y+f->font->height), f->cols[BACK], f->cols[TEXT]);
+	return pt1;
 }
 
 void
 frredraw(Frame *f)
 {
 	int ticked;
-	Point pt;
 
-	if(f->p0 == f->p1){
-		ticked = f->ticked;
-		if(ticked)
-			frtick(f, frptofchar(f, f->p0), 0);
-		frdrawsel0(f, frptofchar(f, 0), 0, f->nchars, f->cols[BACK], f->cols[TEXT]);
-		if(ticked)
-			frtick(f, frptofchar(f, f->p0), 1);
-		return;
-	}
-
-	pt = frptofchar(f, 0);
-	pt = frdrawsel0(f, pt, 0, f->p0, f->cols[BACK], f->cols[TEXT]);
-	pt = frdrawsel0(f, pt, f->p0, f->p1, f->cols[HIGH], f->cols[HTEXT]);
-	pt = frdrawsel0(f, pt, f->p1, f->nchars, f->cols[BACK], f->cols[TEXT]);
+	ticked = f->ticked;
+	if(ticked)
+		frtick(f, frptofchar(f, f->p0), 0);
+	_frrepaint(f, f->r.min, Pt(f->r.min.x, f->r.max.y));
+	if(ticked)
+		frtick(f, frptofchar(f, f->p0), 1);
 }
 
 static void tickcolours(Frame*);

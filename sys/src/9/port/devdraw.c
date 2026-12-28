@@ -4566,10 +4566,13 @@ drawmesg(Client *client, void *av, int n)
 				q = drawchar(dst, bg, q, src, &sp, font, ci, op);
 				u += 2;
 			}
+			/* no letter reaches farther out than the font is high */
+			j = Dy(font->image->r);
+			r = Rect(p.x-j, p.y-font->ascent, q.x+j, p.y-font->ascent+j);
+			if(rectclip(&r, dst->clipr))
+				dstflush(dstid, dst, r);
 			dst->clipr = clipr;
 			poperror();
-			p.y -= font->ascent;
-			dstflush(dstid, dst, Rect(p.x, p.y, q.x, p.y+Dy(font->image->r)));
 			continue;
 
 		/* use public screen: 'S' id[4] chan[4] */

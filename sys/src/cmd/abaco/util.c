@@ -288,7 +288,7 @@ frdims(Dimen *d, int n, int t, int **ret)
 	spix = spcnt = 1.0;
 	minrelu = 0;
 	if(totrel > 0)
-		minrelu = Scrollsize+Scrollgap;
+		minrelu = Scrollsize+2*frmargin(font);
 	relu = (double)minrelu;
 	tt = totpix + t*totpcnt/100 + totrel*minrelu;
 	if(tt < t){
