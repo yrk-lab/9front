@@ -1760,7 +1760,7 @@ portstatus(Hci *hp, int port)
 	 * leaves no interrupts enabled.
 	 */
 	if(opio->config == 0 && opio->intr != 0){
-		iprint("ehci %#p: stopped by firmware, restarting\n", ctlr->capio);
+		print("ehci %#p: stopped by firmware, restarting\n", ctlr->capio);
 		cmd = opio->cmd & ~(Crun|Cpse|Case|Ciasync);
 		ehcirun(ctlr, 0);
 		opio->cmd = cmd;
