@@ -26,8 +26,7 @@ reads
 intermediate language from
 .I file
 or standard input
-and simulates the resulting pages on the screen,
-as large on every monitor whose dpi is known.
+and simulates the resulting pages on the screen.
 The map
 .B /lib/font/bit/MAP
 says which screen font stands for each
@@ -68,7 +67,7 @@ Clear the screen, then wait for another command.
 .TP
 .BI m mag
 Change the magnification at which the output is printed.
-Normally it is printed with magnification .9;
+Normally it is printed with magnification 1, as large as on paper;
 .IR mag "=.5"
 shrinks it to half size;
 .IR mag "=2"
