@@ -27,5 +27,9 @@ The following exceptions apply:
    /lib/font/bit/ are released under the SIL Open Font License,
    reproduced in the file /lib/legal/ofl.
 
+5. The Go fonts identified in subdirectory /lib/font/ttf are
+   copyright Bigelow & Holmes Inc. and are released under a
+   BSD-style license, reproduced in the file /lib/font/ttf/LICENSE.
+
 Other, less notable exceptions are marked in the file tree with
 COPYING, COPYRIGHT, or LICENSE files.
