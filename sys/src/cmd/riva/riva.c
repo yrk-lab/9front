@@ -61,6 +61,7 @@ enum
 	Plumb,
 	Look,
 	Send,
+	Unformat,
 	Scroll,
 };
 
@@ -71,6 +72,7 @@ char		*menu2str[] = {
  [Plumb]		"plumb",
  [Look]		"look",
  [Send]		"send",
+ [Unformat]	"unformat",
  [Scroll]		"scroll",
 			nil
 };
@@ -1282,6 +1284,11 @@ button2menu(Window *w)
 
 	case Send:
 		wsend(w);
+		break;
+
+	case Unformat:
+		wunformat(w);
+		wscrdraw(w);
 		break;
 
 	case Scroll:

@@ -873,6 +873,25 @@ wpaste(Window *w)
 	}
 }
 
+/* the selected text in plain letters, in place */
+void
+wunformat(Window *w)
+{
+	uint i, q0, q1;
+	int p0;
+
+	q0 = w->q0;
+	q1 = w->q1;
+	for(i=q0; i<q1; i++)
+		w->r[i] = plainrune(w->r[i]);
+	if(q0 < q1 && q0 < w->org+w->nchars && q1 > w->org){
+		p0 = q0 > w->org ? q0-w->org : 0;
+		frdelete(w, p0, w->nchars);
+		wfill(w);
+		wsetselect(w, q0, q1);
+	}
+}
+
 void
 wlook(Window *w)
 {

@@ -164,7 +164,19 @@ piixcfgwrite(PCIDev *d, u8int addr, u32int val, u32int mask)
 	r = (d->bdf & 0x700) == 0 ? piixisacfg : piixidecfg;
 	v = GET32(r, addr & 0xfc);
 	PUT32(r, addr & 0xfc, v & ~mask | val & mask);
+	if(r == piixisacfg && (addr & 0xfc) == 0x60)
+		pciirqupdate();
 	return 1;
+}
+
+/* the irq PIRQ link n (A-D) is routed to; 0 is none */
+int
+piixirq(int n)
+{
+	u8int r;
+
+	r = piixisacfg[0x60 + (n & 3)];
+	return (r & 0x80) != 0 ? 0 : r & 15;
 }
 
 void
