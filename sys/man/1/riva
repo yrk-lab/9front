@@ -203,7 +203,9 @@ and
 button 3 on them is the menu of
 .IR stats (8),
 which adds and drops graphs.
-Delete with the mouse on a graph drops it; on a desktop's miniature
+Delete with the mouse on a graph drops it, as does the menu's
+.B Delete
+and a click on it; on a desktop's miniature
 the desktop goes, its windows to its neighbour's, unless it is the
 last; on a fullscreen space's, its window leaves fullscreen.
 Windows are not placed, swept, moved or resized over it.
