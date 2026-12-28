@@ -140,6 +140,7 @@ enum {
 	Sat	= 1<<31,	/* dw0: saturate the result to [0, 1] */
 	Cge	= 4<<24,	/* dw0: conditional modifier ge; sel.ge is max */
 	Ofsend	= 0x31,
+	Ofsendc	= 0x32,	/* waits for the threads before it on the same pixels */
 	Ofpln	= 0x5a,
 	Ofnop	= 0x7e,
 

@@ -186,11 +186,11 @@ inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
 	return k+4;
 }
 
-/* send(16) d m2, the descriptor desc; as Gen6's, the function's own bits below 19 */
+/* send(16) d m2, or sendc, the descriptor desc; as Gen6's, the function's own bits below 19 */
 static u32int*
-send(u32int *k, int sfid, int dreg, int dfile, u32int desc)
+send(u32int *k, int op, int sfid, int dreg, int dfile, u32int desc)
 {
-	k[0] = Ofsend | 4<<21 | sfid<<24;
+	k[0] = op | 4<<21 | sfid<<24;
 	k[1] = dfile<<3 | Tuw<<5 | Fgrf<<9 | Td<<11 | dreg<<21 | 1<<29;
 	k[2] = (Mrf+2)<<5 | Rvec8<<16 | Fimm<<25 | Td<<27;
 	k[3] = desc;
@@ -205,17 +205,18 @@ send(u32int *k, int sfid, int dreg, int dfile, u32int desc)
 static u32int*
 sample(u32int *k, int s, int t, int d)
 {
-	return send(k, Sfsampler, d, Fgrf, 4<<25 | 8<<20 | 2<<17 | 0<<12 | s<<8 | t);
+	return send(k, Ofsend, Sfsampler, d, Fgrf, 4<<25 | 8<<20 | 2<<17 | 0<<12 | s<<8 | t);
 }
 
 /*
  * Render target write (message type 12, bits 17:14) to entry 0, the
  * last (bit 12), SIMD16 single source (10:8 0), no reply, end of thread.
+ * The sendc keeps overlapping triangles in order.
  */
 static u32int*
 rtwrite(u32int *k, int mlen)
 {
-	return send(k, Sfrender, 0, Farf, 1<<31 | mlen<<25 | 0<<20 | 12<<14 | 1<<12);
+	return send(k, Ofsendc, Sfrender, 0, Farf, 1<<31 | mlen<<25 | 0<<20 | 12<<14 | 1<<12);
 }
 
 /* RENDER_SURFACE_STATE: a linear surface, lod levels past the first */
