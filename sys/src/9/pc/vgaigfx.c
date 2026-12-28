@@ -356,7 +356,8 @@ enum {
  * (RPn: 650 MHz on Sandy Bridge's HD 3000, where the top, RP0, is
  * 1300), and the 3D engine draws about a sixth slower then. Ask for RP0
  * while the GPU draws, and RPn again once nothing was sent for
- * Clkidle ms. Sandy and Ivy Bridge (GEN6_RPNSWREQ).
+ * Clkidle ms. Sandy and Ivy Bridge (GEN6_RPNSWREQ); Skylake counts in
+ * thirds of 50 MHz, at bit 23.
  */
 enum {
 	Rpnswreq	= 0xA008/4,	/* frequency request, 50 MHz units at bit 25 */
@@ -366,7 +367,7 @@ enum {
 
 static struct {
 	u32int	*mmio;
-	int	lo, hi;		/* RPn, RP0 */
+	u32int	lo, hi;		/* the requests for RPn, RP0 */
 	int	fast;		/* RP0 asked for */
 	int	used;		/* something sent since the last tick */
 } clk;
@@ -380,7 +381,7 @@ igfxclkup(void)
 	clk.used = 1;
 	if(!clk.fast){
 		clk.fast = 1;
-		clk.mmio[Rpnswreq] = clk.hi<<25;
+		clk.mmio[Rpnswreq] = clk.hi;
 	}
 }
 
@@ -389,7 +390,7 @@ clktick(void)
 {
 	if(clk.fast && !clk.used){
 		clk.fast = 0;
-		clk.mmio[Rpnswreq] = clk.lo<<25;
+		clk.mmio[Rpnswreq] = clk.lo;
 	}
 	clk.used = 0;
 }
@@ -398,14 +399,18 @@ static void
 clkinit(VGAscr *scr)
 {
 	u32int cap;
+	int skl;
 
-	if(clk.mmio != nil || (scr->pci->did>>8) != 0x01)
+	skl = scr->pci->did == 0x1916;
+	if(clk.mmio != nil || (scr->pci->did>>8) != 0x01 && !skl)
 		return;
 	cap = ((u32int*)scr->mmio)[Rpcap];
 	clk.hi = cap & 0xFF;
 	clk.lo = cap>>16 & 0xFF;
 	if(clk.lo == 0 || clk.hi < clk.lo)
 		return;
+	clk.lo = skl ? clk.lo*3<<23 : clk.lo<<25;
+	clk.hi = skl ? clk.hi*3<<23 : clk.hi<<25;
 	clk.mmio = (u32int*)scr->mmio;
 	addclock0link(clktick, Clkidle);
 }
@@ -421,11 +426,11 @@ clkinit(VGAscr *scr)
 enum {
 	Nbq	= 32,		/* blits in flight */
 	Minblt	= 128*128,	/* pixels: smaller ones the CPU does as fast (Sandy Bridge) */
-	Tsns	= 80,		/* ns a timestamp tick */
 };
 
 static struct {
 	VGAscr	*scr;
+	int	wide;		/* Gen9: 64-bit addresses */
 	u32int	*ts;		/* 4 words a slot: start, end timestamps (low words), done; ~0 till written */
 	ulong	tsga;		/* its graphics address */
 	int	pend[Nbq];
@@ -511,13 +516,24 @@ igfxbltbusy(void)
 		if(bq.pend[k] && s[2] != ~0 && s[0] != ~0 && s[1] != ~0)
 			b += s[1] - s[0];
 	}
-	return b*Tsns;
+	return bq.wide ? b*1000/12 : b*80;	/* 12 MHz, 80 ns a tick */
 }
 
 /* a flush, with fence writes bypassed around it; then the timestamp to ga */
 static int
 bltflush(u32int *ring, int t, ulong ga)
 {
+	if(bq.wide){
+		ring[t++] = 0x26<<23 | 2;	/* MI_FLUSH_DW, no post-sync write */
+		ring[t++] = 0;
+		ring[t++] = 0;
+		ring[t++] = 0;
+		ring[t++] = 0x24<<23 | 1<<22 | 2;	/* MI_STORE_REGISTER_MEM, global GTT */
+		ring[t++] = 0x22358;		/* BCS_TIMESTAMP, its low word */
+		ring[t++] = ga;
+		ring[t++] = 0;
+		return t;
+	}
 	ring[t++] = 0x22<<23 | 1;	/* MI_LOAD_REGISTER_IMM */
 	ring[t++] = 0x2209C;		/* BCS_MI_MODE */
 	ring[t++] = 0x00020002;		/* bypass fence write */
@@ -538,8 +554,11 @@ static int
 bltstore(u32int *ring, int t, ulong ga, u32int v)
 {
 	ring[t++] = 0x20<<23 | 1<<22 | 2;	/* MI_STORE_DATA_IMM, global GTT */
-	ring[t++] = 0;
+	if(!bq.wide)
+		ring[t++] = 0;
 	ring[t++] = ga;
+	if(bq.wide)
+		ring[t++] = 0;
 	ring[t++] = v;
 	return t;
 }
@@ -587,38 +606,50 @@ igfxblt(VGAscr *scr, u32int *cmd, int n)
 	return 1;
 }
 
+/* the screen's graphics address, 0 */
+static u32int*
+scraddr(u32int *p)
+{
+	*p++ = 0;
+	if(bq.wide)
+		*p++ = 0;
+	return p;
+}
+
 static int
 igfxfill(VGAscr *scr, Rectangle r, ulong color)
 {
-	u32int cmd[6];
+	u32int cmd[7], *p;
 
 	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
-	cmd[0] = 2<<29 | 0x50<<22 | 3<<20 | 4;	/* XY_COLOR_BLT, all 4 channels */
-	cmd[1] = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
-	cmd[2] = r.min.y<<16 | r.min.x;
-	cmd[3] = r.max.y<<16 | r.max.x;
-	cmd[4] = 0;				/* screen at graphics address 0 */
-	cmd[5] = color;
-	return igfxblt(scr, cmd, nelem(cmd));
+	p = cmd;
+	*p++ = 2<<29 | 0x50<<22 | 3<<20 | 4+bq.wide;	/* XY_COLOR_BLT, all 4 channels */
+	*p++ = 3<<24 | 0xF0<<16 | scr->pitch;	/* 32 bit, PATCOPY, pitch in bytes */
+	*p++ = r.min.y<<16 | r.min.x;
+	*p++ = r.max.y<<16 | r.max.x;
+	p = scraddr(p);
+	*p++ = color;
+	return igfxblt(scr, cmd, p-cmd);
 }
 
 static int
 igfxscroll(VGAscr *scr, Rectangle r, Rectangle sr)
 {
-	u32int cmd[8];
+	u32int cmd[10], *p;
 
 	if(Dx(r)*Dy(r) < Minblt)
 		return 0;
-	cmd[0] = 2<<29 | 0x53<<22 | 3<<20 | 6;	/* XY_SRC_COPY_BLT, all 4 channels */
-	cmd[1] = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
-	cmd[2] = r.min.y<<16 | r.min.x;
-	cmd[3] = r.max.y<<16 | r.max.x;
-	cmd[4] = 0;
-	cmd[5] = sr.min.y<<16 | sr.min.x;
-	cmd[6] = scr->pitch;
-	cmd[7] = 0;
-	return igfxblt(scr, cmd, nelem(cmd));
+	p = cmd;
+	*p++ = 2<<29 | 0x53<<22 | 3<<20 | 6+2*bq.wide;	/* XY_SRC_COPY_BLT, all 4 channels */
+	*p++ = 3<<24 | 0xCC<<16 | scr->pitch;	/* 32 bit, SRCCOPY */
+	*p++ = r.min.y<<16 | r.min.x;
+	*p++ = r.max.y<<16 | r.max.x;
+	p = scraddr(p);
+	*p++ = sr.min.y<<16 | sr.min.x;
+	*p++ = scr->pitch;
+	p = scraddr(p);
+	return igfxblt(scr, cmd, p-cmd);
 }
 
 /*
@@ -657,7 +688,8 @@ igfxdrawinit(VGAscr *scr)
 	if(mmio == nil)
 		return;
 	clkinit(scr);
-	if(scr->gscreen->depth != 32 || isgen8(scr->pci))
+	bq.wide = scr->pci->did == 0x1916;
+	if(scr->gscreen->depth != 32 || isgen8(scr->pci) && !bq.wide)
 		return;
 	start = mmio[Rstart] & ~0xFFF;
 	if((mmio[Rctl] & 0x1FF001) != 1
