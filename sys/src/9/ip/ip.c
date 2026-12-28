@@ -336,7 +336,7 @@ ipiput4(Fs *f, Ipifc *ifc, Block *bp)
 
 	/* route */
 	v4tov6(v6dst, h->dst);
-	if(!ipforme(f, v6dst)) {
+	if(!ipaccept(f, ifc, v6dst)) {
 		Routehint rh;
 		Route *r;
 		Ipifc *nifc;
