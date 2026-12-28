@@ -51,7 +51,7 @@ is one of
 in
 .BR /mnt/font ,
 bold, italic and literal text are in the styled letters
-of Unicode, examples excepted,
+of Unicode, displayed examples excepted,
 which
 .I man
 also takes in a
