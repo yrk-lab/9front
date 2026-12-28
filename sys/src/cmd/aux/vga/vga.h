@@ -56,6 +56,7 @@ typedef struct Ctlr {
 	Ctlr*	link;
 
 	void	(*show)(Vga*, Ctlr*);	/* after drawinit: the screen is drawn */
+	void	(*relink)(Vga*, Ctlr*);	/* a lit monitor may have forgotten its link */
 } Ctlr;
 
 enum {					/* flag */

@@ -23,9 +23,11 @@ while(){
 	# sleep on the hotplug interrupt; poll where there is none
 	# one read takes one whole event; read(1) would take a byte of each
 	# a sleep that fails too: the file system is gone, as at fshalt
-	if(! dd -if /dev/vgaevent -bs 64 -count 1 >/dev/null >[2]/dev/null)
-		if(! sleep 2 >[2]/dev/null)
-			exit
+	# a monitor waking up may forget its DisplayPort link: set up at once
+	if(dd -if /dev/vgaevent -bs 64 -count 1 >/dev/null >[2]/dev/null)
+		aux/vga -L >[2]/dev/null
+	if not if(! sleep 2 >[2]/dev/null)
+		exit
 	# let the connector settle, and gather what else comes
 	if(! sleep 1 >[2]/dev/null)
 		exit

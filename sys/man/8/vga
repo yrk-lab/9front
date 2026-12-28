@@ -4,7 +4,7 @@ vga \- configure a VGA card
 .SH SYNOPSIS
 .B aux/vga
 [
-.B -BcdDilpvV
+.B -BcdDilLpvV
 ]
 [
 .B -b
@@ -110,8 +110,8 @@ listed when a chip answers there, with the EDID read through it;
 selecting one drives the chip's DVI (TMDS) output from pipe A.
 On Skylake the panel,
 .BR edp ,
-keeps the mode the firmware set, and an HDMI monitor can only
-mirror it or extend it.
+keeps the mode the firmware set, and a monitor on HDMI,
+DisplayPort or USB-C can only mirror it or extend it.
 Other drivers name none and print
 .BR - .
 .TP
@@ -122,6 +122,13 @@ display the register values that will be loaded.
 .TP
 .B -l
 load the desired mode.
+.TP
+.B -L
+set up again the link of a lit DisplayPort monitor that has forgotten it,
+waiting up to a few seconds for one that is gone, and exit.
+Some do when they wake up;
+.I vgawatch
+runs it at each plug event.
 .TP
 .BI -m " monitor"
 override the
