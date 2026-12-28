@@ -658,8 +658,9 @@ volshowcmd(void)
 }
 
 /*
- * the light of the built-in panel, vgactl's brightness, where the
- * display's driver sets it: 0 if it doesn't, or can't from here
+ * the light of the built-in panel: /dev/light's lcd, where a program
+ * serves that, or else vgactl's brightness, where the display's driver
+ * sets it: -1 if there is neither
  */
 static int
 lightget(int fd)
@@ -668,18 +669,24 @@ lightget(int fd)
 	int n;
 
 	if((n = pread(fd, buf, sizeof buf-1, 0)) <= 0)
-		return 0;
+		return -1;
 	buf[n] = 0;
-	if((p = strstr(buf, "\nbrightness ")) == nil)
-		return 0;
-	return atoi(p+12);
+	if(strncmp(buf, "lcd ", 4) == 0)
+		return atoi(buf+4);
+	if((p = strstr(buf, "\nbrightness ")) == nil || (n = atoi(p+12)) <= 0)
+		return -1;
+	return n;
 }
 
 static int
-lightopen(int mode)
+lightopen(int mode, int *lcd)
 {
 	int fd;
 
+	*lcd = 1;
+	if((fd = open("/dev/light", mode)) >= 0)
+		return fd;
+	*lcd = 0;
 	if((fd = open("/dev/vgactl", mode)) < 0)
 		fd = open("#v/vgactl", mode);
 	return fd;
@@ -689,44 +696,50 @@ lightopen(int mode)
 char*
 lightread(void)
 {
-	int fd, n;
+	int fd, n, lcd;
 
-	n = 0;
-	if((fd = lightopen(OREAD)) >= 0){
+	n = -1;
+	if((fd = lightopen(OREAD, &lcd)) >= 0){
 		n = lightget(fd);
 		close(fd);
 	}
-	return n > 0? smprint("%d\n", n) : smprint("none\n");
+	return n >= 0? smprint("%d\n", n) : smprint("none\n");
 }
 
 /* up [n], down [n] or set n, shown as the volume is */
 char*
 lightwrite(char **f, int nf)
 {
-	int fd, n, v;
+	int fd, n, v, lcd, set;
 
 	n = nf > 1? atoi(f[1]) : Lightstep;
-	if((fd = lightopen(ORDWR)) < 0 || (v = lightget(fd)) == 0){
+	set = 0;
+	if(strcmp(f[0], "down") == 0)
+		n = -n;
+	else if(strcmp(f[0], "set") == 0 && nf == 2)
+		set = 1;
+	else if(strcmp(f[0], "up") != 0)
+		return "bad brightness control";
+	if((fd = lightopen(ORDWR, &lcd)) < 0)
+		return "no brightness control";
+	if((v = lightget(fd)) < 0){
 		close(fd);
 		return "no brightness control";
 	}
-	if(strcmp(f[0], "up") == 0)
-		v += n;
-	else if(strcmp(f[0], "down") == 0)
-		v -= n;
-	else if(strcmp(f[0], "set") == 0 && nf == 2)
-		v = n;
-	else{
-		close(fd);
-		return "bad brightness control";
+	if(lcd){
+		/* its steps may be larger: it knows what the next one is */
+		n = fprint(fd, set? "lcd %d" : "lcd %+d", n);
+		v = lightget(fd);
+	}else{
+		v = set? n : v+n;
+		if(v < 1)
+			v = 1;
+		if(v > 100)
+			v = 100;
+		n = fprint(fd, "brightness %d", v);
 	}
-	if(v < 1)
-		v = 1;
-	if(v > 100)
-		v = 100;
-	n = fprint(fd, "brightness %d", v);
 	close(fd);
-	if(n < 0)
+	if(n < 0 || v < 0)
 		return "can't set the brightness";
 	light = v;
 	nbsendul(cmdc, Clightshow);
