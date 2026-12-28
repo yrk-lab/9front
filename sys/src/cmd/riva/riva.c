@@ -1212,8 +1212,10 @@ menuwith(int but)
 		menu3str[i] = nil;
 	}
 	sweeping = TRUE;
-	menubut = 1<<(but-1);
-	switch(i = rmenuhit(but, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0)){
+	i = rmenuhit(but, mousectl, &menu3, wscreen, menu3str[Hidden] != nil? Hidden : 0);
+	/* it sweeps and drags with the button that picked it */
+	menubut = menupick;
+	switch(i){
 	case -1:
 		break;
 	case New:

@@ -113,6 +113,7 @@ void	chip(Image*, Rectangle);
 int	ishidden(Window*);
 int	rmenuhit(int, Mousectl*, Menu*, Screen*, int);
 extern Rectangle	menuaway;
+extern int	menupick;
 char*	shortlabel(char*);
 int	wtopcmp(void*, void*);
 Window*	pointto(int);

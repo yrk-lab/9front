@@ -26,8 +26,9 @@ One finger moves the pointer.
 A tap is a click of button 1, a tap with two fingers button 3
 and with three button 2; pressing the pad down is
 the same, by how many fingers are on it, for as long as it is held.
-A finger that lands again just after a tap drags, with button 1 held
-until it leaves.
+A finger that lands again just after a tap drags, with the tap's button
+held until it leaves: after a tap with two or three fingers
+it goes through a menu, and as many fingers may land as tapped.
 Two fingers scroll, three or more make a gesture for the window system.
 The pointing stick and its three buttons work as before.
 .PP
