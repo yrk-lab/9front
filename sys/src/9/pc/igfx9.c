@@ -30,7 +30,7 @@ enum {
 	Mimode	= 0x209c/4,	/* masked bits; 8 stops the ring */
 	Resetctl	= 0x20d0/4,	/* masked: 0 asks for a reset, 1 ready for it */
 	Gfxmode	= 0x229c/4,	/* masked: 15 context lists, 3 the 48-bit page tables */
-	Pat	= 0x40e0/4,	/* how the memory of a GTT entry is cached */
+	Gttpat	= 0x40e0/4,	/* how the memory of a GTT entry is cached */
 	Rtcr	= 0x4260/4,	/* 1 drops the render engine's translations */
 	Fwake	= 0xa278/4,	/* masked: the render engine's forcewake, and its ack */
 	Fwack	= 0xd84/4,
@@ -87,7 +87,7 @@ wake(void)
 	ig.mmio[Gfxmode] = (1<<15 | 1<<3)<<16;
 	ig.mmio[Mimode] = 1<<8<<16;
 	/* entry 0 of the table, every GTT entry's: write-back, in the LLC */
-	ig.mmio[Pat] = ig.mmio[Pat] & ~0xFF | 1<<2 | 3;
+	ig.mmio[Gttpat] = ig.mmio[Gttpat] & ~0xFF | 1<<2 | 3;
 	/* cacheability 1 none, 3 write-back; where, 2 the LLC; age 3 */
 	ig.mmio[Mocs+0] = 2<<2 | 1;
 	ig.mmio[Mocs+1] = 3<<4 | 2<<2 | 3;
