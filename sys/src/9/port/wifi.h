@@ -110,6 +110,7 @@ void wifiiq(Wifi*, Block*);
 void wifirssi(Wifi*, Block*, int);
 int wifihdrlen(Wifipkt*);
 void wifitxfail(Wifi*, Block*);
+void wifitxslower(Wifi*, Block*);
 
 char *wifistat(Wifi*, char*, char*);
 long wifictl(Wifi*, void*, long);

@@ -259,6 +259,10 @@ struct Ctlr {
 	int prom;
 	int aid;
 
+	/* transmits done and those that needed a retry, for rate adaption */
+	uint txdone;
+	uint txretry;
+
 	RXQ rx;
 	TXQ tx[8];
 
@@ -1294,6 +1298,44 @@ addnode(Ctlr *ctlr, uchar id, uchar *addr, int plcp, int antenna)
 	cmd(ctlr, 24, c, p - c);
 }
 
+/*
+ * have the hardware retry a frame one rate lower each time,
+ * instead of repeating the rate that just failed.
+ */
+static void
+setfallback(Ctlr *ctlr)
+{
+	uchar c[4+4*nelem(ratetab)], *p;
+	int i, which, next;
+	char *err;
+
+	for(which = 0; which < 2; which++){	/* 0 = control frames, 1 = data */
+		p = c;
+		put32(p, which), p += 4;
+		for(i = 0; i < nelem(ratetab); i++){
+			switch(ratetab[i].rate){
+			case 2:		/* lowest */
+				next = i;
+				break;
+			case 12:	/* lowest ofdm, go on with 2Mb/s cck */
+				next = 9;
+				break;
+			default:
+				next = i-1;
+				break;
+			}
+			*p++ = ratetab[i].plcp;
+			*p++ = 0;	/* flags */
+			*p++ = 1;	/* tries at this rate */
+			*p++ = next;
+		}
+		if((err = cmd(ctlr, 71, c, p - c)) != nil){
+			print("setfallback: %s\n", err);
+			return;
+		}
+	}
+}
+
 static void
 rxon(Ether *edev, Wnode *bss)
 {
@@ -1344,8 +1386,12 @@ rxon(Ether *edev, Wnode *bss)
 	memmove(p, ctlr->bssid, 6); p += 16;	/* bssid */
 	*p++ = 3;				/* mode (STA) */
 	p += 3;
-	*p++ = 0xff;				/* ofdm mask (not yet negotiated) */
-	*p++ = 0x0f;				/* cck mask (not yet negotiated) */
+	/* basic rates, the ones acks are sent at */
+	if(ctlr->aid != 0)
+		*p++ = 0x15;			/* ofdm: 6, 12, 24Mb/s */
+	else
+		*p++ = 0xff;			/* not yet negotiated */
+	*p++ = 0x0f;				/* cck: all */
 	put16(p, ctlr->aid & 0x3fff);		/* associd */
 	p += 2;
 	put32(p, flags);
@@ -1384,6 +1430,7 @@ rxon(Ether *edev, Wnode *bss)
 		ctlr->bssnodeid = 0;
 		addnode(ctlr, ctlr->bssnodeid, bss->bssid, ratetab[0].plcp, 3<<6);
 	}
+	setfallback(ctlr);
 }
 
 enum {
@@ -1433,9 +1480,6 @@ transmit(Wifi *wifi, Wnode *wn, Block *b)
 	w = (Wifipkt*)b->rp;
 	if((w->a1[0] & 1) == 0){
 		flags |= TFlagNeedACK;
-
-		if(BLEN(b) > 512-4)
-			flags |= TFlagNeedRTS|TFlagFullTxOp;
 
 		if((w->fc[0] & 0x0c) == 0x08 &&	ctlr->bssnodeid != -1){
 			timeout = 0;
@@ -1620,6 +1664,25 @@ wpiattach(Ether *edev)
 	poperror();
 }
 
+/*
+ * lower the rate when more than a third of the last 32
+ * transmits needed a retry.
+ */
+static void
+txdone(Ctlr *ctlr, Block *b, int retries)
+{
+	if(b == nil || ctlr->wifi == nil)
+		return;
+	if(retries > 0)
+		ctlr->txretry++;
+	if(++ctlr->txdone < 32)
+		return;
+	if(ctlr->txretry*3 > ctlr->txdone)
+		wifitxslower(ctlr->wifi, b);
+	ctlr->txdone = 0;
+	ctlr->txretry = 0;
+}
+
 static void
 receive(Ctlr *ctlr)
 {
@@ -1704,8 +1767,12 @@ if(0) iprint("rxdesc[%d] type=%d len=%d idx=%d qid=%d\n", rx->i, type, len, idx,
 			continue;
 
 		case 28:	/* tx done */
-			if(len <= 8 || d[8] == 1)
+			if(len <= 8)
 				break;
+			if(d[8] == 1){
+				txdone(ctlr, bb, d[1]);
+				break;
+			}
 			wifitxfail(ctlr->wifi, bb);
 			break;
 
