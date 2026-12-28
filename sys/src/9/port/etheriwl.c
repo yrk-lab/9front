@@ -2450,8 +2450,12 @@ readnvmconfig(Ctlr *ctlr)
 		ctlr->eeprom.sku = get32(buf + 4);
 	}
 	if(ctlr->family < 9000)
-		if((err = readnvmchannels(ctlr)) != nil)
-			return err;
+		if((err = readnvmchannels(ctlr)) != nil){
+			/* the 2.4GHz ones will do */
+			print("iwl: %s\n", err);
+			ctlr->channels[0] = 0;
+			ctlr->pairs[0] = 0;
+		}
 	if(ctlr->family >= 8000){
 		if(readnvmsect(ctlr, 11, ea, Eaddrlen, 0x01<<1) != Eaddrlen){
 			u32int a0, a1;
