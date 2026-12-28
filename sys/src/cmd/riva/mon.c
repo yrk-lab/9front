@@ -524,7 +524,7 @@ monmap(Rectangle r, Rectangle o, Rectangle n)
 
 /*
  * Unplugged and back.  The windows of a monitor unplugged move to
- * the first, scaled to it: those of its desktop shown onto the
+ * the first, scaled to it and to its dpi: those of its desktop shown onto the
  * first's desktop shown, those of its other desktops onto desktops
  * added for them, fullscreen ones onto spaces of their own.  Each
  * keeps where it was; when a monitor of the same size comes back
@@ -653,12 +653,13 @@ monmove(Window *w, Mon *old, int oldn, Rectangle *oldr, int *movedp)
 		t = deskmap[g][base];
 		if(w->homefull && (s = monadd(&mon[0], t+1, 0)) >= 0){
 			w->desk = s;
-			w->normr = monmap(w->normr, oldr[g], mon[0].r);
+			w->normr = monscale(monmap(w->normr, oldr[g], mon[0].r), o, &mon[0]);
 			return insetrect(mon[0].r, -Selborder);
 		}
 		w->fullscreen = 0;
 		w->desk = t;
-		return monmap(nr, oldr[g], mon[0].r);
+		/* where it was on the first, at the size it measured there */
+		return monscale(monmap(nr, oldr[g], mon[0].r), o, &mon[0]);
 	}
 	i = w->home-1;
 	if(i >= oldn && i < nmon && back[i]){
