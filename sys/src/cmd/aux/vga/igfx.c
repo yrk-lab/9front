@@ -802,6 +802,23 @@ snarfregs(Vga* vga, Ctlr* ctlr)
 		snarfvbt(igfx);
 }
 
+/*
+ * Nothing plugged into port B, C or D, so its wires needn't be tried:
+ * they may take 1.5 seconds to give up.  The live state (SDE_ISR) tells
+ * only where detection is on (PCH_PORT_HOTPLUG): the kernel's igfx turns
+ * it on, the firmware may not have.
+ */
+static int
+isempty(Igfx *igfx, int port)
+{
+	int d;
+
+	if(igfx->type != TypeSNB && igfx->type != TypeIVB || port < PortDPB || port > PortDPD)
+		return 0;
+	d = port - PortDPB;
+	return (rr(igfx, 0xC4030) & 1<<4+8*d) != 0 && (rr(igfx, 0xC4000) & 1<<21+d) == 0;
+}
+
 static void
 snarf(Vga* vga, Ctlr* ctlr)
 {
@@ -824,6 +841,9 @@ snarf(Vga* vga, Ctlr* ctlr)
 			if(x != PortDPA)
 				sklwell2(igfx);
 		}
+
+		if(isempty(igfx, x))
+			continue;
 
 		/* on the G45 type, the slots of ports B and C are SDVO's */
 		if(igfx->type == TypeG45 && (x == PortDPB || x == PortDPC)){
