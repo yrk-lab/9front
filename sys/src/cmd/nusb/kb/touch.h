@@ -42,7 +42,7 @@ struct Fling
 };
 
 /*
- * A finger tapped a pad: button 1 stays down till tapproc lets go
+ * Fingers tapped a pad: their button stays down till tapproc lets go
  * of it, unless a finger lands before that, to drag.
  */
 struct Tap
@@ -50,9 +50,9 @@ struct Tap
 	QLock;
 	Rendez	r;
 	int	fd;		/* the mousein that pressed it: another can't let go */
-	int	on;
+	int	on;		/* the button */
 	int	die;
-	vlong	t0;		/* when the finger left, ns */
+	vlong	t0;		/* when the fingers left, ns */
 };
 
 struct Travel

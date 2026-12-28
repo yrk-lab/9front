@@ -135,9 +135,9 @@ tapproc(void *a)
 	free(g);
 }
 
-/* button 1 is down for a tap: let go of it later; 0 if that can't be */
+/* button b is down for a tap: let go of it later; 0 if that can't be */
 static int
-tapstart(Fingers *f)
+tapstart(Fingers *f, int b)
 {
 	Tap *g;
 
@@ -153,13 +153,13 @@ tapstart(Fingers *f)
 	}
 	qlock(g);
 	g->t0 = nsec();
-	g->on = 1;
+	g->on = b;
 	rwakeup(&g->r);
 	qunlock(g);
 	return 1;
 }
 
-/* is button 1 still down for a tap?  Then letting go is up to the caller */
+/* the button still down for a tap, if any: letting go is up to the caller then */
 static int
 taptake(Fingers *f)
 {
@@ -574,9 +574,10 @@ hyst(int *h, int v)
  * button 3, with three button 2.  The pad's own click is button
  * 1, 3 or 2 the same way, by the fingers down when it clicks,
  * and while it is held any finger drags.  A finger landing within
- * Tdrag of a tap drags too: the tap's button 1 stays down that
- * long, so it is one press and not a click before it, which
- * would make it a double click.  Two fingers scroll;
+ * Tdrag of a tap drags too, through a menu if the tap was button 2
+ * or 3: the tap's button stays down that long, so it is one press
+ * and not a click before it, which would make it a double click.
+ * Two fingers scroll;
  * three or more make a gesture for the desktop, as on a
  * touch screen.
  */
@@ -701,7 +702,7 @@ touchpad(Fingers *f, Slots *p)
 			/* a tap */
 			i = t->most >= 3 ? 2 : t->most == 2 ? 4 : 1;
 			mousein(f, 'm', 0, 0, i);
-			if(i != 1 || !tapstart(f))
+			if(!tapstart(f, i))
 				mousein(f, 'm', 0, 0, 0);
 		}
 		memset(t, 0, sizeof(*t));
