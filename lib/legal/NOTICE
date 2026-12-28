@@ -31,5 +31,9 @@ The following exceptions apply:
    copyright Bigelow & Holmes Inc. and are released under a
    BSD-style license, reproduced in the file /lib/font/ttf/LICENSE.
 
+6. The Noto Emoji font in subdirectory /lib/font/ttf (Copyright
+   2013 Google LLC) is released under the SIL Open Font License,
+   reproduced in the file /lib/legal/ofl.
+
 Other, less notable exceptions are marked in the file tree with
 COPYING, COPYRIGHT, or LICENSE files.
