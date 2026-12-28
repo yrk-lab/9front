@@ -45,6 +45,8 @@ dev
 	dtracy
 
 link
+	vmxvtx
+	vmxsvm
 #	devpccard	pci
 #	devi82365
 	cputemp		pci

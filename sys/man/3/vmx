@@ -17,7 +17,9 @@ vmx \- x86 virtualization interface
 The
 .I vmx
 device supports "virtual CPUs" using the Intel VT-x extension (a.k.a. VMX instruction set).
-This is used by
+On 64-bit AMD processors it uses SVM with nested paging instead.
+What the device tells is in VT-x's terms on both.
+The device is used by
 .IR vmx (1)
 to implement virtual machines.
 Access to the
@@ -210,6 +212,8 @@ Changes the exception bitmap. Set bits cause a VM exits.
 .IR cpuid (8)
 
 Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 3B, Chapters 23-33.
+.br
+AMD64 Architecture Programmer's Manual, Volume 2, Chapter 15.
 .SH BUGS
 .I Devvmx
 can and will crash your kernel.

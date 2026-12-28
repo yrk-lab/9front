@@ -27,6 +27,7 @@ enum {
 	Cr4Osxsave	= 1<<18,
 	
 	EferLme	= 1<<8,
+	EferLma	= 1<<10,
 };
 
 extern char *x86reg[16];
