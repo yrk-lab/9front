@@ -368,6 +368,14 @@ and
 can be open at a time, and the camera runs only while one is.
 A reader gets the newest frame that is complete;
 frames it is too slow for are dropped.
+The frames follow each other as the bytes of one file,
+so a program can have several reads waiting
+at successive offsets
+(see
+.I pread
+in
+.IR read (2)),
+which helps when the camera is on another machine.
 In the lines before
 .BR yuv 's
 frames,

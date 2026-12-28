@@ -59,8 +59,11 @@ struct Cam {
 	Buf *freeb;
 	Buf *ready;		/* the newest whole frame, if no one has read it */
 	Req *delreq;
-	uchar *out;		/* the frame being read, bytes outp to outn */
-	int outp, outn;
+	uchar *out;		/* the frame being read */
+	int outn;		/* its bytes, or 0 if there is none */
+	int left;		/* those not read yet */
+	vlong base;		/* its offset in the file */
+	int head;		/* the yuv file's first line is out */
 	int eof;		/* the next read of Kframe says so */
 };
 

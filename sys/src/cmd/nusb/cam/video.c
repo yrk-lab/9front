@@ -58,7 +58,8 @@ convert(Cam *c, Buf *b)
 		s = seprint(s, e, "%11s %11d %11d %11d %11d ", "b8g8r8", 0, 0, o->w, o->h);
 		return s-(char*)c->out + planesrgb(o, (uchar*)s);
 	}
-	if(c->outn == 0){
+	if(!c->head){
+		c->head = 1;
 		chroma = "444";
 		if(o->ch != o->h)
 			chroma = "420jpeg";
@@ -71,10 +72,16 @@ convert(Cam *c, Buf *b)
 	return s-(char*)c->out + planespack(o, (uchar*)s);
 }
 
-/* answers r if there is something to; qulock is held */
+/*
+ * Answers r if there is something to: 1, or -1 for an error. qulock is held.
+ * The frames are one stream of bytes, and a read gets those at its offset,
+ * up to the end of a frame. So a reader can have several reads waiting,
+ * which may arrive here in any order.
+ */
 static int
 answer(Cam *c, Req *r)
 {
+	vlong o;
 	int n;
 
 	if(c->eof){
@@ -82,17 +89,55 @@ answer(Cam *c, Req *r)
 		r->ofcall.count = 0;
 		return 1;
 	}
-	n = c->outn - c->outp;
-	if(n == 0)
+	if(c->outn == 0)
 		return 0;
+	o = r->ifcall.offset - c->base;
+	if(o < 0){
+		werrstr("read of an earlier frame");
+		return -1;
+	}
+	if(o >= c->outn)
+		return 0;
+	n = c->outn - o;
 	if(n > r->ifcall.count)
 		n = r->ifcall.count;
-	memmove(r->ofcall.data, c->out + c->outp, n);
+	memmove(r->ofcall.data, c->out + o, n);
 	r->ofcall.count = n;
-	c->outp += n;
-	if(c->outp == c->outn && c->kind == Kframe)
-		c->eof = 1;
+	c->left -= n;
+	if(c->left <= 0){
+		c->base += c->outn;
+		c->outn = 0;
+		if(c->kind == Kframe)
+			c->eof = 1;
+	}
 	return 1;
+}
+
+/* a read that can be answered, out of the queue; qulock is held */
+static Req*
+answered(Cam *c, char **err)
+{
+	static char buf[ERRMAX];
+	Req *r, **l;
+	int n;
+
+	*err = nil;
+	for(l = &c->delreq; (r = *l) != nil; l = (Req**)&r->qu.next){
+		if(c->err[0] != 0)
+			*err = c->err;
+		else{
+			n = answer(c, r);
+			if(n == 0)
+				continue;
+			if(n < 0){
+				rerrstr(buf, sizeof buf);
+				*err = buf;
+			}
+		}
+		*l = (Req*)r->qu.next;
+		return r;
+	}
+	return nil;
 }
 
 static void
@@ -151,7 +196,9 @@ mkstream(Cam *c, VSUncompressedFrame *f)
 		c->buf[i].next = c->freeb;
 		c->freeb = &c->buf[i];
 	}
-	c->outp = c->outn = 0;
+	c->base = 0;
+	c->outn = c->left = 0;
+	c->head = 0;
 	c->eof = 0;
 	c->err[0] = 0;
 	return 0;
@@ -269,22 +316,22 @@ cvtproc(void *v)
 	Cam *c;
 	Buf *b;
 	Req *r;
+	char *err;
 	int n;
 
 	c = v;
 	threadsetname("convert");
 	qlock(&c->qulock);
 	while(c->capturing){
-		r = c->delreq;
-		if(r != nil && (c->err[0] != 0 || answer(c, r))){
-			c->delreq = (Req*)r->qu.next;
+		r = answered(c, &err);
+		if(r != nil){
 			/* may close the file, so not with the lock */
 			qunlock(&c->qulock);
-			respond(r, c->err[0] != 0 ? c->err : nil);
+			respond(r, err);
 			qlock(&c->qulock);
 			continue;
 		}
-		if(r == nil || c->ready == nil){
+		if(c->delreq == nil || c->outn != 0 || c->ready == nil){
 			rsleep(&c->work);
 			continue;
 		}
@@ -295,10 +342,8 @@ cvtproc(void *v)
 		qlock(&c->qulock);
 		b->next = c->freeb;
 		c->freeb = b;
-		if(n > 0){
-			c->outp = 0;
-			c->outn = n;
-		}
+		if(n > 0)
+			c->outn = c->left = n;
 	}
 	while((r = c->delreq) != nil){
 		c->delreq = (Req*)r->qu.next;
@@ -465,7 +510,7 @@ videoread(Req *r, Cam *c)
 	Req **l;
 
 	qlock(&c->qulock);
-	if(c->delreq == nil && c->err[0] == 0 && answer(c, r)){
+	if(c->delreq == nil && c->err[0] == 0 && answer(c, r) > 0){
 		qunlock(&c->qulock);
 		respond(r, nil);
 		return;
