@@ -252,11 +252,11 @@ cpuid(ExitInfo *ei)
 		dx = cp.dx & 0x0f8aa579 | 1<<9 | cp.dx & 1<<11;	/* local APIC (apic.c), SEP */
 		dx |= cp.dx & (1<<12 | 1<<16 | 1<<17);	/* MTRR, PAT, PSE36 */
 		/*
-		 * No XSAVE, OSXSAVE, AVX: the guest's extended state is not
+		 * No XSAVE, OSXSAVE, AVX, nor FMA and F16C, which need AVX: the guest's extended state is not
 		 * kept across host context switches, and the Windows boot
 		 * manager crashed now and then after enabling AVX.
 		 */
-		cx &= ~0x1c000000;
+		cx &= ~0x3c001000;
 		break;
 	case 0x02: goto literal; /* cache stuff */
 	case 0x03: goto zero; /* processor serial number */
