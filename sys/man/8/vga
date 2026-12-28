@@ -108,6 +108,10 @@ and
 .BR sdvo-c ,
 listed when a chip answers there, with the EDID read through it;
 selecting one drives the chip's DVI (TMDS) output from pipe A.
+On Skylake the panel,
+.BR edp ,
+keeps the mode the firmware set, and an HDMI monitor can only
+mirror it or extend it.
 Other drivers name none and print
 .BR - .
 .TP
