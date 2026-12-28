@@ -18,9 +18,9 @@ printVCHeader(Fmt *fmt, void *vp)
 	fmtprint(fmt, "\tbLength = %d\n", p->bLength);
 	fmtprint(fmt, "\tbDescriptorType = %#.2x\n", p->bDescriptorType);
 	fmtprint(fmt, "\tbDescriptorSubtype = %#.2x\n", p->bDescriptorSubtype);
-	fmtprint(fmt, "\tbNumFormats = %d\n", p->bNumFormats);
+	fmtprint(fmt, "\tbcdUVC = %#.4x\n", GET2(p->bcdUVC));
 	fmtprint(fmt, "\twTotalLength = %d\n", GET2(p->wTotalLength));
-	fmtprint(fmt, "\tdwClockFrequency = %d\n", GET2(p->dwClockFrequency));
+	fmtprint(fmt, "\tdwClockFrequency = %d\n", GET4(p->dwClockFrequency));
 	fmtprint(fmt, "\tbInCollection = %d\n", p->bInCollection);
 	for(i = 0; i < p->bInCollection; i++)
 		fmtprint(fmt, "\tbaInterfaceNr(%d) = %d\n", i+1, p->baInterfaceNr[i]);
@@ -221,8 +221,8 @@ printVSStillFrame(Fmt *fmt, void *vp)
 		fmtprint(fmt, "\twHeight(%d) = %d\n", i+1, GET2(&p->data[4 * i + 2]));
 	}
 	fmtprint(fmt, "\tbNumCompressionPatterns = %#.2x\n", p->data[4 * i]);
-	for(j = 0; j < p->data[4 * i]; i++)
-		fmtprint(fmt, "\tbCompression(%d) = %#.2x", j + 1,GET2(&p->data[4 * i + 1 + j]));
+	for(j = 0; j < p->data[4 * i]; j++)
+		fmtprint(fmt, "\tbCompression(%d) = %#.2x\n", j + 1, p->data[4 * i + 1 + j]);
 }
 
 void
@@ -246,13 +246,33 @@ printVSUncompressedFormat(Fmt *fmt, void *vp)
 }
 
 void
-printVSUncompressedFrame(Fmt *fmt, void *vp)
+printVSMJPEGFormat(Fmt *fmt, void *vp)
+{
+	VSMJPEGFormat *p;
+
+	p = vp;
+	fmtprint(fmt, "VSMJPEGFormat:\n");
+	fmtprint(fmt, "\tbLength = %d\n", p->bLength);
+	fmtprint(fmt, "\tbDescriptorType = %#.2x\n", p->bDescriptorType);
+	fmtprint(fmt, "\tbDescriptorSubtype = %#.2x\n", p->bDescriptorSubtype);
+	fmtprint(fmt, "\tbFormatIndex = %d\n", p->bFormatIndex);
+	fmtprint(fmt, "\tbNumFrameDescriptors = %d\n", p->bNumFrameDescriptors);
+	fmtprint(fmt, "\tbmFlags = %#.2x\n", p->bmFlags);
+	fmtprint(fmt, "\tbDefaultFrameIndex = %d\n", p->bDefaultFrameIndex);
+	fmtprint(fmt, "\tbAspectRatioX = %d\n", p->bAspectRatioX);
+	fmtprint(fmt, "\tbAspectRatioY = %d\n", p->bAspectRatioY);
+	fmtprint(fmt, "\tbmInterlaceFlags = %#.2x\n", p->bmInterlaceFlags);
+	fmtprint(fmt, "\tbCopyProtect = %#.2x\n", p->bCopyProtect);
+}
+
+void
+printVSFrame(Fmt *fmt, void *vp)
 {
 	VSUncompressedFrame *p;
 	int i;
 
 	p = vp;
-	fmtprint(fmt, "VSUncompressedFrame:\n");
+	fmtprint(fmt, "%s:\n", p->bDescriptorSubtype == VS_FRAME_MJPEG ? "VSMJPEGFrame" : "VSUncompressedFrame");
 	fmtprint(fmt, "\tbLength = %d\n", p->bLength);
 	fmtprint(fmt, "\tbDescriptorType = %#.2x\n", p->bDescriptorType);
 	fmtprint(fmt, "\tbDescriptorSubtype = %#.2x\n", p->bDescriptorSubtype);
@@ -313,6 +333,7 @@ printProbeControl(Fmt *fmt, void *vp)
 	fmtprint(fmt, "\tbPreferedVersion = %#.2ux\n", p->bPreferedVersion);
 	fmtprint(fmt, "\tbMinVersion = %#.2ux\n", p->bMinVersion);
 	fmtprint(fmt, "\tbMaxVersion = %#.2ux\n", p->bMaxVersion);
+	fmtprint(fmt, "\tbUsage = %#.2ux\n", p->bUsage);
 	fmtprint(fmt, "\tbBitDepthLuma = %#.2ux\n", p->bBitDepthLuma);
 	fmtprint(fmt, "\tbmSettings = %#.2ux\n", p->bmSettings);
 	fmtprint(fmt, "\tbMaxNumberOfRefFramesPlus1 = %#.2ux\n", p->bMaxNumberOfRefFramesPlus1);
@@ -351,7 +372,11 @@ printDescriptor(Fmt *fmt, Iface *iface, void *vp)
 		case VS_OUTPUT_HEADER: printVSOutputHeader(fmt, vdp); break;
 		case VS_STILL_IMAGE_FRAME: printVSStillFrame(fmt, vdp); break;
 		case VS_FORMAT_UNCOMPRESSED: printVSUncompressedFormat(fmt, vdp); break;
-		case VS_FRAME_UNCOMPRESSED: printVSUncompressedFrame(fmt, vdp); break;
+		case VS_FORMAT_MJPEG: printVSMJPEGFormat(fmt, vdp); break;
+		case VS_FRAME_UNCOMPRESSED:
+		case VS_FRAME_MJPEG:
+			printVSFrame(fmt, vdp);
+			break;
 		case VS_COLORFORMAT: printVSColorFormat(fmt, vdp); break;
 		default: fmtprint(fmt, "unknown video streaming descriptor type %#.2x\n", vdp->bDescriptorSubtype);
 		}

@@ -139,7 +139,7 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 
 /*
  * Monitors plugged in or out, on Sandy and Ivy Bridge's PCH
- * (Cougar/Panther Point): its hotplug detect raises the display
+ * (Cougar/Panther Point) and Skylake's: its hotplug detect raises the display
  * engine's PCH event, which reaches us as the device's interrupt.
  * Only that is unmasked; vgaevent tells #v/vgaevent's reader which
  * connectors changed, numbered as aux/vga's displays.
@@ -152,6 +152,7 @@ enum {
 	Gtier	= 0x4401C/4,
 	Pmiir	= 0x44028/4,
 	Pmier	= 0x4402C/4,
+	Gen8master	= 0x44200/4,	/* Gen8 on: the top of the interrupts */
 	Sdeimr	= 0xC4004/4,
 	Sdeiir	= 0xC4008/4,
 	Sdeier	= 0xC400C/4,
@@ -163,6 +164,7 @@ enum {
 	/* CRT detect on, as Linux sets it: period 128, warm-up 10 ms, sample 4 s, voltage 50 */
 	Crthp	= 1<<23 | 1<<22 | 1<<21 | 1<<20 | 1<<18,
 	Crthpmask	= 0x7F<<17,
+	Gen8pch	= 1<<23,
 };
 
 /* SDE bit (CPT), aux/vga display number - 1 */
@@ -178,13 +180,51 @@ static struct {
 
 static u32int hpdpch;	/* DE's PCH event bit */
 
+/* the PCH's hotplug bits, cleared, as display numbers */
+static ulong
+hpdports(u32int *r)
+{
+	u32int sde;
+	ulong ports;
+	int i;
+
+	sde = r[Sdeiir];
+	r[Pchhp] = r[Pchhp];
+	r[Sdeiir] = sde;
+	ports = 0;
+	for(i=0; i<nelem(hpdbits); i++)
+		if(sde & hpdbits[i].bit)
+			ports |= 1<<hpdbits[i].port;
+	return ports;
+}
+
+static void
+igfxintr8(Ureg*, void *a)
+{
+	VGAscr *scr;
+	u32int *r, iir;
+	ulong ports;
+
+	scr = a;
+	r = (u32int*)scr->mmio;
+	iir = r[Gen8master];
+	if((iir & ~Master) == 0)
+		return;
+	r[Gen8master] = 0;
+	ports = 0;
+	if(iir & Gen8pch)
+		ports = hpdports(r);
+	r[Gen8master] = Master;
+	if(ports != 0)
+		vgaevent(ports);
+}
+
 static void
 igfxintr(Ureg*, void *a)
 {
 	VGAscr *scr;
-	u32int *r, de, iir, sde;
+	u32int *r, de, iir;
 	ulong ports;
-	int i;
 
 	scr = a;
 	r = (u32int*)scr->mmio;
@@ -192,20 +232,45 @@ igfxintr(Ureg*, void *a)
 	r[Deier] = de & ~Master;
 	iir = r[Deiir];
 	ports = 0;
-	if(iir & hpdpch){
-		sde = r[Sdeiir];
-		r[Pchhp] = r[Pchhp];
-		r[Sdeiir] = sde;
-		for(i=0; i<nelem(hpdbits); i++)
-			if(sde & hpdbits[i].bit)
-				ports |= 1<<hpdbits[i].port;
-	}
+	if(iir & hpdpch)
+		ports = hpdports(r);
 	r[Gtiir] = r[Gtiir];
 	r[Pmiir] = r[Pmiir];
 	r[Deiir] = iir;
 	r[Deier] = de;
 	if(ports != 0)
 		vgaevent(ports);
+}
+
+/* the interrupt enables of everything but the PCH: GT, pipes, port, misc, power unit */
+static ulong ier8[] = {
+	0x4430C, 0x4431C, 0x4432C, 0x4433C, 0x4440C, 0x4441C, 0x4442C,
+	0x4444C, 0x4446C, 0x444EC,
+};
+
+static void
+igfxhotplug8(VGAscr *scr)
+{
+	Pcidev *p;
+	u32int *r, sde;
+	int i;
+
+	p = scr->pci;
+	r = (u32int*)scr->mmio;
+	sde = 0;
+	for(i=1; i<nelem(hpdbits); i++)	/* no VGA port */
+		sde |= hpdbits[i].bit;
+	r[Gen8master] = 0;
+	for(i=0; i<nelem(ier8); i++)
+		r[ier8[i]/4] = 0;
+	r[Pchhp] |= Hpden;
+	r[Sdeimr] = ~sde;
+	r[Sdeier] = sde;
+	r[Sdeiir] = ~0;
+	pcisetbme(p);		/* an MSI is a write of its own */
+	intrenable(p->intl, igfxintr8, scr, p->tbdf, "igfx");
+	vgahotplug = 1;
+	r[Gen8master] = Master;
 }
 
 static void
@@ -226,6 +291,9 @@ igfxhotplug(VGAscr *scr)
 	case 0x0160:
 		hpdpch = 1<<28;
 		break;
+	case 0x1910:	/* Skylake */
+		igfxhotplug8(scr);	/* it has MSI, and no line */
+		return;
 	default:
 		return;
 	}
@@ -828,6 +896,8 @@ igfxpipesize(VGAscr* scr, int pipe)
 	if(eqpt(igfxplaneorg(scr, 0), ZP) && eqpt(igfxplaneorg(scr, 1), ZP)
 	&& eqpt(igfxplaneorg(scr, 2), ZP))
 		return ZP;
+	if(pipe == 3)	/* the panel's transcoder, on pipe A */
+		pipe = 0;
 	v = scr->mmio[(0x6001c | pipe*0x1000)/4];
 	return Pt((v>>16 & 0xFFF) + 1, (v & 0xFFF) + 1);
 }
@@ -837,11 +907,18 @@ igfxplaneorg(VGAscr* scr, int pipe)
 {
 	u32int o, stride, off;
 
+	if(pipe == 3 && scr->pci->did == 0x1916)	/* the panel's transcoder, on pipe A */
+		pipe = 0;
 	if(scr->mmio == nil || pipe > 2)
 		return ZP;
 	o = pipe*0x1000;
 	stride = scr->mmio[(0x70188 | o)/4];
 	switch(scr->pci->did){
+	case 0x1916:	/* PLANE_CTL and PLANE_OFFSET: y, x */
+		if((scr->mmio[(0x70180 | o)/4] & 1<<31) == 0)
+			return ZP;
+		off = scr->mmio[(0x701a4 | o)/4];
+		return Pt(off & 0x1FFF, off>>16 & 0x1FFF);
 	case 0x2582:	/* 915 and 945: DSPxADDR alone */
 	case 0x2592:
 	case 0x2772:
@@ -948,7 +1025,6 @@ igfxblankleft(Point org)
 static void
 igfxcurenable(VGAscr* scr)
 {
-	u32int *r;
 	int i;
 
 	igfxenable(scr);

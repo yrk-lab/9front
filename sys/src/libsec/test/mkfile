@@ -12,6 +12,7 @@ TEST=\
 	rsa\
 	sha2\
 	x25519\
+	x509\
 	sha3\
 	mlkem\
 

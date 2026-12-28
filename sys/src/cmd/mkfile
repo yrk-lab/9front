@@ -41,6 +41,20 @@ stats.$O: wells/wells.h
 wells.$O: wells/wells.c wells/wells.h
 	$CC $CFLAGS wells/wells.c
 
+# camv decodes JPEG as the camera's driver does
+$O.camv: camv.$O jpeg.$O planes.$O
+	$LD $LDFLAGS -o $target $prereq
+
+camv.$O: nusb/cam/planes.h
+
+jpeg.$O planes.$O: nusb/cam/planes.h
+
+jpeg.$O: nusb/cam/jpeg.c
+	$CC $CFLAGS nusb/cam/jpeg.c
+
+planes.$O: nusb/cam/planes.c
+	$CC $CFLAGS nusb/cam/planes.c
+
 $BIN/cp: $O.cp
 	`{if(~ $objtype $cputype) echo ./$O.cp; if not echo cp} $prereq $target
 

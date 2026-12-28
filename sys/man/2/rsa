@@ -18,6 +18,7 @@ X509toRSApub,
 X509reqtoRSApub,
 X509rsagen,
 X509rsareq,
+X509verifychain,
 X509rsaverify,
 X509rsaverifydigest \- RSA encryption algorithm
 .SH SYNOPSIS
@@ -84,6 +85,9 @@ uchar*	X509rsagen(RSApriv *priv, char *subj, ulong valid[2], int *certlen);
 .PP
 .B
 uchar*	X509rsareq(RSApriv *priv, char *subj, int *reqlen)
+.PP
+.B
+char*	X509verifychain(PEMChain *chain, PEMChain *roots, char *host)
 .PP
 .B
 char*	X509rsaverify(uchar *cert, int ncert, RSApub *pk)
@@ -184,6 +188,38 @@ checks the signature on
 It returns
 .B nil
 if successful, else an error string.
+.PP
+.I X509verifychain
+checks that the first certificate in
+.I chain
+is good for the server
+.IR host ,
+a DNS name or an IP address, at the present time.
+A path must lead from it, by way of others in
+.I chain
+in any order, to one of the certificates in
+.IR roots .
+Each must be valid now,
+be signed with SHA-2 by the key of the next,
+and have an RSA key of 2048 bits or more, or one on a curve
+.IR ec (2)
+knows;
+all but the first must belong to CAs that may sign for
+.IR host .
+The name must be among the certificate's
+.BR subjectAltName s;
+its subject is not looked at.
+Revocation is not checked.
+It returns
+.B nil
+if successful, else an error string.
+See
+.IR pushtls (2)
+for
+.B PEMChain
+and for how
+.I tlsClient
+uses this.
 .PP
 The routine
 .I X509reqtoRSApub

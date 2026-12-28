@@ -6,6 +6,7 @@
 #include <9p.h>
 #include "usb.h"
 #include "uvc.h"
+#include "planes.h"
 #include "dat.h"
 #include "fns.h"
 
@@ -216,17 +217,16 @@ pformatread(Cam *c, int, Param *)
 {
 	Format *f;
 	VSUncompressedFrame *g;
-	char buf[5];
-	
+
 	if(c->pc.bFormatIndex >= c->nformat) goto nope;
 	f = c->format[c->pc.bFormatIndex];
 	if(f == nil) goto nope;
 	if(c->pc.bFrameIndex >= f->nframe) goto nope;
 	g = f->frame[c->pc.bFrameIndex];
 	if(g == nil) goto nope;
-	memcpy(buf, f->desc->guidFormat, 4);
-	buf[4] = 0;
-	return smprint("%dx%dx%d-%s", GET2(g->wWidth), GET2(g->wHeight), f->desc->bBitsPerPixel, buf);
+	if(f->bpp == 0)
+		return smprint("%dx%d-%s", GET2(g->wWidth), GET2(g->wHeight), f->name);
+	return smprint("%dx%dx%d-%s", GET2(g->wWidth), GET2(g->wHeight), f->bpp, f->name);
 nope:
 	return smprint("#%d,%d", c->pc.bFormatIndex, c->pc.bFrameIndex);
 }
@@ -309,15 +309,18 @@ pformatwrite(Cam *c, int, Param *, char **args, int nargs)
 				if(i >= 0) break;
 			}
 	}else{
-		if(*p != 'x' || *++p == '-') return -1;
-		bpp = strtol(p, &p, 0);
+		bpp = -1;
+		if(*p == 'x'){
+			bpp = strtol(p + 1, &q, 0);
+			if(q == p + 1) return -1;
+			p = q;
+		}
 		if(*p++ != '-') return -1;
-		if(strlen(p) != 4) return -1;
 		i = -1;
 		for(j = 0; j < c->nformat; j++){
 			if((f = c->format[j]) == nil) continue;
-			if(f->desc->bBitsPerPixel != bpp) continue;
-			if(memcmp(f->desc->guidFormat, p, 4) != 0) continue;
+			if(bpp >= 0 && f->bpp != bpp) continue;
+			if(strcmp(f->name, p) != 0) continue;
 			i = findres(c, w, h, j);
 			if(i >= 0) break;
 		}

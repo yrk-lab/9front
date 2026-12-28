@@ -1,0 +1,77 @@
+.TH TPM 8
+.SH NAME
+tpm \- seal the nvram with the trusted platform module
+.SH SYNOPSIS
+.B auth/tpm
+.PP
+.B auth/tpm seal
+[
+.B -p
+]
+.PP
+.B auth/tpm unseal
+.PP
+.B auth/tpm pin
+.SH DESCRIPTION
+.I Tpm
+talks to
+.IR nvramfs (4),
+which keeps the nvram of a machine sealed by its
+.IR tpm (3).
+.PP
+With no argument,
+.I tpm
+prints the version, maker and state of the chip,
+for version 2.0 how many wrong pins it has counted,
+and whether the nvram is sealed.
+.PP
+.B Seal
+seals the nvram without changing the keys in it.
+With
+.B -p
+it asks for a new pin, which a CPU server then asks for when it boots.
+The chip refuses to try more pins for a while after too many wrong ones.
+.PP
+.B Unseal
+writes the nvram back in the clear.
+.PP
+.B Pin
+asks for the pin of a sealed nvram,
+on a machine that didn't ask when it booted.
+.PP
+.B Auth/wrkey
+(see
+.IR auth (8))
+and
+.B factotum -S
+seal what they write, and fail if the chip can't do it.
+Set
+.B nvrseal=no
+in
+.IR plan9.ini (8)
+for a disk that is moved between machines,
+or a chip that can't be used.
+.PP
+If the chip is cleared or the disk is moved to another machine,
+the keys have to be typed again.
+A CPU server asks for them on its console when it boots.
+.PP
+A chip of version 1.2 has to be enabled and active,
+which is set in the BIOS.
+The first seal takes ownership of it, with an owner password
+that nobody knows; the BIOS can clear the chip without it.
+.SH EXAMPLES
+Seal the nvram of a running CPU server, with no pin,
+so that it still boots unattended:
+.IP
+.EX
+auth/tpm seal
+.EE
+.SH SOURCE
+.B /sys/src/cmd/auth/tpm.c
+.SH SEE ALSO
+.IR authsrv (2),
+.IR tpm (3),
+.IR nvramfs (4),
+.IR auth (8),
+.IR plan9.ini (8)

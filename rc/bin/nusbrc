@@ -13,8 +13,6 @@ if(! bind -a '#u' /dev)
 		switch($2$3){
 		case 12d11003 067b2303 10c4ea60 0403* 1a867523 # HUAWEI, Prolific, CP2102, FTDI, pine64
 			nusb/serial $id
-		case 59862113
-			nusb/cam $id
 		case 051d0002 # APC UPS BR1500G
 			nusb/battery $id
 		case *
@@ -34,6 +32,10 @@ if(! bind -a '#u' /dev)
 				# nusb/disk $id
 			case 010106
 				nusb/ptp $id
+			case *0e 0102ef
+				# a camera's class is on its interfaces,
+				# so cam looks; without one it exits
+				nusb/cam $id
 			}
 		}
 	}

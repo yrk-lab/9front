@@ -2,6 +2,7 @@ $objtype
 	bin
 		awk
 		auth
+			nvramfs
 			secstore
 		aux
 			kbdfs
