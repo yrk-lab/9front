@@ -26,7 +26,8 @@ reads
 intermediate language from
 .I file
 or standard input
-and simulates the resulting pages on the screen.
+and simulates the resulting pages on the screen,
+with the edge of a letter-size sheet in grey.
 The map
 .B /lib/font/bit/MAP
 says which screen font stands for each
@@ -110,8 +111,7 @@ menu item allows arbitrary positioning of the page:
 after selecting
 .BR pan ,
 press the mouse button again and hold it down while moving
-the page to the desired location.  The page will be redisplayed
-in its entirety when the button is released.
+the page to the desired location.
 Mouse button 1 also pans, without the need for selecting from a menu.
 .PP
 The

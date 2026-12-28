@@ -153,38 +153,17 @@ int	last_but;
 
 char *pan(void)
 {
-	Point dd, xy, lastxy, min, max;
+	Point last;
 
 	esetcursor(&blot);
 	waitdown();
-	xy = mouse.xy;
 	do{
-		lastxy = mouse.xy;
+		last = mouse.xy;
 		mouse = emouse();
-		dd = subpt(mouse.xy, lastxy);
-		min = addpt(screen->clipr.min, dd);
-		max = addpt(screen->clipr.max, dd);
-		draw(screen, rectaddpt(screen->r, subpt(mouse.xy, lastxy)),
-			screen, nil, screen->r.min);
-		if(mouse.xy.x < lastxy.x)	/* moved left, clear right */
-			draw(screen, Rect(max.x, screen->r.min.y, screen->r.max.x, screen->r.max.y),
-				display->white, nil, ZP);
-		else	/* moved right, clear left*/
-			draw(screen, Rect(screen->r.min.x, screen->r.min.y, min.x, screen->r.max.y),
-				display->white, nil, ZP);
-		if(mouse.xy.y < lastxy.y)	/* moved up, clear down */
-			draw(screen, Rect(screen->r.min.x, max.y, screen->r.max.x, screen->r.max.y),
-				display->white, nil, ZP);
-		else		/* moved down, clear up */
-			draw(screen, Rect(screen->r.min.x, screen->r.min.y, screen->r.max.x, min.y),
-				display->white, nil, ZP);
-		flushimage(display, 1);
+		movepage(subpt(mouse.xy, last));
 	}while(mouse.buttons);
-
-	xyoffset = addpt(xyoffset, subpt(mouse.xy, xy));
-
 	esetcursor(0);
-	return "p";
+	return "c";
 }
 
 static char *
@@ -193,8 +172,6 @@ getmousestr(void)
 	static char buf[64];
 
 	checkmouse();
-	if (last_but == 1)
-		return "p";	/* repaint after panning */
 	if (last_but == 2) {
 		return "c";
 	} else if (last_but == 3) {

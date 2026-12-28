@@ -20,6 +20,7 @@ Rectangle	bound[MAXVIEW];		/* extreme points */
 int	nview = 1;
 
 int	lastp;	/* last page number we were on */
+ulong	pagestart;	/* where its input begins */
 
 #define	NPAGENUMS	200
 struct pagenum {
@@ -33,8 +34,8 @@ int	curfont, cursize;
 char	*getcmdstr(void);
 
 static void	initpage(void);
+static int	drawpage(void);
 static void	view_setup(int);
-static Point	scale(Point);
 static void	clearview(Rectangle);
 static int	addpage(int);
 static void	spline(Image *, int, Point *);
@@ -57,10 +58,12 @@ initpage(void)
 	int i;
 
 	view_setup(nview);
+	replclipr(screen, 0, screen->r);
 	for (i = 0; i < nview-1; i++)
 		draw(screen, view[i], screen, nil, view[i+1].min);
-	clearview(view[nview-1]);
+	replclipr(screen, 0, view[nview-1]);
 	offset = view[nview-1].min;
+	clearview(view[nview-1]);
 	vpos = 0;
 }
 
@@ -92,10 +95,18 @@ view_setup(int n)
 		}
 }
 
+/* blank, but for the outline of the paper: letter size, as page(1) has it */
 static void
 clearview(Rectangle r)
 {
+	static Image *grey;
+	Rectangle paper;
+
+	if(grey == nil && (grey = allocimage(display, Rect(0,0,1,1), screen->chan, 1, 0x999999FF)) == nil)
+		drawerror(display, "can't allocate image");
 	draw(screen, r, display->white, nil, r.min);
+	paper = rectaddpt(Rect(0, 0, 8.5*ppi, 11*ppi), addpt(offset, xyoffset));
+	border(screen, paper, 1, grey, ZP);
 }
 
 int resized;
@@ -115,7 +126,7 @@ setscale(void)	/* at mag 1 an inch of paper is an inch of the screen */
 	DIV = res/ppi;
 }
 
-static Point
+Point
 scale(Point p)
 {
 	p.x = p.x/DIV;
@@ -151,35 +162,79 @@ addpage(int n)
 void
 readpage(void)
 {
-	int c, i, a, alpha, phi;
+	int more;
 	static int first = 0;
-	int m, n, gonow = 1;
-	Rune r[32], t;
-	Point p,q,qq;
 
 	offset = screen->clipr.min;
 	esetcursor(&deadmouse);
-	while (gonow)
+	for(;;){
+		more = drawpage();
+		if(more)
+			lastp = addpage(getn());
+		if(!more || first++ > 0){
+			esetcursor(0);
+			if(!botpage(more ? lastp : lastp+1) && !more)
+				exits(0);
+			esetcursor(&deadmouse);
+		}
+		pagestart = offsetc();
+		initpage();
+	}
+}
+
+/* draw a strip of the page again; the input ends up where it was */
+static void
+drawstrip(Rectangle r)
+{
+	if(Dx(r) <= 0 || Dy(r) <= 0)
+		return;
+	replclipr(screen, 0, r);
+	clearview(r);
+	if(seekc(pagestart) != Beof && drawpage())
+		getn();
+}
+
+/* move the page by d: copy what stays in view and draw the rest */
+void
+movepage(Point d)
+{
+	Rectangle v, r;
+
+	if(eqpt(d, ZP))
+		return;
+	xyoffset = addpt(xyoffset, d);
+	v = view[nview-1];
+	r = rectaddpt(v, d);
+	if(rectclip(&r, v))
+		draw(screen, r, screen, nil, subpt(r.min, d));
+	else
+		r = Rpt(v.min, v.min);
+	drawstrip(Rect(v.min.x, v.min.y, v.max.x, r.min.y));
+	drawstrip(Rect(v.min.x, r.max.y, v.max.x, v.max.y));
+	drawstrip(Rect(v.min.x, r.min.y, r.min.x, r.max.y));
+	drawstrip(Rect(r.max.x, r.min.y, v.max.x, r.max.y));
+	replclipr(screen, 0, v);
+	flushimage(display, 1);
+}
+
+/* draw up to the next page and return 1, or 0 at the end of the input */
+static int
+drawpage(void)
+{
+	int c, i, a, alpha, phi;
+	int m, n;
+	Rune r[32], t;
+	Point p,q,qq;
+
+	for(;;)
 	{
 		c = getc();
 		switch (c)
 		{
 		case -1:
-			esetcursor(0);
-			if (botpage(lastp+1)) {
-				initpage();
-				break;
-			}
-			exits(0);
+			return 0;
 		case 'p':	/* new page */
-			lastp = addpage(getn());
-			if (first++ > 0) {
-				esetcursor(0);
-				botpage(lastp);
-				esetcursor(&deadmouse);
-			}
-			initpage();
-			break;
+			return 1;
 		case '\n':	/* when input is text */
 		case ' ':
 		case 0:		/* occasional noise creeps in */
@@ -309,7 +364,6 @@ readpage(void)
 			exits("bad char");
 		}
 	}
-	esetcursor(0);
 }
 
 static void
