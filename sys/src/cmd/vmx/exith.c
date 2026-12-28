@@ -332,7 +332,10 @@ cpuid(ExitInfo *ei)
 	case 0x80000005: goto zero; /* reserved */
 	case 0x80000006: goto literal; /* cache info */
 	case 0x80000007: goto zero; /* invariant tsc */
-	case 0x80000008: goto literal; /* address bits */
+	case 0x80000008: /* address bits; AMD has more here, the host's cores for one */
+		ax = cp.ax;
+		cx = 0;
+		break;
 	literal:
 		ax = cp.ax;
 		bx = cp.bx;
@@ -410,12 +413,44 @@ rdwrmsr(ExitInfo *ei)
 	skipinstr(ei);
 }
 
+/*
+ * Some AMD processors tell only that the instruction was a move to or from
+ * a control or debug register: find its length, and the other register.
+ */
+static int
+decodemov(ExitInfo *ei)
+{
+	uvlong v;
+	int i, asz, l, rex;
+
+	if(ei->ilen != 0)
+		return 0;
+	l = (rget("csperm") & 1<<13) != 0 && (rget("efer") & EferLma) != 0;
+	asz = l ? 8 : 4;
+	rex = 0;
+	for(i = 0; i < 15; i++){
+		if(x86access(SEGCS, rget(RPC) + i, asz, &v, 1, ACCX, nil) < 0)
+			return -1;
+		if((u8int)v == 0x0f)
+			break;
+		rex = l && (v & 0xf0) == 0x40 ? v : 0;
+	}
+	/* 0f, opcode, modrm */
+	if(x86access(SEGCS, rget(RPC) + i + 2, asz, &v, 1, ACCX, nil) < 0)
+		return -1;
+	ei->ilen = i + 3;
+	ei->qual = ei->qual & ~0xf00 | (v & 7 | (rex & 1) << 3) << 8;
+	return 0;
+}
+
 static void
 movdr(ExitInfo *ei)
 {
 	static char *dr[8] = { "dr0", "dr1", "dr2", "dr3", nil, nil, "dr6", "dr7" };
 	int q;
 	
+	if(decodemov(ei) < 0)
+		return;
 	q = ei->qual;
 	if((q & 6) == 4){
 		postexc("#gp", 0);
@@ -434,6 +469,8 @@ movcr(ExitInfo *ei)
 	u32int q;
 	uvlong v;
 	
+	if(decodemov(ei) < 0)
+		return;
 	q = ei->qual;
 	switch(q & 15){
 	case 0:
