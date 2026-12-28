@@ -723,22 +723,24 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 
 /*
  * The texels uv[0..3) of t, by src's r.min. The base is wrapped: a
- * float keeps the fractions near it. One point for the whole triangle
- * is read at its texel's centre: on an edge, as a client picks a
- * colour from a palette, the sampler's rounding could take the next.
+ * float keeps the fractions near it. A u or v that is the same all over
+ * the triangle is read at its texel's centre: on an edge, as a client
+ * picks a colour from a palette, the sampler's rounding could take the
+ * next.
  * If mixed it only goes off the edge, by what a smooth plane won't show.
  */
 static void
 texels(Mtex *t, Point *uv, double *u, double *v)
 {
 	vlong eu, ev;
-	int i, bu, bv, one;
+	int i, bu, bv, oneu, onev;
 
 	bu = uv[0].x >> 16;
 	bv = uv[0].y >> 16;
 	eu = bu + t->bx;
 	ev = bv + t->by;
-	one = (t->nearest || t->mixed) && eqpt(uv[0], uv[1]) && eqpt(uv[0], uv[2]);
+	oneu = (t->nearest || t->mixed) && uv[0].x == uv[1].x && uv[0].x == uv[2].x;
+	onev = (t->nearest || t->mixed) && uv[0].y == uv[1].y && uv[0].y == uv[2].y;
 	if(t->wrapu)
 		eu = (eu % t->tw + t->tw) % t->tw;
 	if(t->wrapv)
@@ -746,13 +748,10 @@ texels(Mtex *t, Point *uv, double *u, double *v)
 	for(i = 0; i < 3; i++){
 		u[i] = eu + ((vlong)uv[i].x - ((vlong)bu<<16)) / 65536.0;
 		v[i] = ev + ((vlong)uv[i].y - ((vlong)bv<<16)) / 65536.0;
-		if(one && t->mixed){
-			u[i] += 1/256.0;
-			v[i] += 1/256.0;
-		}else if(one){
-			u[i] = eu + 0.5;
-			v[i] = ev + 0.5;
-		}
+		if(oneu)
+			u[i] = t->mixed ? u[i] + 1/256.0 : eu + 0.5;
+		if(onev)
+			v[i] = t->mixed ? v[i] + 1/256.0 : ev + 0.5;
 	}
 }
 
