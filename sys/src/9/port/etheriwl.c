@@ -398,8 +398,7 @@ enum {
 enum {
 	/* above the plcp */
 	TRateMcs	= 1<<8,
-	TRateHt40	= 1<<11,
-	TRateVht80	= 2<<11,
+	TRateWidthShift	= 11,
 	TRateSgi	= 1<<13,
 	TRateAntShift	= 14,
 	TRateVht	= 1<<26,
@@ -2605,8 +2604,7 @@ enum {
 	HtstaMask		= 3<<HtstaSizeShift | Htsta40 | 7<<HtstaDensityShift,
 
 	/* >= 7000 family, sizes and density as above */
-	Htsta7000Fat40		= 1<<26,
-	Htsta7000Fat80		= 2<<26,
+	Htsta7000WidthShift	= 26,
 	Htsta7000Mimo2		= 1<<28,
 	Htsta7000Drain		= 1<<12,
 	Htsta7000Mask		= 7<<HtstaSizeShift | 7<<HtstaDensityShift | 3<<26 | 3<<28,
@@ -2619,20 +2617,16 @@ htstaflags(Ctlr *ctlr, Wnode *wn)
 
 	if(!wn->ht)
 		return 0;
-	f = (wn->htcap[2] & 3)<<HtstaSizeShift | (wn->htcap[2]>>2 & 7)<<HtstaDensityShift;
+	f = (wn->htcap[2]>>2 & 7)<<HtstaDensityShift;
+	if(wn->vht)
+		f |= (get32(wn->vhtcap)>>23 & 7)<<HtstaSizeShift;
+	else
+		f |= (wn->htcap[2] & 3)<<HtstaSizeShift;
 	if(ctlr->family >= 7000){
-		if(wn->center80)
-			f |= Htsta7000Fat80;
-		else if(wn->ht40)
-			f |= Htsta7000Fat40;
-		if(ctlr->ht.ntx >= 2)
-		if(wn->vht ? wifivhtrx(wn, 2) >= 0 : wn->htcap[4] != 0)
+		f |= wn->width<<Htsta7000WidthShift;
+		if(wn->streams == 2)
 			f |= Htsta7000Mimo2;
-		if(wn->vht){
-			f &= ~(7<<HtstaSizeShift);
-			f |= (get32(wn->vhtcap)>>Vhtampdushift & 7)<<HtstaSizeShift;
-		}
-	} else if(wn->ht40)
+	} else if(wn->width)
 		f |= Htsta40;
 	return f;
 }
@@ -2844,15 +2838,15 @@ htrate(Ctlr *ctlr, Wnode *wn, int mcs, int sgi)
 {
 	u32int f;
 
-	f = mcs | (wn->vht ? TRateVht : TRateMcs);
-	if(mcs >= (wn->vht ? 16 : 8))
+	if(wn->vht)
+		f = TRateVht | mcs;
+	else
+		f = TRateMcs | mcs>>4<<3 | mcs&7;
+	if(mcs >= 16)
 		f |= (ctlr->rfcfg.txantmask & 7)<<TRateAntShift;
 	else
 		f |= txant(ctlr)<<TRateAntShift;
-	if(wn->center80)
-		f |= TRateVht80;
-	else if(wn->ht40)
-		f |= TRateHt40;
+	f |= wn->width<<TRateWidthShift;
 	if(sgi && wifihtsgi(ctlr->wifi, wn))
 		f |= TRateSgi;
 	return f;
@@ -2868,7 +2862,7 @@ setlinkq(Ctlr *ctlr, Wnode *wn)
 {
 	uchar c[88], *p;
 	char *err;
-	int i, mcs, two;
+	int i, mcs;
 
 	memset(c, 0, sizeof(c));
 	c[0] = ctlr->bss.id;
@@ -2881,16 +2875,15 @@ setlinkq(Ctlr *ctlr, Wnode *wn)
 	c[15] = 63;			/* most frames in one */
 
 	mcs = wn->mcs;
-	two = wn->vht ? 16 : 8;		/* from there on with two streams */
 	p = c+20;
 	for(i = 0; i < 16; i++, p += 4){
 		if(i > 0 && (i & 1) == 0 && mcs >= 0){
-			if(mcs >= two && (i >= 4 || mcs == two))
-				mcs -= two;
+			if(mcs >= 16 && (i >= 4 || mcs == 16))
+				mcs -= 16;
 			else
 				mcs--;
 		}
-		if(mcs >= two)
+		if(mcs >= 16)
 			c[5] = i+1;	/* entries with two streams */
 		if(mcs >= 0 && i < 14)
 			put32(p, htrate(ctlr, wn, mcs, i < 2));
@@ -2921,6 +2914,8 @@ settxpower(Ctlr *ctlr)
 static char*
 setphycontext(Ctlr *ctlr, int amr, Wnode *bss)
 {
+	/* where our channel is: 1, 0 below the middle, 4, 5 above it */
+	static uchar pos80[] = { 1, 0, 4, 5 };
 	uchar c[Tcmdsize], *p;
 	int phyid, n, width, pos;
 	char *err;
@@ -2939,15 +2934,11 @@ setphycontext(Ctlr *ctlr, int amr, Wnode *bss)
 	pos = 0;
 	n = 1;
 	if(bss != nil && bss->ht){
-		/* we are below (0, 1) or above (4, 5) the middle of the channels */
-		if(bss->vht && bss->center80){
-			width = 2;
-			pos = bss->channel - bss->center80;
-			pos = pos < 0 ? (-pos-2)/4 : 4 + (pos-2)/4;
-		} else if(bss->ht40){
-			width = 1;
-			pos = bss->ht40 < 0 ? 4 : 0;
-		}
+		width = bss->width;
+		if(width == 2)
+			pos = pos80[bss->channel - (bss->channel < 149 ? 36 : 149) >> 2 & 3];
+		else if(bss->ht40 < 0)
+			pos = 4;
 		n = ctlr->ht.nrx;
 	}
 
@@ -5154,10 +5145,8 @@ sethtcaps(Ctlr *ctlr)
 	h->pairs = ctlr->pairs;
 	h->rxba = iwlrxba;
 	h->txba = Naggwin;
-	if(ctlr->family >= 7000 && (ctlr->eeprom.sku & NvmVht) != 0){
-		h->vhtcap = Vhtsgi80 | 4<<Vhtampdushift;
+	if(ctlr->family >= 7000 && (ctlr->eeprom.sku & NvmVht) != 0)
 		h->quads = ctlr->quads;
-	}
 	ctlr->wifi->ht = h;
 }
 

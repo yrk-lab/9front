@@ -18,10 +18,6 @@ enum {
 	Htnosmps	= 3<<2,		/* all receive chains always on */
 	Htsgi20		= 1<<5,		/* short guard interval at 20MHz */
 	Htsgi40		= 1<<6,		/* ... and at 40MHz */
-
-	/* of 802.11ac */
-	Vhtsgi80	= 1<<5,
-	Vhtampdushift	= 23,		/* longest a-mpdu: 8k<<n */
 };
 
 /* cipher */
@@ -51,10 +47,7 @@ struct Wht
 	int	nrx;		/* streams received */
 	int	ntx;		/* streams sent */
 	uchar	*pairs;		/* lower channels of the 40MHz ones allowed, 0 terminated */
-
-	/* 802.11ac, at 5GHz */
-	ulong	vhtcap;		/* capability bits above, 0 without it */
-	uchar	*quads;		/* lowest channels of the 80MHz ones allowed, 0 terminated */
+	uchar	*quads;		/* lowest ones of the 80MHz ones; nil without 802.11ac */
 
 	/*
 	 * open a block-ack session for the frames the ap sends with
@@ -150,17 +143,20 @@ struct Wnode
 
 	/* 802.11ac */
 	uchar	hasvhtcap;
-	uchar	hasvhtop;
 	uchar	vhtcap[12];	/* VHT capabilities element */
-	uchar	vhtop[5];	/* VHT operation element */
+	uchar	vhtwide;	/* ap uses 80MHz or more */
 	int	vht;		/* agreed on in the association; ht is set too */
-	int	center80;	/* channel number in the middle of the 80MHz, or 0 */
+
+	/* what we may send with when ht is set */
+	int	width;		/* 20MHz<<width */
+	int	streams;	/* 1 or 2 */
+	int	lastidx;	/* end of the ladder of rates */
 
 	uint	txseq[Ntid];
 	Rxba	*rxba[Ntid];
 	Txba	txba;
 
-	int	mcs;		/* to send with when ht is set; with vht: streams-1<<4 | mcs */
+	int	mcs;		/* to send with: streams-1<<4 | mcs of one stream */
 	int	mcsidx;		/* mcs as index into the ladder of rates */
 	uint	txtries;	/* since txperiod, updated by wifitxdone */
 	uint	txretries;
@@ -242,7 +238,6 @@ void wifitxdone(Wifi*, Block*, int, int);
 void wifitxagg(Wifi*, Block*, int, int);
 void wifitxbar(Wifi*, Block*, int);
 int wifihtsgi(Wifi*, Wnode*);
-int wifivhtrx(Wnode*, int);
 
 char *wifistat(Wifi*, char*, char*);
 long wifictl(Wifi*, void*, long);
