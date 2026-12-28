@@ -523,6 +523,20 @@ pitadvance(void)
 				settimer(p->lastnsec + p->count / 2 * PERIOD);
 			}
 			break;
+		case 4:
+			/* one shot: it goes on to count, but is silent */
+			if(p->state != 0){
+				nc = t / PERIOD;
+				if(p->count <= nc){
+					p->state = 0;
+					pitout(i, IRQLLOHI);
+				}
+				p->count -= nc;
+				p->lastnsec -= t % PERIOD;
+				if(p->state != 0)
+					settimer(p->lastnsec + p->count * PERIOD);
+			}
+			break;
 		}
 	}
 }
@@ -534,7 +548,7 @@ pitsetreload(int n, int hi, u8int v)
 	
 	p = &pit[n];
 	if(hi)
-		p->reload = p->reload >> 8 | v << 8;
+		p->reload = p->reload & 0xff | v << 8;
 	else
 		p->reload = p->reload & 0xff00 | v;
 	switch(p->mode){
@@ -555,6 +569,15 @@ pitsetreload(int n, int hi, u8int v)
 			p->state = 1;
 			p->lastnsec = nanosec();
 			pitadvance();
+		}
+		break;
+	case 4:
+		/* a new count starts it again, at any time */
+		if(p->access != 3 || hi){
+			p->count = p->reload != 0 ? p->reload : 0xffff;
+			p->state = 1;
+			p->lastnsec = nanosec();
+			settimer(p->lastnsec + p->count * PERIOD);
 		}
 		break;
 	default:
@@ -623,7 +646,7 @@ pitio(int isin, u16int port, u32int val, int sz, void *)
 			if(pit[n].bcd != 0)
 				vmerror("pit: bcd mode not implemented");
 			switch(pit[n].mode){
-			case 0: case 2: case 3: break;
+			case 0: case 2: case 3: case 4: break;
 			default: vmerror("pit: mode %d not implemented", pit[n].mode);
 			}
 			pit[n].state = 0;
