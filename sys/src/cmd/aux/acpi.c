@@ -118,13 +118,13 @@ enumec(void *dot, void *)
 
 	/*
 	 * Fujitsu-Siemens: the controller sets the light by its BRLV,
-	 * 0 the brightest and 9 the darkest, which these methods step.
+	 * 0 the darkest and 9 the brightest, which these methods step.
 	 */
 	if((lightlevel = amlwalk(dot, "^BRLV")) != nil
-	&& (lightdown = amlwalk(dot, "^_Q90")) != nil
-	&& (lightup = amlwalk(dot, "^_Q91")) != nil){
-		brighter = 0x91;
-		darker = 0x90;
+	&& (lightup = amlwalk(dot, "^_Q90")) != nil
+	&& (lightdown = amlwalk(dot, "^_Q91")) != nil){
+		brighter = 0x90;
+		darker = 0x91;
 		brightkeys = 1;
 	}else
 		lightlevel = nil;
@@ -135,7 +135,7 @@ static int
 getlight(void)
 {
 	/* the name's field, and what is in it */
-	return 100 - 10*amlint(amlval(amlval(lightlevel)));
+	return 10 + 10*amlint(amlval(amlval(lightlevel)));
 }
 
 /* percent, or by how much with a sign: at least a level then */
