@@ -1,0 +1,20 @@
+</$objtype/mkfile
+
+TARG=md
+OFILES=\
+	md.$O\
+	block.$O\
+	inline.$O\
+	math.$O\
+	mermaid.$O\
+	seqdiag.$O\
+	layout.$O\
+	draw.$O\
+	pict.$O\
+	troff.$O\
+	html.$O\
+
+HFILES=md.h
+
+BIN=/$objtype/bin
+</sys/src/cmd/mkone

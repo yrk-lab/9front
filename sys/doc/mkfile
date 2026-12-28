@@ -87,6 +87,10 @@ colophon.ps:D:	/sys/lib/man/colophon
 	{ echo $FONTS; cat $stem.ms } | pic | tbl | eqn | 
 		troff $mac > $target
 
+# documents in Markdown
+%.ms:D: %.md
+	md -ms $stem.md >$target
+
 html:V: $HTML
 
 9.trout 9.ps 9.html: network.pic

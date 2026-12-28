@@ -1,0 +1,180 @@
+.TH MD 1
+.SH NAME
+md \- format Markdown for troff or as HTML
+.SH SYNOPSIS
+.B md
+[
+.B -ms
+|
+.B -man
+|
+.B -h
+|
+.B -b
+]
+[
+.B -n
+]
+[
+.I file
+]
+.SH DESCRIPTION
+.I Md
+reads a document in Markdown from
+.I file
+or the standard input and writes it in one of these forms:
+.TP
+.B -ms
+.IR Troff (1)
+input for the
+.IR ms (6)
+macros.
+This is the default.
+.TP
+.B -man
+.I Troff
+input for the
+.IR man (6)
+macros.
+.TP
+.B -h
+A page of HTML, with its pictures in it if they are PNG, JPEG, GIF or SVG.
+.TP
+.B -b
+The body of such a page alone.
+.PP
+Option
+.B -n
+numbers the headings of
+.B -ms
+output.
+.PP
+The same
+.I troff
+input serves
+.IR proof (1),
+.IR page (1)
+and
+.IR nroff ,
+and
+.I md
+may stand wherever such input was written by hand:
+.IP
+.EX
+md paper.md | pic | tbl | eqn | troff -ms | page
+md paper.md | pic | tbl | eqn | troff -ms -Tutf | proof
+md paper.md | tbl | nroff -ms | col
+md -man prog.md >/sys/man/1/prog
+.EE
+.SS Markdown
+The syntax is that of CommonMark,
+with tables, task lists, struck out text, footnotes
+.RB ( [^1] )
+and bare web addresses as GitHub has them.
+In addition:
+.IP \(bu 3
+A line that begins with a colon and a space defines the term on the
+line before it.
+In a manual page this describes an option.
+.IP \(bu 3
+A document may begin with lines
+.IB name : " value"
+between two lines
+.BR --- .
+The names are
+.BR title ,
+.BR author
+(several are separated by commas),
+.BR date ,
+.BR abstract ,
+and, for a manual page,
+.BR section .
+Without a title the document's first heading is it,
+if it is of the first level.
+A manual page's title is written
+.IR name ( section ),
+or comes from the name of the file.
+.IP \(bu 3
+HTML is copied to HTML, and left out elsewhere.
+.SS Equations
+Equations are in the notation of LaTeX,
+within a line between
+.B $
+signs, on lines of their own between
+.B $$
+or in a code block that is marked
+.BR math .
+They become input for
+.IR eqn (1),
+MathML,
+or, in
+.IR nroff ,
+a line of Unicode characters.
+.SS Diagrams
+A code block marked
+.B mermaid
+is drawn, if it is a flowchart, a state diagram or a sequence diagram.
+It becomes input for
+.IR pic (1),
+SVG, or, in
+.IR nroff ,
+box drawing characters.
+Colors and styles are ignored.
+Other kinds of diagram are shown as text.
+.PP
+Code blocks marked
+.BR pic ,
+.BR grap ,
+.BR tbl
+and
+.B eqn
+are passed to that program as they are,
+without the lines that begin and end its input.
+They are shown as text in HTML.
+.SS Pictures
+A picture is a local file, in PostScript with a bounding box or
+in a format that
+.IR jpg (1)
+describes.
+Its name is relative to the directory of
+.IR file .
+It is made part of the output:
+in PostScript for
+.IR troff ,
+from which
+.I proof
+and
+.I page
+show it.
+.I Nroff
+shows the words that describe it.
+.SH FILES
+.TF /sys/doc/mkfile
+.TP
+.B /sys/doc/mkfile
+makes
+.IB x .ps
+from
+.IB x .md
+as it does from
+.IB x .ms
+.SH SOURCE
+.B /sys/src/cmd/md
+.SH SEE ALSO
+.IR eqn (1),
+.IR htmlroff (1),
+.IR jpg (1),
+.IR page (1),
+.IR pic (1),
+.IR proof (1),
+.IR tbl (1),
+.IR troff (1),
+.IR man (6),
+.IR ms (6)
+.SH BUGS
+Pictures in other formats are links in HTML, which few browsers show.
+.br
+The addresses of links are not shown in tables and in headings of manual pages.
+.br
+Characters are taken to be of the same width when a diagram is laid out,
+so its boxes may be wider than their text.
