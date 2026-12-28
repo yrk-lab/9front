@@ -1090,12 +1090,32 @@ runcmd(Vmx *vmx)
 }
 
 /*
+ * The guest exited while the event given to it was on its way: give it
+ * again at the next entry.  Its own events come again by themselves,
+ * with the instruction that caused them.
+ */
+static void
+againevent(Vmx *vmx, VmIntr *ev, uintptr pc)
+{
+	u32int info;
+
+	info = vmops->getreg(vmx, Ridtvecinfo);
+	if((info & 1<<31) == 0 || (info & 0xff) != (ev->info & 0xff))
+		return;
+	if(ev != &vmx->exc)
+		vmx->exc = *ev;
+	vmx->ureg.pc = pc;
+	vmx->onentry |= POSTEX;
+}
+
+/*
  * run the guest until it exits
  */
 static void
 vmxenter(Vmx *vmx)
 {
 	int rc, x, window;
+	uintptr pc;
 	VmIntr *ev;
 
 	ev = nil;
@@ -1116,6 +1136,7 @@ vmxenter(Vmx *vmx)
 		}else
 			window = 1;
 	}
+	pc = vmx->ureg.pc;
 	vmops->prep(vmx, ev, window);
 	vmx->onentry &= ~(POSTEX|FLUSH);
 	vmx->got &= ~GOTEXIT;
@@ -1137,7 +1158,10 @@ vmxenter(Vmx *vmx)
 	splx(x);
 	if(rc < 0)
 		error("vm entry failed");
-	if(vmops->hostexit(vmx))
+	x = vmops->hostexit(vmx);
+	if(ev != nil && (vmx->onentry & POSTEX) == 0)
+		againevent(vmx, ev, pc);
+	if(x)
 		return;
 	coherence();	/* ureg before state, for rawuregs */
 	vmx->state = VMXREADY;
