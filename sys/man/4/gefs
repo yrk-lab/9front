@@ -133,6 +133,11 @@ and when a program asks for it with a
 .B wstat
 that changes nothing (see
 .IR stat (5)).
+Only the first five such requests in five seconds are served at once,
+to spare the drive;
+the others are answered after the next save.
+If nothing has changed since the last save, there is nothing to write
+and the answer is immediate.
 A crash or a loss of power loses only what came after the last save.
 What it left half done is repaired at the next start.
 .PP

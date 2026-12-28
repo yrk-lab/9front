@@ -45,6 +45,7 @@ enum {
 
 	Nfidtab	= 1024,			/* number of fit hash entries */
 	Nflushtab = 1024,		/* flush table size */
+	Maxsyncreq = 5,		/* syncs for programs between two of our own */
 	Ndtab	= 1024,			/* number of dir tab entries */
 	Max9p	= 32*KiB,		/* biggest message size we're willing to negotiate */
 	Nsec	= 1000LL*1000*1000,	/* nanoseconds to the second */
@@ -462,6 +463,8 @@ struct Fmsg {
 	Fcall;
 	Conn	*conn;
 	int	sz;	/* the size of the message buf */
+	int	held;	/* waits for a sync, not in flushq */
+	Fmsg	*next;
 	uchar	buf[];
 };
 
@@ -636,6 +639,9 @@ struct Gefs {
 	Bfree	*bfree;
 
 	RWLock	flushq[Nflushtab];
+
+	QLock	heldlk;
+	Fmsg	*held;		/* sync requests, waiting */
 
 	Trace	*trace;
 	Along	traceidx;

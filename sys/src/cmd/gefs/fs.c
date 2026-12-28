@@ -106,6 +106,42 @@ wrwait(void)
 	tracev("flushed", agetv(&fs->qgen));
 }
 
+/*
+ * Puts off a program's sync request until the next sync.
+ * It no longer counts as a reader of the flushq, so that a
+ * flush doesn't wait for it.
+ */
+static void
+syncwait(Fmsg *m)
+{
+	qlock(&fs->heldlk);
+	m->held = 1;
+	m->next = fs->held;
+	fs->held = m;
+	runlock(&fs->flushq[ihash(m->tag) % Nflushtab]);
+	qunlock(&fs->heldlk);
+}
+
+/* answers the requests that waited for a sync */
+static void
+syncreply(char *err)
+{
+	Fmsg *m;
+	Fcall r;
+
+	qlock(&fs->heldlk);
+	while((m = fs->held) != nil){
+		fs->held = m->next;
+		if(err != nil)
+			rerror(m, "%s", err);
+		else{
+			r.type = Rwstat;
+			respond(m, &r);
+		}
+	}
+	qunlock(&fs->heldlk);
+}
+
 static int
 sync(void)
 {
@@ -118,7 +154,9 @@ sync(void)
 	qlock(&fs->synclk);
 	if(waserror()){
 		fprint(2, "failed to sync: %s\n", errmsg());
+		fs->snap.dirty = 1;
 		qunlock(&fs->synclk);
+		syncreply(errmsg());
 		nexterror();
 	}
 	if(agetl(&fs->wrerr))
@@ -254,6 +292,7 @@ sync(void)
 	qunlock(&fs->synclk);
 	tracem("synced");
 	poperror();
+	syncreply(nil);
 	return ok;
 }
 
@@ -431,7 +470,7 @@ respond(Fmsg *m, Fcall *r)
 	if(m->type == Tflush){
 		lk = &fs->flushq[ihash(m->oldtag) % Nflushtab];
 		wunlock(lk);
-	}else{
+	}else if(!m->held){
 		lk = &fs->flushq[ihash(m->tag) % Nflushtab];
 		runlock(lk);
 	}
@@ -467,6 +506,7 @@ upsert(Mount *mnt, Msg *m, int nm)
 		r = updatesnap(r, mnt->name, mnt->flag);
 		aswapp(&mnt->root, r);
 	}
+	fs->snap.dirty = 1;
 	btupsert(r, m, nm);
 }
 
@@ -1040,6 +1080,7 @@ readmsg(Conn *c, Fmsg **pm)
 	aincl(&c->ref, 1);
 	m->conn = c;
 	m->sz = sz;
+	m->held = 0;
 	PBIT32(m->buf, sz);
 	*pm = m;
 	return 0;
@@ -2579,8 +2620,17 @@ fswrite(Fmsg *m)
 void
 fsflush(Fmsg *m)
 {
+	Fmsg *w, **l;
 	Fcall r;
 
+	qlock(&fs->heldlk);
+	for(l = &fs->held; (w = *l) != nil; l = &w->next)
+		if(w->conn == m->conn && w->tag == m->oldtag){
+			*l = w->next;
+			rerror(w, "interrupted");
+			break;
+		}
+	qunlock(&fs->heldlk);
 	r.type = Rflush;
 	respond(m, &r);
 }
@@ -2790,7 +2840,6 @@ runmutate(int, void *)
 		if((m = chrecv(fs->wrchan)) == nil)
 			break;
 		qlock(&fs->mutlk);
-		fs->snap.dirty = 1;
 		(*errctx)->dip = 0;
 		if(m->type == Tremove || m->type == Topen)	/* open truncates */
 			(*errctx)->dip = Dipdel;
@@ -3010,11 +3059,12 @@ runadm(int id, void *)
 	Bptr bp, nb, *oldhd;
 	Tree *t, *n;
 	Fcall r;
-	int i, ok, halting;
+	int i, ok, halting, nreq;
 	Arena *a;
 	Amsg *am;
 	Blk *b;
 
+	nreq = 0;
 	halting = 0;
 	if((oldhd = calloc(fs->narena, sizeof(Bptr))) == nil)
 		sysfatal("malloc log heads");
@@ -3061,12 +3111,25 @@ runadm(int id, void *)
 				fprint(2, "sync error: %s\n", errmsg());
 				nexterror();
 			}
-			if(!fs->snap.dirty)
-				goto Syncout;
 			if(agetl(&fs->rdonly)){
 				/* don't let on that it was saved */
+				syncreply(Erdonly);
 				if(am->m != nil)
 					error(Erdonly);
+				goto Syncout;
+			}
+			if(!fs->snap.dirty)
+				goto Syncout;
+			/*
+			 * Every sync writes at least a few dozen blocks,
+			 * and any program can ask for one: past a few,
+			 * let them wait for the next one of runtasks().
+			 */
+			if(am->m == nil)
+				nreq = 0;
+			else if(am->m->type == Twstat && ++nreq > Maxsyncreq){
+				syncwait(am->m);
+				am->m = nil;
 				goto Syncout;
 			}
 			for(i = 0; i < fs->narena; i++){
@@ -3246,7 +3309,6 @@ runsweep(int, void*)
 		case AOclear:
 			tracem("bgclear");
 			nm = 0;
-			fs->snap.dirty = 1;
 			for(off = am->off; off < am->end; off += Blksz){
 				mb[nm].op = Oclearb;
 				mb[nm].k = buf + Offksz * nm;
@@ -3357,15 +3419,18 @@ runtasks(int, void *)
 	tmnow(&tm, nil);
 	while(1){
 		sleep(5000);
-		if(agetl(&fs->rdonly))
-			continue;
 		if(waserror()){
 			fprint(2, "task error: %s\n", errmsg());
 			continue;
 		}
+		/* also when read only: requests may wait for it */
 		a = emalloc(sizeof(Amsg), 1);
 		a->op = AOsync;
 		chsend(fs->admchan, a);
+		if(agetl(&fs->rdonly)){
+			poperror();
+			continue;
+		}
 
 		tmnow(&tm, nil);
 		now = tmnorm(&tm);
