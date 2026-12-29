@@ -1157,10 +1157,29 @@ wfullscreen(Window *w)
 	freeimage(b);
 }
 
+/* a hidden window gets a new image, so it repaints and its program redraws */
+static void
+hiddenanew(Window *w)
+{
+	Image *im;
+
+	if(w->deleted || w->fullscreen || w->i == nil || w->cctl->n >= w->cctl->s)
+		return;
+	im = allocimage(display, w->i->r, w->i->chan, 0, DNofill);
+	if(im == nil)
+		return;
+	/* the picture it had, should its program not redraw */
+	draw(im, im->r, w->i, nil, w->i->r.min);
+	incref(w);
+	wsendctlmesg(w, Reshaped, ZR, im);
+	wclose(w);
+}
+
 /*
  * to theme th, or the same one again: the colours change in place,
  * then every window shown gets a new image, as after a resize, so
- * it repaints and its program redraws
+ * it repaints and its program redraws; those hidden too, out of
+ * sight, as Overview shows them
  */
 void
 themeto(int th)
@@ -1185,8 +1204,10 @@ themeto(int th)
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && Dx(window[i]->screenr) > 0)
 			v[n++] = window[i];
-		else
+		else{
 			window[i]->parked = 0;	/* to be drawn anew once back */
+			hiddenanew(window[i]);
+		}
 	qsort(v, n, sizeof v[0], wtopcmp);
 	for(i=0; i<n; i++){
 		r = v[i]->screenr;

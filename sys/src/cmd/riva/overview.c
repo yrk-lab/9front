@@ -322,7 +322,7 @@ ovsrc(Window *w)
 	return Dx(w->screenr) > 0 ? w->screenr : w->i->r;
 }
 
-/* a hidden window's tile veiled, so it stands apart from those shown */
+/* a hidden window's tile dimmed, so it stands apart from those shown */
 static void
 veil(Image *o, Rectangle r)
 {
@@ -331,7 +331,7 @@ veil(Image *o, Rectangle r)
 
 	if(vtheme != theme){
 		freeimage(v);
-		v = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, theme == 0? 0x00000080 : 0x8C8C8C8C);
+		v = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, theme == 0? 0x00000080 : 0x3434348C);
 		vtheme = theme;
 	}
 	if(v != nil)
@@ -603,8 +603,8 @@ rowslot(Point p)
 }
 
 /*
- * the tiles for the windows shown on the desktop, bottom first, in a
- * grid under the row; their number
+ * the tiles for the windows shown on the desktop, bottom first, and
+ * then its hidden ones, in a grid under the row; their number
  */
 static int
 tiles(void)
@@ -685,13 +685,13 @@ canvas(Image *o)
 	barshade(o);
 }
 
-/* the ring on the current window, else the top one */
+/* the ring on the current window, else the top one shown, else the one hidden last */
 static void
 cursel(void)
 {
 	int i;
 
-	ov->sel = ov->n-1;
+	ov->sel = (ov->nshown > 0? ov->nshown : ov->n) - 1;
 	for(i=0; i<ov->n; i++)
 		if(ov->v[i] == input)
 			ov->sel = i;

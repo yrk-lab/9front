@@ -1193,7 +1193,6 @@ menuwith(int but)
 	int i, n;
 	Window *w;
 
-	n = 0;
 	n = hiddenwins(menuw, nelem(menuw));
 	nmenuhidden = n;
 	for(i=0; i<nwindow && n<nelem(menuw); i++){
