@@ -1,0 +1,123 @@
+#!/bin/rc
+# print the commands that build and install what changed between two commits
+# usage: sysrebuild from to
+
+rfork en
+nl='
+'
+if(! ~ $#* 2){
+	echo usage: sysrebuild from to >[1=2]
+	exit usage
+}
+if(! test -d /.git)
+	bind -ac /dist/9front /
+lib=/sys/lib/sysupdate
+bin=/$objtype/bin
+O=`{sed -n 's/^O=//p' /$objtype/mkfile}
+
+# this machine's kernel: its configuration, directory and file.
+# Where the boot loader takes a raw kernel, s$kern is the one to start
+# from a running system
+conf=()
+if(test -f /env/terminal)
+	conf=`{tr -d '\0' </env/terminal | sed 's,.*[ /],,'}
+kdir=()
+kern=none
+if(~ $#conf 1){
+	kdir=`{ls -d /sys/src/9/*/$conf >[2]/dev/null | sed 's,/[^/]*$,,;1q'}
+	kern=9$conf
+	if(~ $#kdir 1 && grep -s 's\$p\$CONF' $kdir/mkfile)
+		kern=s9$conf
+}
+
+from=$1
+to=$2
+running=`{ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {print $NF}' }
+changed=`$nl{cd / && git/query -c $from $to | sed 's/^..//'}
+if(~ $#changed 0)
+	exit ''
+
+# leave out what is only for other machines
+fn here{
+	other=(386 68000 68020 amd64 arm arm64 mips power power64 sparc sparc64 spim)
+	for(i in $other)
+		if(! ~ $i $objtype)
+			echo '/^sys\/src\/.*\/'$i'\//d'
+}
+what=`$nl{for(i in $changed) echo $i | sed -f <{here} -f $lib/rules}
+headers=`$nl{for(i in $changed) echo $i | sed -n 's,^((sys|'$objtype')/include/.*\.h)$,/\1,p'}
+
+# a header that names its library asks for that
+for(i in $headers) if(test -f $i){
+	new=`$nl{sed -n '
+		s,^#pragma[ 	]+lib[ 	]+"(lib[^/]+)\.a".*,lib \1 -,p
+		s,^#pragma[ 	]+lib[ 	]+"/\$M/lib/ape/lib([^/]+)\.a".*,ape \1 -,p' $i}
+	what=($what $new)
+}
+
+fn list{ for(i in $what) echo $i }
+
+fn tag{ sed 's,^,'$1' ,' }
+
+fn archives{
+	for(i in `{list | awk '$1=="lib" {print $2}' | sort -u})
+		nm /$objtype/lib/$i.a >[2]/dev/null | tag 'ar lib '^$i
+	for(i in `{list | awk '$1=="ape" {print $2}' | sort -u})
+		nm /$objtype/lib/ape/lib$i.a >[2]/dev/null | tag 'ar ape '^$i
+}
+
+# the functions that changed, so as to spare the programs without them
+fn functions{
+	cd /
+	. /sys/lib/git/common.rc
+	gitup
+	old=$gitfs/object/`{git/query $1}^/tree
+	new=$gitfs/object/`{git/query $2}^/tree
+	for(i in $changed) if(~ $i sys/src/lib*.h sys/src/ape/lib/*.h){
+		dir=/`{basename -d $i}
+		name=`{echo $i | sed 's,^sys/src/(ape/lib/)?([^/]+)/.*,\2,'}
+		kind=lib
+		if(~ $i sys/src/ape/*)
+			kind=ape
+		for(j in `{grep -l '^#include[ 	]+"([^"]*/)?'`{basename $i}^'"' $dir/*.c $dir/*/*.c >[2]/dev/null}){
+			stem=`{basename $j .c}
+			echo $kind $name $stem
+			echo func $stem '*'
+		}
+	}
+	for(i in $changed) if(~ $i sys/src/lib*.[cs] sys/src/ape/lib/*.[cs]){
+		stem=`{basename $i | sed 's/\.[cs]$//'}
+		if(~ $i *.c && test -f $old/$i && test -f $new/$i)
+			diff -n $old/$i $new/$i | awk -v 'stem='$stem -v 'old='$old/$i -v 'new='$new/$i -f $lib/functions.awk
+		if not
+			echo func $stem '*'
+	}
+}
+
+fn facts{
+	list
+	if(list | grep -s '^(lib|ape) ')
+		@{functions $from $to}
+	for(i in $headers)
+		echo header $i
+	for(i in /sys/src/^(cmd games ape/cmd ape/9src) /acme/^(bin/source wiki/src news/src)){
+		ls -d $i/mkfile $i/*.[cpy] $i/*/mkfile $i/*/*.[cy] $i/*/*/mkfile >[2]/dev/null | tag src
+		ls -d $i/*.$O $i/*/*.$O $i/*/*/*.$O >[2]/dev/null | tag object
+	}
+	ls -d $bin/* $bin/*/* /acme/bin/$objtype/* >[2]/dev/null | tag bin
+	for(i in $running)
+		echo running $i
+	if(~ $#kdir 1){
+		sed -n 's,.*\.\./([a-z0-9]+)/.*,kdir \1,p' $kdir/mkfile
+		cat $kdir/$conf $kdir/mkfile | tr -cs 'a-zA-Z0-9_' '\012' | tag kword
+		cat /sys/src/9/boot/^(bootfs.proto disk.proto) | awk '{print "boot", $1}'
+	}
+	if(list | grep -s '^(lib|ape) '){
+		archives
+		nm $bin/* $bin/*/* /acme/bin/$objtype/* /$objtype/$kern >[2]/dev/null | sed 's,:, ,' | tag sym
+	}
+}
+
+facts | awk -v 'O='$O -v 'bin='$bin -v 'kdir='^$"kdir -v 'conf='^$"conf \
+	-v 'kern='$kern -v 'objtype='$objtype -f $lib/print.awk
+exit ''
