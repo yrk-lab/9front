@@ -41,6 +41,15 @@ enum {
 	Sborder	= 0x300,	/* border colour: zero, transparent black */
 	Ssrc	= 0x400,	/* RENDER_SURFACE_STATE: the sources, Srcsz each */
 	Srcsz	= 0x20,
+	Svargs	= Ssrc + Maxsrc*Srcsz,	/* and the args a vertex shader picks from */
+	/*
+	 * Their entry in the binding table, the last, which both shaders
+	 * share: with one of its own, at entry 0, the vertex shader now
+	 * and then read the pixel shader's 0, the target.
+	 */
+	Bargs	= 1 + Maxsrc,
+
+	Sfdata	= 4,	/* the data port, through the sampler's cache */
 
 	D24S8	= 2,	/* D24_UNORM_S8_UINT, its stencil unused: D24_UNORM_X8 drops computed depth's conversion */
 	D16	= 5,
@@ -58,9 +67,11 @@ wake(void)
 		return -1;
 	case 0x0102: case 0x0106: case 0x010a:	/* GT1 */
 		ig.maxthreads = 40;
+		ig.maxverts = 24;
 		break;
 	case 0x0112: case 0x0116: case 0x0122: case 0x0126:	/* GT2 */
 		ig.maxthreads = 80;
+		ig.maxverts = 60;
 		break;
 	}
 	ig.gtt = (u32int*)((uchar*)ig.mmio + p->mem[0].size/2);
@@ -217,6 +228,29 @@ rtwrite(u32int *k, int esize, int mlen, int kil)
 		| (esize == 3 ? 4 : 0)<<8);
 }
 
+/*
+ * OWord dual block read (message type 2, bits 16:13), one of 128 bits
+ * for each vertex: m1 the header, m2 which, as integers. Past the
+ * surface it reads 0.
+ */
+static u32int*
+pull(u32int *k, int d, int a)
+{
+	k = argno(threadhead(k, 1), 2, a);
+	return send(k, 3, Sfdata, d, Fgrf, 1, 2<<25 | 1<<20 | 1<<19 | 2<<13 | Bargs);
+}
+
+/*
+ * URB write (opcode 0), the two vertices' interleaved (bits 11:10 1),
+ * and used and complete (14, 15): m0 the header, up to m(n).
+ */
+static u32int*
+vwrite(u32int *k, int n)
+{
+	k = threadhead(k, 0);
+	return send(k, 3, Sfurb, 0x20, Farf, 0, 1<<31 | n<<25 | 1<<19 | 1<<15 | 1<<14 | 1<<10);
+}
+
 /* RENDER_SURFACE_STATE of a texture */
 static void
 texsurf(u32int *s, Csrc *t)
@@ -292,6 +326,22 @@ setstate(Call *c)
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
+	if(c->vert != nil){
+		vertstate(c);
+		s = gpage(State + Svp);		/* SF_VIEWPORT, and CLIP_VIEWPORT after it */
+		s[8] = s[10] = fu(-1);
+		s[9] = s[11] = fu(1);
+		if(c->vert->rel){
+			i = c->narg/4 - 1;
+			s = gpage(State + Svargs);	/* SURFTYPE_BUFFER, R32G32B32A32_FLOAT */
+			s[0] = 4<<29;
+			s[1] = Vbuf + Vargs;
+			s[2] = (i>>7 & 0x1FFF)<<19 | (i & 0x7F)<<6;
+			s[3] = (i>>20)<<21 | 15<<3;
+			s = gpage(State + Sbind);
+			s[Bargs] = Svargs;
+		}
+	}
 	if(c->kern != nil){
 		memmove(gpage(State + Spush), c->push, sizeof c->push);
 		memmove(gpage(State + Skern), c->kern->k, c->kern->n*sizeof(u32int));
@@ -306,9 +356,11 @@ static int
 mkbatch(Call *c, int n)
 {
 	Kern *kn;
+	Vkern *v;
 	u32int *b;
 	int i, j, attrs, setup;
 
+	v = c->vert;
 	kn = c->kern;
 	if(kn != nil){
 		attrs = (c->m.nf-4)/4;
@@ -356,16 +408,36 @@ mkbatch(Call *c, int n)
 	b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001;
 	b[i++] = 0x61020000;		/* STATE_SIP */
 	b[i++] = 0;
-	b[i++] = 0x78050001;		/* 3DSTATE_URB: VS 24 entries, in 128 bytes, no GS */
-	b[i++] = (2+attrs-1)/8<<16 | 24;
+	b[i++] = 0x78050001;		/* 3DSTATE_URB: VS 24 entries or more, in 128 bytes, no GS */
+	b[i++] = v != nil ? ((v->nfield > 2+attrs ? v->nfield : 2+attrs)-1)/8<<16 | 2*ig.maxverts
+		: (2+attrs-1)/8<<16 | 24;
 	b[i++] = 0;
-	b[i++] = 0x780d1002;		/* 3DSTATE_VIEWPORT_STATE_POINTERS: CC */
-	b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x780d1c02;		/* 3DSTATE_VIEWPORT_STATE_POINTERS */
+	b[i++] = Svp + 0x20;
+	b[i++] = Svp;
 	b[i++] = Sccvp;
 	b[i++] = 0x78150003;		/* 3DSTATE_CONSTANT_VS: none */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	if(v != nil){
+		b[i-5] |= 1<<12;
+		b[i-4] = Vbuf + Vpush - State | (v->nuni+1)/2 - 1;
+	}
 	b[i++] = 0x78100004;		/* 3DSTATE_VS: off */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	if(v != nil){
+		b[i-5] = Vbuf - State;
+		b[i-4] = (v->rel ? 1+Bargs : 0)<<18;	/* binding table entries */
+		b[i-2] = 1<<20		/* constants and fields from g1 */
+			| (v->nfield+1)/2<<11;	/* two fields in each */
+		b[i-1] = (ig.maxverts-1)<<25 | 1<<10 | 1<<0;
+		/*
+		 * The constants are taken in only at a flush, and those of
+		 * several draws at once hang the unit (Mesa's crocus, i965).
+		 */
+		b[i++] = 0x7a000003;
+		b[i++] = 1<<13 | 1<<11 | 1<<2;
+		b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	}
 	b[i++] = 0x78160003;		/* 3DSTATE_CONSTANT_GS */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x78110005;		/* 3DSTATE_GS: off */
@@ -376,6 +448,10 @@ mkbatch(Call *c, int n)
 		| 4<<13			/* CLIPMODE_ACCEPT_ALL */
 		| 1<<9			/* perspective divide off: w is q */
 		| 1<<8;			/* non-perspective barycentrics, for c */
+	if(v != nil)
+		b[i-1] = 1<<31 | 1<<30	/* clipping, z from 0 */
+			| 1<<28 | 1<<27 | 1<<26	/* at x, y, z and the guard band, the same as x and y */
+			| 1<<8;
 	b[i++] = 0;
 	b[i++] = 0x78170003;		/* 3DSTATE_CONSTANT_PS */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
@@ -425,6 +501,10 @@ mkbatch(Call *c, int n)
 		| 1<<4;			/* read offset 1: past the header and position */
 	b[i++] = 1<<10;			/* statistics; no viewport transform */
 	b[i++] = 1<<29;			/* cull none: culled before (Noback, Nofront) */
+	if(v != nil){
+		b[i-2] |= 1<<1 | ((c->mode & Gcw) == 0)<<0;	/* a viewport; the front counterclockwise */
+		b[i-1] = cullmode(c)<<29;
+	}
 	b[i++] = 1<<12;			/* 4 subpixel bits; provoking vertex 0 */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* depth offset */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* attribute swizzles */
@@ -458,29 +538,55 @@ mkbatch(Call *c, int n)
 		| (c->gouraud ? 1<<13 : 0);		/* non-perspective, for c */
 	b[i++] = 0;
 	b[i++] = 0;
-	if(kn == nil)
-		attrs = 2;		/* a vertex has both */
-	b[i++] = 0x78090000 | 2*(2+attrs)-1;	/* 3DSTATE_VERTEX_ELEMENTS */
-	b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
-	b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
-	for(j = 0; j < 1+attrs; j++){	/* x y z w, the attributes: R32G32B32A32_FLOAT */
-		b[i++] = 1<<25 | 0x000<<16 | 16*j;
-		b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	if(v != nil){
+		b[i++] = 0x78090000 | 2*v->nfield-1;
+		memmove(b+i, v->elem, 2*v->nfield*sizeof(u32int));
+		i += 2*v->nfield;
+	}else{
+		if(kn == nil)
+			attrs = 2;		/* a vertex has both */
+		b[i++] = 0x78090000 | 2*(2+attrs)-1;	/* 3DSTATE_VERTEX_ELEMENTS */
+		b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
+		b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
+		for(j = 0; j < 1+attrs; j++){	/* x y z w, the attributes: R32G32B32A32_FLOAT */
+			b[i++] = 1<<25 | 0x000<<16 | 16*j;
+			b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+		}
 	}
-	b[i++] = 0x78011002;		/* 3DSTATE_BINDING_TABLE_POINTERS: PS */
-	b[i++] = 0; b[i++] = 0;
+	b[i++] = 0x78011102;		/* 3DSTATE_BINDING_TABLE_POINTERS: VS and PS */
+	b[i++] = Sbind;
+	b[i++] = 0;
 	b[i++] = Sbind;
 	b[i++] = 0x78080003;		/* 3DSTATE_VERTEX_BUFFERS */
-	b[i++] = 0<<26 | c->m.nf*4;
-	b[i++] = Vbuf;
-	b[i++] = Vbuf + n*c->m.nf*4 - 1;
+	if(v != nil){
+		b[i++] = 0<<26 | c->vsize;
+		b[i++] = c->vga;
+		b[i++] = c->vga + c->nv*c->vsize - 1;
+	}else{
+		b[i++] = 0<<26 | c->m.nf*4;
+		b[i++] = Vbuf;
+		b[i++] = Vbuf + n*c->m.nf*4 - 1;
+	}
 	b[i++] = 0;
+	if(v != nil && c->iga != 0){
+		b[i++] = 0x780a0001 | 1<<8;	/* 3DSTATE_INDEX_BUFFER: of 16 bits */
+		b[i++] = c->iga;
+		b[i++] = c->iga + c->ibytes - 1;
+	}
 	b[i++] = 0x7b000000 | 4<<10 | 4;	/* 3DPRIMITIVE: TRILIST, sequential */
 	b[i++] = n;
 	b[i++] = 0;
 	b[i++] = 1;
 	b[i++] = 0;
 	b[i++] = 0;
+	if(v != nil){
+		b[i-4] = c->first;
+		if(c->iga != 0){
+			b[i-6] |= 1<<15;	/* by the indices */
+			b[i-1] = c->base;
+		}else
+			b[i-4] += c->base;
+	}
 	b[i++] = 0x7a000003;		/* PIPE_CONTROL: stall */
 	b[i++] = 1<<20 | 1<<1;
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;
@@ -506,6 +612,8 @@ Igen igfx6 = {
 	.inst	= inst,
 	.sample	= sample,
 	.rtwrite	= rtwrite,
+	.pull	= pull,
+	.vwrite	= vwrite,
 	.setstate	= setstate,
 	.mkbatch	= mkbatch,
 };

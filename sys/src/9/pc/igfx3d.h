@@ -54,6 +54,25 @@ enum {
 	Maxsrc	= 16,		/* a call's textures, as many as there are samplers */
 	Maxpass	= 15,		/* a program's passed-on values, in fours */
 
+	/*
+	 * A program whose vertex part the GPU runs reads the vertices
+	 * where the client has them, and its shader and what that takes
+	 * are where they would go: from Vbuf the shader, the uniforms,
+	 * the args' surface and all the args.
+	 */
+	Vkernsz	= 0x8000,
+	Vpush	= 0x8000,
+	Vsurf	= 0x8800,	/* Gen9's */
+	Vargs	= 0x9000,
+	Svbind	= 0x180,	/* and from State its binding table, Gen9's too */
+	Svp	= 0x1C0,	/* and the viewport: */
+	Vmid	= 2048,		/* the pixels from -Vscale to Vscale around it; Maxrt is within */
+	Vscale	= 4096,
+	Maxvuni	= 64,		/* fours of numbers */
+	Maxvfield	= 16,
+	Maxvpass	= 12,	/* as many as one message takes */
+	Maxvpitch	= 2048,
+
 	Vfloats	= 12,		/* x y z w, r g b a, u v, the second u v; or Map.nf */
 	Vmem	= Slotsz-0x20000,
 	Maxside	= 8192,		/* a surface's width or height */
@@ -138,6 +157,7 @@ typedef struct Map Map;
 typedef struct Call Call;
 typedef struct Csrc Csrc;
 typedef struct Kern Kern;
+typedef struct Vkern Vkern;
 
 /* the pixel shader's instructions, as Gen6 and Gen9 number them (igfx6.c) */
 enum {
@@ -156,10 +176,13 @@ enum {
 	Ofpln	= 0x5a,
 	Ofnot	= 0x04,
 	Ofand	= 0x05,
+	Ofor	= 0x06,
 	Ofcmp	= 0x10,	/* the conditional modifier's outcome, to the flag */
 	Ofmath	= 0x38,	/* which function, where that would be */
 	Offrc	= 0x43,
 	Ofrndd	= 0x45,
+	Ofdp4	= 0x54,	/* of vectors of four, the sum to each part */
+	Ofdp3	= 0x56,
 	Ofnop	= 0x7e,
 
 	Farf	= 0,
@@ -179,6 +202,7 @@ enum {
 
 	Sfsampler	= 2,
 	Sfrender	= 5,
+	Sfurb	= 6,
 };
 
 struct Op
@@ -239,6 +263,23 @@ struct Kern
 	ulong	used;
 };
 
+/* and of its vertex part (igfxvert.c) */
+struct Vkern
+{
+	u32int	*w;	/* the words of the fields and instructions it is of */
+	int	nf, nw, npass;
+	int	nfield;	/* fields fetched, at least 1 */
+	u32int	elem[2*Maxvfield];	/* them as vertex elements */
+	u32int	*k;
+	int	n;	/* words of k */
+	int	rel;	/* reads args by computed numbers */
+	int	nuni;
+	struct {
+		int	file, reg;	/* an arg or a constant; the first two are vertpush's own */
+	}	uni[Maxvuni];
+	ulong	used;
+};
+
 struct Call
 {
 	Map	m;
@@ -251,7 +292,7 @@ struct Call
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
-	Gmap	*gm[2+Maxsrc];	/* the mappings it uses */
+	Gmap	*gm[4+Maxsrc];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
@@ -261,6 +302,15 @@ struct Call
 	int	prog;	/* a built-in program's */
 	Kern	*kern;	/* a program's, and what it takes: */
 	u32int	push[Maxpush];
+	Vkern	*vert;	/* its vertex part's, if the GPU runs that, on: */
+	u32int	vpush[4*Maxvuni];
+	ulong	vga, nv;	/* the vertices, how many, */
+	int	vsize;		/* bytes each */
+	ulong	iga, ibytes;	/* the indices, or 0 */
+	ulong	base, first;	/* as in Memprogtris */
+	u32int	*args;		/* all of them, if vert->rel */
+	int	narg;
+	double	zs, zb;		/* m's, for depths of 0 to 1 */
 	int	sw2[4];		/* sw of Pmul's second source */
 	double	mat[3][4];	/* what each channel takes of y, u, v and 1, for 0..1 */
 	double	su, sv;		/* Pyuv: u, v of the planes u and v by those of y */
@@ -281,6 +331,8 @@ struct Igen
 	u32int*	(*inst)(u32int*, int, int, int, Op, Op, Op);
 	u32int*	(*sample)(u32int*, int, int, int, int);
 	u32int*	(*rtwrite)(u32int*, int, int, int);
+	u32int*	(*pull)(u32int*, int, int);	/* the args numbered in a register, to one */
+	u32int*	(*vwrite)(u32int*, int);	/* a vertex thread's results, and its end */
 	void	(*setstate)(Call*);
 	int	(*mkbatch)(Call*, int);
 };
@@ -291,6 +343,7 @@ struct Igfx {
 	int	init;	/* 1 ready, -1 off, 0 to start */
 	int	resets;	/* after a batch did not finish, each within Resetgap of the last */
 	int	maxthreads;	/* the pixel shader's on this part */
+	int	maxverts;	/* the vertex shader's */
 	int	disjoint;	/* the call being made is igfxcopy's */
 	uvlong	lastreset;	/* when the last was, in fastticks */
 	VGAscr	*scr;
@@ -335,7 +388,16 @@ int	blendfactors(Call*, int*, int*);
 void	mkyuvkernel(u32int*, double[3][4]);
 int	gpuidle(void);
 
+/* igfxvert.c */
+Vkern*	vertkern(Memprog*);
+void	vertpush(Vkern*, Memprog*, u32int*, double, double, u32int*);
+void	vertstate(Call*);
+u32int*	threadhead(u32int*, int);
+u32int*	argno(u32int*, int, int);
+int	cullmode(Call*);
+
 /* igfxprog.c */
+void	nomask(u32int*);
 Kern*	progkern(Memprog*, ulong);
 
 extern Igen igfx6, igfx9;

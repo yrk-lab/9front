@@ -71,6 +71,7 @@ wake(void)
 		return -1;
 	case 0x1916:	/* GT2 */
 		ig.maxthreads = 64;	/* of each of its three pixel dispatchers */
+		ig.maxverts = 336;
 		break;
 	}
 	n = pcicfgr16(ig.pci, Ggc)>>6 & 3;
@@ -191,13 +192,13 @@ inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
 	return k+4;
 }
 
-/* send d m2, or sendc, the descriptor desc; as Gen6's, the function's own bits below 19 */
+/* send d m(m), or sendc, the descriptor desc; as Gen6's, the function's own bits below 19 */
 static u32int*
-send(u32int *k, int op, int esize, int sfid, int dreg, int dfile, u32int desc)
+send(u32int *k, int op, int esize, int sfid, int dreg, int dfile, int m, u32int desc)
 {
 	k[0] = op | esize<<21 | sfid<<24;
 	k[1] = dfile<<3 | Tuw<<5 | Fgrf<<9 | Td<<11 | dreg<<21 | 1<<29;
-	k[2] = (Mrf+2)<<5 | Rvec8<<16 | Fimm<<25 | Td<<27;
+	k[2] = (Mrf+m)<<5 | Rvec8<<16 | Fimm<<25 | Td<<27;
 	k[3] = desc;
 	return k+4;
 }
@@ -211,7 +212,7 @@ send(u32int *k, int op, int esize, int sfid, int dreg, int dfile, u32int desc)
 static u32int*
 sample(u32int *k, int esize, int s, int t, int d)
 {
-	return send(k, Ofsend, esize, Sfsampler, d, Fgrf, (2<<25 | 4<<20)<<esize-3 | esize-2<<17 | 0<<12 | s<<8 | t);
+	return send(k, Ofsend, esize, Sfsampler, d, Fgrf, 2, (2<<25 | 4<<20)<<esize-3 | esize-2<<17 | 0<<12 | s<<8 | t);
 }
 
 /*
@@ -223,13 +224,57 @@ sample(u32int *k, int esize, int s, int t, int d)
 static u32int*
 rtwrite(u32int *k, int esize, int mlen, int kil)
 {
-	k = send(k, Ofsendc, esize, Sfrender, 0, Farf, 1<<31 | mlen<<25 | 0<<20 | 12<<14 | 1<<12
+	k = send(k, Ofsendc, esize, Sfrender, 0, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<14 | 1<<12
 		| (esize == 3 ? 4 : 0)<<8);
 	if(kil){
 		k[-4] |= Pflag|Pinv;
 		k[-3] |= 1<<0;
 	}
 	return k;
+}
+
+/* a word of the header m: v, or the thread's own with v's bits set */
+static u32int*
+headword(u32int *k, int m, int word, u32int or, u32int v)
+{
+	Op d, a, i;
+
+	d = igop(Fmrf, m, 4*word, 0);
+	a = grf(0, 4*word, Rscalar);
+	i = imm;
+	d.type = a.type = i.type = Tud;
+	if(or)
+		k = iginst(k, Ofor, 0, 0, d, a, i);
+	else
+		k = iginst(k, Ofmov, 0, 0, d, i, none);
+	k[-1] = v;
+	nomask(k);
+	return k;
+}
+
+/*
+ * The sampler's ld (message type 7) for two vertices (SIMD4x2, which
+ * bit 22 of the header's third word asks for), from entry 0 of the
+ * vertex shader's table: m1 the header, m2 which, as integers. Past
+ * the surface it reads 0.
+ */
+static u32int*
+pull(u32int *k, int d, int a)
+{
+	k = headword(threadhead(k, 1), 1, 2, 0, 1<<22);
+	k = argno(k, 2, a);
+	return send(k, Ofsend, 3, Sfsampler, d, Fgrf, 1, 2<<25 | 1<<20 | 1<<19 | 7<<12);
+}
+
+/*
+ * URB write (opcode 0), the two vertices' interleaved (bit 15): m0 the
+ * header, with all eight channels on in its sixth word, up to m(n).
+ */
+static u32int*
+vwrite(u32int *k, int n)
+{
+	k = headword(threadhead(k, 0), 0, 5, 1, 0xFF00);
+	return send(k, Ofsend, 3, Sfurb, 0, Farf, 0, 1<<31 | n<<25 | 1<<19 | 1<<15);
 }
 
 /* RENDER_SURFACE_STATE: a linear surface, lod levels past the first */
@@ -302,6 +347,26 @@ setstate(Call *c)
 	}
 	if(c->zonly)
 		s[1] |= 0xF;			/* write disable: alpha, red, green, blue */
+	if(c->vert != nil){
+		vertstate(c);
+		s = gpage(State + Svp);		/* SF_CLIP_VIEWPORT: the guard band, and the screen */
+		s[8] = s[10] = fu(-1);
+		s[9] = s[11] = fu(1);
+		s[13] = fu(c->rtw-1);
+		s[15] = fu(c->rth-1);
+		if(c->vert->rel){
+			i = c->narg/4 - 1;
+			s = gpage(Vbuf + Vsurf);	/* SURFTYPE_BUFFER, R32G32B32A32_FLOAT */
+			memset(s, 0, Srcsz);
+			s[0] = 4<<29 | 1<<16 | 1<<14;
+			s[1] = Mcached<<24;
+			s[2] = (i>>7 & 0x3FFF)<<16 | i & 0x7F;
+			s[3] = (i>>21)<<21 | 15;
+			s[7] = 4<<25 | 5<<22 | 6<<19 | 7<<16;
+			s[8] = Vbuf + Vargs;
+			*(u32int*)gpage(State + Svbind) = Vbuf + Vsurf - State;
+		}
+	}
 	if(c->kern != nil){
 		memmove(gpage(State + Spush), c->push, sizeof c->push);
 		memmove(gpage(State + Skern), c->kern->k, c->kern->n*sizeof(u32int));
@@ -355,11 +420,13 @@ static int
 mkbatch(Call *c, int n)
 {
 	Kern *kn;
+	Vkern *v;
 	u32int *b, w;
 	int i, j, attrs, setup, blend, sf, df;
 
 	sf = df = 0;
 	blend = blendfactors(c, &sf, &df);
+	v = c->vert;
 	kn = c->kern;
 	if(kn != nil){
 		attrs = (c->m.nf-4)/4;
@@ -411,18 +478,29 @@ mkbatch(Call *c, int n)
 	j = i;
 	i += off(b+i, 0x791c0000, 9);	/* 3DSTATE_SAMPLE_PATTERN */
 	b[j+8] = 8<<20 | 8<<16;		/* the one sample, in the middle */
-	/* push constants: none, but the pixel shader has their 32K */
+	/* push constants: none, but the pixel shader has their 32K, or half and the vertex shader half */
 	for(j = 0; j < 4; j++)
 		i += off(b+i, 0x79120000 + (j<<16), 2);	/* 3DSTATE_PUSH_CONSTANT_ALLOC_VS HS DS GS */
 	b[i++] = 0x79160000;
 	b[i++] = 32;
+	if(v != nil){
+		b[i-9] = 16;
+		b[i-1] = 16<<16 | 16;
+	}
 	b[i++] = 0x78300000;		/* 3DSTATE_URB_VS: from 32K, 1024 entries, in 64 bytes */
 	b[i++] = 4<<25 | (2+attrs-1)/4<<16 | 1024;
+	if(v != nil && v->nfield > 2+attrs)
+		b[i-1] = 4<<25 | (v->nfield-1)/4<<16 | 1024;
 	for(j = 1; j < 4; j++){		/* HS, DS, GS: none, after it */
 		b[i++] = 0x78300000 + (j<<16);
 		b[i++] = 12<<25;
 	}
 	i += off(b+i, 0x78150000, 11);	/* 3DSTATE_CONSTANT_VS, GS, PS, HS, DS */
+	if(v != nil){
+		b[i-11] |= Mcached<<8;	/* as the PS's below */
+		b[i-9] = (v->nuni+1)/2<<16;
+		b[i-2] = Vbuf + Vpush;
+	}
 	i += off(b+i, 0x78160000, 11);
 	i += off(b+i, 0x78170000, 11);
 	if(kn != nil && kn->s->nuni > 0){
@@ -434,6 +512,14 @@ mkbatch(Call *c, int n)
 	i += off(b+i, 0x78190000, 11);
 	i += off(b+i, 0x781a0000, 11);
 	i += off(b+i, 0x78100000, 9);	/* 3DSTATE_VS: off, as the rest to the clipper */
+	if(v != nil){
+		b[i-8] = Vbuf - State;
+		b[i-6] = v->rel<<18;	/* binding table entries */
+		b[i-3] = 1<<20		/* constants and fields from g1 */
+			| (v->nfield+1)/2<<11;	/* two fields in each */
+		b[i-2] = (ig.maxverts-1)<<23 | 1<<10 | 1<<0;	/* two vertices a thread */
+		b[i-1] = 1<<21 | (attrs+1)/2<<16;	/* what the clipper reads */
+	}
 	i += off(b+i, 0x781b0000, 9);	/* HS */
 	i += off(b+i, 0x781c0000, 4);	/* TE */
 	i += off(b+i, 0x781d0000, 11);	/* DS */
@@ -445,6 +531,10 @@ mkbatch(Call *c, int n)
 		| 4<<13			/* CLIPMODE_ACCEPT_ALL */
 		| 1<<9			/* perspective divide off: w is q */
 		| 1<<8;			/* non-perspective barycentrics, for c */
+	if(v != nil)
+		b[i-1] = 1<<31 | 1<<30	/* clipping, z from 0 */
+			| 1<<28 | 1<<26	/* at x, y and the guard band, the same */
+			| 1<<8;
 	b[i++] = 0;
 
 	/* depth: a stall and flush around a change of buffer */
@@ -482,18 +572,24 @@ mkbatch(Call *c, int n)
 	b[i++] = c->dr.min.y<<16 | c->dr.min.x;
 	b[i++] = (c->dr.max.y-1)<<16 | (c->dr.max.x-1);
 	b[i++] = 0;
+	b[i++] = 0x78210000;		/* 3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP */
+	b[i++] = Svp;
 	b[i++] = 0x78230000;		/* 3DSTATE_VIEWPORT_STATE_POINTERS_CC */
 	b[i++] = Sccvp;
 	b[i++] = 0x78240000;		/* 3DSTATE_BLEND_STATE_POINTERS */
 	b[i++] = Sblend | 1;
 	b[i++] = 0x780e0000;		/* 3DSTATE_CC_STATE_POINTERS */
 	b[i++] = Scc | 1;
-	b[i++] = 0x78130002;		/* 3DSTATE_SF: no viewport transform */
-	b[i++] = 0;
+	b[i++] = 0x78130002;		/* 3DSTATE_SF: no viewport transform, but of a program's */
+	b[i++] = (v != nil)<<1;
 	b[i++] = 0;
 	b[i++] = 1<<12;			/* 4 subpixel bits; provoking vertex 0 */
 	b[i++] = 0x78500003;		/* 3DSTATE_RASTER */
 	b[i++] = 1<<16;			/* cull none: culled before (Noback, Nofront) */
+	if(v != nil)
+		b[i-1] = cullmode(c)<<16
+			| ((c->mode & Gcw) == 0)<<21	/* the front counterclockwise */
+			| 1<<26 | 1<<0;		/* clipped at the far and the near plane */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* depth offset */
 	i += off(b+i, 0x78520000, 5);	/* 3DSTATE_WM_HZ_OP, after the two it depends on */
 	b[i++] = 0x781f0004;		/* 3DSTATE_SBE */
@@ -533,6 +629,8 @@ mkbatch(Call *c, int n)
 	/* 3DSTATE_BINDING_TABLE_POINTERS, after the constants, which they put into effect */
 	for(j = 0; j < 4; j++)
 		i += off(b+i, 0x78260000 + (j<<16), 2);	/* VS, HS, DS, GS */
+	if(v != nil && v->rel)
+		b[i-7] = Svbind;
 	b[i++] = 0x782a0000;		/* PS */
 	b[i++] = Sbind;
 
@@ -542,23 +640,36 @@ mkbatch(Call *c, int n)
 	b[i++] = 4;			/* TRILIST */
 	if(kn == nil)
 		attrs = 2;		/* a vertex has both */
-	for(j = 0; j < 2+attrs; j++){
+	for(j = 0; j < (v != nil ? v->nfield : 2+attrs); j++){
 		b[i++] = 0x78490001;	/* 3DSTATE_VF_INSTANCING: none */
 		b[i++] = j;
 		b[i++] = 0;
 	}
-	b[i++] = 0x78090000 | 2*(2+attrs)-1;	/* 3DSTATE_VERTEX_ELEMENTS */
-	b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
-	b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
-	for(j = 0; j < 1+attrs; j++){	/* x y z w, the attributes: R32G32B32A32_FLOAT */
-		b[i++] = 1<<25 | 0x000<<16 | 16*j;
-		b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	if(v != nil){
+		b[i++] = 0x78090000 | 2*v->nfield-1;
+		memmove(b+i, v->elem, 2*v->nfield*sizeof(u32int));
+		i += 2*v->nfield;
+	}else{
+		b[i++] = 0x78090000 | 2*(2+attrs)-1;	/* 3DSTATE_VERTEX_ELEMENTS */
+		b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
+		b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
+		for(j = 0; j < 1+attrs; j++){	/* x y z w, the attributes: R32G32B32A32_FLOAT */
+			b[i++] = 1<<25 | 0x000<<16 | 16*j;
+			b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+		}
 	}
 	b[i++] = 0x78080003;		/* 3DSTATE_VERTEX_BUFFERS */
-	b[i++] = 0<<26 | Mcached<<16 | 1<<14 | c->m.nf*4;
-	b[i++] = Vbuf;
+	b[i++] = 0<<26 | Mcached<<16 | 1<<14 | (v != nil ? c->vsize : c->m.nf*4);
+	b[i++] = v != nil ? c->vga : Vbuf;
 	b[i++] = 0;
-	b[i++] = n*c->m.nf*4;
+	b[i++] = v != nil ? c->nv*c->vsize : n*c->m.nf*4;
+	if(v != nil && c->iga != 0){
+		b[i++] = 0x780a0003;	/* 3DSTATE_INDEX_BUFFER: of 16 bits */
+		b[i++] = 1<<8 | Mcached;
+		b[i++] = c->iga;
+		b[i++] = 0;
+		b[i++] = c->ibytes;
+	}
 	b[i++] = 0x7b000005;		/* 3DPRIMITIVE: sequential */
 	b[i++] = 4;
 	b[i++] = n;
@@ -566,6 +677,14 @@ mkbatch(Call *c, int n)
 	b[i++] = 1;
 	b[i++] = 0;
 	b[i++] = 0;
+	if(v != nil){
+		b[i-4] = c->first;
+		if(c->iga != 0){
+			b[i-6] |= 1<<8;		/* by the indices */
+			b[i-1] = c->base;
+		}else
+			b[i-4] += c->base;
+	}
 	i += pipecontrol(b+i, 1<<20 | 1<<1, 0);
 	/* post-sync, before the flush: the end */
 	i += pipecontrol(b+i, Bggtt | 1<<20 | 3<<14, Hws + Tstamp + 16*ig.slot + 8);
@@ -587,6 +706,8 @@ Igen igfx9 = {
 	.inst	= inst,
 	.sample	= sample,
 	.rtwrite	= rtwrite,
+	.pull	= pull,
+	.vwrite	= vwrite,
 	.setstate	= setstate,
 	.mkbatch	= mkbatch,
 };

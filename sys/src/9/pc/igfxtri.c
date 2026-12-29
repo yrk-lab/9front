@@ -29,6 +29,7 @@
 #include "igfx3d.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int (*gpuverts)(Memtriparam*, Rectangle, Point);
 extern int gpuleft(char*);
 extern int (*gpudraw)(Memdrawparam*);
 extern int (*gpuyuv)(Memyuvparam*, Rectangle);
@@ -1735,6 +1736,11 @@ hangdump(u32int a)
 		c->ns, c->s[0].fmt, c->s[0].w, c->s[0].h, c->s[0].wrapu, c->s[0].how, c->prog,
 		c->m.zbits,
 		c->gouraud, c->zdiscard, c->opaque, c->zonly);
+	if(c->vert != nil){
+		print("igfx: a vertex part of %d fields, %d words, %d uniforms, rel %d\n",
+			c->vert->nf, c->vert->nw, c->vert->nuni, c->vert->rel);
+		return;
+	}
 	v = gpage(Gbase + s*Slotsz + 0x20000);
 	bad = 0;
 	for(j = 0; j < 4; j++){
@@ -1930,6 +1936,45 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
 	return 1;
 }
 
+/*
+ * The vertex part of p's program: its shader, and its buffers, whose
+ * Hws are for igfxtri to mark. 0 if the CPU must run it.
+ */
+static int
+setvert(Call *c, Memtriparam *p, Hw **hv, Hw **hi)
+{
+	Memprogtris *t;
+	uvlong n;
+
+	t = p->verts;
+	if((c->vert = vertkern(t->p)) == nil)
+		return gpuleft("program");
+	c->narg = t->p->narg;
+	c->args = t->arg;
+	if(c->vert->rel && c->narg > (Vmem - Vargs)/4)
+		return gpuleft("program");
+	vertpush(c->vert, t->p, t->arg, p->o.x - c->m.o.x, p->o.y - c->m.o.y, c->vpush);
+	c->nv = t->nv;
+	c->vsize = t->p->vsize;
+	c->base = t->base;
+	c->first = t->first;
+	n = (uvlong)t->nv*c->vsize;
+	if(t->vb == nil || t->n > 1<<30 || n >= 1<<30 || (*hv = gethw(t->vb->data)) == nil
+	|| (c->vga = gaddr(&(*hv)->tex, t->v, n)) == ~0)
+		return 0;
+	c->gm[2+Maxsrc] = (*hv)->tex;
+	if(t->i == nil)
+		return 1;
+	if(t->ib == nil)
+		return 0;
+	c->ibytes = Dx(t->ib->r)*Dy(t->ib->r);
+	if((*hi = gethw(t->ib->data)) == nil
+	|| (c->iga = gaddr(&(*hi)->tex, t->i, c->ibytes)) == ~0)
+		return 0;
+	c->gm[3+Maxsrc] = (*hi)->tex;
+	return 1;
+}
+
 /* where the GPU has zb's copy z, with what memdraw drew in it; ~0 if it can't */
 static ulong
 zuse(Memimage *zb, Zcopy *z)
@@ -1984,8 +2029,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	Memimage *dst, *zb, *src, *im[Maxsrc], *tex[Maxsrc];	/* tex: im, or all its levels */
 	Memmips *mip[Maxsrc];
 	Memprog *code;
+	Memprogtris *vt;
 	Zcopy *z, *sz;
-	Hw *hd, *hs[Maxsrc];
+	Hw *hd, *hs[Maxsrc], *hv, *hi;
 	float *g;
 	ulong ga;
 	int i, n, k, plain, nim;
@@ -1994,6 +2040,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	zb = p->zbuf;
 	src = p->src;
 	code = p->code;
+	vt = p->verts;
+	if(vt != nil && code == nil)
+		return gpuleft("program");
 	if(dq.n != 0)
 		dqflush();
 	switch(p->op){
@@ -2199,6 +2248,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.gm[1] = z->m;
 	}
 
+	hv = hi = nil;
+	if(vt != nil && !setvert(&c, p, &hv, &hi))
+		return 0;
+
 	/* the vertices, clipped where they leave the guard band */
 	c.m.nf = code != nil ? 4 + 4*(code->npass > 0 ? code->npass : 1) : Vfloats;
 	i = (p->n/3)*3*(Maxclip-2)*c.m.nf;
@@ -2235,19 +2288,24 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.m.zs = 1.0/256/16777215;
 		c.m.zb = -0.5/16777215;
 	}
+	c.zs = 4294967296.0*c.m.zs;
+	c.zb = c.m.zb;
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
 		n += tri(&c.m, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil,
 			code != nil ? p->pass + i*4*code->npass : nil, p->mode, ig.gv + n*c.m.nf);
+	if(vt != nil)
+		n = vt->n;
 
 	for(i = 0; i < n; i += k){
 		k = n - i;
-		if(k > Vmem/(4*c.m.nf))
+		if(vt == nil && k > Vmem/(4*c.m.nf))
 			k = Vmem/(4*c.m.nf)/3*3;
 		if(slotfree() < 0 || ig.init <= 0)	/* off, or reset by a wait above */
 			break;
 		ig.gen->setstate(&c);
-		memmove(gpage(Vbuf), ig.gv + i*c.m.nf, k*c.m.nf*sizeof(float));
+		if(vt == nil)
+			memmove(gpage(Vbuf), ig.gv + i*c.m.nf, k*c.m.nf*sizeof(float));
 		drawbatch(&c, k);
 	}
 	for(k = 0; k < nelem(c.gm); k++)
@@ -2257,6 +2315,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		hd->disc = 0;
 		for(k = 0; k < c.ns; k++)
 			hs[k]->seq = ig.seq;
+		if(hv != nil)
+			hv->seq = ig.seq;
+		if(hi != nil)
+			hi->seq = ig.seq;
 		if(z != nil)
 			((Hw*)zb->data->hw)->seq = ig.seq;
 	}
@@ -2551,7 +2613,7 @@ igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 		memtrimips(p);		/* memmiprows may have changed */
 	}
 	if(ig.init < 0)
-		return othertri != nil ? othertri(p, r, zoff) : 0;
+		return othertri != nil && p->verts == nil ? othertri(p, r, zoff) : 0;
 	gpuleft("memory");	/* unless it says otherwise */
 	return igfxtri(p, r, zoff);
 }
@@ -2574,6 +2636,7 @@ igfxtrilink(void)
 {
 	othertri = gputri;
 	gputri = igfxgo;
+	gpuverts = igfxgo;
 	if(gpudraw == nil)
 		gpudraw = igfxfirst;
 	otheryuv = gpuyuv;

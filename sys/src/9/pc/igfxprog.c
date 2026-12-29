@@ -113,7 +113,7 @@ flag1(u32int *k)
 }
 
 /* the last instruction is for all channels, whether or not they run */
-static void
+void
 nomask(u32int *k)
 {
 	if(ig.gen->gen == 6)
