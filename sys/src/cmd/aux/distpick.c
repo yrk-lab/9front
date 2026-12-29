@@ -34,10 +34,6 @@ enum
 	Stack	= 32*1024,
 };
 
-/* how much of the theme's blue is in the background at the bottom */
-#define	Darkblue	0.40
-#define	Lightblue	0.25
-
 /* one program */
 struct Prog
 {
@@ -430,9 +426,9 @@ themergb(int role, uchar *rgb)
 }
 
 /*
- * The background goes from the theme's at the top to a bluer one at the
- * bottom, slowest at both ends.  It is a column of the window's height,
- * repeated, with the screen's coordinates.
+ * The background goes from the theme's at the top to the colour of its
+ * outlines at the bottom, slowest at both ends.  It is a column of the
+ * window's height, repeated, with the screen's coordinates.
  */
 void
 makeback(void)
@@ -451,11 +447,13 @@ makeback(void)
 	if(backdrop == nil || scrollback == nil)
 		sysfatal("allocimage: %r");
 	themergb(DBack, top);
-	themergb(DLink, low);
+	if(isdark())
+		themergb(DOutlinelo, low);
+	else
+		themergb(DOutline, low);
 	for(y = 0; y < h; y++){
 		t = (double)y/h;
 		t = t*t*(3 - 2*t);
-		t *= isdark()? Darkblue: Lightblue;
 		for(i = 0; i < 3; i++)
 			c[2-i] = top[i]*(1-t) + low[i]*t + 0.5;
 		r = Rect(0, backdrop->r.min.y + y, 1, backdrop->r.min.y + y + 1);
