@@ -48,8 +48,9 @@ enum {
 	Tstamp	= 0x400,	/* the status page's timestamps, start and end, 16 bytes a slot */
 
 	Spush	= 0x800,	/* what a program's shader takes from registers set before, from State */
-	Skern	= 0xC00,	/* the pixel shader, 64-aligned; it has the rest up to the vertices */
-	Kernsz	= 0x10000-Skern,
+	Skern	= 0xC00,	/* the pixel shader, 64-aligned, if it is no program's */
+	Longprog	= 2048,	/* pixel instructions, from which on */
+	Maxwork	= 1<<30,	/* a call draws so many instructions times pixels at once */
 	Maxpush	= 256,		/* words */
 	Maxsrc	= 16,		/* a call's textures, as many as there are samplers */
 	Maxpass	= 15,		/* a program's passed-on values, in fours */
@@ -255,12 +256,13 @@ struct Csrc
 /* the shader of a program's pixel part (igfxprog.c) */
 struct Kern
 {
-	u32int	*w;	/* the words of the instructions it is of */
+	u32int	*w;	/* the words of the constants and instructions it is of */
 	int	nw;
 	int	npass, nsrc, narg, nkonst;
 	ulong	swap;	/* the sources whose bytes come the other way round, by bits */
 	Progscalar	*s;
-	u32int	*k;
+	u32int	*k;	/* pages of its own, */
+	Gmap	*m;	/* where the GPU reads it */
 	int	n;	/* words of k */
 	int	wide;	/* takes 16 pixels, not 8 */
 	int	kil;
@@ -298,7 +300,7 @@ struct Call
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
 	Stencil	*stencil;	/* the test of z's, or nil */
-	Gmap	*gm[4+Maxsrc];	/* the mappings it uses */
+	Gmap	*gm[5+Maxsrc];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth and stencil alone: no shader and no colour (Drawop D) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
@@ -306,6 +308,7 @@ struct Call
 	Csrc	s[Maxsrc];
 	int	yuv;	/* a 'V': s are y, u, v and the table */
 	int	prog;	/* a built-in program's */
+	ulong	kga;	/* the pixel shader */
 	Kern	*kern;	/* a program's, and what it takes: */
 	u32int	push[Maxpush];
 	Vkern	*vert;	/* its vertex part's, if the GPU runs that, on: */
@@ -405,5 +408,6 @@ int	cullmode(Call*);
 /* igfxprog.c */
 void	nomask(u32int*);
 Kern*	progkern(Memprog*, ulong);
+void	gunmap(Gmap**);
 
 extern Igen igfx6, igfx9;

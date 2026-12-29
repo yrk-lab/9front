@@ -161,21 +161,22 @@ enum
 	Snone,
 	Sreg,
 	Suni,
+	Snum,	/* n is a float32's bits, and neg 0 */
 };
 
 struct Sarg
 {
 	uchar	file;
 	uchar	neg;
-	ushort	n;
+	int	n;
 };
 
 struct Sop
 {
 	uchar	op;
 	uchar	nd;	/* results, from register d on: 0 of Okil, 4 of Otex and Otxl, or 1 */
-	ushort	d;
 	ushort	n;	/* Otex's and Otxl's source, Oin's and Oarg's number */
+	int	d;
 	Sarg	s[3];
 };
 
@@ -190,8 +191,8 @@ struct Progscalar
 	Sarg	*out;	/* file Snone: not written */
 };
 
-extern Progscalar*	_progscalar(Memprog*, ulong, int);
-extern Progscalar*	_progvscalar(Memprog*, int);
+extern Progscalar*	_progscalar(Memprog*, ulong, int, int);
+extern Progscalar*	_progvscalar(Memprog*, int, int);
 extern u32int	_progunival(Memprog*, Progscalar*, int, float(*)[4], u32int*);
 extern int	_progbetween(u32int*, u32int*, int, double*);
 

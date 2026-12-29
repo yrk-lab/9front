@@ -370,10 +370,9 @@ setstate(Call *c)
 			*(u32int*)gpage(State + Svbind) = Vbuf + Vsurf - State;
 		}
 	}
-	if(c->kern != nil){
+	if(c->kern != nil)
 		memmove(gpage(State + Spush), c->push, sizeof c->push);
-		memmove(gpage(State + Skern), c->kern->k, c->kern->n*sizeof(u32int));
-	}else if(c->yuv)
+	else if(c->yuv)
 		mkyuvkernel(gpage(State + Skern), c->mat);
 	else
 		mkkernel(gpage(State + Skern), c);
@@ -630,7 +629,7 @@ mkbatch(Call *c, int n)
 	b[i++] = (kn != nil || c->m.tex || !c->gouraud)<<11	/* perspective pixel barycentrics */
 		| c->gouraud<<14;		/* non-perspective, for c */
 	b[i++] = 0x7820000a;		/* 3DSTATE_PS */
-	b[i++] = Skern;
+	b[i++] = kn != nil ? c->kga - State : Skern;
 	b[i++] = 0;
 	b[i++] = 1<<30			/* pixels beside the triangle run too, for LOD */
 		| (c->ns+3)/4<<27	/* samplers, in fours */

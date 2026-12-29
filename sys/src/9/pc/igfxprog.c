@@ -14,6 +14,9 @@
  *	temp	the operations'
  *	tmp	one more
  *
+ * The program's constants are in the instructions, which take one each,
+ * as the last operand.
+ *
  * The flag f0.0 is cmp's, f0.1 has the pixels that kil dropped.
  */
 #include "u.h"
@@ -55,6 +58,8 @@ struct Kc
 	int	depth;	/* the pixels' own, or 0 */
 };
 
+static Op	source(Kc*, Sarg);
+
 static Kern	kerns[Nkern];
 static ulong	tick;
 
@@ -74,6 +79,25 @@ typed(Op o, int type)
 	return o;
 }
 
+/* for all the thread's pixels; mod: more bits of the first word */
+static void
+alu(Kc *c, int op, u32int mod, Op d, Op a, Op b)
+{
+	c->k = iginst(c->k, op, c->es, 0, d, a, b);
+	c->k[-4] |= mod;
+}
+
+static void
+mov(Kc *c, Op d, Sarg a)
+{
+	if(a.file != Snum){
+		alu(c, Ofmov, 0, d, source(c, a), none);
+		return;
+	}
+	alu(c, Ofmov, 0, d, imm, null());	/* the absent one's type is to be the same */
+	c->k[-1] = a.n;
+}
+
 /* an operation's result, or temporary register, n */
 static Op
 result(Kc *c, int n)
@@ -81,25 +105,22 @@ result(Kc *c, int n)
 	return grf(c->temp + n*c->w, 0, 0);
 }
 
+/* a as a register, which is tmp for a number */
 static Op
 source(Kc *c, Sarg a)
 {
 	Op o;
 
+	if(a.file == Snum){
+		mov(c, grf(c->tmp, 0, 0), a);
+		return grf(c->tmp, 0, Rvec8);
+	}
 	if(a.file == Suni)
 		o = grf(c->push + a.n/8, a.n%8*4, Rscalar);
 	else
 		o = grf(c->temp + a.n*c->w, 0, Rvec8);
 	o.neg = a.neg;
 	return o;
-}
-
-/* for all the thread's pixels; mod: more bits of the first word */
-static void
-alu(Kc *c, int op, u32int mod, Op d, Op a, Op b)
-{
-	c->k = iginst(c->k, op, c->es, 0, d, a, b);
-	c->k[-4] |= mod;
 }
 
 /* the last instruction's flag is f0.1 */
@@ -208,9 +229,28 @@ texels(Kc *c, Sop *o)
 		alu(c, Ofsel, Cge, mrf(lod), z, imm);
 		c->k[-1] = fu(0);
 	}
-	alu(c, Ofmov, 0, mrf(m), source(c, o->s[0]), none);
-	alu(c, Ofmov, 0, mrf(m+c->w), source(c, o->s[1]), none);
+	mov(c, mrf(m), o->s[0]);
+	mov(c, mrf(m+c->w), o->s[1]);
 	c->k = ig.gen->sample(c->k, c->es, lod != 0, o->n, 1+o->n, c->temp + o->d*c->w);
+}
+
+/* of a and b, which may change places */
+static void
+alu2(Kc *c, int op, u32int mod, Op d, Sarg a, Sarg b)
+{
+	Sarg t;
+
+	if(a.file == Snum){
+		t = a;
+		a = b;
+		b = t;
+	}
+	if(b.file != Snum){
+		alu(c, op, mod, d, source(c, a), source(c, b));
+		return;
+	}
+	alu(c, op, mod, d, source(c, a), imm);
+	c->k[-1] = b.n;
 }
 
 static void
@@ -219,58 +259,63 @@ operation(Kc *c, Sop *o)
 	Op d, a, b, t;
 
 	d = result(c, o->d);
-	if(o->op != Oin)
-		a = source(c, o->s[0]);
-	if(o->s[1].file != Snone)
-		b = source(c, o->s[1]);
 	t = grf(c->tmp, 0, 0);
 	switch(o->op){
 	case Oin:
 		c->k = pln(c->k, c->es, d, c->setup + o->n/2, o->n%2*16, 2);
 		break;
 	case Oadd:
-		alu(c, Ofadd, 0, d, a, b);
+		alu2(c, Ofadd, 0, d, o->s[0], o->s[1]);
 		break;
 	case Omul:
-		alu(c, Ofmul, 0, d, a, b);
+		alu2(c, Ofmul, 0, d, o->s[0], o->s[1]);
 		break;
 	case Omad:
-		alu(c, Ofmul, 0, t, a, b);
+		alu2(c, Ofmul, 0, t, o->s[0], o->s[1]);
 		t.region = Rvec8;
-		alu(c, Ofadd, 0, d, t, source(c, o->s[2]));
+		if(o->s[2].file == Snum){
+			alu(c, Ofadd, 0, d, t, imm);
+			c->k[-1] = o->s[2].n;
+		}else
+			alu(c, Ofadd, 0, d, t, source(c, o->s[2]));
 		break;
 	case Omin:
-		alu(c, Ofsel, Cl, d, a, b);
+		alu2(c, Ofsel, Cl, d, o->s[0], o->s[1]);
 		break;
 	case Omax:
-		alu(c, Ofsel, Cge, d, a, b);
+		alu2(c, Ofsel, Cge, d, o->s[0], o->s[1]);
 		break;
 	case Ocmp:
-		alu(c, Ofcmp, Cl, null(), a, imm);
+		alu(c, Ofcmp, Cl, null(), source(c, o->s[0]), imm);
 		c->k[-1] = 0;
-		alu(c, Ofsel, Pflag, d, b, source(c, o->s[2]));
+		b = source(c, o->s[1]);
+		if(o->s[2].file == Snum){
+			alu(c, Ofsel, Pflag, d, b, imm);
+			c->k[-1] = o->s[2].n;
+		}else
+			alu(c, Ofsel, Pflag, d, b, source(c, o->s[2]));
 		break;
 	case Oflr:
-		alu(c, Ofrndd, 0, d, a, none);
+		alu(c, Ofrndd, 0, d, source(c, o->s[0]), none);
 		break;
 	case Ofrc:
-		alu(c, Offrc, 0, d, a, none);
+		alu(c, Offrc, 0, d, source(c, o->s[0]), none);
 		break;
 	case Orcp:
-		math(c, Minv, d, a);
+		math(c, Minv, d, source(c, o->s[0]));
 		break;
 	case Orsq:
-		math(c, Mrsq, d, a);
+		math(c, Mrsq, d, source(c, o->s[0]));
 		break;
 	case Olg2:
-		math(c, Mlog, d, a);
+		math(c, Mlog, d, source(c, o->s[0]));
 		break;
 	case Oex2:
-		math(c, Mexp, d, a);
+		math(c, Mexp, d, source(c, o->s[0]));
 		break;
 	case Okil:
 		/* those dropped before stay so: only the others are looked at */
-		alu(c, Ofcmp, Cl|Pflag|Pinv, null(), a, imm);
+		alu(c, Ofcmp, Cl|Pflag|Pinv, null(), source(c, o->s[0]), imm);
 		c->k[-1] = 0;
 		flag1(c->k);
 		break;
@@ -280,6 +325,7 @@ operation(Kc *c, Sop *o)
 		break;
 	case Oddx:
 		/* of each two pixels of a row the second less the first */
+		a = source(c, o->s[0]);
 		b = a;
 		b.neg ^= 1;
 		b.region = Rtwice;
@@ -288,7 +334,7 @@ operation(Kc *c, Sop *o)
 		alu(c, Ofadd, 0, d, a, b);
 		break;
 	case Oddy:
-		ddy(c, d, a);
+		ddy(c, d, source(c, o->s[0]));
 		break;
 	}
 }
@@ -312,7 +358,7 @@ finish(Kc *c, Kern *kn)
 		}
 	}
 	for(i = 0; i < 4; i++){
-		alu(c, Ofmov, 0, mrf(m), source(c, kn->s->out[i]), none);
+		mov(c, mrf(m), kn->s->out[i]);
 		m += c->w;
 	}
 	if(c->depth != 0){
@@ -333,6 +379,7 @@ mkkern(Kern *kn, int npass)
 {
 	Kc c;
 	Sop *o;
+	u32int *k;
 	int i, n;
 
 	kn->kil = 0;
@@ -354,12 +401,12 @@ mkkern(Kern *kn, int npass)
 		if(c.w == 1)
 			return -1;
 	}
-	n = 4*(6*kn->s->n + 32);	/* no operation takes more than six */
-	kn->k = malloc(n*sizeof(u32int));
-	if(kn->k == nil)
+	n = 4*(8*kn->s->n + 32);	/* no operation takes more than eight */
+	k = malloc(n*sizeof(u32int));
+	if(k == nil)
 		return -1;
 	c.es = 2+c.w;
-	c.k = kn->k;
+	c.k = k;
 	kn->wide = c.w == 2;
 	kn->setup = c.push;
 	if(kn->kil){
@@ -369,8 +416,12 @@ mkkern(Kern *kn, int npass)
 	for(o = kn->s->o; o < kn->s->o + kn->s->n; o++)
 		operation(&c, o);
 	finish(&c, kn);
-	kn->n = c.k - kn->k;
-	return kn->n*sizeof(u32int) <= Kernsz ? 0 : -1;
+	kn->n = c.k - k;
+	kn->k = mallocalign(PGROUND(kn->n*sizeof(u32int)), BY2PG, 0, 0);
+	if(kn->k != nil)
+		memmove(kn->k, k, kn->n*sizeof(u32int));
+	free(k);
+	return kn->k != nil ? 0 : -1;
 }
 
 /* the shader for p's pixel part, swap as in Kern, or nil */
@@ -378,15 +429,17 @@ Kern*
 progkern(Memprog *p, ulong swap)
 {
 	Kern *kn, *o;
-	int n;
+	int n, nk;
 
-	n = Pins*p->npix;
+	nk = 4*p->n[Hconst];
+	n = nk + Pins*p->npix;
 	o = kerns;
 	for(kn = kerns; kn < kerns+Nkern; kn++){
 		if(kn->k != nil && kn->nw == n && kn->swap == swap
 		&& kn->npass == p->npass && kn->nsrc == p->nsrc
 		&& kn->narg == p->narg && kn->nkonst == p->n[Hconst]
-		&& memcmp(kn->w, p->ins[1], n*sizeof(u32int)) == 0){
+		&& memcmp(kn->w, p->konst, nk*sizeof(u32int)) == 0
+		&& memcmp(kn->w+nk, p->ins[1], (n-nk)*sizeof(u32int)) == 0){
 			kn->used = ++tick;
 			return kn;
 		}
@@ -394,12 +447,13 @@ progkern(Memprog *p, ulong swap)
 			o = kn;
 	}
 	kn = o;
+	gunmap(&kn->m);
 	free(kn->w);
 	free(kn->s);
 	free(kn->k);
 	memset(kn, 0, sizeof *kn);
 	kn->w = malloc(n*sizeof(u32int));
-	kn->s = _progscalar(p, swap, Maxpush);
+	kn->s = _progscalar(p, swap, Maxpush, 0);
 	if(kn->w == nil || kn->s == nil || mkkern(kn, p->npass) < 0){
 		free(kn->w);
 		free(kn->s);
@@ -407,7 +461,8 @@ progkern(Memprog *p, ulong swap)
 		memset(kn, 0, sizeof *kn);
 		return nil;
 	}
-	memmove(kn->w, p->ins[1], n*sizeof(u32int));
+	memmove(kn->w, p->konst, nk*sizeof(u32int));
+	memmove(kn->w+nk, p->ins[1], (n-nk)*sizeof(u32int));
 	kn->nw = n;
 	kn->swap = swap;
 	kn->npass = p->npass;

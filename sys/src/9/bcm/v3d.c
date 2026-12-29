@@ -2773,7 +2773,7 @@ mkprogshader(Call *c0, Memtriparam *p, int zbits, int blend, int *nunif)
 		c->src[i][1] = t->ts.y;
 		c->src[i][2] = c->src[i][3] = 1;	/* psample takes texels */
 	}
-	if((c->s = _progscalar(p->code, 0, Maxunif)) == nil)
+	if((c->s = _progscalar(p->code, 0, Maxunif, Maxunif)) == nil)
 		return 0;
 	n = 0;
 	if(c->s->nreg > 28+10+9)

@@ -20,7 +20,6 @@
 
 enum
 {
-	Unused	= 0xFFFF,
 	Maxregs	= 256,	/* more than any of them has */
 };
 
@@ -32,7 +31,8 @@ struct Comp
 	Progscalar	*s;
 	ulong	swap;
 	int	max;	/* room in s->o, */
-	int	maxuni;	/* and in s->uni */
+	int	maxuni;	/* and in s->uni, */
+	int	maxkonst;	/* and there for a constant */
 	int	nval;
 	Sarg	*temp;	/* what each part of a temp is now */
 	Sarg	*in;	/* and of a passed-on value or a field; file Snone before it is used */
@@ -68,6 +68,25 @@ uniform(Comp *c, int i)
 	return a;
 }
 
+/* the program's constant i: a uniform while there is room for it */
+static Sarg
+konst(Comp *c, int i)
+{
+	Sarg a;
+	int j, n;
+
+	n = 4*c->p->nsrc + c->p->narg + i;
+	for(j=0; j<c->s->nuni; j++)
+		if(c->s->uni[j] == n)
+			break;
+	if(j < c->maxkonst)
+		return uniform(c, n);
+	a.file = Snum;
+	a.neg = 0;
+	a.n = c->p->konst[i];
+	return a;
+}
+
 /* an operation, and its first result; it gives nd of them */
 static Sarg
 op(Comp *c, int code, int nd, Sarg *a, int na, int n)
@@ -79,7 +98,7 @@ op(Comp *c, int code, int nd, Sarg *a, int na, int n)
 	d.file = Sreg;
 	d.neg = 0;
 	d.n = c->nval;
-	if(c->s->n == c->max || c->nval+nd > Unused){
+	if(c->s->n == c->max){
 		c->fail = 1;
 		return d;
 	}
@@ -87,7 +106,7 @@ op(Comp *c, int code, int nd, Sarg *a, int na, int n)
 	memset(o, 0, sizeof *o);
 	o->op = code;
 	o->n = n;
-	o->d = nd > 0 ? c->nval : Unused;
+	o->d = nd > 0 ? c->nval : -1;
 	o->nd = nd;
 	for(i=0; i<na; i++)
 		o->s[i] = a[i];
@@ -122,11 +141,14 @@ operand(Comp *c, u32int w, int k)
 		a = uniform(c, 4*p->nsrc + i);
 		break;
 	default:
-		a = uniform(c, 4*p->nsrc + p->narg + i);
+		a = konst(c, i);
 		break;
 	}
 	if(w & Oneg)
-		a.neg ^= 1;
+		if(a.file == Snum)
+			a.n ^= 1<<31;
+		else
+			a.neg ^= 1;
 	return a;
 }
 
@@ -199,10 +221,13 @@ instr(Comp *c, u32int *w)
 				continue;
 			}
 			i = code;
-			if((code == Oddx || code == Oddy) && a[0].file == Suni){
+			if((code == Oddx || code == Oddy) && a[0].file != Sreg){
 				i = Oadd;	/* 0 */
 				a[1] = a[0];
-				a[1].neg ^= 1;
+				if(a[1].file == Snum)
+					a[1].n ^= 1<<31;
+				else
+					a[1].neg ^= 1;
 				j = 2;
 			}
 			d[k] = op(c, i, 1, a, j, 0);
@@ -309,7 +334,7 @@ place(Comp *c)
 }
 
 static Progscalar*
-scalar(Memprog *p, int part, ulong swap, int maxuni)
+scalar(Memprog *p, int part, ulong swap, int maxuni, int maxkonst)
 {
 	Comp c;
 	Progscalar *s;
@@ -322,7 +347,29 @@ scalar(Memprog *p, int part, ulong swap, int maxuni)
 	max = nin;	/* Oin's; and what the others make */
 	w = p->ins[part];
 	for(i=0; i<n; i++, w+=Pins){
-		max += OP(w[0]) == Otex || OP(w[0]) == Otxl ? 5 : 4;
+		switch(OP(w[0])){
+		case Omov:
+			break;
+		case Otex:
+		case Otxl:
+			max += 5;
+			break;
+		case Odp3:
+			max += 3;
+			break;
+		case Okil:
+		case Odp4:
+			max += 4;
+			break;
+		default:
+			if(_opinfo[OP(w[0])].reads == 1){
+				max++;
+				break;
+			}
+			for(j=0; j<4; j++)
+				max += DMASK(w[0])>>j & 1;
+			break;
+		}
 		if(DFILE(w[0]) == Raddr)
 			max += 4;
 		for(j=1; j<=_opinfo[OP(w[0])].nsrc; j++)
@@ -335,6 +382,7 @@ scalar(Memprog *p, int part, ulong swap, int maxuni)
 	c.swap = swap;
 	c.max = max;
 	c.maxuni = maxuni;
+	c.maxkonst = maxkonst;
 	s = mallocz(sizeof *s + max*sizeof(Sop) + nout*sizeof(Sarg) + maxuni*sizeof(ushort), 1);
 	c.temp = mallocz(((ulong)p->ntemp[part]*4 + nin)*sizeof(Sarg)+1, 1);
 	if(s == nil || c.temp == nil)
@@ -373,20 +421,21 @@ no:
 
 /*
  * The pixel part. Of the sources in swap, by bits, a sample comes with
- * alpha first and red last. Nil if there is no memory, or p uses more
- * than maxuni uniforms or Maxregs registers.
+ * alpha first and red last. A constant is a uniform only if it is one of the
+ * first maxkonst, else it is in the operations. Nil if there is no
+ * memory, or p uses more than maxuni uniforms or Maxregs registers.
  */
 Progscalar*
-_progscalar(Memprog *p, ulong swap, int maxuni)
+_progscalar(Memprog *p, ulong swap, int maxuni, int maxkonst)
 {
-	return scalar(p, 1, swap, maxuni);
+	return scalar(p, 1, swap, maxuni, maxkonst);
 }
 
 /* the vertex part; out is the position, then what it passes on */
 Progscalar*
-_progvscalar(Memprog *p, int maxuni)
+_progvscalar(Memprog *p, int maxuni, int maxkonst)
 {
-	return scalar(p, 0, 0, maxuni);
+	return scalar(p, 0, 0, maxuni, maxkonst);
 }
 
 /* what the operations take uniform i from: those of source j are add[2], 1/size[2] */

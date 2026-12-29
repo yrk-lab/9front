@@ -366,10 +366,9 @@ setstate(Call *c)
 			s[Bargs] = Svargs;
 		}
 	}
-	if(c->kern != nil){
+	if(c->kern != nil)
 		memmove(gpage(State + Spush), c->push, sizeof c->push);
-		memmove(gpage(State + Skern), c->kern->k, c->kern->n*sizeof(u32int));
-	}else if(c->yuv)
+	else if(c->yuv)
 		mkyuvkernel(gpage(State + Skern), c->mat);
 	else
 		mkkernel(gpage(State + Skern), c);
@@ -538,7 +537,7 @@ mkbatch(Call *c, int n)
 	b[i++] = kn != nil || c->gouraud ? 0 : 1;	/* constant interpolation of c when flat */
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x78140007;		/* 3DSTATE_WM */
-	b[i++] = Skern;
+	b[i++] = kn != nil ? c->kga - State : Skern;
 	b[i++] = (c->ns+3)/4<<27	/* samplers, in fours */
 		| (1 + c->ns)<<18;	/* binding table entries */
 	b[i++] = 0;			/* no scratch */

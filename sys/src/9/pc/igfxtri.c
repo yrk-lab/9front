@@ -271,6 +271,21 @@ gaddr(Gmap **o, uchar *a, ulong n)
 	return m->ga + ((uintptr)a - m->p0);
 }
 
+/* the GPU is done with what *o maps, which is about to go */
+void
+gunmap(Gmap **o)
+{
+	u32int s;
+
+	if(*o == nil)
+		return;
+	s = (*o)->seq;
+	if((int)(s - ig.seq) > 0)	/* of a call that was not made */
+		s = ig.seq;
+	waitseq(s);
+	gdrop(o);
+}
+
 /* the mapping was used by the batches up to the last one sent */
 static void
 gstamp(Gmap *m)
@@ -313,7 +328,7 @@ zof(Memdata *md)
 }
 
 /*
- * Wait for the batch numbered s: 0, or -1 if it did not finish in 2 s.
+ * Wait for the batch numbered s: 0, or -1 if none finished in 2 s.
  * Then the engine is reset, the batches in flight count as done (what
  * they drew may be partly lost), and igfxgo starts it again on the next
  * call. After Maxreset resets each within Resetgap seconds of the
@@ -330,18 +345,23 @@ zof(Memdata *md)
 static int
 waitseq(u32int s)
 {
-	u32int *h;
+	u32int *h, done;
 	uvlong t0;
 	int i;
 
 	if(ig.init < 0)
 		return -1;
 	h = gpage(Hws);
+	done = h[Seqno];
 	t0 = fastticks(nil) + us2fastticks(2000000);	/* 2 s */
 	for(i = 0;; i++){
 		if((int)(h[Seqno] - s) >= 0)
 			return 0;
 		if((i & 1023) == 1023){
+			if(h[Seqno] != done){
+				done = h[Seqno];
+				t0 = fastticks(nil) + us2fastticks(2000000);
+			}
 			if((vlong)(fastticks(nil) - t0) > 0)
 				break;
 			if(islo())
@@ -1969,6 +1989,10 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
 	}
 	if((c->kern = progkern(p->code, swap)) == nil)
 		return gpuleft("program");
+	c->kga = gaddr(&c->kern->m, (uchar*)c->kern->k, c->kern->n*sizeof(u32int));
+	if(c->kga == ~0)
+		return 0;
+	c->gm[4+Maxsrc] = c->kern->m;
 	for(i = 0; i < c->kern->s->nuni; i++)
 		c->push[i] = _progunival(p->code, c->kern->s, i, s, p->arg);
 	c->m.prog = 1;
@@ -2679,6 +2703,9 @@ igfxfirst(Memdrawparam *par)
 static int
 igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 {
+	Rectangle b;
+	int n;
+
 	if(!hwaccel)	/* echo hwaccel off >/dev/vgactl */
 		return 0;
 	if(ig.init == 0){
@@ -2688,7 +2715,25 @@ igfxgo(Memtriparam *p, Rectangle r, Point zoff)
 	if(ig.init < 0)
 		return othertri != nil && p->verts == nil ? othertri(p, r, zoff) : 0;
 	gpuleft("memory");	/* unless it says otherwise */
-	return igfxtri(p, r, zoff);
+	/*
+	 * No batch is to take so long that it looks hung (waitseq), or
+	 * the screen waits for it: a long program draws a part of the
+	 * rows at a time, in whole blocks of pixels. The first tells
+	 * whether the GPU draws them all.
+	 */
+	if(p->code == nil || p->code->npix < Longprog || !rectclip(&r, p->r))
+		return igfxtri(p, r, zoff);
+	n = Maxwork/p->code->npix/Dx(r) & ~7;
+	if(n < 8)
+		n = 8;
+	for(b = r; b.min.y < r.max.y; b.min.y = b.max.y){
+		b.max.y = (b.min.y & ~7) + n;
+		if(b.max.y > r.max.y)
+			b.max.y = r.max.y;
+		if(!igfxtri(p, b, zoff))
+			return b.min.y > r.min.y;
+	}
+	return 1;
 }
 
 static int

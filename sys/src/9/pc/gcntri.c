@@ -1323,7 +1323,7 @@ getkern(Memprog *p, int part)
 	free(kn->s);
 	memset(kn, 0, sizeof *kn);
 	kn->nw = nf+n;
-	s = part == 0 ? _progvscalar(p, Maxuni) : _progscalar(p, 0, Maxuni);
+	s = part == 0 ? _progvscalar(p, Maxuni, Maxuni) : _progscalar(p, 0, Maxuni, Maxuni);
 	k = malloc(Kernsz);
 	kn->w = malloc(kn->nw*sizeof(u32int));
 	n = 0;
