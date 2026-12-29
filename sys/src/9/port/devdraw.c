@@ -2133,6 +2133,8 @@ struct Gverts
 {
 	uchar	*v;	/* the vertex buffer's bytes */
 	uchar	*i;	/* the indices', or nil */
+	Memimage	*vb;	/* the images these are of */
+	Memimage	*ib;
 	ulong	nv;	/* vertices in v */
 	int	size;	/* bytes each */
 	Memprog	*code;	/* if not nil, only x, y, z and q are as without */
@@ -2331,13 +2333,9 @@ static void
 drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 {
 	Memprogtris m;
-	Memtriparam t;
-	Vertex *v;
-	Rectangle all, r, area;
-	u32int *pass;
+	Rectangle all;
 	uvlong k;
 	ulong i;
-	int n, nv;
 
 	for(i=0; i<ni; i++){
 		k = (uvlong)g->first + i;
@@ -2359,43 +2357,11 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 	m.base = g->base;
 	m.first = g->first;
 	m.n = ni;
-	nv = memprogbatch(p);
-	nv = Memprogmin + (ni < nv ? ni : nv);
-	v = malloc(nv*sizeof(Vertex));
-	pass = malloc(nv*(p->npass*4*sizeof(u32int)+1));
-	if(v == nil || pass == nil){
-		free(v);
-		free(pass);
-		error(Enomem);
-	}
-	if(waserror()){
-		memprogdone(&m);
-		free(v);
-		free(pass);
-		nexterror();
-	}
-	area = ZR;
-	while((n = memprogtris(&m, v, pass, nv)) > 0){
-		if(!memtriarea(par->dst, v, n, &r))
-			continue;
-		if(Dx(area) == 0)
-			area = r;
-		else
-			combinerect(&area, r);
-		t = *par;
-		t.v = v;
-		t.pass = pass;
-		t.n = n;
-		memltris(&t);
-	}
-	if(n < 0)
-		error(Enomem);
-	if(Dx(area) != 0)
-		dstflush(dstid, par->dst, area);
-	poperror();
-	memprogdone(&m);
-	free(v);
-	free(pass);
+	m.vb = g->vb;
+	m.ib = g->ib;
+	par->verts = &m;
+	memltris(par);
+	dstflush(dstid, par->dst, all);
 }
 
 Point
@@ -3855,6 +3821,8 @@ inbands(Memtriparam *par, Memyuvparam *video, Rectangle clipr, Point zoff)
 
 /* a GPU's 'T', set by its driver; 0 leaves the call to memdraw */
 int (*gputri)(Memtriparam*, Rectangle, Point);
+/* the same of one that runs vertex parts, for a par->verts */
+int (*gpuverts)(Memtriparam*, Rectangle, Point);
 
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
@@ -3865,7 +3833,14 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	memchanged(par->dst);
 	gpuleft("engine");
 	drew = 0;
-	if(gputri != nil)
+	if(par->verts != nil){
+		if(gpuverts != nil)
+			drew = gpuverts(par, clipr, zoff);
+		if(!drew){
+			memprogdraw(par, clipr, zoff);
+			return;
+		}
+	}else if(gputri != nil)
 		drew = gputri(par, clipr, zoff);
 	countpiece(drew);
 	if(drew){
@@ -4004,6 +3979,8 @@ drawtrismesg(Client *client, uchar *a, int n)
 	}
 	checkzbuf(par.zbuf);
 	g.v = g.i = nil;
+	g.vb = vb;
+	g.ib = ib;
 	g.nv = 0;
 	if(vb != nil){
 		g.v = bufbytes(vb, g.size);

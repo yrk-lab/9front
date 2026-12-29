@@ -28,6 +28,7 @@ allocmemprog,
 freememprog,
 memprogtris,
 memprogdone,
+memprogdraw,
 memimageline,
 memlogo,
 memimagedraw,
@@ -153,6 +154,7 @@ int	memprogbatch(Memprog *p)
 int	memprogtris(Memprogtris *m, Vertex *v, u32int *pass, int nv)
 void	memprogfields(Memprog *p, uchar *vert, u32int *pass)
 void	memprogdone(Memprogtris *m)
+void	memprogdraw(Memtriparam *par, Rectangle r, Point zoff)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
 Memimage*	memlogo(char *s, int n, int dx, int dy)
@@ -539,6 +541,26 @@ or, given a
 as
 .BR code ,
 its pixel part.
+If
+.B verts
+is not nil, the vertices are what
+.I memprogtris
+would give for it, moved by
+.B o
+pixels, and
+.BR v ,
+.B pass
+and
+.B n
+are nothing,
+so that hardware can run the vertex part as well.
+A
+.I memtridraw
+that can't calls
+.IR memprogdraw ,
+which runs it and calls
+.I memtridraw
+with what it gives.
 .PP
 .I Allocmemprog
 returns the program in the

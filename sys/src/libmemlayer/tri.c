@@ -51,6 +51,7 @@ ltriop(Memimage *img, Rectangle screenr, Rectangle clipr, void *etc, int insave)
 		return;
 	}
 	par.v = d->sv;
+	par.o = addpt(par.o, delta);
 	par.r = area;
 	ltri(img, r, &par, subpt(d->zoff, delta));
 }
@@ -80,7 +81,7 @@ ltri(Memimage *dst, Rectangle clipr, Memtriparam *par, Point zoff)
 	d.par.dst = dst;
 	d.par.r = area;
 	d.zoff = zoff;
-	d.sv = malloc(par->n*sizeof(Vertex));
+	d.sv = malloc(par->n*sizeof(Vertex)+1);
 	if(d.sv == nil)
 		return;
 	for(i=0; i<par->n; i++){
@@ -134,7 +135,7 @@ memltris(Memtriparam *par)
 		memtris(par);
 		return;
 	}
-	if(memtriarea(par->dst, par->v, par->n, &par->r) == 0)
+	if(memtrisarea(par) == 0)
 		return;
 	zoff = ZP;
 	if(par->zbuf != nil)

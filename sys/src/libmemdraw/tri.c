@@ -2000,6 +2000,16 @@ memtriarea(Memimage *dst, Vertex *v, int n, Rectangle *rp)
 	return 1;
 }
 
+/* par->r, what of dst par's triangles can touch; 0 if nothing */
+int
+memtrisarea(Memtriparam *par)
+{
+	if(par->verts == nil)
+		return memtriarea(par->dst, par->v, par->n, &par->r);
+	par->r = par->dst->r;
+	return rectclip(&par->r, par->dst->clipr);
+}
+
 /*
  * Whether a triangle of par may read par's source i, 0 or 1, past an
  * edge where 0 lies (§5.3): for the back ends whose texture unit has
@@ -2281,7 +2291,7 @@ memtris(Memtriparam *par)
 {
 	Point zoff;
 
-	if(memtriarea(par->dst, par->v, par->n, &par->r) == 0)
+	if(memtrisarea(par) == 0)
 		return;
 	if(hwtriangles(par))
 		return;

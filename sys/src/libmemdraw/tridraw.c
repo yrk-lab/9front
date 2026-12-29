@@ -10,6 +10,10 @@
 void
 memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
+	if(par->verts != nil){
+		memprogdraw(par, clipr, zoff);
+		return;
+	}
 	memtrimips(par);
 	memchanged(par->dst);
 	memtrisync(par, clipr, zoff);

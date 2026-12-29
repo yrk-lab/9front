@@ -692,3 +692,42 @@ memprogdone(Memprogtris *m)
 	m->where = nil;
 	m->cut = nil;
 }
+
+/*
+ * For a memtridraw given par->verts by who can't run the vertex part:
+ * all of them, through memtridraw.
+ */
+void
+memprogdraw(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	Memprogtris m;
+	Memtriparam t;
+	Vertex *v;
+	Rectangle r;
+	u32int *pass;
+	int i, n, nv;
+
+	m = *par->verts;
+	nv = memprogbatch(m.p);
+	nv = Memprogmin + (m.n < nv ? m.n : nv);
+	v = malloc(nv*sizeof(Vertex));
+	pass = malloc(nv*(m.p->npass*4*sizeof(u32int)+1));
+	if(v != nil && pass != nil)
+		while((n = memprogtris(&m, v, pass, nv)) > 0){
+			for(i=0; i<n; i++){
+				v[i].xy.x += 16*par->o.x;
+				v[i].xy.y += 16*par->o.y;
+			}
+			if(!memtriarea(par->dst, v, n, &r) || !rectclip(&r, clipr))
+				continue;
+			t = *par;
+			t.verts = nil;
+			t.v = v;
+			t.pass = pass;
+			t.n = n;
+			memtridraw(&t, r, zoff);
+		}
+	memprogdone(&m);
+	free(v);
+	free(pass);
+}

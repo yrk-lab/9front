@@ -216,11 +216,14 @@ struct Memtriparam
 	u32int	*arg;	/* Pyuv: 12 float32s; or code's */
 	Memprog	*code;	/* whose pixel part gives the colours, or nil; v's uv and c are nothing then, */
 	u32int	*pass;	/* and this is what each vertex passes on: 4*code->npass float32s */
+	Memprogtris	*verts;	/* if not nil, what gives v, pass and n, which are not there yet */
+	Point	o;	/* and how far to move what it gives, pixels */
 };
 
 extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
 extern void	memtris(Memtriparam*);
 extern int	memtriarea(Memimage*, Vertex*, int, Rectangle*);
+extern int	memtrisarea(Memtriparam*);
 extern void	memtridraw(Memtriparam*, Rectangle, Point);
 extern void	_memtridraw(Memtriparam*, Rectangle, Point);
 extern void	memtrimips(Memtriparam*);
@@ -231,9 +234,10 @@ extern int	_memtripast(Memtriparam*, int);
 
 /*
  * A program that a client brought for 'G' (drawprog(6)). Its vertex
- * part runs here and gives vertices as they are without a program, so
- * all that draws triangles draws its. If it has a pixel part as well,
- * that is for who draws them: Memtriparam.code.
+ * part gives vertices as they are without a program, so all that
+ * draws triangles draws its: memprogdraw runs it, unless who draws
+ * them does (Memtriparam.verts). If it has a pixel part as well, that
+ * is for who draws them: Memtriparam.code.
  */
 struct Memprog
 {
@@ -264,6 +268,7 @@ struct Memprogtris
 	ulong	base;	/* added to each */
 	ulong	first;	/* the first to use, of the indices or vertices */
 	ulong	n;	/* how many */
+	Memimage	*vb, *ib;	/* the images v and i are of, or nil */
 
 	ulong	next;	/* after the batch */
 	int	nin;	/* indices in the batch */
@@ -287,6 +292,7 @@ extern int	memprogbatch(Memprog*);
 extern int	memprogtris(Memprogtris*, Vertex*, u32int*, int);
 extern void	memprogfields(Memprog*, uchar*, u32int*);
 extern void	memprogdone(Memprogtris*);
+extern void	memprogdraw(Memtriparam*, Rectangle, Point);
 
 /*
  * Video ('V')
