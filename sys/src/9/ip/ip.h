@@ -276,6 +276,10 @@ struct Conv
 	int	state;
 	ulong	ctime;
 
+	/* through data, by all who have had this Conv */
+	uvlong	datain;
+	uvlong	dataout;
+
 	/* udp specific */
 	int	headers;		/* data src/dst headers in udp */
 

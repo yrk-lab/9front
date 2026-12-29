@@ -39,6 +39,7 @@ ip, gre, icmp, icmpv6, ipmux, rudp, tcp, udp, il \- network protocols over IP
 .BI /net/tcp/ n /local
 .BI /net/tcp/ n /remote
 .BI /net/tcp/ n /status
+.BI /net/tcp/ n /stats
 .BI /net/tcp/ n /listen
 \&...
 .1C
@@ -742,6 +743,18 @@ files contain the IP address and port number for the remote and local side of th
 connection.  The
 .B status
 file contains protocol-dependent information to help debug network connections.
+The
+.B stats
+file has two lines, tagged
+.B DataIn
+and
+.BR DataOut ,
+with the number of bytes read from and written to the
+.B data
+file.
+They count on when the directory passes to another connection,
+so the difference between two readings is exact,
+whatever came and went in between.
 On receiving and error or EOF reading or writing the
 .B data
 file, the

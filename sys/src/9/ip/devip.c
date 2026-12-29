@@ -32,6 +32,7 @@ enum
 	Qlocal,
 	Qremote,
 	Qstatus,
+	Qconvstats,
 	Qsnoop,
 
 	Logtype=	5,
@@ -104,6 +105,11 @@ ip3gen(Chan *c, int i, Dir *dp)
 		goto done;
 	case Qstatus:
 		p = "status";
+		break;
+	case Qconvstats:
+		if(cv->p == ipfs[c->dev]->ipifc)
+			return 0;	/* its status has them */
+		p = "stats";
 		break;
 	}
 	devdir(c, q, p, 0, cv->owner, 0444, dp);
@@ -263,6 +269,7 @@ ipgen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	case Qlocal:
 	case Qremote:
 	case Qstatus:
+	case Qconvstats:
 	case Qsnoop:
 		return ip3gen(c, TYPE(c->qid), dp);
 	}
@@ -416,6 +423,7 @@ ipopen(Chan* c, int omode)
 	case Qremote:
 	case Qlocal:
 	case Qstats:
+	case Qconvstats:
 	case Qbootp:
 	case Qipselftab:
 		if(omode != OREAD)
@@ -746,9 +754,21 @@ ipread(Chan *ch, void *a, long n, vlong off)
 		c = x->conv[CONV(ch->qid)];
 		(*x->state)(c, buf, Maxstate);
 		goto Readstr;
+	case Qconvstats:
+		c = f->p[PROTO(ch->qid)]->conv[CONV(ch->qid)];
+		buf = smalloc(Maxstring);
+		if(waserror()){
+			free(buf);
+			nexterror();
+		}
+		snprint(buf, Maxstring, "DataIn: %llud\nDataOut: %llud\n",
+			c->datain, c->dataout);
+		goto Readstr;
 	case Qdata:
 		c = f->p[PROTO(ch->qid)]->conv[CONV(ch->qid)];
-		return qread(c->rq, a, n);
+		n = qread(c->rq, a, n);
+		c->datain += n;
+		return n;
 	case Qerr:
 		c = f->p[PROTO(ch->qid)]->conv[CONV(ch->qid)];
 		return qread(c->eq, a, n);
@@ -774,6 +794,7 @@ ipread(Chan *ch, void *a, long n, vlong off)
 static Block*
 ipbread(Chan* ch, long n, ulong offset)
 {
+	Block *b;
 	Conv *c;
 	Proto *x;
 	Fs *f;
@@ -783,7 +804,10 @@ ipbread(Chan* ch, long n, ulong offset)
 		f = ipfs[ch->dev];
 		x = f->p[PROTO(ch->qid)];
 		c = x->conv[CONV(ch->qid)];
-		return qbread(c->rq, n);
+		b = qbread(c->rq, n);
+		if(b != nil)
+			c->datain += BLEN(b);
+		return b;
 	default:
 		return devbread(ch, n, offset);
 	}
@@ -1202,6 +1226,7 @@ ipwrite(Chan* ch, void *v, long n, vlong off)
 			error(Eperm);
 
 		qwrite(c->wq, a, n);
+		c->dataout += n;
 		break;
 	case Qarp:
 		return arpwrite(f, a, n);
@@ -1285,6 +1310,7 @@ ipbwrite(Chan* ch, Block* bp, ulong offset)
 	Conv *c;
 	Proto *x;
 	Fs *f;
+	long n;
 
 	switch(TYPE(ch->qid)){
 	case Qdata:
@@ -1295,7 +1321,9 @@ ipbwrite(Chan* ch, Block* bp, ulong offset)
 		if(c->wq == nil)
 			error(Eperm);
 
-		return qbwrite(c->wq, bp);
+		n = qbwrite(c->wq, bp);
+		c->dataout += n;
+		return n;
 	default:
 		return devbwrite(ch, bp, offset);
 	}
