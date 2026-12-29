@@ -14,6 +14,10 @@ hypot(double p, double q)
 {
 	double r, s, pfac;
 
+	if(isInf(p, 0) || isInf(q, 0))
+		return Inf(1);
+	if(isNaN(p) || isNaN(q))
+		return NaN();
 	if(p < 0)
 		p = -p;
 	if(q < 0)
