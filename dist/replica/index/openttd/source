@@ -1,8 +1,8 @@
-tgz https://github.com/yrk-lab/ottd-p9/releases/download/v15.3-20261201-1/openttd-15.3-9front-amd64.tgz sha256=c28cb48155b57187dbca82c0064f35e12fdddbebfa5a7b2b39a56b4fc99aeb28
+tgz https://github.com/yrk-lab/ottd-p9/releases/download/v15.3-20261229-1/openttd-15.3-9front-amd64.tgz sha256=2c2e9304813237d0a4ffba95754b2d90f0e7a9cdd3feb28cf9696ff0ba76816c
 release 15.3
 licence GPL-2.0
 title OpenTTD
 about transport business game
 home https://www.openttd.org
 bugs https://github.com/yrk-lab/ottd-p9/issues
-video https://github.com/yrk-lab/ottd-p9/releases/download/v15.3-20261201-1/openttd.mp4
+video https://github.com/yrk-lab/ottd-p9/releases/download/v15.3-20261229-1/openttd.mp4
