@@ -1162,20 +1162,22 @@ fitted(Image *i, int dx, int dy)
 	return scaled(i, dx, dy, 1);
 }
 
-/* the first letters of the first two words of a name, or of the only one */
+/* the capital initials of the first two words of a name, or of the only one */
 void
 initials(char *name, char *letters)
 {
-	char *s;
 	Rune c;
 
-	s = name + chartorune(&c, name);
+	chartorune(&c, name);
+	c = toupperrune(c);
 	letters += runetochar(letters, &c);
-	name = strpbrk(s, "-_.+");
-	if(name != nil && name[1] != 0)
-		s = name+1;
-	chartorune(&c, s);
-	letters[runetochar(letters, &c)] = 0;
+	name = strpbrk(name, "-_.+");
+	if(name != nil && name[1] != 0){
+		chartorune(&c, name+1);
+		c = toupperrune(c);
+		letters += runetochar(letters, &c);
+	}
+	*letters = 0;
 }
 
 /* a face for a program that comes without: letters cut out of a rounded box */
