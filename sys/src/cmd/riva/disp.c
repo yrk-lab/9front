@@ -57,7 +57,6 @@ typedef struct Dreq Dreq;
 struct Dreq
 {
 	char	*sel;		/* for aux/vga -l, nil for -D only */
-	Channel	*done;		/* chan(ulong), or nil */
 };
 
 static Lock	displk;
@@ -214,12 +213,22 @@ static void
 dispproc(void*)
 {
 	char buf[1024], *argv[4], *l, *e;
-	Dreq *q;
+	Dreq *q, *n;
 	int o;
 
 	threadsetname("dispproc");
 	for(;;){
 		q = recvp(dispc);
+		/* of those that came meanwhile only the newest choice */
+		while((n = nbrecvp(dispc)) != nil){
+			if(n->sel == nil){
+				free(n);
+				continue;
+			}
+			free(q->sel);
+			free(q);
+			q = n;
+		}
 		if(q->sel != nil){
 			argv[0] = "vga";
 			argv[1] = "-l";
@@ -249,24 +258,19 @@ dispproc(void*)
 			dispscan();
 		}
 		barchanged();
-		if(q->done != nil)
-			sendul(q->done, 0);
 		free(q->sel);
 		free(q);
 	}
 }
 
 static void
-dispreq(char *sel, Channel *done)
+dispreq(char *sel)
 {
 	Dreq *q;
 
 	q = emalloc(sizeof *q);
 	q->sel = sel != nil? estrdup(sel) : nil;
-	q->done = done;
-	if(done != nil)
-		sendp(dispc, q);
-	else if(nbsendp(dispc, q) != 1){
+	if(nbsendp(dispc, q) != 1){
 		free(q->sel);
 		free(q);
 	}
@@ -275,9 +279,9 @@ dispreq(char *sel, Channel *done)
 void
 dispinit(void)
 {
-	dispc = chancreate(sizeof(Dreq*), 4);
+	dispc = chancreate(sizeof(Dreq*), 16);
 	proccreate(dispproc, nil, STACK);
-	dispreq(nil, nil);
+	dispreq(nil);
 }
 
 /* the screen changed: what is connected and lit, again */
@@ -285,7 +289,7 @@ void
 dispresized(void)
 {
 	if(dispc != nil)
-		dispreq(nil, nil);
+		dispreq(nil);
 }
 
 /* how the two are used now */
@@ -676,7 +680,7 @@ dispanel(void)
 	Point sz;
 
 	/* what was last read: aux/vga -D again in the background */
-	dispreq(nil, nil);
+	dispreq(nil);
 	memset(&p, 0, sizeof p);
 	lock(&displk);
 	p.cur = dispmode();
@@ -870,7 +874,7 @@ dispset(int m, int s)
 	}
 	dispsel(m, s, sel, sizeof sel);
 	unlock(&displk);
-	dispreq(sel, nil);
+	dispreq(sel);
 	return 1;
 }
 
