@@ -360,14 +360,18 @@ Again:
 	if(mc->buttons != 0)
 		lasti = -1;
 	/*
-	 * let go where it went down: a tap, which picks nothing; the
-	 * menu stays for a tap of button 1 on an item, a tap elsewhere
-	 * or another button putting it away.  Button 2 or 3 held longer
-	 * than a tap picks the item the menu came up on.  A touch screen
-	 * lets go where the finger is (p1), not where moveto() put it
+	 * let go where it went down: a tap, which picks nothing.  A
+	 * menu of button 1 stays for a tap of button 1 on an item, a tap
+	 * elsewhere or another button putting it away; one of button 2
+	 * or 3 goes at once, so a quick click neither sticks nor picks
+	 * the item it came up on again.  Held longer than a tap, they
+	 * pick that item.  A touch screen lets go where the finger is
+	 * (p1), not where moveto() put it
 	 */
-	if(!tapped && mc->buttons == 0 && near(mc->xy, p0, p1)
-	&& (but == 1 || mc->msec-t0 < Ttap)){
+	if(!tapped && but != 1 && mc->buttons == 0 && near(mc->xy, p0, p1)
+	&& mc->msec-t0 < Ttap)
+		lasti = -1;
+	else if(!tapped && mc->buttons == 0 && near(mc->xy, p0, p1) && but == 1){
 		tapped = 1;
 		here = tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur);
 		/*
