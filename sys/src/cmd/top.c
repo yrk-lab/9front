@@ -9,6 +9,8 @@
 #include <event.h>
 #include <keyboard.h>
 
+typedef struct Source	Source;
+typedef struct Hist	Hist;
 typedef struct Proc	Proc;
 typedef struct Row	Row;
 typedef struct Line	Line;
@@ -20,19 +22,39 @@ enum
 	Nhist	= 60,		/* samples in a strip */
 	Holdms	= 5000,		/* rows stay put this long after the mouse moved */
 	Dblms	= 500,		/* between the clicks of a double click */
+	Reportlen	= 2048,
 	Scrollwid	= 12,
 	Pad	= 4,
+};
+
+/* what the reader of /proc knows of a process */
+struct Source
+{
+	int	pid;
+	int	ppid;
+	int	note;
+	int	fd;		/* its status file */
+	int	age;		/* samples */
+	int	seen;		/* in this sample */
+	char	name[28];
+	char	*args;
+};
+
+/* cpu in the last samples, the newest last */
+struct Hist
+{
+	int	cpu[Nhist];
+	int	sum;
 };
 
 struct Proc
 {
 	int	pid;
 	int	ppid;
-	int	fd;		/* its status file */
+	int	note;		/* its note group */
 	int	seen;		/* in this sample */
 	int	gone;
 	int	user;		/* has had memory, so not the kernel's */
-	int	age;		/* samples */
 	char	name[28];
 	char	state[28];
 	char	*cmd;
@@ -41,6 +63,7 @@ struct Proc
 	long	used;		/* ms of its own in the last interval */
 	long	reaped;		/* ms of children that came and went in it */
 	int	cpu;		/* percent */
+	Hist	hist;
 	ulong	size;		/* K */
 	Row	*row;
 };
@@ -54,9 +77,8 @@ struct Row
 	int	nproc;		/* 0 when they are all gone */
 	long	used;
 	int	cpu;
-	int	sum;		/* of hist */
+	Hist	hist;
 	ulong	size;
-	int	hist[Nhist];
 };
 
 struct Line
@@ -126,6 +148,8 @@ Cursor sight = {
 	 0x21, 0x84, 0x31, 0x8C, 0x0F, 0xF0, 0x00, 0x00, }
 };
 
+char	**reports;		/* the next sample, as it comes in */
+int	nreport;
 Proc	**procs;
 int	nproc;
 Row	**rows;
@@ -214,6 +238,172 @@ readproc(int pid, char *file, char *buf, int nbuf)
 	return n;
 }
 
+Source*
+newsource(int pid)
+{
+	char buf[64];
+	Source *p;
+
+	p = emalloc(sizeof *p);
+	p->pid = pid;
+	if(readproc(pid, "ppid", buf, sizeof buf) > 0)
+		p->ppid = atoi(buf);
+	snprint(buf, sizeof buf, "/proc/%d/status", pid);
+	p->fd = open(buf, OREAD);
+	p->args = estrdup("");
+	return p;
+}
+
+void
+readargs(Source *p)
+{
+	char buf[1024], *s;
+
+	if(readproc(p->pid, "args", buf, sizeof buf) <= 0)
+		strecpy(buf, buf+sizeof buf, p->name);
+	for(s = buf; *s != 0; s++)
+		if(*s == '\n' || *s == '\t')
+			*s = ' ';
+	free(p->args);
+	p->args = estrdup(buf);
+
+	if(readproc(p->pid, "noteid", buf, sizeof buf) > 0)
+		p->note = atoi(buf);
+	if(p->note == 0)
+		p->note = p->pid;	/* gone, or not for us to see */
+}
+
+/*
+ * Report on p, one field to a line, as report() takes them.
+ * Status has its fields in proc(3).  It is kept open: when
+ * /proc is another machine's, a sample then costs one trip
+ * there for each process.
+ */
+int
+readstatus(Source *p, int out)
+{
+	char buf[512], msg[Reportlen], *f[16];
+	ulong own, kids;
+	int n;
+
+	n = pread(p->fd, buf, sizeof buf-1, 0);
+	if(n <= 0)
+		return -1;
+	buf[n] = 0;
+	if(tokenize(buf, f, nelem(f)) < 12)
+		return -1;
+
+	/* a new process execs, or names itself, a moment later */
+	if(p->age < 2 || strcmp(p->name, f[0]) != 0){
+		strecpy(p->name, p->name+sizeof p->name, f[0]);
+		readargs(p);
+		p->age++;
+	}
+
+	own = strtoul(f[3], nil, 10) + strtoul(f[4], nil, 10);
+	kids = strtoul(f[6], nil, 10) + strtoul(f[7], nil, 10);
+	n = snprint(msg, sizeof msg, "%d\n%d\n%d\n%lud\n%lud\n%s\n%s\n%s\n%s",
+		p->pid, p->ppid, p->note, own, kids, f[9], f[2], p->name, p->args);
+	if(write(out, msg, n) != n)
+		exits(nil);
+	return 0;
+}
+
+/*
+ * The reader is a process of its own, so that the window stays
+ * quick when /proc is slow.  After the reports of a sample comes
+ * its time, or else what went wrong.
+ */
+void
+reader(int out)
+{
+	Source **src, *p;
+	Dir *d;
+	vlong start;
+	long ms;
+	int fd, i, j, n, nsrc, pid, first;
+
+	src = nil;
+	nsrc = 0;
+	for(first = 1;; first = 0){
+		start = nsec();
+		fd = open("/proc", OREAD);
+		n = -1;
+		if(fd >= 0){
+			n = dirreadall(fd, &d);
+			close(fd);
+		}
+		if(n < 0){
+			fprint(out, "!can't read /proc: %r");
+			exits("proc");
+		}
+
+		for(i = 0; i < nsrc; i++)
+			src[i]->seen = 0;
+		for(i = 0; i < n; i++){
+			pid = atoi(d[i].name);
+			if(pid == 0)
+				continue;
+			for(j = 0; j < nsrc; j++)
+				if(src[j]->pid == pid)
+					break;
+			if(j == nsrc){
+				src = erealloc(src, (nsrc+1)*sizeof src[0]);
+				src[nsrc++] = newsource(pid);
+				if(first)
+					src[j]->age = 1;	/* it isn't new */
+			}
+			if(readstatus(src[j], out) == 0)
+				src[j]->seen = 1;
+		}
+		free(d);
+		fprint(out, "@%lld", nsec());
+
+		n = 0;
+		for(i = 0; i < nsrc; i++){
+			p = src[i];
+			if(p->seen){
+				src[n++] = p;
+				continue;
+			}
+			close(p->fd);
+			free(p->args);
+			free(p);
+		}
+		nsrc = n;
+
+		ms = sleeptime - (nsec()-start)/1000000;
+		if(ms < 0)
+			ms = 0;
+		sleep(ms);
+	}
+}
+
+/* start the reader, and return the file its reports come from */
+int
+startreader(void)
+{
+	int p[2];
+
+	if(pipe(p) < 0)
+		sysfatal("pipe: %r");
+	switch(rfork(RFPROC|RFFDG|RFNOWAIT)){
+	case -1:
+		sysfatal("rfork: %r");
+	case 0:
+		close(p[0]);
+		close(2);
+		open("/dev/null", OWRITE);	/* for the kernel's warning of many files */
+		reader(p[1]);
+	}
+	close(p[1]);
+	return p[0];
+}
+
+/*
+ * taking in a sample
+ */
+
 Proc*
 findproc(int pid)
 {
@@ -228,15 +418,10 @@ findproc(int pid)
 Proc*
 addproc(int pid)
 {
-	char buf[64];
 	Proc *p;
 
 	p = emalloc(sizeof *p);
 	p->pid = pid;
-	if(readproc(pid, "ppid", buf, sizeof buf) > 0)
-		p->ppid = atoi(buf);
-	snprint(buf, sizeof buf, "/proc/%d/status", pid);
-	p->fd = open(buf, OREAD|OCEXEC);
 	p->cmd = estrdup("");
 	procs = erealloc(procs, (nproc+1)*sizeof procs[0]);
 	procs[nproc++] = p;
@@ -244,51 +429,39 @@ addproc(int pid)
 }
 
 void
-readcmd(Proc *p)
+report(char *s)
 {
-	char buf[1024], *s;
-
-	if(readproc(p->pid, "args", buf, sizeof buf) <= 0)
-		strecpy(buf, buf+sizeof buf, p->name);
-	for(s = buf; *s != 0; s++)
-		if(*s == '\n' || *s == '\t')
-			*s = ' ';
-	free(p->cmd);
-	p->cmd = estrdup(buf);
-}
-
-/* the fields are in proc(3), under status */
-int
-readstatus(Proc *p)
-{
-	char buf[512], *f[16];
+	char *f[9];
+	Proc *p;
 	ulong own, kids;
-	int n;
+	int pid;
 
-	n = pread(p->fd, buf, sizeof buf-1, 0);
-	if(n <= 0)
-		return -1;
-	buf[n] = 0;
-	if(tokenize(buf, f, nelem(f)) < 12)
-		return -1;
-	own = strtoul(f[3], nil, 10) + strtoul(f[4], nil, 10);
-	kids = strtoul(f[6], nil, 10) + strtoul(f[7], nil, 10);
+	if(getfields(s, f, nelem(f), 0, "\n") != nelem(f))
+		return;
+	pid = atoi(f[0]);
+	p = findproc(pid);
+	if(p == nil)
+		p = addproc(pid);
+	p->seen = 1;
+	p->ppid = atoi(f[1]);
+	p->note = atoi(f[2]);
+
+	own = strtoul(f[3], nil, 10);
+	kids = strtoul(f[4], nil, 10);
 	p->used = own - p->own;
 	p->reaped = kids - p->kids;
 	p->own = own;
 	p->kids = kids;
-	p->size = strtoul(f[9], nil, 10);
+
+	p->size = strtoul(f[5], nil, 10);
 	if(p->size > 0)
 		p->user = 1;
-	strecpy(p->state, p->state+sizeof p->state, f[2]);
-
-	/* a new process execs, or names itself, a moment later */
-	if(p->age < 2 || strcmp(p->name, f[0]) != 0){
-		strecpy(p->name, p->name+sizeof p->name, f[0]);
-		readcmd(p);
-		p->age++;
+	strecpy(p->state, p->state+sizeof p->state, f[6]);
+	strecpy(p->name, p->name+sizeof p->name, f[7]);
+	if(strcmp(p->cmd, f[8]) != 0){
+		free(p->cmd);
+		p->cmd = estrdup(f[8]);
 	}
-	return 0;
 }
 
 /*
@@ -301,53 +474,43 @@ void
 chargeparent(Proc *p)
 {
 	Proc *q;
+	int i;
 
 	q = findproc(p->ppid);
 	while(q != nil && !q->seen)
 		q = findproc(q->ppid);
-	if(q != nil)
-		q->reaped -= p->own + p->kids;
+	if(q == nil)
+		return;
+	q->reaped -= p->own + p->kids;
+
+	/* its strip too, so those left add up to the row's */
+	if(q->row != p->row)
+		return;
+	for(i = 0; i < Nhist; i++)
+		q->hist.cpu[i] += p->hist.cpu[i];
+	q->hist.sum += p->hist.sum;
 }
 
 void
-readprocs(void)
+takereports(void)
 {
-	Dir *d;
 	Proc *p;
-	int fd, i, n, pid;
-
-	fd = open("/proc", OREAD);
-	if(fd < 0)
-		sysfatal("can't open /proc: %r");
-	n = dirreadall(fd, &d);
-	close(fd);
-	if(n < 0)
-		sysfatal("can't read /proc: %r");
+	int i;
 
 	for(i = 0; i < nproc; i++)
 		procs[i]->seen = 0;
-	for(i = 0; i < n; i++){
-		pid = atoi(d[i].name);
-		if(pid == 0)
-			continue;
-		p = findproc(pid);
-		if(p == nil)
-			p = addproc(pid);
-		if(readstatus(p) == 0)
-			p->seen = 1;
-	}
-	free(d);
+	for(i = 0; i < nreport; i++)
+		report(reports[i]);
 
 	for(i = 0; i < nproc; i++)
 		if(!procs[i]->seen && !procs[i]->gone)
 			chargeparent(procs[i]);
 	for(i = 0; i < nproc; i++){
 		p = procs[i];
-		if(p->seen || p->gone)
+		if(p->seen)
 			continue;
 		p->gone = 1;
 		p->cpu = 0;
-		close(p->fd);
 	}
 }
 
@@ -403,15 +566,11 @@ findrow(int note, int broken)
 Row*
 procrow(Proc *p)
 {
-	char buf[32];
-
 	if(!p->user)
 		return findrow(0, 0);
 	if(strcmp(p->state, "Broken") == 0)
 		return findrow(0, p->pid);
-	if(readproc(p->pid, "noteid", buf, sizeof buf) <= 0)
-		return p->row;
-	return findrow(atoi(buf), 0);
+	return findrow(p->note, 0);
 }
 
 void
@@ -433,29 +592,32 @@ percent(long used, long ms)
 	return (used*100 + ms/2) / ms;
 }
 
+/* one sample, and one for each missed */
 void
-remember(Row *r)
+remember(Hist *h, int cpu)
 {
-	r->sum += r->cpu - r->hist[0];
-	memmove(r->hist, r->hist+1, sizeof r->hist - sizeof r->hist[0]);
-	r->hist[Nhist-1] = r->cpu;
+	int i;
+
+	for(i = 0; i <= nmissed; i++){
+		h->sum += cpu - h->cpu[0];
+		memmove(h->cpu, h->cpu+1, sizeof h->cpu - sizeof h->cpu[0]);
+		h->cpu[Nhist-1] = cpu;
+	}
 }
 
 void
-sample(void)
+sample(vlong now)
 {
 	Proc *p;
 	Row *r;
-	vlong now;
 	long ms;
-	int i, n;
+	int i;
 
-	now = nsec();
 	ms = (now - sampled) / 1000000;
 	if(ms <= 0)
 		ms = 1;
 	sampled = now;
-	readprocs();
+	takereports();
 
 	for(i = 0; i < nrow; i++){
 		r = rows[i];
@@ -472,18 +634,14 @@ sample(void)
 		if(nsample == 0)
 			p->used = 0;
 		p->cpu = percent(p->used, ms);
-		r = procrow(p);
-		if(r == nil)
-			continue;
-		p->row = r;
-		addtorow(r, p);
+		remember(&p->hist, p->cpu);
+		p->row = procrow(p);
+		addtorow(p->row, p);
 	}
 	for(i = 0; i < nrow; i++){
 		r = rows[i];
 		r->cpu = percent(r->used, ms);
-		for(n = 0; n < nmissed; n++)
-			remember(r);
-		remember(r);
+		remember(&r->hist, r->cpu);
 	}
 	nmissed = 0;
 	nsample++;
@@ -531,7 +689,7 @@ rowcmp(void *va, void *vb)
 	if(c == 0)
 		c = b->cpu - a->cpu;
 	if(c == 0)
-		c = b->sum - a->sum;
+		c = b->hist.sum - a->hist.sum;
 	if(c == 0)
 		c = sizecmp(a->size, b->size);
 	if(c == 0)
@@ -551,6 +709,8 @@ proccmp(void *va, void *vb)
 	switch(order){
 	case Bycpu:
 		c = b->cpu - a->cpu;
+		if(c == 0)
+			c = b->hist.sum - a->hist.sum;
 		break;
 	case Bysize:
 		c = sizecmp(a->size, b->size);
@@ -783,21 +943,18 @@ drawnum(int x, int y, Image *col, int n)
 
 /* the strip's top is one busy processor */
 void
-drawstrip(Row *r, int y)
+drawstrip(Hist *h, Image *line, int y)
 {
 	Rectangle bar, edge;
-	Image *line, *fill;
+	Image *fill;
 	int i, v, ht, top, last;
 
-	line = colour(DOutlinehi);
-	if(r->broken)
-		line = colour(DAlert);
 	fill = colour(DOutlinelo);
 	ht = font->height - 2;
 	y += font->height;
 	last = y - 1;
 	for(i = 0; i < Nhist; i++){
-		v = r->hist[i];
+		v = h->cpu[i];
 		if(v > 100)
 			v = 100;
 		top = y - 1 - v*ht/100;
@@ -821,18 +978,19 @@ drawstrip(Row *r, int y)
 void
 drawrow(Row *r, int y)
 {
-	Image *col;
+	Image *col, *line;
 
 	col = colour(DText);
+	line = colour(DOutlinehi);
 	if(r->nproc == 0)
 		col = colour(DTextdim);
 	else if(r->broken)
-		col = colour(DAlert);
+		col = line = colour(DAlert);
 
 	if(nsample > 1)
 		drawnum(cpux, y, col, r->cpu);
 	if(stripw > 0)
-		drawstrip(r, y);
+		drawstrip(&r->hist, line, y);
 	drawsize(y, col, r->size);
 	text(namex, y, countx-stringwidth(font, "000000000"), col, rowname(r));
 	if(r->broken)
@@ -855,6 +1013,8 @@ drawproc(Proc *p, int y)
 			drawnum(cpux, y, col, p->cpu);
 		drawsize(y, col, p->size);
 	}
+	if(stripw > 0)
+		drawstrip(&p->hist, colour(DOutlinehi), y);
 	x = namex + stringwidth(font, "0000000");
 	snprint(buf, sizeof buf, "%d", p->pid);
 	rtext(x, y, col, buf);
@@ -898,7 +1058,9 @@ drawhead(void)
 	if(message[0] != 0){
 		col = colour(DAlert);
 		snprint(buf, sizeof buf, "%s", message);
-	}else if(verb >= 0)
+	}else if(nsample == 0)
+		snprint(buf, sizeof buf, "reading /proc");
+	else if(verb >= 0)
 		snprint(buf, sizeof buf, "%s which?", verbs[verb]);
 	else if(selected)
 		snprint(buf, sizeof buf, "still while text is selected");
@@ -1184,15 +1346,15 @@ slayrow(Row *r)
 }
 
 void
-run(char *cmd, char *arg0, char *arg1)
+run(char *cmd)
 {
 	switch(rfork(RFPROC|RFFDG|RFNOTEG|RFNOWAIT)){
 	case -1:
 		snprint(message, sizeof message, "rfork: %r");
 		break;
 	case 0:
-		execl(cmd, cmd, arg0, arg1, nil);
-		fprint(2, "top: %s: %r\n", cmd);
+		execl("/bin/rc", "rc", "-c", cmd, nil);
+		fprint(2, "top: /bin/rc: %r\n");
 		_exits("exec");
 	}
 }
@@ -1200,7 +1362,7 @@ run(char *cmd, char *arg0, char *arg1)
 void
 act(Row *r, Proc *p)
 {
-	char buf[64];
+	char buf[128];
 	int one, pid;
 
 	if(r->note == 0 && r->broken == 0){
@@ -1235,13 +1397,14 @@ act(Row *r, Proc *p)
 		else
 			slayrow(r);
 		break;
-	case Files:
-		snprint(buf, sizeof buf, "/proc/%d/fd", pid);
-		run("/bin/plumb", buf, nil);
+	case Files:		/* the editor may see another /proc */
+		snprint(buf, sizeof buf, "plumb -i -d edit -a 'action=showdata"
+			" filename=/proc/%d/fd' </proc/%d/fd", pid, pid);
+		run(buf);
 		break;
 	case Acid:
-		snprint(buf, sizeof buf, "%d", pid);
-		run("/bin/window", "acid", buf);
+		snprint(buf, sizeof buf, "window -m acid %d", pid);
+		run(buf);
 		break;
 	}
 }
@@ -1422,6 +1585,41 @@ type(int k)
 	redraw();
 }
 
+/* a report, or the end of a sample */
+void
+input(char *s)
+{
+	if(s[0] == '!')
+		sysfatal("%s", s+1);
+	if(s[0] != '@'){
+		reports = erealloc(reports, (nreport+1)*sizeof reports[0]);
+		reports[nreport++] = estrdup(s);
+		return;
+	}
+
+	if(selected)
+		nmissed++;
+	else{
+		sample(atoll(s+1));
+		if(!held())
+			arrange();
+		redraw();
+	}
+	while(nreport > 0)
+		free(reports[--nreport]);
+}
+
+/*
+ * On the way out libdraw stops its processes through /proc.
+ * That has to be this machine's, not an imported one, where
+ * the same numbers are other processes.
+ */
+void
+ownproc(void)
+{
+	bind("#p", "/proc", MREPL);
+}
+
 void
 usage(void)
 {
@@ -1434,7 +1632,8 @@ main(int argc, char **argv)
 {
 	Event e;
 	double secs;
-	ulong timer;
+	ulong proc;
+	int fd;
 
 	ARGBEGIN{
 	case 'T':
@@ -1449,17 +1648,18 @@ main(int argc, char **argv)
 	if(argc != 0)
 		usage();
 
+	rfork(RFNAMEG);
+	fd = startreader();
 	if(initdraw(nil, nil, "top") < 0)
 		sysfatal("initdraw: %r");
 	einit(Emouse|Ekeyboard);
-	timer = etimer(0, sleeptime);
+	atexit(ownproc);		/* runs before libdraw's */
+	proc = estart(0, fd, Reportlen);
 
-	sample();
-	arrange();
 	layout();
 	redraw();
 	for(;;){
-		switch(eread(Emouse|Ekeyboard|timer, &e)){
+		switch(eread(Emouse|Ekeyboard|proc, &e)){
 		case Emouse:
 			domouse(e.mouse);
 			break;
@@ -1467,14 +1667,10 @@ main(int argc, char **argv)
 			type(e.kbdc);
 			break;
 		default:
-			if(selected){
-				nmissed++;
-				break;
-			}
-			sample();
-			if(!held())
-				arrange();
-			redraw();
+			if(e.n <= 0)
+				sysfatal("the reader of /proc is gone");
+			e.data[e.n] = 0;
+			input((char*)e.data);
 			break;
 		}
 	}

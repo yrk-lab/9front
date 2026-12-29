@@ -63,8 +63,9 @@ The arrow and page keys, the wheel and the scroll bar scroll.
 exits.
 .PP
 Button 1 on a heading sorts by it.
-On a row it opens it to show the processes, each with its process id
-and state, or closes it again.
+On a row it opens it to show the processes, each with its own cpu,
+last minute, size, process id and state, or closes it again.
+A process that is gone leaves its last minute to its parent.
 .PP
 Text is selected by sweeping it with button 1,
 or a word or number by a double click.
@@ -99,7 +100,7 @@ files,
 which also works for those that catch notes.
 .TP
 .B files
-plumb the list of open files to an editor.
+show the list of open files in an editor.
 .TP
 .B acid
 start
@@ -109,6 +110,18 @@ on the process in a new window.
 .B exit
 leave
 .IR top .
+.PP
+.I Top
+shows the machine whose
+.B /proc
+it sees, which may be one imported from another; its verbs work there too.
+.SH EXAMPLES
+See what another machine is doing.
+.IP
+.EX
+rimport mach /proc
+top
+.EE
 .SH FILES
 .TF /proc/*/status
 .TP
