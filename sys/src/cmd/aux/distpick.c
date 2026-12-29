@@ -176,6 +176,7 @@ Channel	*done;			/* Job*, from it */
 Image	*facecol[Ncolour];
 Image	*backdrop;		/* what is behind it all, a column of the window */
 Image	*dimtext;
+Image	*highlight;		/* behind selected text */
 Image	*scrollback;		/* the scroll bar's part of it */
 Image	*faded;			/* the mask for a face still to come */
 Font	*bigfont;		/* for the letters of one without a face */
@@ -425,9 +426,28 @@ themergb(int role, uchar *rgb)
 	rgb[2] = c[0];
 }
 
+/* the colour part of the way from one of the theme's to another */
+Image*
+between(int from, int to, double part)
+{
+	Image *i;
+	uchar a[3], b[3], c[3];
+	int k;
+
+	i = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, DNofill);
+	if(i == nil)
+		sysfatal("allocimage: %r");
+	themergb(from, a);
+	themergb(to, b);
+	for(k = 0; k < 3; k++)
+		c[2-k] = a[k]*(1-part) + b[k]*part + 0.5;
+	loadimage(i, i->r, c, sizeof c);
+	return i;
+}
+
 /*
- * The background goes from the theme's at the top to the colour of its
- * outlines at the bottom, slowest at both ends.  It is a column of the
+ * The background goes from the theme's at the top towards another of its
+ * colours at the bottom, slowest at both ends.  It is a column of the
  * window's height, repeated, with the screen's coordinates.
  */
 void
@@ -435,7 +455,7 @@ makeback(void)
 {
 	Rectangle r;
 	uchar top[3], low[3], c[3];
-	double t;
+	double t, most;
 	int i, y, h;
 
 	freeimage(backdrop);
@@ -447,28 +467,25 @@ makeback(void)
 	if(backdrop == nil || scrollback == nil)
 		sysfatal("allocimage: %r");
 	themergb(DBack, top);
-	if(isdark())
-		themergb(DOutlinelo, low);
-	else
-		themergb(DOutline, low);
+	most = 1;
+	themergb(DOutline, low);
+	if(isdark()){
+		most = 0.85;
+		themergb(DSelect, low);
+	}
 	for(y = 0; y < h; y++){
 		t = (double)y/h;
-		t = t*t*(3 - 2*t);
+		t = most*t*t*(3 - 2*t);
 		for(i = 0; i < 3; i++)
 			c[2-i] = top[i]*(1-t) + low[i]*t + 0.5;
 		r = Rect(0, backdrop->r.min.y + y, 1, backdrop->r.min.y + y + 1);
 		loadimage(backdrop, r, c, sizeof c);
 	}
-	/* the theme's dim text would be too dim on it */
-	themergb(DText, top);
-	themergb(DTextdim, low);
+	/* the theme's own would be too faint on it */
 	freeimage(dimtext);
-	dimtext = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, DNofill);
-	if(dimtext == nil)
-		sysfatal("allocimage: %r");
-	for(i = 0; i < 3; i++)
-		c[2-i] = (top[i] + low[i])/2;
-	loadimage(dimtext, dimtext->r, c, sizeof c);
+	dimtext = between(DTextdim, DText, 0.5);
+	freeimage(highlight);
+	highlight = between(DSelect, DText, 0.2);
 
 	/* the scroll bar takes its background from the image's 0,0 */
 	draw(scrollback, scrollback->r, backdrop, nil, scrollr.min);
@@ -1033,7 +1050,7 @@ showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
 	Image *cols[NCOL];
 
 	cols[BACK] = backdrop;
-	cols[HIGH] = colour(DSelect);
+	cols[HIGH] = highlight;
 	cols[BORD] = colour(DBorder);
 	cols[TEXT] = col;
 	cols[HTEXT] = colour(DText);
@@ -2027,7 +2044,7 @@ drawquery(Rectangle r)
 	ulong n;
 
 	cols[BACK] = backdrop;
-	cols[HIGH] = colour(DSelect);
+	cols[HIGH] = highlight;
 	cols[BORD] = colour(DBorder);
 	cols[TEXT] = colour(DText);
 	cols[HTEXT] = colour(DText);
