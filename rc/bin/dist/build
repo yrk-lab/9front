@@ -11,7 +11,7 @@ fn build {
 	getsource $d
 
 	log=$keep/log
-	mkdir -p $w/tmp/src $w/root/$places $w/empty $w/system
+	mkdir -p $w/tmp/src $w/tmp/bin/$objtype $w/root/$places $w/empty $w/system
 	dircp $w/src $w/tmp/src
 	$lib/without srvfs -R dist.$pid $rootdir/. || die srvfs
 	mount -c /srv/dist.$pid $w/system || die mount
@@ -28,7 +28,8 @@ fn build {
 }
 
 # mk install, with the system read only and nothing else of the machine.
-# What it writes in a place for programs lands in $w/root.
+# What it writes in a place for programs, or in the bin of its home,
+# lands in $w/root.
 fn closed {
 	rfork ne
 	for(i in 386 amd64 arm arm64 acme lib rc sys)
@@ -45,6 +46,7 @@ fn closed {
 	for(i in usr srv proc net mnt root dist mail cron cfg adm)
 		if(test -d /$i)
 			bind $w/empty /$i
+	bind -c $w/root/$objtype/bin $w/tmp/bin/$objtype
 	bind -c $w/tmp /tmp || exit bind
 	bind /usr /n
 	chdev -r MsIla

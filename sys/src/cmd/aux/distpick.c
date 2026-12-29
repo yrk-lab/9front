@@ -961,6 +961,19 @@ showfiles(Prog *p)
 	free(file);
 }
 
+/* does the system itself have a command of p's name?  dist won't replace that */
+int
+taken(Prog *p)
+{
+	char *file;
+	int has;
+
+	file = smprint("/%s/bin/%s", getenv("cputype"), p->name);
+	has = access(file, AEXIST) == 0;
+	free(file);
+	return has;
+}
+
 /* what can be done with p now */
 int
 can(Prog *p, int verb)
@@ -978,7 +991,7 @@ can(Prog *p, int verb)
 		return cmd != nil;
 	case Pull:
 	case Build:
-		if(!may || p->soon || p->inbin || p->build != (verb == Build))
+		if(!may || p->soon || p->inbin && taken(p) || p->build != (verb == Build))
 			return 0;
 		return p->indexed && strcmp(p->state, "here") != 0 && strcmp(p->state, "edited") != 0;
 	case Diff:
@@ -1119,6 +1132,9 @@ fromwhere(Fmt *f, Prog *p)
 	if(s != nil){
 		s += 3;
 		n = strcspn(s, "/:");
+	}else if((s = strchr(p->from, '@')) != nil){
+		s++;
+		n = strcspn(s, ":");
 	}else{
 		s = p->from;
 		n = strlen(s);

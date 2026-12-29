@@ -101,7 +101,11 @@ until the next pull, since it may be running.
 fetches a program's source, runs
 .B "mk install"
 and installs what that wrote.
-The build sees the system read-only, and no network, keys or home directory.
+The build sees the system read-only, and no network, keys or home directory;
+commands it writes to
+.B $home/bin/$objtype
+are installed as if written to
+.BR /$objtype/bin .
 .PP
 .I Rm
 removes programs, except for files edited here.

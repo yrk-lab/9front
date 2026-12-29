@@ -146,6 +146,14 @@ echo build . >>$index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
 
+mkdir -p $t/homely
+echo 'install:V:
+	cp /bin/echo $home/bin/$objtype/homely' >$t/homely/mkfile
+release homely 1
+echo build . >>$index/homely/source
+expect 'build for the home directory' '' dist/build homely
+expect 'its command' hello /n/soft/$objtype/bin/homely hello
+
 mkdir -p $t/hdr
 echo 'install:V:
 	mkdir -p /sys/include/hdr /$objtype/lib/hdr

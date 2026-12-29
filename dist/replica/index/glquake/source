@@ -1,4 +1,6 @@
-soon
+git git@github.com:yrk-lab/glquake9 6513c4515e444e98acf37b86b4b4f5d78037314d
+build .
+release 2026.12.28
 licence GPL-2.0+
 title GLQuake
 about first-person shooter
