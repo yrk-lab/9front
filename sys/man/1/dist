@@ -132,6 +132,12 @@ source to be built, by the mkfile in
 .BI licence " text"
 .TP
 .BI about " text"
+.TP
+.BI home " url"
+the program's home page
+.TP
+.BI bugs " address"
+where to report them: a web page or a mail address
 .PD
 .SS "The window"
 .I Pick
@@ -149,9 +155,15 @@ A face is the image
 48 pixels square, beside
 .BR source ,
 or else the program's first letter.
-Below the wall are the details of the current program,
+Below the wall are a picture and the details of the current program,
 .I name
 at the start, and what the last command said about it.
+The picture is the image
+.B picture
+beside
+.BR source ,
+scaled to fit;
+without one it is made from the face.
 .PP
 Typing narrows the wall to the programs with all the words typed in their
 name or in what they are; Esc clears them.
@@ -178,6 +190,7 @@ to the editor.
 Commands run one after another, while the window stays usable.
 Text selected in the details can be snarfed, plumbed, or looked for on the
 wall with button 2.
+Button 3 on an address there plumbs it.
 .SS "The place"
 .I Init
 makes the tree's directories in

@@ -3,3 +3,5 @@ build .
 release 2026.12.23
 licence GPL-2.0-or-later
 about remote desktop client
+home https://github.com/yrk-lab/rd
+bugs https://github.com/yrk-lab/rd/issues
