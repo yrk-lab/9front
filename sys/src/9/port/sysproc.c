@@ -1291,7 +1291,7 @@ static int
 tsemacquire(Segment *s, long *addr, ulong ms)
 {
 	int timedout, acquired;
-	ulong t;
+	vlong now, end;
 	Sema phore;
 
 	if(canacquire(addr))
@@ -1299,6 +1299,8 @@ tsemacquire(Segment *s, long *addr, ulong ms)
 	if(ms == 0)
 		return 0;
 	timedout = 0;
+	todget(nil, nil, nil, &now);
+	end = now + MS2NS(ms);
 	semqueue(s, addr, &phore);
 	if(acquired = !waserror()){
 		for(;;){
@@ -1306,14 +1308,13 @@ tsemacquire(Segment *s, long *addr, ulong ms)
 			coherence();
 			if(canacquire(addr))
 				break;
-			t = MACHP(0)->ticks;
 			tsleep(&phore, semawoke, &phore, ms);
-			t = TK2MS(MACHP(0)->ticks - t);
-			if(t >= ms){
+			todget(nil, nil, nil, &now);
+			if(now >= end){
 				timedout = 1;
 				break;
 			}
-			ms -= t;
+			ms = (end - now + MS2NS(1)-1) / MS2NS(1);
 		}
 		poperror();
 	}
