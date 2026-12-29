@@ -1170,7 +1170,7 @@ shortlabel(char *s)
 	return estrdup(buf);
 }
 
-/* the windows the button 3 menu lists: hidden ones of this desktop, then covered ones */
+/* the windows the button 3 menu lists: hidden ones, this desktop's first, then covered ones */
 static Window	*menuw[Maxwin];
 static int	nmenuhidden;
 
@@ -1194,9 +1194,7 @@ menuwith(int but)
 	Window *w;
 
 	n = 0;
-	for(i=0; i<nhidden && n<nelem(menuw); i++)
-		if(hidden[i]->desk == curdesk && onmon(hidden[i]) && !hidden[i]->deskaway)
-			menuw[n++] = hidden[i];
+	n = hiddenwins(menuw, nelem(menuw));
 	nmenuhidden = n;
 	for(i=0; i<nwindow && n<nelem(menuw); i++){
 		w = window[i];

@@ -1234,6 +1234,29 @@ themeswitch(void)
 }
 
 /*
+ * the windows hidden by Hide or the bar on this monitor, not those
+ * of a desktop not shown: the desktop's own first, then the others',
+ * so one hidden on another desktop is found too; how many
+ */
+int
+hiddenwins(Window **v, int max)
+{
+	int i, k, pass;
+	Window *w;
+
+	k = 0;
+	for(pass=0; pass<2; pass++)
+		for(i=0; i<nhidden && k<max; i++){
+			w = hidden[i];
+			if(w->deleted || w == wkeyboard || !onmon(w) || w->deskaway)
+				continue;
+			if((w->desk == curdesk) == (pass == 0))
+				v[k++] = w;
+		}
+	return k;
+}
+
+/*
  * the tiles' button 2 menu, a menu like button 3's: the desktop's
  * windows, top first, then the hidden ones; it opens at the mouse
  * with the last one chosen under it
@@ -1258,11 +1281,9 @@ windowlist(Mousectl *mc)
 		listw[k] = v[i];
 		liststr[k++] = shortlabel(v[i]->label);
 	}
-	for(i=0; i<nhidden && k<Maxwin; i++)
-		if(hidden[i]->desk == curdesk && onmon(hidden[i]) && !hidden[i]->deskaway && hidden[i] != wkeyboard){
-			listw[k] = hidden[i];
-			liststr[k++] = shortlabel(hidden[i]->label);
-		}
+	k += hiddenwins(listw+k, Maxwin-k);
+	for(i=n; i<k; i++)
+		liststr[i] = shortlabel(listw[i]->label);
 	liststr[k] = nil;
 	if(k == 0)
 		return;
