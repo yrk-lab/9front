@@ -685,9 +685,18 @@ minirect(Rectangle m, Rectangle r)
 static Image	*dimmask;	/* leaves 60% of what is under it */
 static Image	*edgemask;	/* lets 55% through */
 
-/* the label being edited, if editing */
+/*
+ * the label being edited, if editing: its text in a frame on the
+ * bar, selected, ticked and snarfed as in a window
+ */
+enum { Maxlabel = 256 };
 static int	editing;
-static char	editbuf[256];
+static Rune	editr[Maxlabel];
+static int	nedit;
+static uint	eq0, eq1;
+static Frame	editf;
+static Rectangle	editrect;
+static void	editdraw(void);
 
 /*
  * desktop d in little: its windows, its current one lit; a fullscreen
@@ -997,8 +1006,8 @@ drawbar(void)
 		/* a chip, lit as the current window is */
 		f = barband(x-4, labelr.max.x);
 		contourg(bar, f, Dy(f)/4, role[DBackalt], Gcur);
-		p = string(bar, Pt(x, bartexty()), role[DText], ZP, font, editbuf);
-		draw(bar, Rect(p.x+1, p.y, p.x+2, p.y+font->height), role[DText], nil, ZP);
+		editrect = Rect(x, bartexty(), labelr.max.x-8, bartexty()+font->height);
+		editdraw();
 		return;
 	}
 	if(input == nil || input->deleted || input->label == nil)
@@ -1072,25 +1081,192 @@ barclick(Mouse *m)
 	return 1;
 }
 
+/* the label's frame drawn anew on the bar, its selection or tick shown */
+static void
+editdraw(void)
+{
+	Image *c[NCOL];
+
+	if(!editing)
+		return;
+	memmove(c, cols, sizeof c);
+	c[BACK] = role[DBackalt];
+	c[TEXT] = role[DText];
+	if(editf.font != nil)
+		frclear(&editf, 0);
+	editf.tickstyle = Lit;
+	frinit(&editf, editrect, font, bar, c);
+	frinsert(&editf, editr, editr+nedit, 0);
+	if(eq0 > editf.nchars)
+		eq0 = editf.nchars;
+	if(eq1 > editf.nchars)
+		eq1 = editf.nchars;
+	frdrawsel(&editf, frptofchar(&editf, eq0), eq0, eq1, 1);
+	editf.p0 = eq0;
+	editf.p1 = eq1;
+}
+
+/* runes q0 to q1 of the label replaced by n of r, then selected so */
+static void
+editreplace(uint q0, uint q1, Rune *r, int n, int sel)
+{
+	if(nedit-(int)(q1-q0)+n > Maxlabel)
+		n = Maxlabel - (nedit-(q1-q0));
+	if(n < 0)
+		n = 0;
+	runemove(editr+q0+n, editr+q1, nedit-q1);
+	runemove(editr+q0, r, n);
+	nedit += n - (q1-q0);
+	eq0 = sel? q0 : q0+n;
+	eq1 = q0+n;
+}
+
+static void
+editsnarf(void)
+{
+	if(eq1 == eq0)
+		return;
+	nsnarf = eq1-eq0;
+	snarf = runerealloc(snarf, nsnarf);
+	snarfversion++;
+	runemove(snarf, editr+eq0, nsnarf);
+	putsnarf();
+}
+
+static void
+editpaste(void)
+{
+	getsnarf();
+	if(nsnarf == 0)
+		return;
+	editreplace(eq0, eq1, snarf, nsnarf, 1);
+}
+
+static char *editmenustr[] = { "cut", "paste", "snarf", nil };
+static Menu editmenu = { editmenustr };
+
+/* a button down in the label: select with 1, chords and menu as in a window */
+static void
+editmouse(void)
+{
+	int b;
+
+	if(mouse->buttons & 1){
+		frselect(&editf, mousectl);
+		eq0 = editf.p0;
+		eq1 = editf.p1;
+		/* chords: 2 cuts, 3 pastes, as in a window */
+		while(mouse->buttons){
+			b = mouse->buttons;
+			if(b & 2){
+				editsnarf();
+				editreplace(eq0, eq1, nil, 0, 0);
+			}else if(b & 4)
+				editpaste();
+			else{
+				readmouse(mousectl);
+				continue;
+			}
+			drawbar();
+			flushimage(display, 1);
+			while(mouse->buttons == b)
+				readmouse(mousectl);
+		}
+		return;
+	}
+	if(mouse->buttons & 2){
+		switch(rmenuhit(2, mousectl, &editmenu, wscreen, 0)){
+		case 0:
+			editsnarf();
+			editreplace(eq0, eq1, nil, 0, 0);
+			break;
+		case 1:
+			editpaste();
+			break;
+		case 2:
+			editsnarf();
+			break;
+		}
+	}
+	while(mouse->buttons)
+		readmouse(mousectl);
+}
+
+/* a key typed into the label; 0 when it is done */
+static int
+editkey(Rune r)
+{
+	uint q;
+
+	switch(r){
+	case '\n':
+	case Kesc:
+		return 0;
+	case Kleft:
+		if(eq0 > 0)
+			eq0--;
+		eq1 = eq0;
+		break;
+	case Kright:
+		if(eq1 < nedit)
+			eq1++;
+		eq0 = eq1;
+		break;
+	case Khome:
+	case 0x01:	/* ^A */
+		eq0 = eq1 = 0;
+		break;
+	case Kend:
+	case 0x05:	/* ^E */
+		eq0 = eq1 = nedit;
+		break;
+	case Kbs:
+		if(eq0 == eq1 && eq0 > 0)
+			eq0--;
+		editreplace(eq0, eq1, nil, 0, 0);
+		break;
+	case 0x15:	/* ^U: to the start */
+		editreplace(0, eq0, nil, 0, 0);
+		break;
+	case 0x17:	/* ^W: the word before */
+		q = eq0;
+		while(q > 0 && !isalpharune(editr[q-1]) && !isdigitrune(editr[q-1]))
+			q--;
+		while(q > 0 && (isalpharune(editr[q-1]) || isdigitrune(editr[q-1])))
+			q--;
+		editreplace(q, eq1, nil, 0, 0);
+		break;
+	default:
+		if(r >= ' ' && r < KF)
+			editreplace(eq0, eq1, &r, 1, 0);
+		break;
+	}
+	return 1;
+}
+
 /*
- * edit the current window's label in place: Return, Esc or a
- * click elsewhere keeps it
+ * edit the current window's label in place, as text in a window:
+ * button 1 selects, button 2 cuts, pastes and snarfs, and the
+ * chords too; Return, Esc or a click off the label keeps it
  */
 void
 labeledit(Rectangle)
 {
 	Window *w;
 	Channel *k;
-	char *s;
+	char *s, *t;
 	Rune r;
-	int n;
 	Alt alts[3];
 
 	w = input;
 	if(w == nil || w->deleted)
 		return;
 	incref(w);
-	snprint(editbuf, sizeof editbuf, "%s", w->label);
+	nedit = 0;
+	for(t=w->label; t!=nil && *t && nedit<Maxlabel; nedit++)
+		t += chartorune(&editr[nedit], t);
+	eq0 = eq1 = nedit;	/* the tick at the end, as before */
+	memset(&editf, 0, sizeof editf);
 	editing = 1;
 	k = chancreate(sizeof(char*), 16);
 	kbdgrab = k;
@@ -1107,29 +1283,20 @@ labeledit(Rectangle)
 	alts[2].op = CHANEND;
 	for(;;){
 		if(alt(alts) == 0){
-			if(mouse->buttons)
+			if(mouse->buttons == 0)
+				continue;
+			if(!ptinrect(mouse->xy, editrect))
 				break;
-			continue;
-		}
-		if(*s != 'c'){
+			editmouse();
+		}else{
+			if(*s != 'c'){
+				free(s);
+				continue;
+			}
+			chartorune(&r, s+1);
 			free(s);
-			continue;
-		}
-		chartorune(&r, s+1);
-		free(s);
-		if(r == '\n' || r == Kesc)
-			break;
-		n = strlen(editbuf);
-		if(r == Kbs){
-			/* back over one rune */
-			if(n > 0)
-				n--;
-			while(n > 0 && (editbuf[n]&0xC0) == 0x80)
-				n--;
-			editbuf[n] = 0;
-		}else if(r >= ' ' && r < KF && n+UTFmax < sizeof editbuf){
-			n += runetochar(editbuf+n, &r);
-			editbuf[n] = 0;
+			if(!editkey(r))
+				break;
 		}
 		drawbar();
 		flushimage(display, 1);
@@ -1139,9 +1306,12 @@ labeledit(Rectangle)
 		free(s);
 	chanfree(k);
 	editing = 0;
+	if(editf.font != nil)
+		frclear(&editf, 1);
+	memset(&editf, 0, sizeof editf);
 	if(!w->deleted){
 		free(w->label);
-		w->label = estrdup(editbuf);
+		w->label = smprint("%.*S", nedit, editr);
 	}
 	wclose(w);
 	drawbar();

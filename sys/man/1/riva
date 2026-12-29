@@ -408,8 +408,16 @@ or
 .B outline
 says which, whatever the screen.
 .PP
-Button 1 on the label in the bar edits it in place.
-Return, Escape or a click elsewhere ends the edit and keeps it.
+Button 1 on the label in the bar edits it in place, as text in a
+window: the tick is a window's, button 1 selects, button 2 is a menu of
+.BR cut ,
+.B paste
+and
+.BR snarf ,
+and with button 1 held, button 2 cuts and button 3 pastes.
+The arrows, Home, End, control-A, -E, -U and -W move and erase as
+in a window.
+Return, Escape or a click off the label ends the edit and keeps it.
 Button 1 on the sun and moon switches between the dark and light
 theme while running.
 .PP
