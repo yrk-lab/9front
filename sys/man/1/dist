@@ -144,7 +144,9 @@ gives it, or
 if it has to be built.
 A face is the image
 .B face
-beside
+(see
+.IR image (6)),
+48 pixels square, beside
 .BR source ,
 or else the program's first letter.
 Below the wall are the details of the current program,
