@@ -1,0 +1,3 @@
+#!/bin/rc
+# a window to find, install and run programs from outside
+exec aux/distpick $*

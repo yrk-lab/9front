@@ -1,0 +1,1334 @@
+/*
+ * The window of dist(1): programs from outside as a wall of faces.
+ * It reads the descriptions itself and leaves the rest to the
+ * dist commands, which a process of its own runs one at a time.
+ */
+#include <u.h>
+#include <libc.h>
+#include <bio.h>
+#include <thread.h>
+#include <draw.h>
+#include <mouse.h>
+#include <keyboard.h>
+#include <frame.h>
+#include <plumb.h>
+
+#define	Rec	"/dist/replica"
+#define	Index	Rec "/index"
+#define	Soft	"/n/soft"
+
+typedef struct Prog	Prog;
+typedef struct Job	Job;
+typedef struct Exec	Exec;
+
+enum
+{
+	Nsearch	= 64,
+	Ncolour	= 8,
+	Pad	= 4,
+	Facesize	= 48,
+	Scrollwid	= 12,
+	Detaillines	= 8,
+	Dblms	= 500,		/* between the clicks of a double click */
+	Stack	= 32*1024,
+};
+
+/* one program */
+struct Prog
+{
+	char	*name;
+	char	*about;
+	char	*licence;
+	char	*release;	/* in the index */
+	char	*from;		/* where its source is */
+	int	build;		/* source only */
+	int	indexed;
+	char	*here;		/* the installed release */
+	char	*state;		/* as dist/ls says; "" when not installed */
+	char	*doing;		/* what waits or runs for it, or nil */
+	char	*said;		/* by the last command */
+	Image	*face;
+	Rectangle	r;	/* on the wall, when shown */
+	int	shown;
+};
+
+/* a dist command for the runner, and what came of it */
+struct Job
+{
+	Prog	*p;		/* nil for ls */
+	char	*verb;
+	char	*text;
+};
+
+/* for the process that becomes a command */
+struct Exec
+{
+	Channel	*pid;
+	int	in;		/* ends of the pipe it writes to */
+	int	out;
+	char	*argv[3];
+};
+
+/* the words of the menu, always in this order */
+enum
+{
+	Run,
+	Pull,
+	Build,
+	Diff,
+	Remove,
+	Files,
+	Nverb,
+};
+
+struct
+{
+	char	*word;
+	char	*cmd;
+	char	*doing;
+} verbs[Nverb] = {
+	[Run]		"run",		nil,	nil,
+	[Pull]		"pull",		"pull",	"pulling",
+	[Build]		"build",	"build",	"building",
+	[Diff]		"diff",		"diff",	"comparing",
+	[Remove]	"remove",	"rm",	"removing",
+	[Files]		"files",	nil,	nil,
+};
+
+char *edits[] = {
+	"snarf",
+	"plumb",
+	"look",
+	nil
+};
+Menu editmenu = { edits };
+
+ulong colours[Ncolour] = {
+	0x3B6EA5FF, 0x8A4F7DFF, 0x4C8C4AFF, 0xB0603AFF,
+	0x5C5CA8FF, 0x2F8583FF, 0xA04848FF, 0x7A6A2EFF,
+};
+
+Prog	**progs;
+int	nprog;
+Prog	*current;
+int	picked;			/* current is the user's choice */
+char	search[Nsearch];
+char	*message;		/* what ls had to complain of */
+int	loading;
+
+Mousectl	*mctl;
+Keyboardctl	*kctl;
+Channel	*jobs;			/* Job*, to the runner */
+Channel	*done;			/* Job*, from it */
+
+Image	*facecol[Ncolour];
+Font	*bigfont;
+Rectangle	barr;
+Rectangle	scrollr;
+Rectangle	wallr;
+Rectangle	detailr;
+int	facesize;
+int	cellw;
+int	cellh;
+int	ncol;
+int	nshown;
+int	off;			/* first row shown */
+
+Frame	frame;
+Rune	*detail;		/* the text of the details */
+int	ndetail;
+int	origin;			/* first rune shown */
+
+void*
+emalloc(ulong n)
+{
+	void *v;
+
+	v = mallocz(n, 1);
+	if(v == nil)
+		sysfatal("malloc: %r");
+	setmalloctag(v, getcallerpc(&n));
+	return v;
+}
+
+char*
+estrdup(char *s)
+{
+	s = strdup(s);
+	if(s == nil)
+		sysfatal("strdup: %r");
+	return s;
+}
+
+void
+setstr(char **p, char *s)
+{
+	s = estrdup(s);
+	free(*p);
+	*p = s;
+}
+
+Image*
+colour(int role)
+{
+	return display->theme[role];
+}
+
+/*
+ * programs and their descriptions
+ */
+
+Prog*
+findprog(char *name)
+{
+	int i;
+
+	for(i = 0; i < nprog; i++)
+		if(strcmp(progs[i]->name, name) == 0)
+			return progs[i];
+	return nil;
+}
+
+Prog*
+addprog(char *name)
+{
+	Prog *p;
+
+	p = findprog(name);
+	if(p != nil)
+		return p;
+	p = emalloc(sizeof *p);
+	p->name = estrdup(name);
+	p->about = estrdup("");
+	p->licence = estrdup("");
+	p->release = estrdup("");
+	p->from = estrdup("");
+	p->here = estrdup("");
+	p->state = estrdup("");
+	p->said = estrdup("");
+	progs = realloc(progs, (nprog+1)*sizeof progs[0]);
+	if(progs == nil)
+		sysfatal("realloc: %r");
+	progs[nprog++] = p;
+	return p;
+}
+
+/* a line of a description's source is a keyword and its value */
+void
+readsource(Prog *p, char *dir)
+{
+	char *file, *line, *s, *f[2];
+	Biobuf *b;
+	int n;
+
+	file = smprint("%s/%s/source", dir, p->name);
+	b = Bopen(file, OREAD);
+	free(file);
+	if(b == nil)
+		return;
+	p->build = 0;
+	while((line = Brdstr(b, '\n', 1)) != nil){
+		n = getfields(line, f, 2, 1, " \t");
+		if(n > 0 && strcmp(f[0], "build") == 0)
+			p->build = 1;
+		if(n == 2){
+			if(strcmp(f[0], "about") == 0)
+				setstr(&p->about, f[1]);
+			else if(strcmp(f[0], "licence") == 0)
+				setstr(&p->licence, f[1]);
+			else if(strcmp(f[0], "release") == 0)
+				setstr(&p->release, f[1]);
+			else if(strcmp(f[0], "tgz") == 0 || strcmp(f[0], "git") == 0){
+				/* without the hash */
+				s = strpbrk(f[1], " \t");
+				if(s != nil)
+					*s = 0;
+				setstr(&p->from, f[1]);
+			}
+		}
+		free(line);
+	}
+	Bterm(b);
+}
+
+/* its own picture, or nil */
+Image*
+readface(char *name)
+{
+	char *file;
+	Image *i;
+	int fd;
+
+	file = smprint(Index "/%s/face", name);
+	fd = open(file, OREAD);
+	free(file);
+	if(fd < 0)
+		return nil;
+	i = readimage(display, fd, 0);
+	close(fd);
+	return i;
+}
+
+void
+readdescriptions(void)
+{
+	Dir *d;
+	Prog *p;
+	int fd, i, n;
+
+	fd = open(Index, OREAD);
+	if(fd < 0)
+		return;
+	n = dirreadall(fd, &d);
+	close(fd);
+	for(i = 0; i < n; i++){
+		if((d[i].mode & DMDIR) == 0)
+			continue;
+		p = addprog(d[i].name);
+		p->indexed = 1;
+		readsource(p, Index);
+		if(p->face == nil)
+			p->face = readface(p->name);
+	}
+	if(n > 0)
+		free(d);
+}
+
+int
+installed(Prog *p)
+{
+	return p->state[0] != 0;
+}
+
+int
+newer(Prog *p)
+{
+	return strcmp(p->state, "newer") == 0;
+}
+
+/* installed ones first, of those the ones with a newer release, then by name */
+int
+progcmp(void *a, void *b)
+{
+	Prog *p, *q;
+
+	p = *(Prog**)a;
+	q = *(Prog**)b;
+	if(installed(p) != installed(q))
+		return installed(q) - installed(p);
+	if(newer(p) != newer(q))
+		return newer(q) - newer(p);
+	return strcmp(p->name, q->name);
+}
+
+/* does it have every word of the search in its name or in what it is? */
+int
+matches(Prog *p)
+{
+	char buf[Nsearch], *f[16];
+	int i, n;
+
+	strecpy(buf, buf+sizeof buf, search);
+	n = tokenize(buf, f, nelem(f));
+	for(i = 0; i < n; i++)
+		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->about, f[i]) == nil)
+			return 0;
+	return 1;
+}
+
+/* choose what is shown; keep the program the user picked if it still is */
+void
+choose(void)
+{
+	Prog *first;
+	int i;
+
+	first = nil;
+	nshown = 0;
+	for(i = 0; i < nprog; i++){
+		progs[i]->shown = matches(progs[i]);
+		if(!progs[i]->shown)
+			continue;
+		if(first == nil)
+			first = progs[i];
+		nshown++;
+	}
+	if(!picked || current == nil || !current->shown){
+		current = first;
+		picked = 0;
+	}
+}
+
+/* the lines of dist/ls: name, state, releases, what it is */
+void
+takestates(char *text)
+{
+	char *line, *next, *f[4], *s;
+	Prog *p;
+	int i;
+
+	for(i = 0; i < nprog; i++)
+		setstr(&progs[i]->state, "");
+	free(message);
+	message = nil;
+	for(line = text; line != nil && *line != 0; line = next){
+		next = strchr(line, '\n');
+		if(next != nil)
+			*next++ = 0;
+		if(getfields(line, f, 4, 0, "\t") != 4){
+			if(message == nil)
+				message = estrdup(line);
+			continue;
+		}
+		p = addprog(f[0]);
+		if(!p->indexed)
+			readsource(p, Rec);
+		setstr(&p->state, f[1]);
+		s = strchr(f[2], ' ');
+		if(s != nil)
+			*s = 0;
+		setstr(&p->here, f[2]);
+	}
+	qsort(progs, nprog, sizeof progs[0], progcmp);
+}
+
+/*
+ * The commands that p installed: names of files in the
+ * directories bound to /bin.  Returns the one to run.
+ */
+char*
+commands(Prog *p, char *all, int nall)
+{
+	char *file, *line, *f[2], *s, *bin, *e, *best;
+	Biobuf *b;
+
+	all[0] = 0;
+	e = all;
+	best = nil;
+	file = smprint(Rec "/%s/db", p->name);
+	b = Bopen(file, OREAD);
+	free(file);
+	if(b == nil)
+		return nil;
+	bin = smprint("%s/bin/", getenv("cputype"));
+	while((line = Brdstr(b, '\n', 1)) != nil){
+		if(getfields(line, f, 2, 1, " \t") == 2){
+			s = nil;
+			if(strncmp(f[0], bin, strlen(bin)) == 0)
+				s = f[0] + strlen(bin);
+			else if(strncmp(f[0], "rc/bin/", 7) == 0)
+				s = f[0] + 7;
+			if(s != nil && *s != 0){
+				e = seprint(e, all+nall, " %s", s);
+				if(best == nil || strcmp(s, p->name) == 0){
+					free(best);
+					best = estrdup(s);
+				}
+			}
+		}
+		free(line);
+	}
+	free(bin);
+	Bterm(b);
+	return best;
+}
+
+/*
+ * running commands
+ */
+
+void
+execproc(void *v)
+{
+	Exec *e;
+
+	e = v;
+	rfork(RFFDG);
+	close(0);
+	open("/dev/null", OREAD);
+	dup(e->out, 1);
+	dup(e->out, 2);
+	close(e->out);
+	close(e->in);
+	procexec(e->pid, e->argv[0], e->argv);
+	threadexits("exec");
+}
+
+/* what dist/cmd prints */
+char*
+capture(char *cmd, char *name)
+{
+	char *s, *path;
+	Exec e;
+	int p[2], n, len;
+
+	if(pipe(p) < 0)
+		return smprint("pipe: %r\n");
+	path = smprint("/bin/dist/%s", cmd);
+	e.in = p[0];
+	e.out = p[1];
+	e.argv[0] = path;
+	e.argv[1] = name;
+	e.argv[2] = nil;
+	e.pid = chancreate(sizeof(ulong), 0);
+	proccreate(execproc, &e, Stack);
+	recvul(e.pid);
+	chanfree(e.pid);
+	close(p[1]);
+
+	s = nil;
+	len = 0;
+	do{
+		s = realloc(s, len+1024+1);
+		if(s == nil)
+			sysfatal("realloc: %r");
+		n = read(p[0], s+len, 1024);
+		if(n > 0)
+			len += n;
+	}while(n > 0);
+	s[len] = 0;
+	close(p[0]);
+	free(path);
+	return s;
+}
+
+void
+runner(void*)
+{
+	Job *j;
+
+	threadsetname("runner");
+	for(;;){
+		j = recvp(jobs);
+		if(j->p == nil)
+			j->text = capture("ls", nil);
+		else
+			j->text = capture(j->verb, j->p->name);
+		sendp(done, j);
+	}
+}
+
+void
+ask(Prog *p, int verb)
+{
+	Job *j;
+
+	j = emalloc(sizeof *j);
+	j->p = p;
+	if(p != nil)
+		j->verb = verbs[verb].cmd;
+	if(nbsendp(jobs, j) == 0){
+		free(j);
+		return;
+	}
+	if(p == nil)
+		loading++;
+	else{
+		p->doing = verbs[verb].doing;
+		setstr(&p->said, "");
+	}
+}
+
+/* is the draw device's name in the program? */
+int
+isgraphical(char *cmd)
+{
+	static char want[] = "/draw/new";
+	char *file;
+	Biobuf *b;
+	int c, n, yes;
+
+	file = smprint("/bin/%s", cmd);
+	b = Bopen(file, OREAD);
+	free(file);
+	if(b == nil)
+		return 0;
+	yes = 0;
+	n = 0;
+	while(!yes && (c = Bgetc(b)) >= 0){
+		if(c != want[n])
+			n = 0;
+		if(c == want[n])
+			n++;
+		yes = want[n] == 0;
+	}
+	Bterm(b);
+	return yes;
+}
+
+/*
+ * Run it in a new window.  A program that draws has the window
+ * to itself, unless it fails: then there is a shell under what
+ * it said.  For any other there is a shell to type its arguments in.
+ */
+void
+runprog(Prog *p)
+{
+	char all[1024], *cmd, *home;
+	int fd;
+
+	cmd = commands(p, all, sizeof all);
+	if(cmd == nil)
+		return;
+	fd = open("/dev/wctl", OWRITE);
+	if(fd < 0){
+		free(p->said);
+		p->said = smprint("no new window: %r\n");
+		free(cmd);
+		return;
+	}
+	home = getenv("home");
+	if(isgraphical(cmd))
+		fprint(fd, "new -cd %s echo -n %s >/dev/label; %s || exec rc -i", home, cmd, cmd);
+	else
+		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; echo %s: %q; exec rc -i",
+			home, cmd, cmd, p->about);
+	free(home);
+	free(cmd);
+	close(fd);
+}
+
+void
+plumb(char *dst, char *text, int n)
+{
+	Plumbmsg m;
+	int fd;
+
+	fd = plumbopen("send", OWRITE);
+	if(fd < 0)
+		return;
+	memset(&m, 0, sizeof m);
+	m.src = "dist";
+	m.dst = dst;
+	m.wdir = Rec;
+	m.type = "text";
+	m.data = text;
+	m.ndata = n;
+	plumbsend(fd, &m);
+	close(fd);
+}
+
+/* the description, in the editor */
+void
+showfiles(Prog *p)
+{
+	char *dir, *file;
+
+	dir = Index;
+	if(!p->indexed)
+		dir = Rec;
+	file = smprint("%s/%s/source", dir, p->name);
+	plumb("edit", file, strlen(file));
+	free(file);
+}
+
+/* what can be done with p now */
+int
+can(Prog *p, int verb)
+{
+	char all[1024], *cmd;
+	int may;
+
+	may = p->doing == nil && !loading && access(Soft "/rc", AWRITE) == 0;
+	switch(verb){
+	case Run:
+		if(!installed(p))
+			return 0;
+		cmd = commands(p, all, sizeof all);
+		free(cmd);
+		return cmd != nil;
+	case Pull:
+	case Build:
+		if(!may || p->build != (verb == Build))
+			return 0;
+		return p->indexed && strcmp(p->state, "here") != 0 && strcmp(p->state, "edited") != 0;
+	case Diff:
+		if(!may)
+			return 0;
+		return newer(p) || strcmp(p->state, "edited") == 0;
+	case Remove:
+		return may && installed(p);
+	}
+	return 1;
+}
+
+void
+act(Prog *p, int verb)
+{
+	switch(verb){
+	case Run:
+		runprog(p);
+		break;
+	case Files:
+		showfiles(p);
+		break;
+	default:
+		ask(p, verb);
+	}
+}
+
+/*
+ * the details
+ */
+
+void
+showframe(void)
+{
+	Rectangle r;
+	int n;
+
+	frclear(&frame, 0);
+	draw(screen, detailr, colour(DBack), nil, ZP);
+	r = insetrect(detailr, Pad);
+	r.min.x += Scrollwid;
+	frinit(&frame, r, font, screen, nil);
+	n = ndetail - origin;
+	if(n > 0)
+		frinsert(&frame, detail+origin, detail+origin+n, 0);
+	frtick(&frame, frptofchar(&frame, frame.p0), 0);
+}
+
+void
+setdetail(void)
+{
+	Fmt f;
+	char all[1024];
+	Prog *p;
+
+	p = current;
+	runefmtstrinit(&f);
+	if(nprog == 0)
+		fmtprint(&f, "There are no descriptions in " Index ".\n");
+	else if(p == nil)
+		fmtprint(&f, "Nothing has these words.\n");
+	else{
+		fmtprint(&f, "%s %s", p->name, installed(p)? p->here: p->release);
+		if(newer(p)){
+			if(strcmp(p->here, p->release) == 0)
+				fmtprint(&f, ", the description has changed");
+			else
+				fmtprint(&f, ", newer: %s", p->release);
+		}
+		fmtprint(&f, "\n%s\n", p->about);
+		fmtprint(&f, "licence %s\n", p->licence);
+		fmtprint(&f, "from %s\n", p->from);
+		if(p->build)
+			fmtprint(&f, "source only, built on this machine\n");
+		free(commands(p, all, sizeof all));
+		if(all[0] != 0)
+			fmtprint(&f, "commands%s\n", all);
+		if(access(Soft "/rc", AEXIST) < 0)
+			fmtprint(&f, "There is no place for programs yet, see dist/init in dist(1).\n");
+		fmtprint(&f, "%s", p->said);
+	}
+	if(message != nil)
+		fmtprint(&f, "%s\n", message);
+	free(detail);
+	detail = runefmtstrflush(&f);
+	if(detail == nil)
+		sysfatal("runefmtstrflush: %r");
+	ndetail = runestrlen(detail);
+	origin = 0;
+}
+
+void
+scrolldetail(int lines)
+{
+	int i;
+
+	i = origin;
+	for(; lines > 0 && frame.nchars+i < ndetail; lines--){
+		while(i < ndetail && detail[i] != '\n')
+			i++;
+		i++;
+	}
+	for(; lines < 0 && i > 0; lines++){
+		i--;
+		while(i > 0 && detail[i-1] != '\n')
+			i--;
+	}
+	if(i == origin)
+		return;
+	origin = i;
+	showframe();
+	flushimage(display, 1);
+}
+
+/* the text selected in the details, as a string */
+char*
+selection(void)
+{
+	return smprint("%.*S", (int)(frame.p1-frame.p0), detail+origin+frame.p0);
+}
+
+void
+selectword(void)
+{
+	Rune *s;
+	ulong p0, p1;
+
+	s = detail + origin;
+	p0 = p1 = frame.p0;
+	while(p0 > 0 && !isspacerune(s[p0-1]))
+		p0--;
+	while(p1 < frame.nchars && !isspacerune(s[p1]))
+		p1++;
+	frdrawsel(&frame, frptofchar(&frame, frame.p0), frame.p0, frame.p1, 0);
+	frame.p0 = p0;
+	frame.p1 = p1;
+	frdrawsel(&frame, frptofchar(&frame, p0), p0, p1, 1);
+}
+
+/*
+ * drawing
+ */
+
+void
+layout(void)
+{
+	Rectangle r;
+	int i, lineht;
+
+	facesize = scalesize(display, Facesize);
+	if(bigfont == nil){
+		bigfont = openfont(display, "/mnt/font/Go-Bold/24a/font");
+		if(bigfont == nil)
+			bigfont = openfont(display, "/lib/font/bit/lucidasans/boldunicode.13.font");
+		if(bigfont == nil)
+			bigfont = font;
+	}
+	for(i = 0; i < Ncolour; i++)
+		if(facecol[i] == nil)
+			facecol[i] = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, colours[i]);
+
+	r = screen->r;
+	lineht = font->height + 2*Pad;
+	barr = r;
+	barr.max.y = barr.min.y + lineht;
+	detailr = r;
+	detailr.min.y = r.max.y - Detaillines*font->height - 2*Pad;
+	if(detailr.min.y < r.min.y + Dy(r)/2)
+		detailr.min.y = r.min.y + Dy(r)/2;
+	scrollr = r;
+	scrollr.min.y = barr.max.y;
+	scrollr.max.y = detailr.min.y;
+	scrollr.max.x = r.min.x + Scrollwid;
+	wallr = scrollr;
+	wallr.min.x = scrollr.max.x;
+	wallr.max.x = r.max.x;
+
+	cellw = 12*stringwidth(font, "0");
+	if(cellw < facesize + 2*Pad)
+		cellw = facesize + 2*Pad;
+	cellh = facesize + 2*font->height + 3*Pad;
+	ncol = Dx(wallr)/cellw;
+	if(ncol < 1)
+		ncol = 1;
+}
+
+int
+wallrows(void)
+{
+	int n;
+
+	n = Dy(wallr)/cellh;
+	if(n < 1)
+		n = 1;
+	return n;
+}
+
+void
+centre(Rectangle r, int y, Font *f, Image *col, char *s)
+{
+	int w;
+
+	w = stringwidth(f, s);
+	if(w > Dx(r))
+		w = Dx(r);
+	replclipr(screen, 0, r);
+	string(screen, Pt(r.min.x + (Dx(r)-w)/2, y), col, ZP, f, s);
+	replclipr(screen, 0, screen->r);
+}
+
+void
+drawface(Prog *p, Rectangle r)
+{
+	Rectangle inner;
+	char letter[UTFmax+1], *s;
+	Rune c;
+	ulong hash;
+
+	if(p->face != nil){
+		inner = rectaddpt(p->face->r, subpt(r.min, p->face->r.min));
+		inner = rectaddpt(inner, Pt((Dx(r)-Dx(inner))/2, (Dy(r)-Dy(inner))/2));
+		rectclip(&inner, r);
+		draw(screen, inner, p->face, nil, p->face->r.min);
+		return;
+	}
+	hash = 0;
+	for(s = p->name; *s != 0; s++)
+		hash = hash*31 + (uchar)*s;
+	draw(screen, r, facecol[hash%Ncolour], nil, ZP);
+	chartorune(&c, p->name);
+	letter[runetochar(letter, &c)] = 0;
+	centre(r, r.min.y + (Dy(r)-bigfont->height)/2, bigfont, display->white, letter);
+}
+
+void
+drawprog(Prog *p)
+{
+	Rectangle r;
+	char *word;
+	Image *col;
+	int y;
+
+	draw(screen, p->r, colour(p == current? DSelect: DBack), nil, ZP);
+	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
+	r.min.y = p->r.min.y + Pad;
+	r.max = addpt(r.min, Pt(facesize, facesize));
+	drawface(p, r);
+	y = r.max.y + Pad;
+	centre(p->r, y, font, colour(DText), p->name);
+
+	word = p->state;
+	col = colour(DTextdim);
+	if(p->doing != nil){
+		word = p->doing;
+		col = colour(DText);
+	}else if(!installed(p) && p->build)
+		word = "source";
+	centre(p->r, y+font->height, font, col, word);
+}
+
+void
+drawwall(void)
+{
+	Rectangle t;
+	Prog *p;
+	int i, n, row, nrow, vis;
+
+	vis = wallrows();
+	nrow = (nshown+ncol-1)/ncol;
+	if(off > nrow-vis)
+		off = nrow-vis;
+	if(off < 0)
+		off = 0;
+
+	draw(screen, wallr, colour(DBack), nil, ZP);
+	n = 0;
+	for(i = 0; i < nprog; i++){
+		p = progs[i];
+		p->r = Rect(0, 0, 0, 0);
+		if(!p->shown)
+			continue;
+		row = n/ncol - off;
+		if(row >= 0 && row < vis){
+			p->r.min = addpt(wallr.min, Pt(n%ncol*cellw, row*cellh));
+			p->r.max = addpt(p->r.min, Pt(cellw, cellh));
+			drawprog(p);
+		}
+		n++;
+	}
+
+	t = scrollr;
+	if(nrow > vis){
+		t.min.y = scrollr.min.y + Dy(scrollr)*off/nrow;
+		t.max.y = scrollr.min.y + Dy(scrollr)*(off+vis)/nrow;
+	}
+	drawscroll(screen, scrollr, t, colour(DBack), Lit);
+}
+
+void
+drawbar(void)
+{
+	char buf[64];
+	Point p;
+
+	draw(screen, barr, colour(DBackalt), nil, ZP);
+	p = addpt(barr.min, Pt(Scrollwid+Pad, Pad));
+	if(search[0] == 0)
+		string(screen, addpt(p, Pt(Pad, 0)), colour(DTextdim), ZP, font, "type to search");
+	else
+		p = string(screen, p, colour(DText), ZP, font, search);
+	draw(screen, Rect(p.x, p.y, p.x+2, p.y+font->height), colour(DText), nil, ZP);
+
+	if(loading)
+		snprint(buf, sizeof buf, "looking");
+	else if(nshown == nprog)
+		snprint(buf, sizeof buf, "%d programs", nprog);
+	else
+		snprint(buf, sizeof buf, "%d of %d", nshown, nprog);
+	p.x = barr.max.x - Pad - stringwidth(font, buf);
+	draw(screen, Rect(p.x-Pad, barr.min.y, barr.max.x, barr.max.y), colour(DBackalt), nil, ZP);
+	string(screen, p, colour(DTextdim), ZP, font, buf);
+	draw(screen, Rect(barr.min.x, barr.max.y-1, barr.max.x, barr.max.y), colour(DBorder), nil, ZP);
+}
+
+void
+redraw(void)
+{
+	drawbar();
+	drawwall();
+	setdetail();
+	showframe();
+	draw(screen, Rect(detailr.min.x, detailr.min.y, detailr.max.x, detailr.min.y+1),
+		colour(DBorder), nil, ZP);
+	flushimage(display, 1);
+}
+
+/*
+ * mouse and keys
+ */
+
+Prog*
+progat(Point p)
+{
+	int i;
+
+	for(i = 0; i < nprog; i++)
+		if(progs[i]->shown && ptinrect(p, progs[i]->r))
+			return progs[i];
+	return nil;
+}
+
+void
+progmenu(void)
+{
+	char *words[Nverb+1];
+	int which[Nverb];
+	Menu m;
+	int i, n;
+
+	n = 0;
+	for(i = 0; i < Nverb; i++)
+		if(can(current, i)){
+			words[n] = verbs[i].word;
+			which[n++] = i;
+		}
+	words[n] = nil;
+	memset(&m, 0, sizeof m);
+	m.item = words;
+	i = menuhit(3, mctl, &m, nil);
+	if(i >= 0)
+		act(current, which[i]);
+}
+
+void
+look(char *s)
+{
+	char *e;
+
+	for(e = s; *e != 0; e++)
+		if(*e == '\n' || *e == '\t')
+			*e = ' ';
+	strecpy(search, search+sizeof search, s);
+	choose();
+}
+
+void
+textmenu(void)
+{
+	char *s;
+	int fd;
+
+	if(frame.p0 == frame.p1)
+		return;
+	s = selection();
+	switch(menuhit(2, mctl, &editmenu, nil)){
+	case 0:
+		fd = open("/dev/snarf", OWRITE|OTRUNC);
+		if(fd >= 0){
+			write(fd, s, strlen(s));
+			close(fd);
+		}
+		break;
+	case 1:
+		plumb(nil, s, strlen(s));
+		break;
+	case 2:
+		look(s);
+		redraw();
+		break;
+	}
+	free(s);
+}
+
+/* is this click the second of two in one place? */
+int
+isdouble(void)
+{
+	static Point lastp;
+	static ulong lastms;
+	Point p;
+	ulong ms;
+	int yes;
+
+	p = mctl->xy;
+	ms = mctl->msec;
+	yes = ms-lastms < Dblms && abs(p.x-lastp.x) <= 3 && abs(p.y-lastp.y) <= 3;
+	lastp = p;
+	lastms = ms;
+	if(yes)
+		lastms = 0;
+	return yes;
+}
+
+void
+clickdetail(void)
+{
+	int twice;
+
+	if(mctl->buttons != 1)
+		return;
+	twice = isdouble();
+	frselect(&frame, mctl);
+	if(twice && frame.p0 == frame.p1)
+		selectword();
+	flushimage(display, 1);
+}
+
+void
+clickwall(void)
+{
+	Prog *p;
+	int twice;
+
+	p = progat(mctl->xy);
+	if(p != nil)
+		picked = 1;
+	if(p != nil && p != current){
+		current = p;
+		redraw();
+	}
+	if(mctl->buttons == 1 && p != nil){
+		twice = isdouble();
+		if(twice && can(p, Run))
+			act(p, Run);
+	}
+}
+
+void
+clickscroll(void)
+{
+	int n;
+
+	n = (mctl->xy.y-scrollr.min.y)/cellh;
+	if(n < 1)
+		n = 1;
+	if(mctl->buttons == 1)
+		off -= n;
+	else if(mctl->buttons == 4)
+		off += n;
+	else
+		off = (nshown+ncol-1)/ncol*(mctl->xy.y-scrollr.min.y)/Dy(scrollr);
+	drawwall();
+	flushimage(display, 1);
+}
+
+void
+domouse(void)
+{
+	static int was;
+	int b, dir;
+
+	b = mctl->buttons;
+	if(b & (8|16)){
+		dir = 1;
+		if(b & 8)
+			dir = -1;
+		if(ptinrect(mctl->xy, detailr))
+			scrolldetail(dir);
+		else{
+			off += dir;
+			drawwall();
+			flushimage(display, 1);
+		}
+	}else if(b != 0 && was == 0){
+		if(b == 2)
+			textmenu();
+		else if(ptinrect(mctl->xy, scrollr))
+			clickscroll();
+		else if(ptinrect(mctl->xy, detailr) && b == 1)
+			clickdetail();
+		else{
+			clickwall();
+			if(b == 4 && current != nil){
+				progmenu();
+				redraw();
+			}
+		}
+	}
+	was = mctl->buttons;
+}
+
+/* make the program n places further on the current one, and show it */
+void
+move(int n)
+{
+	int i, at, want;
+
+	at = 0;
+	for(i = 0; i < nprog && progs[i] != current; i++)
+		at += progs[i]->shown;
+	want = at + n;
+	if(want < 0 || want >= nshown)
+		return;
+	for(i = 0; i < nprog; i++){
+		if(!progs[i]->shown)
+			continue;
+		if(want-- == 0)
+			current = progs[i];
+	}
+	picked = 1;
+	want = (at+n)/ncol;
+	if(want < off)
+		off = want;
+	if(want >= off+wallrows())
+		off = want - wallrows() + 1;
+}
+
+void
+type(Rune k)
+{
+	int n;
+
+	n = strlen(search);
+	switch(k){
+	case Kdel:
+		threadexitsall(nil);
+	case '\n':
+		if(current != nil && can(current, Run))
+			act(current, Run);
+		break;
+	case Kesc:
+	case Knack:
+		search[0] = 0;
+		break;
+	case Kbs:
+		while(n > 0 && (search[n-1]&0xC0) == 0x80)
+			n--;
+		if(n > 0)
+			n--;
+		search[n] = 0;
+		break;
+	case Kleft:
+		move(-1);
+		break;
+	case Kright:
+		move(1);
+		break;
+	case Kup:
+		move(-ncol);
+		break;
+	case Kdown:
+		move(ncol);
+		break;
+	case Kpgup:
+		off -= wallrows();
+		break;
+	case Kpgdown:
+		off += wallrows();
+		break;
+	default:
+		if(k >= ' ' && (k&~0xFFF) != KF && n < Nsearch-UTFmax)
+			snprint(search+n, Nsearch-n, "%C", k);
+		break;
+	}
+	choose();
+	redraw();
+}
+
+void
+finish(Job *j)
+{
+	if(j->p == nil){
+		loading--;
+		takestates(j->text);
+		choose();
+	}else{
+		j->p->doing = nil;
+		setstr(&j->p->said, j->text);
+		ask(nil, 0);
+	}
+	free(j->text);
+	free(j);
+	redraw();
+}
+
+void
+usage(void)
+{
+	fprint(2, "usage: dist/pick [name]\n");
+	threadexitsall("usage");
+}
+
+void
+threadmain(int argc, char *argv[])
+{
+	Mouse m;
+	Rune k;
+	Job *j;
+	Alt a[] = {
+		{nil, &m, CHANRCV},
+		{nil, nil, CHANRCV},
+		{nil, &k, CHANRCV},
+		{nil, &j, CHANRCV},
+		{nil, nil, CHANEND},
+	};
+
+	ARGBEGIN{
+	default:
+		usage();
+	}ARGEND
+	if(argc > 1)
+		usage();
+
+	quotefmtinstall();
+	if(initdraw(nil, nil, "dist") < 0)
+		sysfatal("initdraw: %r");
+	mctl = initmouse(nil, screen);
+	if(mctl == nil)
+		sysfatal("initmouse: %r");
+	kctl = initkeyboard(nil);
+	if(kctl == nil)
+		sysfatal("initkeyboard: %r");
+	jobs = chancreate(sizeof(Job*), 64);
+	done = chancreate(sizeof(Job*), 0);
+	proccreate(runner, nil, Stack);
+
+	readdescriptions();
+	qsort(progs, nprog, sizeof progs[0], progcmp);
+	if(argc == 1){
+		current = findprog(argv[0]);
+		picked = current != nil;
+	}
+	choose();
+	ask(nil, 0);
+	layout();
+	redraw();
+
+	a[0].c = mctl->c;
+	a[1].c = mctl->resizec;
+	a[2].c = kctl->c;
+	a[3].c = done;
+	for(;;){
+		switch(alt(a)){
+		case 0:
+			mctl->Mouse = m;
+			domouse();
+			break;
+		case 1:
+			if(getwindow(display, Refnone) < 0)
+				sysfatal("getwindow: %r");
+			layout();
+			redraw();
+			break;
+		case 2:
+			type(k);
+			break;
+		case 3:
+			finish(j);
+			break;
+		}
+	}
+}

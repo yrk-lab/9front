@@ -21,6 +21,7 @@ TARG=\
 	dc\
 	dial\
 	disksim\
+	distpick\
 	esd\
 	getflags\
 	icanhasmsi\

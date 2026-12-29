@@ -1,6 +1,6 @@
 .TH DIST 1
 .SH NAME
-ls, diff, pull, build, rm, init, without \- programs from outside the system
+ls, diff, pull, build, rm, pick, init, without \- programs from outside the system
 .SH SYNOPSIS
 .B dist/ls
 [
@@ -22,6 +22,11 @@ ls, diff, pull, build, rm, init, without \- programs from outside the system
 .br
 .B dist/rm
 .I name ...
+.br
+.B dist/pick
+[
+.I name
+]
 .br
 .B dist/init
 [
@@ -128,6 +133,49 @@ source to be built, by the mkfile in
 .TP
 .BI about " text"
 .PD
+.SS "The window"
+.I Pick
+shows the programs of the index and the installed ones as a wall of faces,
+the installed ones first.
+Under each is its state as
+.I ls
+gives it, or
+.B source
+if it has to be built.
+A face is the image
+.B face
+beside
+.BR source ,
+or else the program's first letter.
+Below the wall are the details of the current program,
+.I name
+at the start, and what the last command said about it.
+.PP
+Typing narrows the wall to the programs with all the words typed in their
+name or in what they are; Esc clears them.
+Button 1 or an arrow key makes a program the current one.
+Button 3 has what can be done with it:
+.TP
+.B run
+Run its command of the same name, or its first, in a new window.
+A double click and Enter do so too.
+A program that draws has the window to itself, unless it fails;
+any other gets a shell, for its arguments to be typed.
+.TP
+.BR pull , " build" , " diff"
+The commands above.
+.TP
+.B remove
+.IR Rm .
+.TP
+.B files
+Send its
+.B source
+to the editor.
+.PP
+Commands run one after another, while the window stays usable.
+Text selected in the details can be snarfed, plumbed, or looked for on the
+wall with button 2.
 .SS "The place"
 .I Init
 makes the tree's directories in
@@ -175,9 +223,14 @@ descriptions
 .PD
 .SH SOURCE
 .B /rc/bin/dist
+.br
+.B /sys/src/cmd/aux/distpick.c
 .SH SEE ALSO
 .IR replica (8),
 .IR proto (2),
 .IR namespace (6)
 .SH BUGS
 File names with spaces or quotes are refused.
+.PP
+.I Pick
+does not notice what other windows install or remove until its next command.
