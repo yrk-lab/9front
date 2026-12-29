@@ -190,10 +190,11 @@ decval(char **s)
 
 /*
  * the panel's shape from the gop's edid: the first detailed timing's
- * size in mm, or else the picture's in cm; 0 if there is none
+ * size in pixels, or else the picture's in cm; 0 if there is none.
+ * Its width in mm too, 0 if not given
  */
 static int
-edidshape(EFI_HANDLE h, ulong *pw, ulong *ph)
+edidshape(EFI_HANDLE h, ulong *pw, ulong *ph, ulong *mm)
 {
 	static EFI_GUID EFI_EDID_ACTIVE_PROTOCOL_GUID = {
 		0xbd8c1056, 0x9f36, 0x44ec,
@@ -215,7 +216,10 @@ edidshape(EFI_HANDLE h, ulong *pw, ulong *ph)
 	b = e->Edid;
 	if(b == nil || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0)
 		return 0;
+	*mm = b[21]*10;
 	if(b[54] != 0 || b[55] != 0){
+		if(b[66] != 0 || (b[68]&0xF0) != 0)
+			*mm = b[66] | (b[68]&0xF0)<<4;
 		/* the preferred mode's own size, as auto asks for */
 		*pw = b[56] | (b[58]&0xF0)<<4;
 		*ph = b[59] | (b[61]&0xF0)<<4;
@@ -233,7 +237,8 @@ edidshape(EFI_HANDLE h, ulong *pw, ulong *ph)
  * monitor's edid (without one, the firmware's mode stays).  Without a mode of
  * that size the largest that fits will do, of the panel's shape if
  * one is, till vga(8) sets the size itself.  A mode not of the
- * panel's shape, which the panel stretches, gives *bootaspect.
+ * panel's shape, which the panel stretches, gives *bootaspect; its
+ * dpi, where the edid has its size, is *bootdpi.
  */
 static void
 gopmode(EFI_HANDLE h, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, char **cfg)
@@ -241,13 +246,13 @@ gopmode(EFI_HANDLE h, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, char **cfg)
 	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
 	UINTN size;
 	char buf[64], *s;
-	ulong w, h0, pw, ph, x, y, area, sarea;
+	ulong w, h0, pw, ph, mm, x, y, area, sarea;
 	int i, md, ms, dt;
 
 	if(getconf("*bootscreen=", buf) != nil || (s = getconf("vgasize=", buf)) == nil)
 		return;
-	pw = ph = 0;
-	dt = edidshape(h, &pw, &ph);
+	pw = ph = mm = 0;
+	dt = edidshape(h, &pw, &ph, &mm);
 	if(memcmp(s, "auto", 4) == 0 && (s[4] == 0 || s[4] == ',')){
 		if(dt == 2){
 			w = pw;
@@ -318,6 +323,14 @@ gopmode(EFI_HANDLE h, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, char **cfg)
 		memmove(s, "*bootaspect=", 12), s += 12;
 		s = decfmt(s, 0, pw), *s++ = ':';
 		s = decfmt(s, 0, ph), *s++ = '\n';
+		*s = '\0';
+		*cfg = s;
+	}
+	/* as vga(8) works it out, so the boot screen's logo keeps its size */
+	if(mm != 0 && (x = (x*254 + mm*5) / (mm*10)) >= 50 && x <= 1000){
+		s = *cfg;
+		memmove(s, "*bootdpi=", 9), s += 9;
+		s = decfmt(s, 0, x), *s++ = '\n';
 		*s = '\0';
 		*cfg = s;
 	}
