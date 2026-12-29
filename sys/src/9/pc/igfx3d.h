@@ -276,6 +276,7 @@ extern struct Igfx ig;
 /* igfxtri.c */
 u32int	fu(float);
 void	mkkernel(u32int*, Call*);
+int	blendfactors(Call*, int*, int*);
 void	mkyuvkernel(u32int*, double[3][4]);
 int	gpuidle(void);
 

@@ -262,7 +262,7 @@ static void
 setstate(Call *c)
 {
 	u32int *s;
-	int i;
+	int i, sf, df;
 
 	memset(gpage(State), 0, Skern);
 	s = gpage(State + Ssurf);
@@ -288,12 +288,10 @@ setstate(Call *c)
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
 	s = gpage(State + Sblend);	/* BLEND_STATE: the common word, then target 0 */
-	if(c->op == SoverD && !c->opaque){
+	if(blendfactors(c, &sf, &df)){
 		s[1] = 1<<31			/* colour blend enable */
-			| 0x01<<26		/* colour: one, premultiplied */
-			| 0x13<<21		/* + (1 - source alpha)·destination */
-			| 0x01<<13		/* alpha: one */
-			| 0x13<<8;		/* + (1 - source alpha)·destination */
+			| sf<<26 | df<<21	/* colour, premultiplied */
+			| sf<<13 | df<<8;	/* alpha */
 		s[2] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
 	if(c->zonly)
@@ -348,9 +346,10 @@ static int
 mkbatch(Call *c, int n)
 {
 	u32int *b, w;
-	int i, j, attrs, blend;
+	int i, j, attrs, blend, sf, df;
 
-	blend = c->op == SoverD && !c->opaque;
+	sf = df = 0;
+	blend = blendfactors(c, &sf, &df);
 	attrs = c->m.tex ? 2 : 1;
 	b = gpage(Batch);
 	i = 0;
@@ -504,7 +503,7 @@ mkbatch(Call *c, int n)
 		| 1<<8;			/* and has attributes */
 	b[i++] = 0x784d0000;		/* 3DSTATE_PS_BLEND: BLEND_STATE's once more */
 	b[i++] = !c->zonly<<30
-		| (blend ? 1<<29 | 0x01<<24 | 0x13<<19 | 0x01<<14 | 0x13<<9 : 0);
+		| (blend ? 1<<29 | sf<<24 | df<<19 | sf<<14 | df<<9 : 0);
 	b[i++] = 0x782f0000;		/* 3DSTATE_SAMPLER_STATE_POINTERS_PS */
 	b[i++] = c->m.tex ? Ssamp : 0;
 	/* 3DSTATE_BINDING_TABLE_POINTERS, after the constants, which they put into effect */

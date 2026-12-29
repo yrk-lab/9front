@@ -1858,6 +1858,33 @@ dqscreen(void)
 }
 
 /*
+ * The blender's factors of the source and of the destination, colour
+ * and alpha alike (premultiplied), as Gen6 and Gen9 number them; 0 if
+ * the draw op needs no blending.
+ */
+int
+blendfactors(Call *c, int *src, int *dst)
+{
+	switch(c->op){
+	case SoverD:
+		if(c->opaque)
+			return 0;
+		*src = 0x01;	/* one */
+		*dst = 0x13;	/* 1 - source alpha */
+		return 1;
+	case DinS:
+		*src = 0x11;	/* zero */
+		*dst = 0x03;	/* source alpha */
+		return 1;
+	case DoutS:
+		*src = 0x11;
+		*dst = 0x13;
+		return 1;
+	}
+	return 0;
+}
+
+/*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
  */
@@ -1877,8 +1904,19 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();
-	if(p->op != S && p->op != SoverD)
+	switch(p->op){
+	case S:
+	case SoverD:
+		break;
+	case DinS:
+	case DoutS:
+		/* what the discard rule drops with depth written: not done */
+		if(zb != nil && (p->mode & Zwrite))
+			return gpuleft("drawop");
+		break;
+	default:
 		return gpuleft("drawop");
+	}
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || !memapart(dst->data))
