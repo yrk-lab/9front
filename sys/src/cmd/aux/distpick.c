@@ -29,6 +29,8 @@ enum
 	Facesize	= 48,
 	Scrollwid	= 12,
 	Detaillines	= 11,
+	Ringrad	= 8,		/* the outline of the current program: its corners */
+	Ringwid	= 2,
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
 	Stack	= 32*1024,
@@ -137,6 +139,7 @@ Rectangle	detailr;
 Rectangle	picturer;		/* in detailr; empty if there is no room */
 Image	*picture;		/* what is there */
 Prog	*pictured;		/* the program it is of */
+Image	*ring;			/* the outline of the current program, a mask */
 int	facesize;
 int	cellw;
 int	cellh;
@@ -144,6 +147,7 @@ int	ncol;
 int	nshown;
 int	off;			/* first row shown */
 
+Frame	query;			/* what is typed */
 Frame	frame;
 Rune	*detail;		/* the text of the details */
 int	ndetail;
@@ -827,6 +831,54 @@ selectword(void)
 	frdrawsel(&frame, frptofchar(&frame, p0), p0, p1, 1);
 }
 
+/* how much of the pixel at x, y is inside a rounded rectangle at 0, 0 */
+double
+inside(int x, int y, int dx, int dy, double rad)
+{
+	double u, v;
+
+	/* from the middle, how far past where the corners start */
+	u = fabs(x + 0.5 - dx/2.0) - (dx/2.0 - rad);
+	v = fabs(y + 0.5 - dy/2.0) - (dy/2.0 - rad);
+	if(u < 0)
+		u = 0;
+	if(v < 0)
+		v = 0;
+	u = rad + 0.5 - hypot(u, v);
+	if(u < 0)
+		return 0;
+	if(u > 1)
+		return 1;
+	return u;
+}
+
+/* a mask of a rounded outline, as large as a program's place on the wall */
+void
+makering(void)
+{
+	Rectangle r;
+	uchar *buf;
+	double a;
+	int x, y, dx, dy;
+
+	dx = cellw - Pad;
+	dy = cellh - Pad;
+	buf = emalloc(dx*dy);
+	for(y = 0; y < dy; y++)
+		for(x = 0; x < dx; x++){
+			a = inside(x, y, dx, dy, Ringrad);
+			a -= inside(x-Ringwid, y-Ringwid, dx-2*Ringwid, dy-2*Ringwid, Ringrad-Ringwid);
+			buf[y*dx + x] = 255*a;
+		}
+	r = Rect(0, 0, dx, dy);
+	freeimage(ring);
+	ring = allocimage(display, r, GREY8, 0, DNofill);
+	if(ring == nil)
+		sysfatal("allocimage: %r");
+	loadimage(ring, r, buf, dx*dy);
+	free(buf);
+}
+
 /*
  * drawing
  */
@@ -881,10 +933,11 @@ layout(void)
 	cellw = 12*stringwidth(font, "0");
 	if(cellw < facesize + 2*Pad)
 		cellw = facesize + 2*Pad;
-	cellh = facesize + 2*font->height + 3*Pad;
+	cellh = facesize + 2*font->height + 5*Pad;
 	ncol = Dx(wallr)/cellw;
 	if(ncol < 1)
 		ncol = 1;
+	makering();
 }
 
 int
@@ -1108,9 +1161,11 @@ drawprog(Prog *p)
 	Image *col;
 	int y;
 
-	draw(screen, p->r, colour(p == current? DSelect: DBack), nil, ZP);
+	draw(screen, p->r, colour(DBack), nil, ZP);
+	if(p == current)
+		draw(screen, insetrect(p->r, Pad/2), colour(DFocus), ring, ZP);
 	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
-	r.min.y = p->r.min.y + Pad;
+	r.min.y = p->r.min.y + 2*Pad;
 	r.max = addpt(r.min, Pt(facesize, facesize));
 	drawface(screen, p, r);
 	y = r.max.y + Pad;
@@ -1164,20 +1219,41 @@ drawwall(void)
 	drawscroll(screen, scrollr, t, colour(DBack), Lit);
 }
 
+/* what is typed, in a frame for its tick */
+void
+drawquery(Rectangle r)
+{
+	Image *cols[NCOL];
+	Rune *s;
+
+	cols[BACK] = colour(DBackalt);
+	cols[HIGH] = colour(DSelect);
+	cols[BORD] = colour(DBorder);
+	cols[TEXT] = colour(DText);
+	cols[HTEXT] = colour(DText);
+	frclear(&query, 0);
+	frinit(&query, r, font, screen, cols);
+	s = runesmprint("%s", search);
+	if(s == nil)
+		sysfatal("runesmprint: %r");
+	frinsert(&query, s, s+runestrlen(s), 0);
+	free(s);
+	if(search[0] == 0)
+		string(screen, addpt(query.r.min, Pt(Pad, 0)), colour(DTextdim), ZP, font, "type to search");
+	frtick(&query, frptofchar(&query, query.p0), 0);
+	query.p0 = query.nchars;
+	query.p1 = query.p0;
+	frtick(&query, frptofchar(&query, query.p0), 1);
+}
+
 void
 drawbar(void)
 {
 	char buf[64];
+	Rectangle r;
 	Point p;
 
 	draw(screen, barr, colour(DBackalt), nil, ZP);
-	p = addpt(barr.min, Pt(Scrollwid+Pad, Pad));
-	if(search[0] == 0)
-		string(screen, addpt(p, Pt(Pad, 0)), colour(DTextdim), ZP, font, "type to search");
-	else
-		p = string(screen, p, colour(DText), ZP, font, search);
-	draw(screen, Rect(p.x, p.y, p.x+2, p.y+font->height), colour(DText), nil, ZP);
-
 	if(loading)
 		snprint(buf, sizeof buf, "looking");
 	else if(nshown == nprog)
@@ -1185,8 +1261,12 @@ drawbar(void)
 	else
 		snprint(buf, sizeof buf, "%d of %d", nshown, nprog);
 	p.x = barr.max.x - Pad - stringwidth(font, buf);
-	draw(screen, Rect(p.x-Pad, barr.min.y, barr.max.x, barr.max.y), colour(DBackalt), nil, ZP);
+	p.y = barr.min.y + Pad;
 	string(screen, p, colour(DTextdim), ZP, font, buf);
+
+	r.min = Pt(wallr.min.x, p.y);
+	r.max = Pt(p.x - Pad, p.y + font->height);
+	drawquery(r);
 	draw(screen, Rect(barr.min.x, barr.max.y-1, barr.max.x, barr.max.y), colour(DBorder), nil, ZP);
 }
 
