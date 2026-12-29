@@ -1,6 +1,6 @@
 .TH SYSINFO 1
 .SH NAME
-sysinfo, sysupdate \- report information about, update the system
+sysinfo, sysupdate, sysrebuild \- report information about, update the system
 .SH SYNOPSIS
 .B sysinfo
 [
@@ -11,6 +11,9 @@ sysinfo, sysupdate \- report information about, update the system
 ]
 .br
 .B sysupdate
+.br
+.B sysrebuild
+.I from to
 .SH DESCRIPTION
 .I Sysinfo
 executes a number of commands that report information
@@ -36,21 +39,85 @@ These flags are useful for reporting new installs to the
 development team.
 .PP
 .I Sysupdate
-updates the local git repository by executing
-the following commands:
+brings the source and scripts of the system up to date by pulling the branch
+.B next
+of
+.BR https://github.com/yrk-lab/9front .
+A system that still follows
+.B front
+of 9front.org is moved there first: the
+.B origin
+in
+.B /.git/config
+is changed and
+.B next
+is checked out, with local changes kept.
+When something new came,
+.I sysupdate
+ends by running
+.I sysrebuild
+on the commits before and after.
+.PP
+.I Sysrebuild
+prints the commands that build and install what differs between the commits
+.I from
+and
+.IR to .
+It runs none of them.
+They come in the order they are to be run in:
+compilers, libraries, programs, boot loader and kernel.
+Only what this machine uses is listed: not the files of other
+architectures, nor drivers that its kernel's configuration leaves out.
+.PP
+After a change in a library, programs have to be linked again to get it,
+but work as before until then.
+Only the installed programs that contain a changed function are listed,
+under the name of the function, so as to let one skip those that don't matter.
+.PP
+A program that is running is moved to
+.BI _ name
+before the new one is installed, since the system still reads from its file.
+.PP
+For the kernel, the build is followed by instructions, as comments:
+to look into its boot files, to restart with
+.B "fshalt -r"
+into the new kernel while the old one is still the installed one,
+and to install it once it has been seen to work.
+.SH EXAMPLE
+See what the last commit asks for, and do it, without the programs
+kept in
+.B /n/soft
+in the way (see
+.IR dist (1)):
 .IP
 .EX
-bind -ac /dist/9front /
-git/pull -u $repo
+sysrebuild 'HEAD^' HEAD >/tmp/todo
+dist/without rc /tmp/todo
 .EE
+.SH FILES
+.TF /sys/lib/sysupdate/rules
+.TP
+.B /sys/lib/sysupdate/rules
+what is built for which file, as regular expressions
+.PD
 .SH SOURCE
 .B /rc/bin/sysinfo
 .br
 .B /rc/bin/sysupdate
+.br
+.B /rc/bin/sysrebuild
+.br
+.B /sys/lib/sysupdate
 .SH SEE ALSO
 .IR intro (3),
 .IR plan9.ini (8),
-.IR git (1)
+.IR git (1),
+.IR mk (1),
+.IR fshalt (8)
+.SH BUGS
+A function that a program compiles in from a header, as a macro,
+is not noticed.
+Neither is a change in a mkfile, unless the files it names changed too.
 .SH HISTORY
 .I Sysinfo
 first appeared in 9front (May, 2012).

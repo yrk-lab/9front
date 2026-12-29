@@ -1,22 +1,50 @@
 #!/bin/rc -b
+# bring the system's source and scripts up to date, and
+# print what is left to build and install
 
 rfork en
+url=https://github.com/yrk-lab/9front
+branch=next
 cd /
 
 if(! test -d .git)
 	bind -ac /dist/9front /
-if(! grep -s git.9front.org/plan9front/9front /.git/config){
-	>[1=2] echo 'repo does not point at 9front'
-	exit wrongrepo
-}
-if(! ~ `{git/branch} heads/front){
-	>[1=2] echo sysupdate: must be on "front" to sysupdate
-	exit wrongbranch
-}
 
-git/pull -u gits://git.9front.org/plan9front/9front || exit $status
-if(test -d /sys/lib/news){
-	bind /sys/lib/news /lib/news
-	news -t /dist/9front/.git/newstime
+# in braces, to be read whole: the pull may replace this file
+{
+	origin=`{git/conf 'remote "origin".url'}
+	switch($origin){
+	case $url $url^.git
+		;
+	case *9front.org/plan9front/9front
+		echo sysupdate: origin was $origin, now $url
+		sed 's,'$origin','$url',' .git/config >/tmp/sysupdate.$pid || exit config
+		cp /tmp/sysupdate.$pid .git/config || exit config
+		rm -f /tmp/sysupdate.$pid
+	case *
+		>[1=2] echo sysupdate: repo does not point at 9front: $origin
+		exit wrongrepo
+	}
+
+	old=`{git/query HEAD}
+	switch(`{git/branch}){
+	case heads/$branch
+		;
+	case heads/front
+		git/pull -f || exit $status
+		git/branch -m $branch || exit $status
+	case *
+		>[1=2] echo sysupdate: must be on $branch or front to sysupdate
+		exit wrongbranch
+	}
+	git/pull || exit $status
+	new=`{git/query HEAD}
+
+	if(test -d /sys/lib/news){
+		bind /sys/lib/news /lib/news
+		news -t /dist/9front/.git/newstime
+	}
+	if(! ~ $old $new)
+		sysrebuild $old $new
+	exit ''
 }
-exit ''
