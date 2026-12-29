@@ -167,6 +167,12 @@ extern int pcicfgrw16(int tbdf, int rno, int data, int read);
 extern int pcicfgrw32(int tbdf, int rno, int data, int read);
 extern void pciintrenable(int tbdf, void (*f)(Ureg*, void*), void *a);
 extern void pciintrdisable(int tbdf, void (*f)(Ureg*, void*), void *a);
+extern int inb(int);
+extern ushort ins(int);
+extern ulong inl(int);
+extern void outb(int, int);
+extern void outs(int, ushort);
+extern void outl(int, ulong);
 
 /* bootargs */
 extern void bootargsinit(void);

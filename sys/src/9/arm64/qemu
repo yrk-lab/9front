@@ -20,6 +20,7 @@ dev
 	rtc
 	pci	pci
 	sd
+	virtio9p	pci
 
 link
 	usbxhcipci	pci usbxhci

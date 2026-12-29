@@ -9,6 +9,8 @@
 #define MMIOBASE 0x10000000
 #define ECAMBASE 0x3F000000
 #define ECAMSIZE 0x01000000
+#define PIOBASE 0x3EFF0000
+#define PIOSIZE 0x10000
 
 typedef struct Intvec Intvec;
 
@@ -19,6 +21,7 @@ struct Intvec {
 };
 
 static uchar *ecam;
+static uchar *pio;
 static Intvec vec[32];
 
 static void*
@@ -167,9 +170,47 @@ pcicfginit(void)
 		pcihinv(pciroot);
 }
 
+/* PCI's I/O space, which the host bridge has in memory */
+int
+inb(int port)
+{
+	return pio[port & PIOSIZE-1];
+}
+
+ushort
+ins(int port)
+{
+	return *(ushort*)(pio + (port & PIOSIZE-1));
+}
+
+ulong
+inl(int port)
+{
+	return *(u32int*)(pio + (port & PIOSIZE-1));
+}
+
+void
+outb(int port, int v)
+{
+	pio[port & PIOSIZE-1] = v;
+}
+
+void
+outs(int port, ushort v)
+{
+	*(ushort*)(pio + (port & PIOSIZE-1)) = v;
+}
+
+void
+outl(int port, ulong v)
+{
+	*(u32int*)(pio + (port & PIOSIZE-1)) = v;
+}
+
 void
 pciqemulink(void)
 {
 	ecam = vmap(ECAMBASE, ECAMSIZE);
+	pio = vmap(PIOBASE, PIOSIZE);
 	pcicfginit();
 }
