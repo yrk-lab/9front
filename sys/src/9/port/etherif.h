@@ -1,6 +1,6 @@
 enum {
 	MaxEther	= 64,
-	Ntypes		= 8,
+	Ntypes		= 64,		/* each vmx(1) guest takes one */
 };
 
 typedef struct	DMAT	DMAT;
