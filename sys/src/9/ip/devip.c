@@ -1397,6 +1397,7 @@ Fsbuiltinproto(Fs* f, uchar proto)
 Conv*
 Fsprotoclone(Proto *p, char *user)
 {
+	static int beenhere;
 	Conv *c, **pp, **ep;
 
 retry:
@@ -1451,7 +1452,10 @@ retry:
 		if(p->gc != nil){
 			if((*p->gc)(p))
 				goto retry;
-			print("Fsprotoclone: no free %s Convs\n", p->name);
+			if(!beenhere){
+				beenhere = 1;
+				print("Fsprotoclone: no free %s Convs\n", p->name);
+			}
 		}
 		return nil;
 	}
