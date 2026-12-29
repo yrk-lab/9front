@@ -1592,6 +1592,10 @@ texfmt(ulong chan, int *sw)
 		return R8G8B8A8;
 	case GREY8:
 		return L8;
+	case ABGR64:
+		return R16G16B16A16F;
+	case ABGR128:
+		return R32G32B32A32F;
 	}
 	return -1;
 }
@@ -1851,6 +1855,7 @@ dqflush(void)
 	c.s[0].pitch = mask->width*sizeof(ulong);
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);
+	c.rtfmt = B8G8R8A8;
 	c.rtpitch = dst->width*sizeof(ulong);
 	c.dr = rectsubpt(dq.bbox, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
@@ -1943,7 +1948,7 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
 	for(i = 0; i < c->ns; i++){
 		m = im[i];
 		sw[0] = 0;
-		if(m->flags & Fbuf){
+		if(m->flags & Fbuf && !isfloatchan(m->chan)){
 			c->s[i].fmt = m->depth == 16 ? R16 : R24X8;
 			c->s[i].tiled = 1;
 		}else if((c->s[i].fmt = texfmt(tex[i]->chan, sw)) < 0)
@@ -2105,9 +2110,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	default:
 		return gpuleft("drawop");
 	}
-	if(dst->flags & Fbuf || zb != nil && !(zb->flags&Fbuf))
+	if(zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || !memapart(dst->data))
+	if(dst->chan != XRGB32 && dst->chan != ARGB32 && dst->chan != ABGR64 || !memapart(dst->data))
 		return gpuleft("dst");
 	im[0] = src;
 	mip[0] = p->mip;
@@ -2271,11 +2276,12 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	/* the pages: the target's rows, the texture's, the depth copy */
 	if((hd = gethw(dst->data)) == nil)
 		return 0;
-	ga = gaddr(&hd->rt, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*4);
+	ga = gaddr(&hd->rt, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*(dst->depth/8));
 	if(ga == ~0)
 		return 0;
 	c.gm[0] = hd->rt;
 	c.rtga = ga;
+	c.rtfmt = dst->chan == ABGR64 ? R16G16B16A16F : B8G8R8A8;
 	c.rtpitch = dst->width*sizeof(ulong);
 	for(i = 0; i < c.ns; i++){
 		if((hs[i] = gethw(tex[i]->data)) == nil)
@@ -2437,6 +2443,7 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	c.dr = rectsubpt(r, c.m.o);
 	if((hd = gethw(dst->data)) == nil)
 		return 0;
+	c.rtfmt = B8G8R8A8;
 	c.rtpitch = dst->width*sizeof(ulong);
 	c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min), (ulong)(c.rth-1)*c.rtpitch + c.rtw*4);
 	if(c.rtga == ~0)

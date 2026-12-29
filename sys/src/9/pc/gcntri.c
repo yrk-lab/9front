@@ -290,14 +290,16 @@ slotroom(ulong n)
 /*
  * Where the chip looks for level k of m, as addrlib lays a linear image
  * with levels out on SI: sides are powers of two, rows multiples of 64
- * bytes, a level a multiple of 256.
+ * bytes, a level a multiple of 64 pixels.
  */
 static ulong
 levelplace(Memmips *m, int k, int *pitch)
 {
 	ulong a;
-	int i, w, h, n;
+	int i, w, h, n, bpp, step;
 
+	bpp = m->i->depth/8;
+	step = 64/bpp;
 	a = 0;
 	for(i = 0;; i++){
 		for(w = 1; w < Dx(m->level[0]); w <<= 1)
@@ -306,13 +308,13 @@ levelplace(Memmips *m, int k, int *pitch)
 			;
 		w = w>>i > 0 ? w>>i : 1;
 		h = h>>i > 0 ? h>>i : 1;
-		n = w*4+63 & ~63;
-		while(n*h & 255)
-			n += 64;
-		*pitch = n;
+		n = w+step-1 & ~(step-1);
+		while(n*h & 63)
+			n += step;
+		*pitch = n*bpp;
 		if(i == k)
 			return a;
-		a += n*h;
+		a += n*h*bpp;
 	}
 }
 
@@ -407,8 +409,8 @@ xfer(Img *v, Rectangle r, int up)
 		for(k = 0; k <= v->mips->n && n == 0; k++){
 			l = v->mips->level[k];
 			c = v->a + levelplace(v->mips, k, &pitch);
-			p = v->md->bdata + v->zero + l.min.y*(vlong)v->width*sizeof(ulong) + l.min.x*4;
-			n = gcup(c, pitch, p, v->width*sizeof(ulong), Dx(l)*4, Dy(l));
+			p = v->md->bdata + v->zero + l.min.y*(vlong)v->width*sizeof(ulong) + l.min.x*v->bpp;
+			n = gcup(c, pitch, p, v->width*sizeof(ulong), Dx(l)*v->bpp, Dy(l));
 		}
 		break;
 	default:
@@ -540,7 +542,8 @@ getimg(Memimage *m, int kind, int left, Memmips *mm)
 		levelplace(mm, 0, &v->pitch);
 		break;
 	default:
-		v->pitch = Dx(m->r)*v->bpp+255 & ~255;
+		k = v->bpp > 4 ? 64*v->bpp : 256;	/* 64 pixels, to draw on it */
+		v->pitch = Dx(m->r)*v->bpp+k-1 & ~(k-1);
 		v->size = v->pitch*(Dy(m->r)+7 & ~7);
 		break;
 	}
@@ -1150,6 +1153,8 @@ byteorder(ulong chan, int *o)
 		ABGR32,	0, 1, 2, 3,
 		RGBA32,	3, 2, 1, 0,
 		GREY8,	0, 0, 0, -1,
+		ABGR64,	0, 1, 2, 3,
+		ABGR128,	0, 1, 2, 3,
 	};
 	int i;
 
@@ -1165,10 +1170,12 @@ byteorder(ulong chan, int *o)
 static void
 texture(u32int *p, Call *c, int i)
 {
+	enum { Float = 7<<6 };
 	int o[4], j, smooth, how, fmt, tiles;
 
 	fmt = 10;			/* four bytes */
 	tiles = 8;			/* linear */
+	byteorder(c->t[i].chan, o);
 	switch(c->t[i].chan){
 	case Z16:			/* depth: that, 0, 0 and 1 */
 	case Z24X8:
@@ -1182,9 +1189,12 @@ texture(u32int *p, Call *c, int i)
 		break;
 	case GREY8:
 		fmt = 1;
-		/* fall through */
-	default:
-		byteorder(c->t[i].chan, o);
+		break;
+	case ABGR64:
+		fmt = Float | 12;
+		break;
+	case ABGR128:
+		fmt = Float | 14;
 		break;
 	}
 	how = c->t[i].how;
@@ -1415,8 +1425,10 @@ drawv(Call *c, float *g, int n)
 		ctx(0x28c64, c->cpitch/8-1);	/* _PITCH, _SLICE, _VIEW */
 		ctx(0x28c68, c->cpitch*(Maxside/64)-1);
 		ctx(0x28c6c, 0);
-		/* _INFO: 8:8:8:8, unorm, clamped; the bytes R first, B, or A */
-		ctx(0x28c70, 0x28028 | (o[0] == 0 ? 0 : o[0] == 2 ? 1 : 2)<<11);
+		if(c->cchan == ABGR64)
+			ctx(0x28c70, 0x60730);	/* _INFO: 16:16:16:16, float, 0 times any is 0 */
+		else	/* 8:8:8:8, unorm, clamped; the bytes R first, B, or A */
+			ctx(0x28c70, 0x28028 | (o[0] == 0 ? 0 : o[0] == 2 ? 1 : 2)<<11);
 		ctx(0x28c74, 8<<5 | 8);		/* _ATTRIB: linear */
 		ctx(0x28c7c, c->ca>>8);		/* _CMASK, _FMASK: unused */
 		ctx(0x28c80, 0);
@@ -1641,6 +1653,12 @@ done:
 
 static int	start(void);
 
+static int
+isdepth(Memimage *m)
+{
+	return m->flags & Fbuf && !isfloatchan(m->chan);
+}
+
 /*
  * c's sources and shader for p's program. A texture without alpha
  * answers alpha 1 past an edge, not 0; around a depth buffer w is 1.
@@ -1724,9 +1742,9 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	code = p->code;
 	if(p->verts != nil && code == nil)
 		return gpuleft("program");
-	if(dst->flags&Fbuf || src != nil && code == nil && src->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
+	if(src != nil && code == nil && src->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
-	if(dst->depth != 32 || !byteorder(dst->chan, o))
+	if(dst->depth != 32 && dst->chan != ABGR64 || !byteorder(dst->chan, o))
 		return gpuleft("dst");
 	if(p->op < 0 || p->op >= Ndrawop)
 		return gpuleft("drawop");
@@ -1804,7 +1822,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	c.nt = nim;
 	for(i = 0; i < nim; i++){
-		if(!(im[i]->flags & Fbuf) && !byteorder(im[i]->chan, o))
+		if(!isdepth(im[i]) && !byteorder(im[i]->chan, o))
 			return gpuleft("src");
 		if(Dx(im[i]->r) > Maxside || Dy(im[i]->r) > Maxside)
 			return gpuleft("size");
@@ -1848,12 +1866,12 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 			return 1;
 		}
 	}
-	c.cpitch = v[0]->pitch/4;
+	c.cpitch = v[0]->pitch/v[0]->bpp;
 	c.ca = gc.base + v[0]->a + (c.m.o.y - v[0]->r.min.y)*(vlong)v[0]->pitch
-		+ (c.m.o.x - v[0]->r.min.x)*4LL;
+		+ (vlong)(c.m.o.x - v[0]->r.min.x)*v[0]->bpp;
 	for(i = 0; i < nim; i++){
 		mm = mip[i];
-		kind = im[i]->flags & Fbuf ? Kdepth : Krows;
+		kind = isdepth(im[i]) ? Kdepth : Krows;
 		if(mm != nil)
 			t = getimg(mm->i, Kmips, 0, mm);
 		else

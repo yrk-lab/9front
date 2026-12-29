@@ -3348,7 +3348,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	for(i = 0; i < c.m.ntex; i++){
 		more = i > 0 ? &p->more[i-1] : nil;
 		im[i] = i == 0 ? src : more->i;
-		if(im[i]->data == dst->data || p->code == nil && im[i]->flags&Fbuf)
+		if(im[i]->data == dst->data || isfloatchan(im[i]->chan) || p->code == nil && im[i]->flags&Fbuf)
 			return gpuleft("dst");
 		if(p->code != nil)
 			rd[i] = Rect(-Far, -Far, Far, Far);

@@ -45,6 +45,7 @@ enum {
 	VFr32g32 = 29,
 	VFr32g32b32a32 = 31,
 	VFr8g8b8a8 = 67,
+	VFr16g16b16a16f = 94,
 	VFa8b8g8r8 = 121,
 	VFr8g8b8x8 = 134,
 	VFr8 = 64,

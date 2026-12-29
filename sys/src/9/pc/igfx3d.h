@@ -91,6 +91,8 @@ enum {
 
 /* surface formats (isl_format) */
 enum {
+	R32G32B32A32F	= 0x000,
+	R16G16B16A16F	= 0x084,
 	B8G8R8A8	= 0x0C0,
 	R8G8B8A8	= 0x0C7,
 	B8G8R8X8	= 0x0E9,
@@ -287,7 +289,7 @@ struct Call
 {
 	Map	m;
 	ulong	rtga, zga;
-	int	rtpitch, rtw, rth;
+	int	rtpitch, rtw, rth, rtfmt;
 	int	sw[4];
 	int	gouraud;
 	int	op;

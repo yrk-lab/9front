@@ -316,7 +316,7 @@ setstate(Call *c)
 	if(c->zonly)
 		s[0] = 7<<29 | B8G8R8A8<<18;	/* SURFTYPE_NULL */
 	else{
-		s[0] = 1<<29 | B8G8R8A8<<18;	/* SURFTYPE_2D */
+		s[0] = 1<<29 | c->rtfmt<<18;	/* SURFTYPE_2D */
 		s[1] = c->rtga;
 		s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
 		s[3] = (c->rtpitch-1)<<3;	/* linear */
@@ -337,7 +337,8 @@ setstate(Call *c)
 		s[0] = 1<<31			/* colour blend enable */
 			| sf<<20 | df<<15	/* alpha */
 			| sf<<5 | df;		/* colour, premultiplied */
-		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
+		if(c->rtfmt == B8G8R8A8)
+			s[1] = 1<<1 | 1<<0;	/* clamp to unorm before and after: saturate */
 	}
 	if(c->op == D)
 		s[1] |= 0xF<<24;		/* write disable: alpha, red, green, blue */

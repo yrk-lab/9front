@@ -326,7 +326,7 @@ setstate(Call *c)
 	if(c->zonly)
 		s[0] = 7<<29 | B8G8R8A8<<18 | 1<<16 | 1<<14;	/* SURFTYPE_NULL */
 	else
-		surface(s, B8G8R8A8, c->rtga, c->rtw, c->rth, c->rtpitch, 0);
+		surface(s, c->rtfmt, c->rtga, c->rtw, c->rth, c->rtpitch, 0);
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
 	for(i = 0; i < c->ns; i++){	/* the others: the sources */
@@ -345,7 +345,8 @@ setstate(Call *c)
 		s[1] = 1<<31			/* colour blend enable */
 			| sf<<26 | df<<21	/* colour, premultiplied */
 			| sf<<13 | df<<8;	/* alpha */
-		s[2] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
+		if(c->rtfmt == B8G8R8A8)
+			s[2] = 1<<1 | 1<<0;	/* clamp to unorm before and after: saturate */
 	}
 	if(c->op == D)
 		s[1] |= 0xF;			/* write disable: alpha, red, green, blue */

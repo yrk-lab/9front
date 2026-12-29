@@ -708,16 +708,40 @@ colorfmt(ulong chan, int *alpha)
 	return 0;
 }
 
+/* ABGR64 and ABGR128, or 0 */
 static int
-depthfmt(ulong chan, int *bpp)
+numfmt(ulong chan)
 {
 	switch(chan){
-	case Z16:	*bpp = 2; return VFz16;
-	case Z24X8:	*bpp = 4; return VFs8z24;
-	case Z24S8:	*bpp = 4; return VFs8z24;	/* its bytes are the same */
-	case ZAUTO:	*bpp = 4; return VFs8z24;	/* the hardware's 24 bits (§2.2) */
+	case ABGR64:	return VFr16g16b16a16f;
+	case ABGR128:	return VFr32g32b32a32;
 	}
 	return 0;
+}
+
+static int
+depthfmt(ulong chan)
+{
+	switch(chan){
+	case Z16:	return VFz16;
+	case Z24X8:	return VFs8z24;
+	case Z24S8:	return VFs8z24;	/* its bytes are the same */
+	case ZAUTO:	return VFs8z24;	/* the hardware's 24 bits (§2.2) */
+	}
+	return 0;
+}
+
+/* a pixel's bytes */
+static int
+fmtsize(int fmt)
+{
+	switch(fmt){
+	case VFr8:	return 1;
+	case VFz16:	return 2;
+	case VFr16g16b16a16f:	return 8;
+	case VFr32g32b32a32:	return 16;
+	}
+	return 4;
 }
 
 /* what a program reads: colours with alpha or without, or depth */
@@ -730,14 +754,15 @@ enum
 };
 
 static int
-texkind(ulong chan, int *fmt, int *bpp)
+texkind(ulong chan, int *fmt)
 {
 	int alpha;
 
-	*bpp = 4;
 	if((*fmt = colorfmt(chan, &alpha)) != 0)
 		return alpha ? Talpha : Tnoalpha;
-	if((*fmt = depthfmt(chan, bpp)) != 0)
+	if((*fmt = numfmt(chan)) != 0)
+		return Talpha;
+	if((*fmt = depthfmt(chan)) != 0)
 		return Tdepth;
 	return Tnone;
 }
@@ -937,11 +962,11 @@ gpudrew(Vimg *v, Rectangle r)
 
 /* m's image on the host, made if need be */
 static Vimg*
-getimg(Memimage *m, int fmt, int bind, int bpp)
+getimg(Memimage *m, int fmt, int bind)
 {
 	Vimg *v, *old;
 	vlong n;
-	int i, res, gen;
+	int i, res, gen, bpp;
 
 	v = m->data->hw;
 	if(v != nil){
@@ -953,6 +978,7 @@ getimg(Memimage *m, int fmt, int bind, int bpp)
 	res = vgscreen(m->data->bdata, &gen);
 	if(res > 0 && fmt != colorfmt(m->chan, &i))
 		return nil;
+	bpp = fmtsize(fmt);
 	n = (vlong)Dx(m->r)*Dy(m->r)*bpp;
 	for(;;){
 		old = nil;
@@ -1454,8 +1480,8 @@ virgldraw(Memdrawparam *par)
 	if(par->op != S && !(par->op == SoverD && !a))
 		return 0;
 	vg.busy = 1;
-	dv = getimg(dst, df, VBrender|VBsampler, 4);
-	sv = getimg(src, sf, VBrender|VBsampler, 4);
+	dv = getimg(dst, df, VBrender|VBsampler);
+	sv = getimg(src, sf, VBrender|VBsampler);
 	if(dv == nil || sv == nil || gpuuse(dv) < 0 || gpuuse(sv) < 0){
 		unuse();
 		return 0;
@@ -1516,7 +1542,7 @@ getscratch(int fmt, int w, int h)
 		scratch.res = 0;
 	}
 	if(scratch.res == 0){
-		scratch.res = vgnewres(VT2d, fmt, VBrender|VBsampler, w, h, 4, 0);
+		scratch.res = vgnewres(VT2d, fmt, VBrender|VBsampler, w, h, fmtsize(fmt), 0);
 		if(scratch.res <= 0){
 			scratch.res = 0;
 			return -1;
@@ -2006,10 +2032,10 @@ static int
 cansample(Vsrc *s, Rectangle r)
 {
 	Memimage *i;
-	int fmt, bpp, kind, edges;
+	int fmt, kind, edges;
 
 	i = s->i;
-	kind = texkind(s->mip != nil ? s->mip->i->chan : i->chan, &fmt, &bpp);
+	kind = texkind(s->mip != nil ? s->mip->i->chan : i->chan, &fmt);
 	if(kind == Tnone)
 		return 0;
 	edges = (s->how & (Gclampu|Gclampv)) == (Gclampu|Gclampv);
@@ -2035,12 +2061,12 @@ setsources(Vsrc *s, int ns, Memprog *code, u32int *arg)
 	Vsrc *t;
 	u32int h[Maxsrc];
 	Rectangle r;
-	int i, n, fmt, bpp, kind;
+	int i, n, fmt, kind;
 
 	if(ns > 0){
 		for(i=0; i<ns; i++){
 			t = &s[i];
-			kind = texkind(t->mip != nil ? t->mip->i->chan : t->i->chan, &fmt, &bpp);
+			kind = texkind(t->mip != nil ? t->mip->i->chan : t->i->chan, &fmt);
 			if(t->mip == nil)
 				h[i] = view(t->v, kind);
 			else{
@@ -2109,14 +2135,14 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	Map m;
 	Point org;
 	ulong mips;
-	int i, n, f, cf, zf, alpha, zbpp, zfunc, zw, surf, ns, fs;
+	int i, n, f, cf, zf, alpha, zfunc, zw, surf, ns, fs;
 
 	dst = p->dst;
 	zb = p->zbuf;
 	code = p->code;
 	if(p->prog != 0)
 		return gpuleft("program");
-	if(dst->flags&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
+	if(zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
 	if(code == nil && (p->mode & (Gclampu|Gclampv) || p->mip != nil))
 		return gpuleft("src");
@@ -2126,10 +2152,13 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return gpuleft("engine");
 	gpuleft("memory");	/* unless it says otherwise */
 	pflush();
-	if((cf = colorfmt(dst->chan, &alpha)) == 0)
+	cf = colorfmt(dst->chan, &alpha);
+	if(cf == 0)
+		cf = numfmt(dst->chan);
+	if(cf == 0)
 		return gpuleft("dst");
-	zf = zbpp = 0;
-	if(zb != nil && (zf = depthfmt(zb->chan, &zbpp)) == 0)
+	zf = 0;
+	if(zb != nil && (zf = depthfmt(zb->chan)) == 0)
 		return gpuleft("depth");
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -2165,20 +2194,20 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	vg.busy = 1;
-	ct = getimg(dst, cf, VBrender|VBsampler, 4);
+	ct = getimg(dst, cf, VBrender|VBsampler);
 	zt = nil;
 	if(zb != nil)
-		zt = getimg(zb, zf, VBdepth|VBsampler, zbpp);
+		zt = getimg(zb, zf, VBdepth|VBsampler);
 	if(ct == nil || gpuuse(ct) < 0 || (zb != nil && (zt == nil || gpuuse(zt) < 0)))
 		goto no;
 	for(i=0; i<ns; i++){
 		dst = s[i].mip != nil ? s[i].mip->i : s[i].i;
 		if(vgscreen(dst->data->bdata, &n) != 0)
 			goto no;	/* not sampled: see hostcopy */
-		if(texkind(dst->chan, &f, &n) == Tdepth)
-			s[i].v = getimg(dst, f, VBdepth|VBsampler, n);
+		if(texkind(dst->chan, &f) == Tdepth)
+			s[i].v = getimg(dst, f, VBdepth|VBsampler);
 		else
-			s[i].v = getimg(dst, f, VBrender|VBsampler, n);
+			s[i].v = getimg(dst, f, VBrender|VBsampler);
 		if(s[i].v == nil || gpuuse(s[i].v) < 0)
 			goto no;
 		if(s[i].mip != nil && levels(s[i].v, s[i].mip) < 0)
@@ -2334,7 +2363,7 @@ plane(Memimage *m)
 {
 	Vimg *v;
 
-	v = getimg(m, VFr8, VBsampler, 1);
+	v = getimg(m, VFr8, VBsampler);
 	if(v == nil || gpuuse(v) < 0)
 		return nil;
 	view(v, Talpha);
@@ -2368,7 +2397,7 @@ virglyuv(Memyuvparam *p, Rectangle r)
 		return 0;
 
 	vg.busy = 1;
-	ct = getimg(dst, cf, VBrender|VBsampler, 4);
+	ct = getimg(dst, cf, VBrender|VBsampler);
 	if(ct == nil)
 		goto no;
 	pl[0] = plane(p->y);
