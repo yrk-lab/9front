@@ -101,9 +101,9 @@ under the name of the function, so as to let one skip those that don't matter.
 A program that is running is moved to
 .BI _ name
 before the new one is installed, since the system still reads from its file.
-If
+A
 .BI _ name
-is running too, the program is left out, and named in a comment.
+from before is replaced.
 Building ends with
 .BR "mk clean" :
 objects left in the source directories by others are removed.

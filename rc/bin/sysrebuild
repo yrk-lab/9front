@@ -33,12 +33,10 @@ if(~ $#conf 1){
 # The programs that are running, by their files: one installed after
 # the start differs from the one that runs, which may be _name by now
 fn running{
-	ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {sub(/^_+/, "", $NF); print $2, $NF}' | while(p=`{read}){
-		{
-			for(i in $bin/^('' _)^$p(2) $bin/*/^('' _)^$p(2))
-				if(test -f $i && cmp -s /proc/$p(1)^/text $i >[2]/dev/null)
-					echo $i
-		} | sed 1q
+	ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {print $2, $NF}' | while(p=`{read}){
+		for(i in $bin/$p(2) $bin/*/$p(2))
+			if(test -f $i && cmp -s /proc/$p(1)^/text $i >[2]/dev/null)
+				echo $i
 	}
 }
 
