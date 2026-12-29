@@ -8,6 +8,7 @@
  *
  *	g0 g1	the header
  *	bary	the pixels' place in the triangle, two numbers
+ *	depth	on Gen6, if the program has kil: the pixels' own
  *	push	the uniforms, eight a register: State+Spush's
  *	setup	the passed-on values' planes, two a register: npass pairs
  *	temp	the operations'
@@ -51,6 +52,7 @@ struct Kc
 	int	es;	/* log2 of the pixels in a thread */
 	int	w;	/* registers for a number */
 	int	push, setup, temp, tmp;
+	int	depth;	/* the pixels' own, or 0 */
 };
 
 static Kern	kerns[Nkern];
@@ -282,6 +284,10 @@ finish(Kc *c, Kern *kn)
 		alu(c, Ofmov, 0, mrf(m), source(c, kn->s->out[i]), none);
 		m += c->w;
 	}
+	if(c->depth != 0){
+		alu(c, Ofmov, 0, mrf(m), grf(c->depth, 0, Rvec8), none);
+		m += c->w;
+	}
 	c->k = ig.gen->rtwrite(c->k, c->es, m-2, kn->kil);
 	for(i = 0; i < 8; i++){		/* the EU prefetches past the end */
 		c->k[0] = Ofnop;
@@ -298,8 +304,17 @@ mkkern(Kern *kn, int npass)
 	Sop *o;
 	int i, n;
 
+	kn->kil = 0;
+	for(i = 0; i < kn->s->n; i++)
+		if(kn->s->o[i].op == Okil)
+			kn->kil = 1;
 	for(c.w = 2; ; c.w = 1){
 		c.push = 2 + 2*c.w;
+		c.depth = 0;
+		if(kn->kil && ig.gen->gen == 6){	/* which then writes what depth the shader returns */
+			c.depth = c.push;
+			c.push += c.w;
+		}
 		c.setup = c.push + (kn->s->nuni+7)/8;
 		c.temp = c.setup + 2*(npass > 0 ? npass : 1);
 		c.tmp = c.temp + kn->s->nreg*c.w;
@@ -316,10 +331,6 @@ mkkern(Kern *kn, int npass)
 	c.k = kn->k;
 	kn->wide = c.w == 2;
 	kn->setup = c.push;
-	kn->kil = 0;
-	for(i = 0; i < kn->s->n; i++)
-		if(kn->s->o[i].op == Okil)
-			kn->kil = 1;
 	if(kn->kil){
 		one(&c, Ofmov, igop(Farf, Fflag, 2, 0), imm, none);
 		c.k[-1] = 0;

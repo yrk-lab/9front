@@ -448,8 +448,8 @@ mkbatch(Call *c, int n)
 	 * (igfxcopy's) has nothing to order and takes every thread.
 	 */
 	b[i++] = ((c->disjoint ? ig.maxthreads : 8)-1)<<25	/* threads */
-		| c->zdiscard<<21	/* the shader computes depth */
-		| c->zdiscard<<20	/* from the source depth */
+		| (c->zdiscard || kn != nil && kn->kil)<<21	/* the shader computes depth */
+		| (c->zdiscard || kn != nil && kn->kil)<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
 		| (kn != nil && kn->kil)<<22
 		| (kn != nil && !kn->wide ? 1<<0 : 1<<1);	/* SIMD8, SIMD16 */
