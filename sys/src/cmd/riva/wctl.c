@@ -37,6 +37,9 @@ enum
 	Nosolo,
 	Liveresize,
 	Noliveresize,
+	Icon,
+	Panel,
+	Nopanel,
 };
 
 static char *cmds[] = {
@@ -59,6 +62,9 @@ static char *cmds[] = {
 	[Nosolo]	= "nosolo",
 	[Liveresize]	= "liveresize",
 	[Noliveresize]	= "noliveresize",
+	[Icon]	= "icon",
+	[Panel]	= "panel",
+	[Nopanel]	= "nopanel",
 	nil
 };
 
@@ -341,7 +347,7 @@ parsewctl(char **argp, Rectangle r, Rectangle *rp, int *pidp, int *idp, int *hid
 
 	while(isspace(*s))
 		s++;
-	if(cmd!=New && cmd!=Desktop && *s!='\0'){
+	if(cmd!=New && cmd!=Desktop && cmd!=Icon && *s!='\0'){
 		strcpy(err, "extraneous text in wctl message");
 		return -1;
 	}
@@ -592,6 +598,14 @@ writewctl(Xfid *x, char *err)
 		/* a program that can't take every size as it comes: an outline */
 		w->noliveresize = cmd == Noliveresize;
 		return 1;
+	case Icon:
+		/* its face, an image(6) file; none without one */
+		return wseticon(w, arg, err);
+	case Panel:
+	case Nopanel:
+		/* a launcher's: it goes when another window is current */
+		w->panel = cmd == Panel;
+		return 1;
 	}
 
 	incref(w);
@@ -599,4 +613,43 @@ writewctl(Xfid *x, char *err)
 	wclose(w);
 
 	return id;
+}
+
+/* w's face from the image file named in arg, relative to its directory; none for no name */
+int
+wseticon(Window *w, char *arg, char *err)
+{
+	char *e, *p;
+	Image *i;
+	int fd;
+
+	while(isspace(*arg))
+		arg++;
+	for(e=arg+strlen(arg); e>arg && isspace(e[-1]); e--)
+		;
+	*e = 0;
+	i = nil;
+	if(*arg){
+		if(*arg == '/' || w->dir == nil)
+			p = estrdup(arg);
+		else
+			p = smprint("%s/%s", w->dir, arg);
+		fd = open(p, OREAD);
+		free(p);
+		if(fd < 0){
+			rerrstr(err, ERRMAX);
+			return -1;
+		}
+		i = readimage(display, fd, 0);
+		close(fd);
+		if(i == nil){
+			strcpy(err, "bad icon image");
+			return -1;
+		}
+	}
+	freeimage(w->icon);
+	w->icon = i;
+	barchanged();
+	overviewnote();
+	return 1;
 }

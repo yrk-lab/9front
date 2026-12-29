@@ -1,6 +1,9 @@
 int	whide(Window*);
 int	wunhide(Window*);
 int	wback(Window*, int);
+int	wbackat(Window*, int, Rectangle);
+void	launcher(void);
+void	panelaway(void);
 void	freescrtemps(void);
 int	parsewctl(char**, Rectangle, Rectangle*, int*, int*, int*, int*, char**, char*, char*);
 int	writewctl(Xfid*, char*);
@@ -33,6 +36,7 @@ void	putsnarf(void);
 void	getsnarf(void);
 void	timerinit(void);
 int	goodrect(Rectangle);
+int	wseticon(Window*, char*, char*);
 Rectangle	rectonscreen(Rectangle);
 int	inborder(Rectangle, Point);
 Rectangle	grabrect(Rectangle);

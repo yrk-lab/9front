@@ -222,6 +222,8 @@ struct Window
 	int			lit;		/* focus animation: frame, 0 when none */
 	int			litt;		/* when it was lit, ms */
 	uchar		sizing;		/* being resized: dimmed, no marks */
+	uchar		panel;		/* a launcher's: hides when another is current (wctl) */
+	Image		*icon;		/* its program's face, in Overview and on the bar (wctl) */
 };
 
 void		winctl(void*);
@@ -422,8 +424,10 @@ enum
 	Cvolhide,	/* that gone */
 	Cvolpanel,	/* the volume panel */
 	Cinput,	/* the current window went: another */
-	Cdesk	= 24,	/* + n: go to desktop n */
-	Cdeldesk	= 32,	/* + n: desktop n goes */
+	Clauncher,	/* Super-Space, the bar's launcher: the panel shown or away */
+	Cpanelaway,	/* another window current: a panel shown goes */
+	Cdesk	= 32,	/* + n: go to desktop n */
+	Cdeldesk	= 40,	/* + n: desktop n goes */
 };
 
 /*
@@ -464,6 +468,7 @@ struct Mon
 	Rectangle	mtilesr;		/* the tiles on the bar */
 	Rectangle	mminir[Maxdesk];	/* the desktops on the bar */
 	Rectangle	mplusr;		/* the new desktop's + */
+	Rectangle	mlaunchr;	/* the launcher's mark */
 	Rectangle	mlabelr;		/* the current window's label */
 	Rectangle	mpiller;		/* the theme switch */
 	int	mndesk;		/* desktops */
@@ -487,6 +492,7 @@ Mon	*curmon;
 #define	deskguest	(curmon->mguest)
 #define	minir	(curmon->mminir)
 #define	plusr	(curmon->mplusr)
+#define	launchr	(curmon->mlaunchr)
 #define	labelr	(curmon->mlabelr)
 #define	piller	(curmon->mpiller)
 Channel	*cmdc;		/* chan(ulong) */

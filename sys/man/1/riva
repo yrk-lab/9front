@@ -228,6 +228,25 @@ but the current one, and again brings back just those.
 Button 3 on a miniature or the
 .B +
 is the button 3 menu, as on the backdrop.
+.PP
+The mark of three by three dots after the
+.B +
+is the launcher.
+Button 1 on it, or Super-Space, shows the launcher's window, current,
+in the middle of the monitor under the pointer, or puts it away if it is
+current already; it goes away by itself when another window is made current.
+The launcher's window is the one that has said
+.B panel
+to its
+.BR wctl ;
+if there is none, one is started running
+.BR $launcher ,
+or
+.B dist/pick
+if that is unset, and that one is the launcher's.
+Hidden, it is in no
+.B Overview
+and no menu of hidden windows.
 The keys Super-Left and Super-Right go to the desktop before and
 after, Super-1 to Super-4 to that desktop, Super-N adds one,
 Super-Up is
@@ -484,6 +503,19 @@ and
 .BR liveresize :
 a window that can't follow every size as it comes
 is resized by an outline, as on a far screen.
+.B icon
+.I file
+gives the window a face, an
+.IR image (6)
+file named relative to its directory, shown at the foot of its
+.B Overview
+tile and before its label on the bar;
+.B icon
+alone takes it away.
+.B panel
+makes the window the launcher's, and
+.B nopanel
+an ordinary one again.
 .B Current
 on a window of another desktop shows that desktop.
 .B New

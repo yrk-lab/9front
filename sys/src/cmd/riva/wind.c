@@ -102,6 +102,9 @@ wcurrent(Window *w)
 	wlit(w);
 	wcomp(old);
 	wcomp(w);
+	/* a launcher's panel goes once another is current */
+	if(old->panel && w != nil && !old->deleted)
+		nbsendul(cmdc, Cpanelaway);
 	wclose(old);		/* release old input */
 }
 
@@ -1639,6 +1642,7 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		free(w->r);
 		free(w->dir);
 		free(w->label);
+		freeimage(w->icon);
 		free(w);
 		break;
 	}

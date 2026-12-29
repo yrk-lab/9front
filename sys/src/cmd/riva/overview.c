@@ -239,6 +239,25 @@ label(Image *o, char *s, Rectangle r, int cw, int cur)
 	stringn(o, Pt(x, lr.min.y), c, ZP, f, s, len);
 }
 
+/* w's face, if it has one, on the foot of its tile r, half over it */
+static void
+tileicon(Image *o, Window *w, Rectangle r)
+{
+	Rectangle ir;
+	int s, x;
+
+	if(w->icon == nil)
+		return;
+	s = 2*labelfont()->height;
+	if(s > Dx(r)/2)
+		s = Dx(r)/2;
+	if(s > 4*Labelgap)
+		s = 4*Labelgap;	/* its foot stays clear of the label */
+	x = (r.min.x+r.max.x)/2;
+	ir = Rect(x-s/2, r.max.y-s*3/4, x-s/2+s, r.max.y+s/4);
+	shrink(o, ir, w->icon, w->icon->r);
+}
+
 /*
  * Each monitor's overview: its window over the desktop, its tiles
  * and its row.  The row's layout is ov's, the monitor worked on.
@@ -631,7 +650,7 @@ tiles(void)
 	 */
 	for(i=0; i<nhidden && n<Maxwin; i++){
 		w = hidden[i];
-		if(!w->deleted && w != wkeyboard && w != wkprint && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
+		if(!w->deleted && w != wkeyboard && w != wkprint && !w->panel && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
 			v[n++] = w;
 	}
 	for(cols=1; cols*cols<n; cols++)
@@ -681,6 +700,7 @@ canvas(Image *o)
 		if(i >= ov->nshown)
 			veil(o, ov->tr[i]);
 		border(o, insetrect(ov->tr[i], -1), 1, role[DBorder], ZP);
+		tileicon(o, ov->v[i], ov->tr[i]);
 		label(o, ov->v[i]->label, ov->tr[i], ov->cw, i == ov->sel);
 	}
 	if(ov->n > 0)

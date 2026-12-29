@@ -987,6 +987,16 @@ drawbar(void)
 		draw(bar, Rect((m.min.x+m.max.x)/2, m.min.y, (m.min.x+m.max.x)/2+1, m.max.y), role[DTextdim], nil, ZP);
 		x = plusr.max.x+10;
 	}
+	/* the launcher's mark: three by three dots */
+	launchr = barband(x, x+n);
+	m = insetrect(launchr, 3);
+	for(d=0; d<9; d++){
+		Point c;
+
+		c = Pt(m.min.x+(d%3)*(Dx(m)-2)/2, m.min.y+(d/3)*(Dy(m)-2)/2);
+		draw(bar, Rpt(c, addpt(c, Pt(2, 2))), role[DTextdim], nil, ZP);
+	}
+	x = launchr.max.x+10;
 	x += 4;
 
 	/* right to left: the theme, the clock, the other items */
@@ -1018,6 +1028,13 @@ drawbar(void)
 	}
 	if(input == nil || input->deleted || input->label == nil)
 		return;
+	/* its face before it, as high as the text */
+	if(input->icon != nil && Dx(labelr) > 3*font->height){
+		f = Rect(x, bartexty(), x+font->height, bartexty()+font->height);
+		shrink(bar, f, input->icon, input->icon->r);
+		x += font->height+6;
+		labelr.min.x = x;
+	}
 	s = input->label;
 	n = strlen(s);
 	wid = Dx(labelr);
@@ -1062,6 +1079,13 @@ barclick(Mouse *m)
 	if(ptinrect(m->xy, plusr)){
 		if(b & 1)
 			desknew();
+		else if(b & 4)
+			button3menu();
+		return 1;
+	}
+	if(ptinrect(m->xy, launchr)){
+		if(b & 1)
+			nbsendul(cmdc, Clauncher);
 		else if(b & 4)
 			button3menu();
 		return 1;
