@@ -8,6 +8,12 @@ url=https://github.com/yrk-lab/9front
 branch=next
 cd /
 
+# files pulled in 1970 would look old, see sysrebuild
+if(! test `{date -n} -gt 1000000000){
+	echo sysupdate: the clock is not set yet, try again in a minute >[1=2]
+	exit clock
+}
+
 if(! test -d .git)
 	bind -ac /dist/9front /
 

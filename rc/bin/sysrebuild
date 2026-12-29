@@ -9,6 +9,12 @@ if(! ~ $#* 0 1 2){
 	echo 'usage: sysrebuild [from [to]]' >[1=2]
 	exit usage
 }
+# a machine without a clock starts in 1970; what is built then
+# looks older than what is there, and mk and ar pass it over
+if(! test `{date -n} -gt 1000000000){
+	echo sysrebuild: the clock is not set yet, try again in a minute >[1=2]
+	exit clock
+}
 if(! test -d /.git)
 	bind -ac /dist/9front /
 lib=/sys/lib/sysupdate
