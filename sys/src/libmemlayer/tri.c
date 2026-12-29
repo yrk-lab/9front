@@ -127,7 +127,7 @@ memltris(Memtriparam *par)
 	/* a layer as src is read from the screen or its backing store */
 	if(!unlayer(&par->src, &par->sp, par->mode))
 		return;
-	for(i=0; i<nelem(par->more); i++)
+	for(i=0; i<par->nmore; i++)
 		if(!unlayer(&par->more[i].i, &par->more[i].sp, par->more[i].how))
 			return;
 	if(par->dst->layer == nil){

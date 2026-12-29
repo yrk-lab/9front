@@ -2876,6 +2876,7 @@ static int
 i915tri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	Memimage *dst, *zb, *src, *im[2];	/* im: the sources, or all their levels */
+	Memmips *mm;
 	Call c;
 	Tex *t;
 	Zcopy *z;
@@ -2895,7 +2896,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	spitch = dpitch = 0;
 	sr = ZR;
 	src = p->src;
-	if(p->prog != 0 && p->prog != Pmul)
+	if(p->code != nil || p->prog != 0 && p->prog != Pmul)
 		return gpuleft("program");
 	switch(p->op){
 	case S:
@@ -2926,13 +2927,13 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
 	im[0] = src;
 	rd[0] = reach(p, p->sp, 0);
-	if((why = texture(&c.m.t[0], src, p->mip[0], p->sp, p->mode, rd[0])) != nil && !plain)
+	if((why = texture(&c.m.t[0], src, p->mip, p->sp, p->mode, rd[0])) != nil && !plain)
 		return gpuleft(why);
 	c.m.ntex = 1;
 	if(p->prog == Pmul){
 		im[1] = p->more[0].i;
 		rd[1] = reach(p, p->more[0].sp, 1);
-		if((why = texture(&c.m.t[1], im[1], p->mip[1], p->more[0].sp, p->more[0].how, rd[1])) != nil)
+		if((why = texture(&c.m.t[1], im[1], p->more[0].mip, p->more[0].sp, p->more[0].how, rd[1])) != nil)
 			return gpuleft(why);
 		c.m.ntex = 2;
 	}
@@ -2948,8 +2949,8 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	for(i = 0; i < c.m.ntex; i++)
-		if(p->mip[i] != nil){
-			im[i] = p->mip[i]->i;
+		if((mm = i == 0 ? p->mip : p->more[i-1].mip) != nil){
+			im[i] = mm->i;
 			rd[i] = im[i]->r;
 		}
 

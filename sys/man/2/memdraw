@@ -149,7 +149,9 @@ void	memtriangles(Memimage *dst, Memimage *zbuf, Memimage *src,
 void	memtris(Memtriparam *par)
 Memprog*	allocmemprog(uchar *a, ulong n, char *err, int *where)
 void	freememprog(Memprog *p)
-int	memprogtris(Memprogtris *m, Vertex *v, int nv)
+int	memprogbatch(Memprog *p)
+int	memprogtris(Memprogtris *m, Vertex *v, u32int *pass, int nv)
+void	memprogfields(Memprog *p, uchar *vert, u32int *pass)
 void	memprogdone(Memprogtris *m)
 void	memimageline(Memimage *dst, Point p0, Point p1, int end0,
 	   int end1, int radius, Memimage *src, Point sp, Drawop op)
@@ -531,7 +533,12 @@ draws what
 says, all of whose fields but
 .B r
 are set, and can use the built-in programs of
-.IR draw (3).
+.IR draw (3),
+or, given a
+.B Memprog
+as
+.BR code ,
+its pixel part.
 .PP
 .I Allocmemprog
 returns the program in the
@@ -562,13 +569,19 @@ It returns the number of vertices, at most
 which must be
 .B Memprogmin
 or more; 0 after the last; and \-1 if there is no memory.
+If the program has a pixel part,
+.I pass
+gets what it reads of each vertex,
+.BI 4* p ->npass
+numbers, for
+.BR Memtriparam.pass .
 The program runs for up to
-.B Memprogmax
+.I memprogbatch
 of the vertices named at a time, once on each,
 so an
 .I nv
-of
-.B Memprogmax+Memprogmin
+of that plus
+.B Memprogmin
 gives the fewest and largest parts.
 The caller sets
 .IR m 's
@@ -581,6 +594,20 @@ frees what
 .I memprogtris
 kept in
 .IR m .
+A program without a vertex part
+.RB ( nvert
+is 0)
+takes finished vertices, which begin with
+.BR x ,
+.BR y ,
+.B z
+and
+.BR q ;
+.I memprogfields
+puts what the one at
+.I vert
+passes on in
+.IR pass .
 .PP
 .I Memyuv
 is

@@ -241,6 +241,16 @@ drops the pixel if any number of
 .I a
 is below 0;
 only in the pixel part, and without a result
+.TP
+.BI ddx " a"
+how
+.I a
+changes to the next pixel in x;
+only in the pixel part
+.TP
+.BI ddy " a"
+how it changes to the next one in y;
+only in the pixel part
 .PD
 .PP
 .BR Dp3 ,

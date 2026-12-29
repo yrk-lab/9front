@@ -145,33 +145,36 @@ mips(Memimage *i)
 }
 
 /*
- * The levels par's sources are to be read from, into par->mip: nil
- * where one is read as it is. A clipr that cuts what may be reached
- * leaves only the image itself.
+ * The levels s is to be read from, or nil if as it is. A clipr that
+ * cuts what may be reached leaves only the image itself.
  */
+static Memmips*
+levels(Memimage *s, Point sp, ulong how)
+{
+	Rectangle r;
+
+	if((how & Gmip) == 0 || s == nil || s->flags & Fbuf)
+		return nil;
+	if(Dx(s->r) == 1 && Dy(s->r) == 1)
+		return nil;
+	r = s->r;
+	if(s->flags & Frepl)
+		r = Rect(sp.x-Reach, sp.y-Reach, sp.x+Reach, sp.y+Reach);
+	if(!rectinrect(r, s->clipr))
+		return nil;
+	return mips(s);
+}
+
+/* those of all of par's sources */
 void
 memtrimips(Memtriparam *par)
 {
-	Memimage *s;
-	Rectangle r;
-	Point sp;
-	ulong how;
+	Memtrisrc *s;
 	int i;
 
-	for(i=0; i<nelem(par->mip); i++){
-		par->mip[i] = nil;
-		s = i == 0 ? par->src : par->more[i-1].i;
-		how = i == 0 ? par->mode : par->more[i-1].how;
-		if((how & Gmip) == 0 || s == nil || s->flags & Fbuf)
-			continue;
-		if(Dx(s->r) == 1 && Dy(s->r) == 1)
-			continue;
-		r = s->r;
-		if(s->flags & Frepl){
-			sp = i == 0 ? par->sp : par->more[i-1].sp;
-			r = Rect(sp.x-Reach, sp.y-Reach, sp.x+Reach, sp.y+Reach);
-		}
-		if(rectinrect(r, s->clipr))
-			par->mip[i] = mips(s);
+	par->mip = levels(par->src, par->sp, par->mode);
+	for(i=0; i<par->nmore; i++){
+		s = &par->more[i];
+		s->mip = levels(s->i, s->sp, s->how);
 	}
 }

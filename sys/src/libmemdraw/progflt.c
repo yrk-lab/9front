@@ -1,5 +1,7 @@
 #include <u.h>
 #include <libc.h>
+#include <draw.h>
+#include <memdraw.h>
 #include "flt.h"
 #include "prog.h"
 
@@ -56,11 +58,11 @@ _progop(int op, u32int *dw, u32int *aw, u32int *bw, u32int *cw, int n)
 	/* the compiler's < holds for what is not a number on some machines */
 	case Omin:
 		for(; n>0; n--, aw++, bw++)
-			*dw++ = _flless(*bw, *aw) ? *bw : *aw;
+			*dw++ = NOTNUM(*bw) || _flless(*aw, *bw) ? *aw : *bw;
 		break;
 	case Omax:
 		for(; n>0; n--, aw++, bw++)
-			*dw++ = _flless(*aw, *bw) ? *bw : *aw;
+			*dw++ = NOTNUM(*bw) || _flless(*bw, *aw) ? *aw : *bw;
 		break;
 	case Ocmp:
 		for(; n>0; n--, aw++, bw++, cw++)
@@ -125,4 +127,42 @@ _progfix(vlong *d, u32int *a, int shift, int n)
 			v--;
 		*d++ = v;
 	}
+}
+
+void
+_progfloat(u32int *dw, vlong *a, int n)
+{
+	float *d;
+
+	d = (float*)dw;
+	for(; n>0; n--)
+		*d++ = *a++;
+}
+
+/* v[0] + v[1]·s + v[2]·t */
+void
+_proglerp(u32int *dw, u32int *vw, u32int *sw, u32int *tw, int n)
+{
+	float *d, *s, *t, *e, v0, v1, v2;
+
+	d = (float*)dw;
+	s = (float*)sw;
+	t = (float*)tw;
+	v0 = ((float*)vw)[0];
+	v1 = ((float*)vw)[1];
+	v2 = ((float*)vw)[2];
+	for(e=d+n; d<e; d++, s++, t++)
+		*d = v0 + v1 * *s + v2 * *t;
+}
+
+/* a channel in 8.16, 0 to 255, as 0 to 1 */
+void
+_progunit(u32int *dw, u32int *a, int n)
+{
+	float *d, one;
+
+	d = (float*)dw;
+	one = 255<<16;
+	for(; n>0; n--)
+		*d++ = (int)*a++ / one;
 }

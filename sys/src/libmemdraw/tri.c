@@ -3,6 +3,8 @@
 #include <draw.h>
 #include <memdraw.h>
 #include "tri.h"
+#include "flt.h"
+#include "prog.h"
 
 /*
  * Triangles ('T', 'G', draw3d doc/protocol.md §4, §5) in software.
@@ -15,6 +17,11 @@
  * A built-in program ('G', §10.4) reads up to three sources; each is
  * a Tex, sampled on its own, and the samples of a chunk of pixels are
  * then combined into one before the colour is multiplied in.
+ *
+ * With a client's pixel part none of that: what the vertices pass on is
+ * v0 + s·(v1-v0) + t·(v2-v0) in float32, where s and t are the weights
+ * of v1 and v2 at the pixel, in perspective, and progrun.c runs it on W
+ * pixels at a time.
  */
 
 typedef struct Val Val;
@@ -60,6 +67,8 @@ enum
 	Rv2,
 	Rd,	/* perspective: ⌊2^31·Σλq⌋; Ru, Rv, … are then ⌊Σλqu⌋ */
 	Nratio,
+	Rs	= Ru,	/* with a pixel part: ⌊2^31·λ₁q₁⌋ */
+	Rt	= Rv,	/* and ⌊2^31·λ₂q₂⌋ */
 
 	Bstart	= 0,	/* the span starts at x0+k */
 	Bend,	/* the span ends after x0+k */
@@ -77,7 +86,10 @@ enum
 	Fargb,
 	Fplane,	/* a video plane, sampled to 8.16 */
 
-	Ntex	= 3,
+	Ntex	= 3,	/* sources of a built-in program */
+
+	Reach	= 1<<15,	/* texels that u, v can be from sp, */
+	Progreach	= 1<<24,	/* and in a client's program */
 };
 
 /* a source */
@@ -118,10 +130,18 @@ struct Tri
 	int	op;
 	int	dfmt;
 	int	prog;
-	Tex	tex[Ntex];
-	int	ntex;
+	Tex	*tex;
+	int	ntex;	/* 0 with a pixel part, which reads them itself */
 	vlong	m[3][4];	/* Pyuv: args times 2^msh */
 	int	msh[3];
+
+	Regs	*regs;	/* a client's pixel part, or nil */
+	uchar	*in;	/* the parts it reads of what is passed on */
+	int	npass;	/* in fours */
+	u32int	*lerp;	/* v0, v1-v0 and v2-v0 of each passed-on number */
+	int	wsh;	/* their weights are stepped times 2^wsh */
+	int	block;	/* it runs on blocks of 2×2 pixels, for mipmaps, ddx and ddy */
+	uchar	run[W];	/* the pixels it runs on that are drawn */
 
 	Vertex	*t[3];	/* clockwise on screen (y down) */
 	vlong	e[3];	/* edge functions at (x0, y0), e[i] opposite t[i] */
@@ -185,6 +205,13 @@ struct Spanbuf
 	uvlong	nv[Chunk];
 	uvlong	dd[Chunk];
 	uchar	ok[Chunk];
+	Lin	pix[2][3];	/* Rs, Rt and Rd along this row, and along its block's other */
+	/* for W pixels of a client's program */
+	vlong	val[3][W];	/* the same */
+	vlong	fu[W], fv[W];
+	u32int	ws[W], wt[W];	/* the weights */
+	u32int	tmp[W];
+	u32int	full[W];
 };
 
 static vlong
@@ -552,9 +579,12 @@ levelat(Tex *tx, double x, double y)
 	return k;
 }
 
-/* sample at (u, v), 16.16 texels from sp (§5.3, §5.4) */
+/*
+ * Sample at (u, v), 16.16 texels from sp (§5.3, §5.4). If wide is not
+ * nil the channels go there instead, red first, in 8.16.
+ */
 static u32int
-sample(Tex *t, vlong u, vlong v)
+sample(Tex *t, vlong u, vlong v, u32int *wide)
 {
 	u32int s0, s1, s2, s3;
 	uvlong fx, fy, gx, gy, a0, a1, b0, b1, x0, x1;
@@ -571,8 +601,16 @@ sample(Tex *t, vlong u, vlong v)
 			v = scaled(v, t->level, Dy(t->mip->r), t->sh);
 		}
 	}
-	if(!(t->how&Gsmooth))
-		return texel(t, u>>16, v>>16);
+	if(!(t->how&Gsmooth)){
+		s0 = texel(t, u>>16, v>>16);
+		if(wide != nil){
+			wide[0] = s0>>24 << 16;
+			wide[1] = (s0>>16 & 0xFF) << 16;
+			wide[2] = (s0>>8 & 0xFF) << 16;
+			wide[3] = (s0 & 0xFF) << 16;
+		}
+		return s0;
+	}
 	u -= Frac/2;
 	v -= Frac/2;
 	i = u>>16;
@@ -607,6 +645,13 @@ sample(Tex *t, vlong u, vlong v)
 	b0 = gx*lanes(s2) + fx*lanes(s3);
 	a1 = gx*lanes(s0>>8) + fx*lanes(s1>>8);
 	b1 = gx*lanes(s2>>8) + fx*lanes(s3>>8);
+	if(wide != nil){
+		wide[0] = (gy*(a1>>32) + fy*(b1>>32)) >> 16;
+		wide[1] = (gy*(a0>>32) + fy*(b0>>32)) >> 16;
+		wide[2] = (gy*(a1&0xFFFFFFFF) + fy*(b1&0xFFFFFFFF)) >> 16;
+		wide[3] = (gy*(a0&0xFFFFFFFF) + fy*(b0&0xFFFFFFFF)) >> 16;
+		return 0;
+	}
 	return blend(gy, fy, a0>>32, b0>>32) << 16
 		| blend(gy, fy, a1>>32, b1>>32) << 24
 		| blend(gy, fy, a0 & 0xFFFFFFFF, b0 & 0xFFFFFFFF)
@@ -948,7 +993,7 @@ piece(Tex *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int a
 	dv = vb - va;
 	for(i=0; i<l; i++)
 		if(ok[a+i])
-			frag[a+i] = sample(t, ua + (du*i >> sh), va + (dv*i >> sh));
+			frag[a+i] = sample(t, ua + (du*i >> sh), va + (dv*i >> sh), nil);
 }
 
 /* the samples of a chunk of n pixels, in pieces */
@@ -968,7 +1013,7 @@ pieces(Tex *t, u32int *frag, uchar *ok, uvlong *nu, uvlong *nv, uvlong *dd, int 
 		va = vb;
 	}
 	if(ok[n-1])
-		frag[n-1] = sample(t, ua, va);
+		frag[n-1] = sample(t, ua, va, nil);
 }
 
 static void
@@ -1067,7 +1112,7 @@ samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
 		for(i=0; i<n; i++){
 			frag[i] = 0;
 			if(ok[i])
-				frag[i] = sample(tx, (int)us[i], (int)vs[i]);
+				frag[i] = sample(tx, (int)us[i], (int)vs[i], nil);
 		}
 		return;
 	}
@@ -1117,7 +1162,7 @@ samples(Tri *t, Tex *tx, Step *st, u32int *frag, vlong y, vlong x, int n)
 				if(((v+Edge) & (Frac-1)) < 2*Edge)
 					v = exactu(t, tx, x+i, y, v, 1);
 			}
-			frag[i] = sample(tx, u, v);
+			frag[i] = sample(tx, u, v, nil);
 		}
 		lstep(&st->pu);
 		lstep(&st->pv);
@@ -1201,6 +1246,196 @@ matrixrow(u32int *arg, vlong *m, int *shp)
 	*shp = k + 16;
 }
 
+/* u or v of n pixels in 16.16, held to what a program can read */
+static void
+progcoord(vlong *d, u32int *a, int n)
+{
+	int i;
+
+	_progfix(d, a, 16, n);
+	for(i=0; i<n; i++)
+		d[i] = clamp(d[i], -(vlong)Progreach<<16, ((vlong)Progreach<<16)+1);
+}
+
+/* the level for pixel l of n, half of them in each of two rows of blocks (§10.3) */
+static int
+blocklevel(Tex *tx, vlong *u, vlong *v, int l, int n)
+{
+	double a, b, m, m1, lim;
+	int j, k;
+
+	j = l ^ 1;
+	a = u[j] - u[l];
+	b = v[j] - v[l];
+	m = a*a + b*b;
+	j = l < n/2 ? l+n/2 : l-n/2;
+	a = u[j] - u[l];
+	b = v[j] - v[l];
+	m1 = a*a + b*b;
+	if(m1 > m)
+		m = m1;
+	lim = 2.0*Frac*Frac;
+	for(k=0; k<tx->mip->n && m>lim; k++)
+		lim *= 4;
+	return k;
+}
+
+/* what tex reads of source i (Progtex) */
+static void
+progtex(void *a, int i, u32int *u, u32int *v, u32int (*d)[W], int n)
+{
+	Tri *t;
+	Tex *tx;
+	vlong *fu, *fv;
+	u32int s[4];
+	int k, l;
+
+	t = a;
+	tx = &t->tex[i];
+	fu = t->buf->fu;
+	fv = t->buf->fv;
+	progcoord(fu, u, n);
+	progcoord(fv, v, n);
+	for(l=0; l<n; l++){
+		/* pixels not drawn can matter to their neighbours */
+		if(!t->run[l] && !t->block){
+			d[0][l] = d[1][l] = d[2][l] = d[3][l] = 0;
+			continue;
+		}
+		if(tx->mip != nil){
+			k = blocklevel(tx, fu, fv, l, n);
+			if(k != tx->level)
+				setlevel(tx, k);
+		}
+		sample(tx, fu[l], fv[l], s);
+		d[0][l] = s[0];
+		d[1][l] = s[1];
+		d[2][l] = s[2];
+		d[3][l] = s[3];
+	}
+	for(k=0; k<4; k++)
+		_progunit(d[k], d[k], n);
+}
+
+/* the weights of v1 and v2 at the next n pixels of l */
+static void
+weights(Tri *t, Lin *l, u32int *s, u32int *w, int n)
+{
+	vlong (*a)[W];
+	u32int *d;
+	int i, k;
+
+	a = t->buf->val;
+	d = t->buf->tmp;
+
+	for(k=0; k<3; k++)
+		for(i=0; i<n; i++){
+			if(k == 2 && !t->persp){
+				a[k][i] = 1LL<<t->wsh;
+				continue;
+			}
+			a[k][i] = l[k].q;
+			lstep(&l[k]);
+		}
+	_progfloat(s, a[0], n);
+	_progfloat(w, a[1], n);
+	_progfloat(d, a[2], n);
+	_progdiv(s, s, d, n);
+	_progdiv(w, w, d, n);
+}
+
+/*
+ * The client's pixel part at the n pixels from x on, where ok; what kil
+ * drops is not ok any more. In blocks, the other row's pixels run
+ * after this one's, and x must be even but at the start of a span.
+ */
+static void
+progpixels(Tri *t, vlong x, uchar *ok, u32int *frag, int n)
+{
+	Regs *r;
+	Lin *l;
+	u32int *s, *w, *full, *e;
+	vlong *f;
+	int a, b, i, j, k, m, any;
+
+	r = t->regs;
+	l = t->buf->pix[0];
+	s = t->buf->ws;
+	w = t->buf->wt;
+	full = t->buf->full;
+	f = t->buf->val[0];
+	a = t->block ? -(x&1) : 0;
+	b = t->block ? n + (n-a&1) : n;
+	for(i=0; i<W; i++)
+		full[i] = 0x437F0000;	/* 255 */
+	for(; a<b; a+=m){
+		m = b-a;
+		if(m > (t->block ? W/2 : W))
+			m = t->block ? W/2 : W;
+		any = 0;
+		for(i=0; i<m; i++){
+			t->run[i] = a+i >= 0 && a+i < n && ok[a+i];
+			any |= t->run[i];
+		}
+		if(!any){
+			for(i=0; i<m; i++)
+				for(k=0; k<6; k++)
+					lstep(&l[k]);
+			continue;
+		}
+		weights(t, l, s, w, m);
+		k = m;
+		if(t->block){
+			weights(t, l+3, s+m, w+m, m);
+			memset(t->run+m, 0, m);
+			k = 2*m;
+		}
+		for(i=0; i<t->npass; i++)
+			for(j=0; j<4; j++){
+				e = t->lerp + 3*(4*i+j);
+				if(t->in[i] & 1<<j)
+					_proglerp(r->in[i][j], e, s, w, k);
+			}
+		_progpixels(r, progtex, t, t->run, k);
+		for(j=0; j<4; j++){
+			_progop(Omul, s, r->pass[0][j], full, nil, m);
+			_progfix(f, s, 0, m);
+			for(i=0; i<m; i++)
+				if(t->run[i])
+					frag[a+i] = frag[a+i]<<8 | (u32int)clamp(f[i], 0, 256);
+		}
+		for(i=0; i<m; i++)
+			if(a+i >= 0 && a+i < n)
+				ok[a+i] = t->run[i];
+	}
+}
+
+/* what progpixels steps along the row, from x on */
+static void
+setpix(Tri *t, vlong x, vlong y)
+{
+	static int which[3] = { Rs, Rt, Rd };
+	Ratio r;
+	int i, k;
+
+	t->regs->odd = y&1;
+	for(i=0; i<2; i++)
+		for(k=0; k<3; k++){
+			if(k == 2 && !t->persp)
+				continue;
+			r = t->r[which[k]];
+			if(i == 1){
+				if(y&1)
+					unstep(&r.v, r.qy, r.ky, r.den);
+				else
+					step(&r.v, r.qy, r.ky, r.den);
+			}
+			if(t->block && x&1)
+				unstep(&r.v, r.qx, r.kx, r.den);
+			lin(&t->buf->pix[i][k], &r);
+		}
+}
+
 /*
  * The pixels [x, xe) of row y, all covered, in chunks: the depth
  * test, the colours, the samples and the writes each in a loop of
@@ -1267,11 +1502,13 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 	s = t->s;
 	/* the fragment without a texture: the colour is multiplied in later */
 	fc = gouraud ? s : mulrgba(s, c);
-	frags = tex || gouraud;
+	frags = tex || gouraud || t->regs != nil;
+	if(t->regs != nil)
+		setpix(t, x, y);
 	zw = zp != nil && zwrite;
 
 	/* a fill: the same fragment everywhere, no depth */
-	if(zp == nil && !tex && !gouraud && dp != nil){
+	if(zp == nil && !frags && dp != nil){
 		f = fc;
 		if(op == SoverD && f == 0)
 			return;
@@ -1284,7 +1521,11 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 	}
 
 	for(; x<xe; x+=n){
-		n = xe-x < Chunk ? xe-x : Chunk;
+		n = Chunk;
+		if(t->block)
+			n -= x&1;
+		if(n > xe-x)
+			n = xe-x;
 
 		/* the depth test */
 		npass = n;
@@ -1348,6 +1589,8 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 		}else if(tex && c != 0xFFFFFFFF)
 			for(i=0; i<n; i++)
 				frag[i] = mulrgba(frag[i], c);
+		if(t->regs != nil)
+			progpixels(t, x, ok, frag, n);
 
 		/* the writes, colour and depth, in one loop: spans are often short */
 		if(npass > 0)
@@ -1356,7 +1599,7 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 				continue;
 			f = frags ? frag[i] : fc;
 			/* discard (Q18): 0 under SoverD changes neither colour nor depth */
-			if(f == 0 && op == SoverD)
+			if(f == 0 && op == SoverD && t->regs == nil)
 				continue;
 			if(dp != nil){
 				if(op == SoverD){
@@ -1496,9 +1739,56 @@ setmip(Tri *t, Tex *tx)
 	setlevel(tx, levelat(tx, 0, 0));
 }
 
-/* one triangle, clipped to clipr (§5); uv2 is its second u, v, or nil */
+/* what a pixel part needs: pass is what t[i] passes on, at n[i] times 4*npass */
 static void
-tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
+setpass(Tri *t, u32int *pass, int *n)
+{
+	u32int *v[3], *e;
+	vlong f[3];
+	uvlong q, m;
+	int i, k;
+
+	for(i=0; i<3; i++)
+		v[i] = pass + (uintptr)n[i]*4*t->npass;
+	e = t->lerp;
+	for(i=0; i<4*t->npass; i++, e+=3){
+		if((t->in[i/4] & 1<<i%4) == 0)
+			continue;
+		e[0] = v[0][i];
+		e[1] = _flsub(v[1][i], v[0][i]);
+		e[2] = _flsub(v[2][i], v[0][i]);
+	}
+	/*
+	 * Within the triangle a weight is less than 2^32 with perspective,
+	 * else 1. The rest of a block is a pixel outside at most, where it
+	 * is as much larger as a pixel is wider than the triangle.
+	 */
+	t->wsh = 31;
+	if(t->persp){
+		m = 0;
+		for(i=0; i<3; i++)
+			m |= mag(t->ex[i]) | mag(t->ey[i]);
+		t->wsh = 27 - nbits(m/t->area);
+		if(t->wsh < 0)
+			t->wsh = 0;
+	}
+	for(k=1; k<4; k++){
+		if(k == 3 && !t->persp)
+			break;
+		for(i=0; i<3; i++){
+			q = t->persp ? t->t[i]->q : 1;
+			f[i] = k == i || k == 3 ? q<<t->wsh : 0;
+		}
+		setratio(t, k == 1 ? Rs : k == 2 ? Rt : Rd, f, 0, t->area);
+	}
+}
+
+/*
+ * One triangle, clipped to clipr (§5); uv2 is its second u, v, and pass
+ * what it passes on to a pixel part, or nil.
+ */
+static void
+tri1(Tri *t, Vertex *v, Point *uv2, u32int *pass, Rectangle clipr)
 {
 	Tex *tx;
 	Vertex *a, *b;
@@ -1554,7 +1844,7 @@ tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
 	t->nact = 0;
 	if(t->zb != nil)
 		setround(t, Rz, t->t[0]->z, t->t[1]->z, t->t[2]->z);
-	t->flat = v[0].c == v[1].c && v[1].c == v[2].c;
+	t->flat = t->regs != nil || v[0].c == v[1].c && v[1].c == v[2].c;
 	t->c = v[0].c;
 	t->gray = !t->flat && gray(v[0].c) && gray(v[1].c) && gray(v[2].c)
 		&& (v[0].c & 0xFF) == (v[1].c & 0xFF) && (v[1].c & 0xFF) == (v[2].c & 0xFF);
@@ -1574,16 +1864,18 @@ tri1(Tri *t, Vertex *v, Point *uv2, Rectangle clipr)
 		if(tx->mip != nil)
 			setlevel(tx, 0);
 		if(tx->one)
-			tx->s = sample(tx, tx->uv[0].x, tx->uv[0].y);
+			tx->s = sample(tx, tx->uv[0].x, tx->uv[0].y, nil);
 		else{
 			t->one = 0;
 			if(t->persp && !nearaffine(v, tx->uv))
 				need = 1;
 		}
 	}
-	if(!memtriexact && !need)
+	if(!memtriexact && !need && t->regs == nil)
 		t->persp = 0;
-	if(t->one)
+	if(t->regs != nil)
+		setpass(t, pass, n);
+	else if(t->one)
 		t->s = combine(t, t->tex[0].s, t->tex[1].s, t->tex[2].s);
 	else{
 		/* Pyuv's sources share one u, v */
@@ -1688,6 +1980,7 @@ _memtripast(Memtriparam *par, int i)
 {
 	double u[3], x[3], y[3], lo, hi, a, b, d, dx, dy, t;
 	Memimage *s;
+	Memmips *mip;
 	Vertex *v;
 	Point uv;
 	ulong how;
@@ -1695,6 +1988,7 @@ _memtripast(Memtriparam *par, int i)
 
 	s = i == 0 ? par->src : par->more[i-1].i;
 	how = i == 0 ? par->mode : par->more[i-1].how;
+	mip = i == 0 ? par->mip : par->more[i-1].mip;
 	if(s->flags & Frepl)
 		return 0;
 	for(axis=0; axis<2; axis++){
@@ -1703,7 +1997,7 @@ _memtripast(Memtriparam *par, int i)
 		uv = i == 0 ? par->sp : par->more[i-1].sp;
 		lo = axis == 0 ? s->r.min.x - uv.x : s->r.min.y - uv.y;
 		hi = axis == 0 ? s->r.max.x - uv.x : s->r.max.y - uv.y;
-		if((how & Gsmooth) && par->mip[i] != nil)
+		if((how & Gsmooth) && mip != nil)
 			return 1;
 		if(how & Gsmooth){
 			lo += 0.5 - 1/1024.0;
@@ -1768,18 +2062,20 @@ memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 	memsync(par->dst, clipr, Mwrite);
 	if(par->zbuf != nil)
 		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
-	memsync(par->src, par->src->r, Mread);
-	for(i=0; i<nelem(par->mip); i++)
-		if(par->mip[i] != nil)
-			memsync(par->mip[i]->i, par->mip[i]->i->r, Mread);
-	for(i=0; i<nelem(par->more); i++)
-		if(par->more[i].i != nil)
-			memsync(par->more[i].i, par->more[i].i->r, Mread);
+	if(par->src != nil)
+		memsync(par->src, par->src->r, Mread);
+	if(par->mip != nil)
+		memsync(par->mip->i, par->mip->i->r, Mread);
+	for(i=0; i<par->nmore; i++){
+		memsync(par->more[i].i, par->more[i].i->r, Mread);
+		if(par->more[i].mip != nil)
+			memsync(par->more[i].mip->i, par->more[i].mip->i->r, Mread);
+	}
 }
 
-/* how to read texels of s from sp on */
+/* how to read texels of s from sp on, as far as far */
 static void
-settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
+settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt, int far)
 {
 	Rectangle reach, k;
 	vlong x, y;
@@ -1806,8 +2102,8 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
 		setlevel(t, 0);
 		return;
 	}
-	/* every texel a 16.16 u, v can reach from sp */
-	reach = Rect(sp.x-(1<<15)-1, sp.y-(1<<15)-1, sp.x+(1<<15)+1, sp.y+(1<<15)+1);
+	/* every texel u, v can reach from sp */
+	reach = Rect(sp.x-far-1, sp.y-far-1, sp.x+far+1, sp.y+far+1);
 	t->sall = rectinrect(reach, s->clipr);
 	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
 	t->sfast = t->sfmt != Fgen && (t->smask || !(s->flags&Frepl));
@@ -1828,56 +2124,44 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt)
 }
 
 /*
- * Draw par's triangles into par->dst, clipped to clipr; the depth
- * of dst pixel p is at p+zoff in par->zbuf. memltriangles calls
- * this, through memtridraw, with the screen or a layer's backing
- * store as dst.
+ * The sources: a client's program reads all as they are; with a
+ * built-in one some are more than an image.
  */
-void
-_memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+static void
+setsources(Tri *t, Memtriparam *par)
 {
-	Tri *t;
-	Tex *tx;
+	Memtrisrc *s;
 	Memimage *y;
-	int i;
+	Tex *tx;
+	int i, far;
 
-	if(par->src->flags&Fbuf || par->dst->flags&Fbuf)
-		return;
-	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
-		return;
-	t = mallocz(sizeof *t, 1);
-	if(t == nil)
-		return;
-	t->buf = malloc(sizeof *t->buf);
-	if(t->buf == nil){
-		free(t);
-		return;
-	}
-	t->dst = par->dst;
-	t->zb = par->zbuf;
-	t->zoff = zoff;
-	t->mode = par->mode;
-	t->op = par->op;
-	t->dfmt = pixfmt(t->dst);
-	t->prog = par->prog;
-	t->ntex = 1;
-	settex(&t->tex[0], par->src, par->mip[0], par->sp, par->mode, t->prog == Pyuv ? Fplane : pixfmt(par->src));
+	far = par->code != nil ? Progreach : Reach;
+	if(par->src != nil)
+		settex(&t->tex[0], par->src, par->mip, par->sp, par->mode,
+			t->prog == Pyuv ? Fplane : pixfmt(par->src), far);
 	t->tex[0].ru = Ru;
 	t->tex[0].rv = Rv;
+	for(i=0; i<par->nmore; i++){
+		s = &par->more[i];
+		settex(&t->tex[1+i], s->i, s->mip, s->sp, s->how, t->prog == Pyuv ? Fplane : pixfmt(s->i), far);
+	}
+	if(par->code != nil){
+		t->ntex = 0;
+		t->block = par->code->block;
+		for(i=0; i<1+par->nmore; i++)
+			t->block |= t->tex[i].mip != nil;
+		return;
+	}
+	t->ntex = 1+par->nmore;
 	switch(t->prog){
 	case Pmul:
-		t->ntex = 2;
-		tx = &t->tex[1];
-		settex(tx, par->more[0].i, par->mip[1], par->more[0].sp, par->more[0].how, pixfmt(par->more[0].i));
-		tx->ru = Ru2;
-		tx->rv = Rv2;
+		t->tex[1].ru = Ru2;
+		t->tex[1].rv = Rv2;
 		break;
 	case Pyuv:
-		t->ntex = 3;
 		y = par->src;
 		for(i=1; i<3; i++){
 			tx = &t->tex[i];
-			settex(tx, par->more[i-1].i, nil, par->more[i-1].sp, par->more[i-1].how, Fplane);
 			tx->ru = Ru;
 			tx->rv = Rv;
 			tx->halfu = Dx(tx->src->r) != Dx(y->r);
@@ -1889,10 +2173,72 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 			matrixrow(par->arg + 4*i, t->m[i], &t->msh[i]);
 		break;
 	}
-	for(i=0; i+3<=par->n; i+=3)
-		tri1(t, &par->v[i], par->uv2 != nil ? &par->uv2[i] : nil, clipr);
+}
+
+static void
+freetri(Tri *t)
+{
+	if(t == nil)
+		return;
+	free(t->tex);
 	free(t->buf);
+	free(t->regs);
+	free(t->lerp);
 	free(t);
+}
+
+/*
+ * Draw par's triangles into par->dst, clipped to clipr; the depth
+ * of dst pixel p is at p+zoff in par->zbuf. memltriangles calls
+ * this, through memtridraw, with the screen or a layer's backing
+ * store as dst.
+ */
+void
+_memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	Tri *t;
+	ulong fcr;
+	int i, bad;
+
+	if(par->src != nil && par->src->flags&Fbuf || par->dst->flags&Fbuf)
+		return;
+	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
+		return;
+	t = mallocz(sizeof *t, 1);
+	if(t == nil)
+		return;
+	t->buf = malloc(sizeof *t->buf);
+	i = 1+par->nmore;
+	t->tex = mallocz((i < Ntex ? Ntex : i)*sizeof(Tex), 1);
+	bad = t->buf == nil || t->tex == nil;
+	if(par->code != nil){
+		t->regs = _progregs(par->code, 1, par->arg);
+		t->in = par->code->in;
+		t->npass = par->code->npass;
+		t->lerp = malloc((3*4*t->npass+1)*sizeof(u32int));
+		bad |= t->regs == nil || t->lerp == nil;
+	}
+	if(bad){
+		freetri(t);
+		return;
+	}
+	t->dst = par->dst;
+	t->zb = par->zbuf;
+	t->zoff = zoff;
+	t->mode = par->mode;
+	t->op = par->op;
+	t->dfmt = pixfmt(t->dst);
+	t->prog = par->prog;
+	setsources(t, par);
+	fcr = 0;
+	if(t->regs != nil)
+		fcr = _progenter();
+	for(i=0; i+3<=par->n; i+=3)
+		tri1(t, &par->v[i], par->uv2 != nil ? &par->uv2[i] : nil,
+			t->regs != nil ? par->pass+(uintptr)i*4*t->npass : nil, clipr);
+	if(t->regs != nil)
+		_progleave(fcr);
+	freetri(t);
 }
 
 /* par's triangles into par->dst, an image, not a layer (memltris) */

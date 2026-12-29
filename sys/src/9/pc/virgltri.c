@@ -1625,11 +1625,11 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
+	if(p->prog != 0 || p->code != nil)
+		return gpuleft("program");
 	if((src->flags|dst->flags)&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
 		return gpuleft("dst");
-	if(p->prog != 0)
-		return gpuleft("program");
-	if(p->mode & (Gclampu|Gclampv) || p->mip[0] != nil)
+	if(p->mode & (Gclampu|Gclampv) || p->mip != nil)
 		return gpuleft("src");
 	if(p->op >= Ncomp)	/* SmulD, SscreenD */
 		return gpuleft("drawop");

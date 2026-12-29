@@ -183,6 +183,7 @@ struct Memtrisrc
 	Memimage	*i;
 	Point	sp;
 	ulong	how;	/* Gsmooth, Gclampu, Gclampv, Gmip */
+	Memmips	*mip;	/* set by memtrimips: its levels, or nil */
 };
 
 /* an image at its size and at 1/2, 1/4 and so on, for Gmip */
@@ -207,11 +208,14 @@ struct Memtriparam
 	ulong	mode;	/* and how src is read */
 	int	op;
 	Rectangle	r;	/* the area being drawn */
+	Memmips	*mip;	/* src's, as Memtrisrc.mip */
 	int	prog;	/* 0 for none; a program also uses: */
-	Memtrisrc	more[2];	/* the sources after src */
+	Memtrisrc	*more;	/* the sources after src */
+	int	nmore;
 	Point	*uv2;	/* a second u, v for each of v */
-	u32int	*arg;	/* Pyuv: 12 float32s */
-	Memmips	*mip[2];	/* set by memtrimips: src's and more[0]'s levels, or nil */
+	u32int	*arg;	/* Pyuv: 12 float32s; or code's */
+	Memprog	*code;	/* whose pixel part gives the colours, or nil; v's uv and c are nothing then, */
+	u32int	*pass;	/* and this is what each vertex passes on: 4*code->npass float32s */
 };
 
 extern void	memtriangles(Memimage*, Memimage*, Memimage*, Point, Vertex*, int, ulong, int);
@@ -228,19 +232,25 @@ extern int	_memtripast(Memtriparam*, int);
 /*
  * A program that a client brought for 'G' (drawprog(6)). Its vertex
  * part runs here and gives vertices as they are without a program, so
- * all that draws triangles draws its.
+ * all that draws triangles draws its. If it has a pixel part as well,
+ * that is for who draws them: Memtriparam.code.
  */
 struct Memprog
 {
 	int	vsize;	/* bytes in a vertex */
 	int	narg;	/* float32s */
 	int	nsrc;
+	int	npass;	/* passed on by a vertex, in fours; 0 without a pixel part */
+	int	nvert;	/* instructions in the vertex part */
+	int	npix;	/* and in the pixel part */
+	int	block;	/* which looks at the neighbours in a block of 2×2 pixels */
 	int	n[9];	/* the header; the rest is prog.c's */
 	int	ntemp[2];
 	u32int	*w;	/* all of it; the parts below are in it */
 	u32int	*field;
 	u32int	*konst;
 	u32int	*ins[2];
+	uchar	*in;	/* which parts of each passed-on value the pixel part reads */
 };
 
 /* triangles of a program; first those the caller sets, all others 0 */
@@ -261,18 +271,20 @@ struct Memprogtris
 	void	*done;	/* the batch's vertices, after the program */
 	ushort	*at;	/* where in done each index's is */
 	ushort	*where;	/* and that of each vertex an index can name */
+	u32int	*cut;	/* a triangle being clipped */
 	void	*regs;
 };
 
 enum
 {
 	Memprogmin	= 9,	/* a triangle can become three */
-	Memprogmax	= 3*4096,	/* vertices taken at a time */
 };
 
 extern Memprog*	allocmemprog(uchar*, ulong, char*, int*);
 extern void	freememprog(Memprog*);
-extern int	memprogtris(Memprogtris*, Vertex*, int);
+extern int	memprogbatch(Memprog*);
+extern int	memprogtris(Memprogtris*, Vertex*, u32int*, int);
+extern void	memprogfields(Memprog*, uchar*, u32int*);
 extern void	memprogdone(Memprogtris*);
 
 /*

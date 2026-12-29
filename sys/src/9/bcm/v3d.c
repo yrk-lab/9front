@@ -2275,6 +2275,7 @@ static int
 v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	Memimage *dst, *zb, *src;
+	Memmips *mm;
 	Call c;
 	Zcopy *z;
 	uchar *s, *fb, *vend;
@@ -2290,7 +2291,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();	/* queued draws come first */
-	if(p->prog != 0 && p->prog != Pmul)
+	if(p->code != nil || p->prog != 0 && p->prog != Pmul)
 		return nogo("program");
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
@@ -2318,14 +2319,15 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 			if(p->v[i].q != p->v[0].q)
 				c.persp = 1;
 		for(i = 0; i < c.ntex; i++){
-			if(p->mip[i] == nil)
+			mm = i == 0 ? p->mip : p->more[i-1].mip;
+			if(mm == nil)
 				continue;
 			c.t[i].lod = levels(p, i, c.persp, c.t[i].tw, c.t[i].th);
 			if(c.t[i].lod < 0)
 				return nogo("src");
 			if(c.t[i].lod > 0){
-				c.t[i].mip = p->mip[i];
-				c.t[i].i = p->mip[i]->i;
+				c.t[i].mip = mm;
+				c.t[i].i = mm->i;
 				c.t[i].b = byteaddr(c.t[i].i, ZP);
 				if((ulong)c.t[i].th*c.t[i].i->width*4 >= 1<<24
 				|| !inram(c.t[i].b, Dy(c.t[i].i->r)*c.t[i].i->width*4))

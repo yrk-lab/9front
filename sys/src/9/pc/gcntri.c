@@ -1325,7 +1325,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	static Call c;
 	Memimage *dst, *zb, *src, *im[3];
-	Memmips *mm;
+	Memmips *mm, *mip[3];
 	Img *v[5], *t;
 	Rectangle b;
 	int i, n, plain, nim, left, o[4];
@@ -1333,6 +1333,8 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
+	if(p->code != nil)
+		return gpuleft("program");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
 	if(dst->depth != 32 || !byteorder(dst->chan, o))
@@ -1340,13 +1342,11 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	if(p->op < 0 || p->op >= Ndrawop)
 		return gpuleft("drawop");
 	im[0] = src;
-	im[1] = p->more[0].i;
-	im[2] = p->more[1].i;
-	switch(p->prog){
-	case 0:	nim = 1; break;
-	case Pmul:	nim = 2; break;
-	case Pyuv:	nim = 3; break;
-	default:	return gpuleft("program");
+	mip[0] = p->mip;
+	nim = 1+p->nmore;
+	for(i = 1; i < nim; i++){
+		im[i] = p->more[i-1].i;
+		mip[i] = p->more[i-1].mip;
 	}
 	for(i = 0; i < nim; i++)
 		if(im[i]->data == dst->data)
@@ -1453,7 +1453,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	c.ca = gc.base + v[0]->a + (c.m.o.y - v[0]->r.min.y)*(vlong)v[0]->pitch
 		+ (c.m.o.x - v[0]->r.min.x)*4LL;
 	for(i = 0; i < nim; i++){
-		mm = i < nelem(p->mip) ? p->mip[i] : nil;
+		mm = mip[i];
 		if(mm != nil)
 			t = getimg(mm->i, Kmips, 0, mm);
 		else

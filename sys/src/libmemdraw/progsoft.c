@@ -1,5 +1,7 @@
 #include <u.h>
 #include <libc.h>
+#include <draw.h>
+#include <memdraw.h>
 #include "flt.h"
 #include "prog.h"
 
@@ -39,10 +41,10 @@ _progop(int op, u32int *d, u32int *a, u32int *b, u32int *c, int n)
 			d[i] = _fladd(_flmul(a[i], b[i]), c[i]);
 			break;
 		case Omin:
-			d[i] = _flless(b[i], a[i]) ? b[i] : a[i];
+			d[i] = NOTNUM(b[i]) || _flless(a[i], b[i]) ? a[i] : b[i];
 			break;
 		case Omax:
-			d[i] = _flless(a[i], b[i]) ? b[i] : a[i];
+			d[i] = NOTNUM(b[i]) || _flless(b[i], a[i]) ? a[i] : b[i];
 			break;
 		case Ocmp:
 			d[i] = _flless(a[i], 0) ? b[i] : c[i];
@@ -80,4 +82,28 @@ _progfix(vlong *d, u32int *a, int shift, int n)
 {
 	for(; n>0; n--)
 		*d++ = _flfix(*a++, shift);
+}
+
+void
+_progfloat(u32int *d, vlong *a, int n)
+{
+	for(; n>0; n--)
+		*d++ = _flflt(*a++, 0);
+}
+
+void
+_proglerp(u32int *d, u32int *v, u32int *s, u32int *t, int n)
+{
+	for(; n>0; n--)
+		*d++ = _fladd(_fladd(v[0], _flmul(v[1], *s++)), _flmul(v[2], *t++));
+}
+
+void
+_progunit(u32int *d, u32int *a, int n)
+{
+	u32int one;
+
+	one = _flflt(255<<16, 0);
+	for(; n>0; n--)
+		*d++ = _fldiv(_flflt(*a++, 0), one);
 }

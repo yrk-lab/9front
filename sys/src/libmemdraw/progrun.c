@@ -6,30 +6,33 @@
 #include "prog.h"
 
 /*
- * Runs a program's vertex part and makes of what it gives the vertices
- * of triangles without a program: clipped at the near and far planes,
- * divided by w, in fixed point. Each instruction is done for W vertices
- * before the next, so that finding out what it is costs little.
+ * Runs programs. What the vertex part gives becomes the vertices of
+ * triangles without a program: clipped at the near and far planes,
+ * divided by w, in fixed point; tri.c runs the pixel part on theirs.
+ * Each instruction is done for W vertices or pixels before the next, so
+ * that finding out what it is costs little.
  */
 
 enum
 {
-	W	= 32,	/* vertices at a time */
-	Batch	= Memprogmax,	/* indices at a time */
+	Maxbatch	= 3*4096,	/* indices at a time, */
+	Batchmem	= 4*1024*1024,	/* or fewer, if the vertices are larger than this */
 
-	/* what a program gives for a vertex */
+	/* what a program gives for a vertex: its position, and all it passes on */
 	Px	= 0,
 	Py,
 	Pz,
 	Pw,
-	Pu,
+	Ppass,
+	Pu	= Ppass,	/* without a pixel part */
 	Pv,
-	Pc,	/* and three more */
-	Nout	= Pc+4,
+	Pc	= Ppass+4,
 
 	/* Progvert.how */
 	Cut	= 1<<0,	/* outside the near or far plane, or not finite */
 	Off	= 1<<1,	/* too far away to draw */
+
+	Maxpoly	= 5,	/* corners of a triangle cut twice */
 };
 
 typedef struct Progvert Progvert;
@@ -38,29 +41,37 @@ struct Progvert
 	Vertex	v;	/* but for q */
 	int	how;
 	int	index;	/* that named it */
-	u32int	x[Nout];
+	u32int	x[Ppass];	/* and more: nwords in all */
 };
 
-/* registers of W times four numbers: all x, then all y, z and w */
-typedef u32int	Reg[4][W];
-
-typedef struct Regs Regs;
-struct Regs
+/* what of a vertex the program gives, in words */
+static int
+nwords(Memprog *p)
 {
-	Memprog	*p;
-	u32int	*arg;
-	Reg	*temp;
-	Reg	*in;
-	Reg	*pass;
-	Reg	*pos;
-	Reg	*work;	/* an instruction's three operands and its result */
-	int	addr[4][W];
-};
+	return Ppass + 4*p->n[Hpass];
+}
 
-enum
+static ulong
+vertsize(Memprog *p)
 {
-	Nwork	= 4,
-};
+	return sizeof(Progvert) + 4*p->n[Hpass]*sizeof(u32int);
+}
+
+static Progvert*
+vert(Memprogtris *m, int i)
+{
+	return (Progvert*)((uchar*)m->done + i*vertsize(m->p));
+}
+
+/* how many vertices of p are taken at a time */
+int
+memprogbatch(Memprog *p)
+{
+	ulong n;
+
+	n = Batchmem/vertsize(p)/3*3;
+	return n < 3 ? 3 : n > Maxbatch ? Maxbatch : n;
+}
 
 static u32int
 lelong(uchar *a)
@@ -247,129 +258,223 @@ clamp(vlong x, vlong lo, vlong hi)
 	return x < lo ? lo : x > hi ? hi : x;
 }
 
-/* on the screen: from r's position and passed-on values to o */
+/* on the screen: from r's position and passed-on values to m's vertices from the o'th on */
 static void
-project(Regs *r, Progvert *o, int n)
+project(Memprogtris *m, int o, int n)
 {
-	static int from[Nout] = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 11 };
 	u32int *w, d[W], full[W], *x;
+	Progvert *t;
+	Regs *r;
 	vlong f[W];
-	int i, k;
+	int i, k, nk;
 
-	for(k=0; k<Nout; k++){
-		x = from[k] < 4 ? r->pos[0][from[k]] : r->pass[from[k]/4-1][from[k]%4];
+	r = m->regs;
+	nk = nwords(r->p);
+	for(k=0; k<nk; k++){
+		x = k < Ppass ? r->pos[0][k] : r->pass[(k-Ppass)/4][(k-Ppass)%4];
 		for(i=0; i<n; i++)
-			o[i].x[k] = x[i];
+			vert(m, o+i)->x[k] = x[i];
 	}
 	w = r->pos[0][3];
 	for(i=0; i<n; i++){
-		o[i].how = 0;
+		t = vert(m, o+i);
+		t->how = 0;
 		for(k=0; k<4; k++)
-			if(!_flfinite(o[i].x[k]))
-				o[i].how |= Cut;
+			if(!_flfinite(t->x[k]))
+				t->how |= Cut;
 		/* z ≥ 0, z ≤ w and w > 0; positive float32s are in the order of their bits */
-		if(o[i].x[Pz]>>31 && o[i].x[Pz]<<1 != 0 || o[i].x[Pw]>>31 || o[i].x[Pw]>>23 == 0
-		|| (int)o[i].x[Pz] > (int)o[i].x[Pw])
-			o[i].how |= Cut;
+		if(t->x[Pz]>>31 && t->x[Pz]<<1 != 0 || t->x[Pw]>>31 || t->x[Pw]>>23 == 0
+		|| (int)t->x[Pz] > (int)t->x[Pw])
+			t->how |= Cut;
 	}
 	for(k=0; k<2; k++){
 		_progdiv(d, r->pos[0][k], w, n);
 		_progfix(f, d, 4, n);
 		for(i=0; i<n; i++){
+			t = vert(m, o+i);
 			if(f[i] < -(1<<30) || f[i] >= 1<<30)
-				o[i].how |= Off;
+				t->how |= Off;
 			if(k == 0)
-				o[i].v.xy.x = f[i];
+				t->v.xy.x = f[i];
 			else
-				o[i].v.xy.y = f[i];
+				t->v.xy.y = f[i];
 		}
 	}
 	_progdiv(d, r->pos[0][2], w, n);
 	_progfix(f, d, 32, n);
-	for(i=0; i<n; i++)
-		o[i].v.z = clamp(f[i], 0, 0xFFFFFFFF);
+	for(i=0; i<n; i++){
+		t = vert(m, o+i);
+		t->v.z = clamp(f[i], 0, 0xFFFFFFFF);
+		t->v.uv = ZP;
+		t->v.c = 0;
+	}
+	if(r->p->npix > 0)
+		return;
 	for(k=0; k<2; k++){
 		_progfix(f, r->pass[0][k], 16, n);
 		for(i=0; i<n; i++)
 			if(k == 0)
-				o[i].v.uv.x = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
+				vert(m, o+i)->v.uv.x = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
 			else
-				o[i].v.uv.y = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
+				vert(m, o+i)->v.uv.y = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
 	}
 	fill(full, _flflt(255, 0), n);
-	for(i=0; i<n; i++)
-		o[i].v.c = 0;
 	for(k=0; k<4; k++){
 		_progop(Omul, d, r->pass[1][k], full, nil, n);
 		_progfix(f, d, 0, n);
-		for(i=0; i<n; i++)
-			o[i].v.c = o[i].v.c<<8 | (u32int)clamp(f[i], 0, 255);
+		for(i=0; i<n; i++){
+			t = vert(m, o+i);
+			t->v.c = t->v.c<<8 | (u32int)clamp(f[i], 0, 255);
+		}
 	}
 }
 
-/* the program on the n vertices at v[] */
+/* what p's part works in, with args arg, or nil */
+Regs*
+_progregs(Memprog *p, int part, u32int *arg)
+{
+	Regs *r;
+	Reg *g;
+	int nin, nout;
+
+	nin = p->n[part == 0 ? Hfield : Hpass];
+	nout = part == 0 ? p->n[Hpass] : 1;
+	r = mallocz(sizeof(Regs) + (ulong)(p->ntemp[part] + nin + nout + 1 + Nwork)*sizeof(Reg), 1);
+	if(r == nil)
+		return nil;
+	g = (Reg*)(r+1);
+	r->p = p;
+	r->arg = arg;
+	r->temp = g;
+	g += p->ntemp[part];
+	r->in = g;
+	g += nin;
+	r->pass = g;
+	g += nout;
+	r->pos = g++;
+	r->work = g;
+	return r;
+}
+
+/*
+ * The pixel part on n pixels whose inputs are in r->in; the colours go
+ * to r->pass[0]. Kil makes ok[] 0, and the others go on.
+ */
+void
+_progpixels(Regs *r, Progtex *tex, void *aux, uchar *ok, int n)
+{
+	u32int *w, *a, *b;
+	int i, j, k;
+
+	w = r->p->ins[1];
+	for(i=0; i<r->p->n[Hpix]; i++, w += Pins)
+		switch(OP(w[0])){
+		case Otex:
+			a = operand(r, w[1], 0, r->work[0][0], n);
+			b = operand(r, w[1], 1, r->work[0][1], n);
+			tex(aux, w[2], a, b, r->work[1], n);
+			for(k=0; k<4; k++)
+				if(DMASK(w[0]) & 1<<k)
+					memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
+			break;
+		case Okil:
+			for(k=0; k<4; k++){
+				a = operand(r, w[1], k, r->work[0][k], n);
+				for(j=0; j<n; j++)
+					if(_flless(a[j], 0))
+						ok[j] = 0;
+			}
+			break;
+		case Oddx:
+		case Oddy:
+			/* the first half of the pixels are of one row, the others above or below */
+			for(k=0; k<4; k++){
+				if((DMASK(w[0]) & 1<<k) == 0)
+					continue;
+				a = operand(r, w[1], k, r->work[0][k], n);
+				b = r->work[1][k];
+				for(j=0; j<n; j++)
+					if(OP(w[0]) == Oddx)
+						b[j] = _flsub(a[j|1], a[j&~1]);
+					else if(r->odd)
+						b[j] = _flsub(a[j%(n/2)], a[j%(n/2) + n/2]);
+					else
+						b[j] = _flsub(a[j%(n/2) + n/2], a[j%(n/2)]);
+			}
+			for(k=0; k<4; k++)
+				if(DMASK(w[0]) & 1<<k)
+					memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
+			break;
+		default:
+			instr(r, w, n);
+			break;
+		}
+}
+
+/* the fields of the finished vertex at v, as they are passed on */
+void
+memprogfields(Memprog *p, uchar *v, u32int *pass)
+{
+	Reg g;
+	int i, k;
+
+	for(i=0; i<p->npass; i++){
+		fetch(p->field[i], &v, g, 1);
+		for(k=0; k<4; k++)
+			*pass++ = g[k][0];
+	}
+}
+
+/* the program on the n vertices at v[], which are m's from the o'th on */
 static void
-run(Regs *r, uchar **v, Progvert *o, int n)
+run(Memprogtris *m, uchar **v, int o, int n)
 {
 	Memprog *p;
+	Regs *r;
 	u32int *w;
 	int i;
 
-	p = r->p;
+	p = m->p;
+	r = m->regs;
 	for(i=0; i<p->n[Hfield]; i++)
 		fetch(p->field[i], v, r->in[i], n);
 	w = p->ins[0];
 	for(i=0; i<p->n[Hvert]; i++, w += Pins)
 		instr(r, w, n);
-	project(r, o, n);
+	project(m, o, n);
 }
 
 /*
  * Run the program for the n indices from next on, once on each vertex
  * they name. Where a vertex went is looked up in where[], which is
  * never cleared: an entry holds only if done[] there is of that index.
+ * The first Maxpoly of done[] are for clipping.
  */
 static int
 batch(Memprogtris *m, int n)
 {
 	Memprog *p;
-	Progvert *o;
-	Regs *r;
-	Reg *g;
 	uchar *v[W], *b;
-	ulong nr, nd;
+	ulong nd;
 	uvlong k;
 	int i, j, at, ndone;
 
 	p = m->p;
 	if(m->regs == nil){
-		nr = p->ntemp[0] + p->n[Hfield] + p->n[Hpass] + 1 + Nwork;
-		m->regs = malloc(sizeof(Regs) + nr*sizeof(Reg));
+		m->regs = _progregs(p, 0, m->arg);
 		nd = m->nv < m->n ? m->nv : m->n;
-		if(nd > Batch)
-			nd = Batch;
-		m->done = malloc(nd*sizeof(Progvert));
-		m->at = malloc(Batch*sizeof(ushort));
+		if(nd > memprogbatch(p))
+			nd = memprogbatch(p);
+		m->done = malloc((Maxpoly+nd)*vertsize(p));
+		m->at = malloc(memprogbatch(p)*sizeof(ushort));
 		if(m->i != nil)
 			m->where = malloc(65536*sizeof(ushort));
-		if(m->regs == nil || m->done == nil || m->at == nil || m->i != nil && m->where == nil)
+		m->cut = malloc(3*Maxpoly*nwords(p)*sizeof(u32int));
+		if(m->regs == nil || m->done == nil || m->at == nil || m->cut == nil
+		|| m->i != nil && m->where == nil)
 			return -1;
-		r = m->regs;
-		g = (Reg*)(r+1);
-		r->p = p;
-		r->arg = m->arg;
-		r->temp = g;
-		g += p->ntemp[0];
-		r->in = g;
-		g += p->n[Hfield];
-		r->pass = g;
-		g += p->n[Hpass];
-		r->pos = g++;
-		r->work = g;
 	}
-	r = m->regs;
-	o = m->done;
-	ndone = 0;
+	ndone = Maxpoly;
 	j = 0;
 	for(i=0; i<n; i++){
 		k = (uvlong)m->first + m->next + i;
@@ -377,23 +482,23 @@ batch(Memprogtris *m, int n)
 			b = m->i + 2*k;
 			k = b[0] | b[1]<<8;
 			at = m->where[k];
-			if(at < ndone+j && o[at].index == k){
+			if(at >= Maxpoly && at < ndone+j && vert(m, at)->index == k){
 				m->at[i] = at;
 				continue;
 			}
 			m->where[k] = ndone+j;
-			o[ndone+j].index = k;
+			vert(m, ndone+j)->index = k;
 		}
 		m->at[i] = ndone+j;
 		v[j++] = m->v + (k + m->base)*p->vsize;
 		if(j == W){
-			run(r, v, o+ndone, j);
+			run(m, v, ndone, j);
 			ndone += j;
 			j = 0;
 		}
 	}
 	if(j > 0)
-		run(r, v, o+ndone, j);
+		run(m, v, ndone, j);
 	return 0;
 }
 
@@ -405,24 +510,28 @@ within(u32int *x, int far)
 }
 
 /*
- * Cut the polygon p[0..n) at the near plane, or at the far one. Where
- * an edge crosses, the new vertex is computed from the inside out, so
- * that triangles that share the edge get the same one.
+ * Cut the polygon p of n vertices, nx words each, at the near plane, or
+ * at the far one, into q. Where an edge crosses, the new vertex is
+ * computed from the inside out, so that triangles that share the edge
+ * get the same one.
  */
 static int
-cut(u32int p[][Nout], int n, int far)
+cut(u32int *q, u32int *p, int n, int nx, int far)
 {
-	u32int q[5][Nout], *a, *b, *in, *out, da, db, t;
+	u32int *a, *b, *in, *out, da, db, t;
 	int i, k, m;
 
 	m = 0;
 	for(i=0; i<n; i++){
-		a = p[i];
-		b = p[(i+1)%n];
+		a = p + i*nx;
+		b = p + (i+1)%n*nx;
 		da = within(a, far);
 		db = within(b, far);
-		if(!_flless(da, 0))
-			memmove(q[m++], a, sizeof q[0]);
+		if(!_flless(da, 0)){
+			memmove(q, a, nx*sizeof *q);
+			q += nx;
+			m++;
+		}
 		if(_flless(da, 0) == _flless(db, 0))
 			continue;
 		in = a;
@@ -435,50 +544,57 @@ cut(u32int p[][Nout], int n, int far)
 			db = t;
 		}
 		t = _fldiv(da, _flsub(da, db));
-		for(k=0; k<Nout; k++)
-			q[m][k] = _fladd(in[k], _flmul(t, _flsub(out[k], in[k])));
-		q[m][Pz] = far ? q[m][Pw] : 0;
+		for(k=0; k<nx; k++)
+			q[k] = _fladd(in[k], _flmul(t, _flsub(out[k], in[k])));
+		q[Pz] = far ? q[Pw] : 0;
+		q += nx;
 		m++;
 	}
-	memmove(p, q, m*sizeof q[0]);
 	return m;
 }
 
-/* the triangle t, cut and projected, into v; how many vertices */
+/* the triangle t, cut and projected, into m's first vertices; how many */
 static int
-clipped(Regs *r, Progvert **t, Progvert *o)
+clipped(Memprogtris *m, Progvert **t)
 {
-	u32int x[5][Nout];
-	int i, k, n;
+	Regs *r;
+	u32int *x, *y;
+	int i, k, n, nx;
 
+	r = m->regs;
+	nx = nwords(r->p);
+	x = m->cut;
 	for(i=0; i<3; i++){
 		for(k=0; k<4; k++)
 			if(!_flfinite(t[i]->x[k]))
 				return 0;
-		memmove(x[i], t[i]->x, sizeof x[i]);
+		memmove(x+i*nx, t[i]->x, nx*sizeof *x);
 	}
-	n = cut(x, 3, 0);
-	n = cut(x, n, 1);
+	y = x + Maxpoly*nx;
+	n = cut(y, x, 3, nx, 0);
+	x = y + Maxpoly*nx;
+	n = cut(x, y, n, nx, 1);
 	if(n < 3)
 		return 0;
-	for(i=0; i<n; i++){
-		for(k=0; k<4; k++){
-			r->pos[0][k][i] = x[i][Px+k];
-			r->pass[1][k][i] = x[i][Pc+k];
-		}
-		r->pass[0][0][i] = x[i][Pu];
-		r->pass[0][1][i] = x[i][Pv];
-	}
-	project(r, o, n);
+	for(i=0; i<n; i++, x+=nx)
+		for(k=0; k<nx; k++)
+			if(k < Ppass)
+				r->pos[0][k][i] = x[k];
+			else
+				r->pass[(k-Ppass)/4][(k-Ppass)%4][i] = x[k];
+	project(m, 0, n);
 	for(i=0; i<n; i++)
-		if(o[i].how != 0)
+		if(vert(m, i)->how != 0)
 			return 0;
 	return n;
 }
 
-/* a finished triangle: q is 1/w, scaled so that its largest is the largest there is */
+/*
+ * A finished triangle: q is 1/w, scaled so that its largest is the
+ * largest there is. What it passes on goes to pass, np words a vertex.
+ */
 static void
-finish(Vertex *v, Progvert *a, Progvert *b, Progvert *c)
+finish(Vertex *v, u32int *pass, int np, Progvert *a, Progvert *b, Progvert *c)
 {
 	u32int w[3], min[3], d[3];
 	vlong f[3];
@@ -487,6 +603,11 @@ finish(Vertex *v, Progvert *a, Progvert *b, Progvert *c)
 	v[0] = a->v;
 	v[1] = b->v;
 	v[2] = c->v;
+	if(np > 0){
+		memmove(pass, a->x+Ppass, np*sizeof *pass);
+		memmove(pass+np, b->x+Ppass, np*sizeof *pass);
+		memmove(pass+2*np, c->x+Ppass, np*sizeof *pass);
+	}
 	w[0] = a->x[Pw];
 	w[1] = b->x[Pw];
 	w[2] = c->x[Pw];
@@ -508,14 +629,18 @@ finish(Vertex *v, Progvert *a, Progvert *b, Progvert *c)
 /*
  * The next vertices, three a triangle, at most nv of them, which must
  * be Memprogmin or more: how many, 0 after the last, -1 without memory.
+ * With a pixel part pass gets what each passes on, 4*npass words.
  * The caller has checked that all indices, and first and n, are in range.
  */
 int
-memprogtris(Memprogtris *m, Vertex *v, int nv)
+memprogtris(Memprogtris *m, Vertex *v, u32int *pass, int nv)
 {
-	Progvert *t[3], o[5];
+	Progvert *t[3];
 	ulong fcr;
-	int j, k, got;
+	int j, k, got, np, max;
+
+	np = 4*m->p->npass;
+	max = memprogbatch(m->p);
 
 	got = 0;
 	fcr = _progenter();
@@ -524,7 +649,7 @@ memprogtris(Memprogtris *m, Vertex *v, int nv)
 			if(got > 0 || m->next == m->n)
 				break;
 			m->in = 0;
-			m->nin = m->n - m->next < Batch ? m->n - m->next : Batch;
+			m->nin = m->n - m->next < max ? m->n - m->next : max;
 			if(batch(m, m->nin) < 0){
 				got = -1;
 				break;
@@ -534,18 +659,18 @@ memprogtris(Memprogtris *m, Vertex *v, int nv)
 		if(got+Memprogmin > nv)
 			break;
 		for(j=0; j<3; j++)
-			t[j] = (Progvert*)m->done + m->at[m->in+j];
+			t[j] = vert(m, m->at[m->in+j]);
 		m->in += 3;
 		if(((t[0]->how | t[1]->how | t[2]->how) & Cut) == 0){
 			if(((t[0]->how | t[1]->how | t[2]->how) & Off) == 0){
-				finish(v+got, t[0], t[1], t[2]);
+				finish(v+got, pass+(uintptr)got*np, np, t[0], t[1], t[2]);
 				got += 3;
 			}
 			continue;
 		}
-		k = clipped(m->regs, t, o);
+		k = clipped(m, t);
 		for(j=2; j<k; j++){
-			finish(v+got, &o[0], &o[j-1], &o[j]);
+			finish(v+got, pass+(uintptr)got*np, np, vert(m, 0), vert(m, j-1), vert(m, j));
 			got += 3;
 		}
 	}
@@ -560,8 +685,10 @@ memprogdone(Memprogtris *m)
 	free(m->done);
 	free(m->at);
 	free(m->where);
+	free(m->cut);
 	m->regs = nil;
 	m->done = nil;
 	m->at = nil;
 	m->where = nil;
+	m->cut = nil;
 }

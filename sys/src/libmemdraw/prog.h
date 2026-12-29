@@ -58,6 +58,8 @@ enum
 	Oex2,
 	Otex,	/* the second operand's word is the source's number */
 	Okil,	/* no result */
+	Oddx,	/* to the next pixel in the block */
+	Oddy,
 	Nopcode,
 
 	/* an operand: file, order<<4 with x's lowest, address part<<13, number<<16 */
@@ -65,6 +67,8 @@ enum
 	Orel	= 1<<12,
 	Straight	= 0xE4,	/* the order x y z w */
 };
+
+#define	NOTNUM(a)	(((a) & 0x7FFFFFFF) > 0x7F800000)
 
 #define	OP(w)	((w) & 0x3F)
 #define	DFILE(w)	((w)>>6 & 7)
@@ -81,6 +85,35 @@ extern struct Opinfo
 	int	reads;	/* a mask of what an operand gives; 0: what the result's mask has */
 } _opinfo[Nopcode];
 
+/* registers of W vertices or pixels: all x, then all y, z and w */
+enum
+{
+	W	= 32,
+	Nwork	= 4,
+};
+
+typedef u32int	Reg[4][W];
+
+typedef struct Regs Regs;
+struct Regs
+{
+	Memprog	*p;
+	u32int	*arg;
+	Reg	*temp;
+	Reg	*in;
+	Reg	*pass;	/* passed on, or the pixel part's colour */
+	Reg	*pos;
+	Reg	*work;	/* an instruction's three operands and its result */
+	int	addr[4][W];
+	int	odd;	/* the pixels of a block that come first are its lower ones */
+};
+
+/* reads source i for n pixels, at u and v */
+typedef void	Progtex(void*, int, u32int*, u32int*, u32int(*)[W], int);
+
+extern Regs*	_progregs(Memprog*, int, u32int*);
+extern void	_progpixels(Regs*, Progtex*, void*, uchar*, int);
+
 /*
  * What a machine does its own way, progflt.c or progsoft.c: n float32s
  * at a time, as their bits. No trap comes of them between
@@ -91,3 +124,6 @@ extern void	_progleave(ulong);
 extern void	_progop(int, u32int*, u32int*, u32int*, u32int*, int);
 extern void	_progdiv(u32int*, u32int*, u32int*, int);
 extern void	_progfix(vlong*, u32int*, int, int);
+extern void	_progfloat(u32int*, vlong*, int);
+extern void	_proglerp(u32int*, u32int*, u32int*, u32int*, int);
+extern void	_progunit(u32int*, u32int*, int);

@@ -2129,6 +2129,7 @@ struct Gverts
 	uchar	*i;	/* the indices', or nil */
 	ulong	nv;	/* vertices in v */
 	int	size;	/* bytes each */
+	Memprog	*code;	/* if not nil, only x, y, z and q are as without */
 	ulong	base;
 	ulong	first;
 };
@@ -2144,9 +2145,12 @@ bufbytes(Memimage *b, int n)
 	return byteaddr(b, b->r.min);
 }
 
-/* n vertices from the k'th of the message on, checked; uv2 may be nil */
+/*
+ * n vertices from the k'th of the message on, checked. Uv2 may be nil;
+ * pass gets what they pass on to a program's pixel part.
+ */
 static void
-gvertices(Gverts *g, ulong k, Vertex *v, Point *uv2, int n)
+gvertices(Gverts *g, ulong k, Vertex *v, Point *uv2, u32int *pass, int n)
 {
 	uvlong i;
 	uchar *p;
@@ -2165,9 +2169,16 @@ gvertices(Gverts *g, ulong k, Vertex *v, Point *uv2, int n)
 		v->xy.y = BGLONG(p+4);
 		v->z = BGLONG(p+8);
 		v->q = BGLONG(p+12);
-		v->uv.x = BGLONG(p+16);
-		v->uv.y = BGLONG(p+20);
-		v->c = BGLONG(p+24);
+		if(g->code != nil){
+			v->uv = ZP;
+			v->c = 0;
+			memprogfields(g->code, p, pass);
+			pass += 4*g->code->npass;
+		}else{
+			v->uv.x = BGLONG(p+16);
+			v->uv.y = BGLONG(p+20);
+			v->c = BGLONG(p+24);
+		}
 		if(uv2 != nil){
 			uv2->x = BGLONG(p+28);
 			uv2->y = BGLONG(p+32);
@@ -2228,8 +2239,8 @@ videorect(Memtriparam *par, Vertex *v, Rectangle *r, Rectangle *sr, int *flags)
 }
 
 /*
- * The ni/3 triangles of 'G', Maxgv vertices at a time: all of them
- * are checked before any is drawn.
+ * The ni/3 triangles of 'G' whose vertices are finished, Maxgv of them
+ * at a time or fewer: all are checked before any is drawn.
  */
 enum
 {
@@ -2244,23 +2255,34 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 	Point *uv2;
 	Rectangle area, r, sr;
 	ulong k;
-	int i, n, flags;
+	u32int *pass;
+	int i, n, max, flags;
 
-	n = ni < Maxgv ? ni : Maxgv;
+	max = Maxgv;
+	pass = nil;
+	if(g->code != nil)
+		max = memprogbatch(g->code);
+	n = ni < max ? ni : max;
 	v = malloc(n*(sizeof(Vertex)+sizeof(Point)));
-	if(v == nil)
+	if(g->code != nil)
+		pass = malloc(n*(g->code->npass*4*sizeof(u32int)+1));
+	if(v == nil || g->code != nil && pass == nil){
+		free(v);
+		free(pass);
 		error(Enomem);
+	}
 	uv2 = nil;
 	if(par->prog == Pmul)
 		uv2 = (Point*)(v+n);
 	if(waserror()){
 		free(v);
+		free(pass);
 		nexterror();
 	}
 	memset(box, 0, sizeof box);
 	for(k=0; k<ni; k+=n){
-		n = ni-k < Maxgv ? ni-k : Maxgv;
-		gvertices(g, k, v, uv2, n);
+		n = ni-k < max ? ni-k : max;
+		gvertices(g, k, v, uv2, pass, n);
 		if(k == 0)
 			box[0] = box[1] = v[0];
 		for(i=0; i<n; i++){
@@ -2277,12 +2299,13 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 			ni = 0;
 		}
 		for(k=0; k<ni; k+=n){
-			n = ni-k < Maxgv ? ni-k : Maxgv;
-			if(ni > Maxgv)
-				gvertices(g, k, v, uv2, n);
+			n = ni-k < max ? ni-k : max;
+			if(ni > max)
+				gvertices(g, k, v, uv2, pass, n);
 			t = *par;
 			t.v = v;
 			t.uv2 = uv2;
+			t.pass = pass;
 			t.n = n;
 			memltris(&t);
 		}
@@ -2290,6 +2313,7 @@ drawbuffers(int dstid, Memtriparam *par, Gverts *g, ulong ni)
 	}
 	poperror();
 	free(v);
+	free(pass);
 }
 
 /*
@@ -2304,6 +2328,7 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 	Memtriparam t;
 	Vertex *v;
 	Rectangle all, r, area;
+	u32int *pass;
 	uvlong k;
 	ulong i;
 	int n, nv;
@@ -2328,17 +2353,23 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 	m.base = g->base;
 	m.first = g->first;
 	m.n = ni;
-	nv = Memprogmin + (ni < Memprogmax ? ni : Memprogmax);
+	nv = memprogbatch(p);
+	nv = Memprogmin + (ni < nv ? ni : nv);
 	v = malloc(nv*sizeof(Vertex));
-	if(v == nil)
+	pass = malloc(nv*(p->npass*4*sizeof(u32int)+1));
+	if(v == nil || pass == nil){
+		free(v);
+		free(pass);
 		error(Enomem);
+	}
 	if(waserror()){
 		memprogdone(&m);
 		free(v);
+		free(pass);
 		nexterror();
 	}
 	area = ZR;
-	while((n = memprogtris(&m, v, nv)) > 0){
+	while((n = memprogtris(&m, v, pass, nv)) > 0){
 		if(!memtriarea(par->dst, v, n, &r))
 			continue;
 		if(Dx(area) == 0)
@@ -2347,6 +2378,7 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 			combinerect(&area, r);
 		t = *par;
 		t.v = v;
+		t.pass = pass;
 		t.n = n;
 		memltris(&t);
 	}
@@ -2357,6 +2389,7 @@ drawprogram(int dstid, Memprog *p, Memtriparam *par, Gverts *g, ulong ni)
 	poperror();
 	memprogdone(&m);
 	free(v);
+	free(pass);
 }
 
 Point
@@ -3880,12 +3913,13 @@ static int
 drawtrismesg(Client *client, uchar *a, int n)
 {
 	enum { Hdr = 1+9*4+1 };
-	Memimage *vb, *ib, *src[3];
+	static Memtrisrc src[255];	/* drawlock is held */
+	Memimage *vb, *ib;
 	Memtriparam par;
 	DImage *di;
 	Memprog *code;
 	Gverts g;
-	ulong mode, how[3], ni;
+	ulong mode, ni;
 	int dstid, i, ns, w;
 
 	if(n < Hdr || n < Hdr + 8*a[Hdr-1])
@@ -3922,8 +3956,10 @@ drawtrismesg(Client *client, uchar *a, int n)
 	if(ns != (code != nil ? code->nsrc : builtins[par.prog].nsrc))
 		error("bad source count");
 	for(i=0; i<ns; i++){
-		src[i] = drawimage(client, BGLONG(a+Hdr+8*i));
-		how[i] = BGLONG(a+Hdr+8*i+4);
+		src[i].i = drawimage(client, BGLONG(a+Hdr+8*i));
+		src[i].sp = ZP;
+		src[i].how = BGLONG(a+Hdr+8*i+4);
+		src[i].mip = nil;
 	}
 	par.op = drawtriop(client);
 	if(ni%3 != 0)
@@ -3931,22 +3967,27 @@ drawtrismesg(Client *client, uchar *a, int n)
 	if((mode&~(Gmodemask&~Gsmooth)) != 0 || (mode&Cullmask) == Cullmask)
 		error("bad triangle mode");
 	for(i=0; i<ns; i++)
-		if((how[i]&~Ghowmask) != 0 || par.prog == Pyuv && (how[i]&Gmip) != 0)
+		if((src[i].how&~Ghowmask) != 0 || par.prog == Pyuv && (src[i].how&Gmip) != 0)
 			error("bad source mode");
 	for(i=0; i<ns; i++)
-		nobuf(par.dst, src[i]);
-	par.src = src[0];
-	par.mode = mode|how[0];
-	for(i=1; i<ns; i++){
-		par.more[i-1].i = src[i];
-		par.more[i-1].how = how[i];
+		nobuf(par.dst, src[i].i);
+	if(ns == 0)
+		nobuf(par.dst, par.dst);
+	par.mode = mode;
+	if(ns > 0){
+		par.src = src[0].i;
+		par.mode |= src[0].how;
+		par.more = src+1;
+		par.nmore = ns-1;
 	}
+	if(code != nil && code->npix > 0)
+		par.code = code;
 	if(par.prog == Pyuv){
-		if(!memyuvok(src[0], src[1], src[2]))
+		if(!memyuvok(src[0].i, src[1].i, src[2].i))
 			error(Ebadplanes);
 		/* u, v count from the luma plane's corner, and a chroma plane from its own */
 		for(i=1; i<ns; i++)
-			par.more[i-1].sp = subpt(src[i]->r.min, src[0]->r.min);
+			src[i].sp = subpt(src[i].i->r.min, src[0].i->r.min);
 	}
 	checkzbuf(par.zbuf);
 	g.v = g.i = nil;
@@ -3967,7 +4008,8 @@ drawtrismesg(Client *client, uchar *a, int n)
 		|| ib == nil && (uvlong)g.base + g.first + ni > g.nv)
 			error(Ebadvindex);
 		callwhy = -1;
-		if(code != nil)
+		g.code = par.code;
+		if(code != nil && code->nvert > 0)
 			drawprogram(dstid, code, &par, &g, ni);
 		else
 			drawbuffers(dstid, &par, &g, ni);

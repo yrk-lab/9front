@@ -529,7 +529,8 @@ A program from
 .B B
 sets the size of a vertex and
 .IR ns ,
-and says where each vertex goes; what is in front of
+and says where each vertex goes and what color each pixel gets;
+what is in front of
 .I z
 0 or behind
 .I w

@@ -1865,6 +1865,7 @@ static int
 igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	Memimage *dst, *zb, *src, *im[3], *tex[3];	/* tex: im, or all its levels */
+	Memmips *mip[3];
 	Call c;
 	Zcopy *z;
 	Hw *hd, *hs[3];
@@ -1877,6 +1878,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();
+	if(p->code != nil)
+		return gpuleft("program");
 	if(p->op != S && p->op != SoverD)
 		return gpuleft("drawop");
 	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
@@ -1884,9 +1887,12 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || !memapart(dst->data))
 		return gpuleft("dst");
 	im[0] = src;
-	im[1] = p->more[0].i;
-	im[2] = p->more[1].i;
-	nim = p->prog == Pyuv ? 3 : p->prog == Pmul ? 2 : 1;
+	mip[0] = p->mip;
+	nim = 1+p->nmore;
+	for(i = 1; i < nim; i++){
+		im[i] = p->more[i-1].i;
+		mip[i] = p->more[i-1].mip;
+	}
 	for(i = 0; i < nim; i++)
 		if(im[i]->data == dst->data)
 			return gpuleft("dst");
@@ -1899,9 +1905,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.prog = p->prog;
 	for(i = 0; i < nim; i++){
 		tex[i] = im[i];
-		if(i < nelem(p->mip) && p->mip[i] != nil){
-			tex[i] = p->mip[i]->i;
-			c.lod[i] = p->mip[i]->n;
+		if(mip[i] != nil){
+			tex[i] = mip[i]->i;
+			c.lod[i] = mip[i]->n;
 		}
 	}
 

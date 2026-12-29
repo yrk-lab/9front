@@ -145,6 +145,8 @@ The operations are
 \fL15\fP	\fLex2\fP	2 to the power \fIa\fP
 \fL16\fP	\fLtex\fP	a source at x and y of \fIa\fP
 \fL17\fP	\fLkil\fP	drop the pixel if any number of \fIa\fP is below 0
+\fL18\fP	\fLddx\fP	how \fIa\fP changes to the next pixel in x
+\fL19\fP	\fLddy\fP	how \fIa\fP changes to the next pixel in y
 .fi
 .RE
 .PP
@@ -162,7 +164,11 @@ The second operand's word of
 is the number of the source.
 .B Kil
 has no result: the first word has only the operation.
-Only the pixel part has these two.
+Only the pixel part has these two and 18 and 19.
+.B Min
+and
+.B max
+of a NaN and a number are the number.
 .SS Running
 The vertex part runs for each vertex and the pixel part for each pixel,
 each instruction once, first to last.
@@ -179,15 +185,38 @@ is not drawn.
 If the vertex part is empty, vertices are finished:
 they begin with x, y, z and q as in
 .BR T ,
-and the fields are what the pixel part gets.
+16 bytes, and the pixel part gets the fields in their order,
+as many of them as word 5 says.
 If the pixel part is empty, there must be one source
 and two values passed on:
 a pixel is the source at x and y of the first, in texels,
 times the second, a color from 0 to 1 premultiplied by its alpha.
+One of the two parts must be there.
 .PP
-The vertex part computes with at least 16 bits of precision,
-usually in 32-bit floating point;
-the pixel part with at least 10, and with values up to 16384.
+The pixel part gets what the vertices pass on,
+interpolated in perspective.
+.B Tex
+takes texels in the source's own coordinates,
+held to within 2\u\s-224\s+2\d of 0,
+filters them as the
+.B G
+message says,
+and gives four numbers from 0 to 1, premultiplied by alpha.
+With mipmaps the level follows from where the neighbors
+in a block of 2\(mu2 pixels read.
+.B Ddx
+and
+.B ddy
+are the right pixel of the block less the left one,
+and the lower less the upper.
+The color, premultiplied as well, is held to 0 to 1.
+Only
+.B kil
+drops a pixel:
+one that is transparent still writes its depth.
+.PP
+Both parts compute with at least 16 bits of precision,
+usually in 32-bit floating point.
 Numbers too small for a normal 32-bit floating-point number may be taken as 0.
 .SS Checks
 A register that does not exist can't be named.
@@ -201,9 +230,6 @@ what the pixel part, if there is one, reads of the values passed on.
 fails with an error that begins with
 .L bad program
 and names the instruction at fault, counted from 0 in its part.
-.SH BUGS
-A program with a pixel part, or without a vertex part,
-is refused: that is not built yet.
 .SH SEE ALSO
 .IR da (8),
 .IR drawtris

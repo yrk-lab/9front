@@ -7,7 +7,7 @@
 /*
  * Programs clients bring for 'G' (drawprog(6)): their checks. What
  * passes needs no check when it runs, but for an arg picked by a
- * computed number.
+ * computed number and where tex reads.
  */
 
 struct Opinfo _opinfo[Nopcode] = {
@@ -28,6 +28,8 @@ struct Opinfo _opinfo[Nopcode] = {
 	[Oex2]	{ "ex2", 1, 1 },
 	[Otex]	{ "tex", 1, 3 },
 	[Okil]	{ "kil", 1, 15 },
+	[Oddx]	{ "ddx", 1, 0 },
+	[Oddy]	{ "ddy", 1, 0 },
 };
 
 /* which parts of each register were written; [Raddr] is one register */
@@ -73,6 +75,8 @@ operand(Memprog *p, int part, u32int s, int need, Seen *seen)
 			return "no such input";
 		if(part == 1 && p->n[Hvert] > 0 && (seen->pass[reg] & reads) != reads)
 			return "an input that the vertex part doesn't write";
+		if(part == 1)
+			p->in[reg] |= reads;
 		break;
 	case Rarg:
 		if(reg >= p->n[Harg])
@@ -99,8 +103,10 @@ instr(Memprog *p, int part, u32int *w, Seen *seen)
 		return "no such instruction";
 	if(w[0] & 7<<9)
 		return "reserved bits set";
-	if(part == 0 && (op == Otex || op == Okil))
-		return "only a pixel part has tex and kil";
+	if(part == 0 && op >= Otex)
+		return "only a pixel part has tex, kil, ddx and ddy";
+	if(op == Oddx || op == Oddy)
+		p->block = 1;
 	for(k = 0; k < 3; k++){
 		if(k < _opinfo[op].nsrc){
 			e = operand(p, part, w[1+k], _opinfo[op].reads ? _opinfo[op].reads : mask, seen);
@@ -178,6 +184,15 @@ header(Memprog *p, uchar *a, ulong na)
 		return "vertex size not a multiple of 4";
 	if(p->n[Hsrc] > Maxpsrc)
 		return "too many sources";
+	if(p->n[Hvert] == 0){
+		if(p->n[Hvsize] < 4*4)
+			return "a vertex without x, y, z and q";
+		if(p->n[Hpix] > 0 && p->n[Hpass] > p->n[Hfield])
+			return "more values passed on than fields without a vertex part";
+	}
+	p->in = mallocz(p->n[Hpass]+1, 1);
+	if(p->in == nil)
+		return "no memory";
 	p->w = malloc(need*sizeof(u32int));
 	if(p->w == nil)
 		return "no memory";
@@ -232,17 +247,17 @@ parts(Memprog *p, Seen *seen, int *where)
 		return "position is not all written";
 	if(p->n[Hpix] > 0)
 		return seen->colour != 0xF ? "the colour is not all written" : nil;
+	if(p->n[Hvert] == 0)
+		return "no instructions";
 	/* a texture times a colour */
 	if(p->n[Hsrc] != 1)
 		return "one source without a pixel part";
-	if(p->n[Hvert] > 0){
-		if(p->n[Hpass] != 2)
-			return "out0 and out1 without a pixel part";
-		if((seen->pass[0] & 3) != 3)
-			return "u and v are not written";
-		if(seen->pass[1] != 0xF)
-			return "the colour is not all written";
-	}
+	if(p->n[Hpass] != 2)
+		return "out0 and out1 without a pixel part";
+	if((seen->pass[0] & 3) != 3)
+		return "u and v are not written";
+	if(seen->pass[1] != 0xF)
+		return "the colour is not all written";
 	return nil;
 }
 
@@ -269,12 +284,14 @@ allocmemprog(uchar *a, ulong n, char *err, int *where)
 		e = parts(p, &seen, where);
 	free(seen.temp);
 	free(seen.pass);
-	if(e == nil && (p->n[Hvert] == 0 || p->n[Hpix] > 0))
-		e = "only vertex parts are built yet";
 	if(e == nil){
 		p->vsize = p->n[Hvsize];
 		p->nsrc = p->n[Hsrc];
 		p->narg = 4*p->n[Harg];
+		p->nvert = p->n[Hvert];
+		p->npix = p->n[Hpix];
+		if(p->npix > 0)
+			p->npass = p->n[Hpass];
 		return p;
 	}
 	if(*where < 0)
@@ -293,5 +310,6 @@ freememprog(Memprog *p)
 	if(p == nil)
 		return;
 	free(p->w);
+	free(p->in);
 	free(p);
 }
