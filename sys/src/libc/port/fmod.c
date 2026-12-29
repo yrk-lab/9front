@@ -2,7 +2,7 @@
 #include <libc.h>
 
 /*
- * floating-point mod function without infinity or NaN checking
+ * floating-point mod function
  */
 double
 fmod (double x, double y)
@@ -10,7 +10,9 @@ fmod (double x, double y)
 	int sign, yexp, rexp;
 	double r, yfr, rfr;
 
-	if (y == 0)
+	if(isNaN(x) || isNaN(y) || isInf(x, 0))
+		return NaN();
+	if(y == 0 || isInf(y, 0))
 		return x;
 	if (y < 0)
 		y = -y;

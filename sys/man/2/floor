@@ -35,11 +35,15 @@ not less than
 .IR x .
 .PP
 .I Fmod
-returns
+returns NaN if
+.I x
+is NaN or infinite or
+.I y
+is NaN, and
 .I x
 if
 .I y
-is zero, otherwise the number
+is zero or infinite; otherwise it returns the number
 .I f
 with the same sign as
 .IR x ,
