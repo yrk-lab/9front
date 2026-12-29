@@ -249,8 +249,11 @@ Send its
 .B source
 to the editor.
 .TP
-.BR home , " bugs"
-Plumb these addresses.
+.BR website , " bugs"
+Plumb the addresses given as
+.B home
+and
+.BR bugs .
 .PP
 Commands run one after another, while the window stays usable.
 Text selected in the details can be snarfed, plumbed, or looked for on the

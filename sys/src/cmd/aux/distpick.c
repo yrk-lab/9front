@@ -124,7 +124,7 @@ struct
 	[Diff]		"diff",		"diff",	"comparing",
 	[Remove]	"remove",	"rm",	"removing",
 	[Files]		"files",	nil,	nil,
-	[Home]		"home",		nil,	nil,
+	[Home]		"website",	nil,	nil,
 	[Bugs]		"bugs",		nil,	nil,
 };
 
