@@ -25,6 +25,7 @@ dev
 	pci	pci
 	sd
 	usb
+	segment
 	dtracy
 
 link
