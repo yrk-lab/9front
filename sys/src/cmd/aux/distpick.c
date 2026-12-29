@@ -984,6 +984,8 @@ isgraphical(char *cmd)
  * Run it in a new window.  A program that draws has the window
  * to itself, unless it fails: then there is a shell under what
  * it said.  For any other there is a shell to type its arguments in.
+ * The window scrolls, or a program that says much would wait for
+ * its text to be read.
  */
 void
 runprog(Prog *p)
@@ -1003,7 +1005,7 @@ runprog(Prog *p)
 	}
 	home = getenv("home");
 	if(isgraphical(cmd))
-		fprint(fd, "new -cd %s echo -n %s >/dev/label; %s || exec rc -i", home, cmd, cmd);
+		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; %s || exec rc -i", home, cmd, cmd);
 	else
 		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; echo %s: %q; exec rc -i",
 			home, cmd, cmd, p->about);
