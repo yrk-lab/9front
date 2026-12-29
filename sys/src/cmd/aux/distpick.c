@@ -1163,7 +1163,7 @@ layout(void)
 	wallr.min.x = scrollr.max.x;
 	wallr.max.x = r.max.x;
 
-	cellw = 12*stringwidth(font, "0");
+	cellw = 12*stringwidth(font, "0") + 2*pad;
 	if(cellw < facesize + 2*pad)
 		cellw = facesize + 2*pad;
 	cellh = facesize + 2*font->height + 5*pad;
