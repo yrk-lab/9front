@@ -146,6 +146,17 @@ echo build . >>$index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
 
+mkdir -p $t/hdr
+echo 'install:V:
+	mkdir -p /sys/include/hdr /$objtype/lib/hdr
+	cp /sys/include/libc.h /sys/include/hdr/c++.h
+	cp /$objtype/lib/libbio.a /$objtype/lib/hdr/lib.a' >$t/hdr/mkfile
+release hdr 1
+echo build . >>$index/hdr/source
+expect 'build a library' '' dist/build hdr
+expect 'its header, in the system''s directory' /sys/include/hdr/c++.h walk -f /sys/include/hdr
+expect 'its library' /$objtype/lib/hdr/lib.a walk -f /$objtype/lib/hdr
+
 mkdir -p $index/later
 echo 'soon
 about later' >$index/later/source

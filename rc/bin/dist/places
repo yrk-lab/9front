@@ -13,6 +13,11 @@ sys/man/5 any
 sys/man/6 any
 sys/man/7 any
 sys/man/8 any
+sys/include own
+amd64/include own
+amd64/lib own
+arm64/include own
+arm64/lib own
 sys/lib own
 sys/games/lib own
 lib own

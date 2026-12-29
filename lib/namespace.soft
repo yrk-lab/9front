@@ -19,6 +19,16 @@ bind -qc /sys/man/7 /sys/man/7
 bind -qa /n/soft/sys/man/7 /sys/man/7
 bind -qc /sys/man/8 /sys/man/8
 bind -qa /n/soft/sys/man/8 /sys/man/8
+bind -qc /sys/include /sys/include
+bind -qa /n/soft/sys/include /sys/include
+bind -qc /amd64/include /amd64/include
+bind -qa /n/soft/amd64/include /amd64/include
+bind -qc /amd64/lib /amd64/lib
+bind -qa /n/soft/amd64/lib /amd64/lib
+bind -qc /arm64/include /arm64/include
+bind -qa /n/soft/arm64/include /arm64/include
+bind -qc /arm64/lib /arm64/lib
+bind -qa /n/soft/arm64/lib /arm64/lib
 bind -qc /lib/font/bit /lib/font/bit
 bind -qa /n/soft/lib/font/bit /lib/font/bit
 bind -qc /lib/font/ttf /lib/font/ttf
