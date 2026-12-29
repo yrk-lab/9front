@@ -160,6 +160,11 @@ each has its face, its title, what it is about and at the right its state as
 gives it, or
 .B source
 if it has to be built.
+One the machine has a command of the same name for, though not from
+.IR dist ,
+says
+.B in /bin
+and can be run too.
 Those still to come are last and faded.
 A face is the image
 .B face

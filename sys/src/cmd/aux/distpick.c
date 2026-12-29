@@ -49,6 +49,7 @@ struct Prog
 	char	*bugs;		/* where to report them, a page or a mail address */
 	int	build;		/* source only */
 	int	soon;		/* cannot be had yet */
+	int	inbin;		/* the machine has it, though not from dist */
 	int	indexed;
 	char	*here;		/* the installed release */
 	char	*state;		/* as dist/ls says; "" when not installed */
@@ -560,6 +561,12 @@ installed(Prog *p)
 }
 
 int
+available(Prog *p)
+{
+	return installed(p) || p->inbin;
+}
+
+int
 newer(Prog *p)
 {
 	return strcmp(p->state, "newer") == 0;
@@ -573,13 +580,28 @@ progcmp(void *a, void *b)
 
 	p = *(Prog**)a;
 	q = *(Prog**)b;
-	if(installed(p) != installed(q))
-		return installed(q) - installed(p);
+	if(available(p) != available(q))
+		return available(q) - available(p);
 	if(newer(p) != newer(q))
 		return newer(q) - newer(p);
 	if(p->soon != q->soon)
 		return p->soon - q->soon;
 	return cistrcmp(called(p), called(q));
+}
+
+/* the ones that can be run first */
+void
+sortprogs(void)
+{
+	char *file;
+	int i;
+
+	for(i = 0; i < nprog; i++){
+		file = smprint("/bin/%s", progs[i]->name);
+		progs[i]->inbin = !installed(progs[i]) && access(file, AEXEC) == 0;
+		free(file);
+	}
+	qsort(progs, nprog, sizeof progs[0], progcmp);
 }
 
 /* does it have every word of the search in its names or in what it is? */
@@ -651,7 +673,7 @@ takestates(char *text)
 			*s = 0;
 		setstr(&p->here, f[2]);
 	}
-	qsort(progs, nprog, sizeof progs[0], progcmp);
+	sortprogs();
 }
 
 /*
@@ -665,6 +687,8 @@ commands(Prog *p, char *all, int nall)
 	Biobuf *b;
 
 	all[0] = 0;
+	if(p->inbin)
+		return estrdup(p->name);
 	e = all;
 	best = nil;
 	file = smprint(Rec "/%s/db", p->name);
@@ -947,14 +971,14 @@ can(Prog *p, int verb)
 	may = p->doing == nil && !loading && access(Soft "/rc", AWRITE) == 0;
 	switch(verb){
 	case Run:
-		if(!installed(p))
+		if(!available(p))
 			return 0;
 		cmd = commands(p, all, sizeof all);
 		free(cmd);
 		return cmd != nil;
 	case Pull:
 	case Build:
-		if(!may || p->soon || p->build != (verb == Build))
+		if(!may || p->soon || p->inbin || p->build != (verb == Build))
 			return 0;
 		return p->indexed && strcmp(p->state, "here") != 0 && strcmp(p->state, "edited") != 0;
 	case Diff:
@@ -1144,7 +1168,7 @@ showfacts(Prog *p, int y)
 	x = detailx() + stringwidth(font, "commands") + 4*pad;
 	best = commands(p, all, sizeof all);
 	cmds = nil;
-	if(best != nil && strcmp(all+1, p->name) != 0)
+	if(best != nil && all[0] != 0 && strcmp(all+1, p->name) != 0)
 		cmds = wrapped(all+1, detailr.max.x - x - pad, font);
 	free(best);
 	n = 3;
@@ -1975,14 +1999,16 @@ drawprog(Prog *p)
 		draw(screen, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
 	r.min = addpt(p->r.min, Pt(3*pad, (Dy(p->r)-facesize)/2));
 	r.max = addpt(r.min, Pt(facesize, facesize));
-	drawface(screen, p, r, p->soon? faded: nil);
+	drawface(screen, p, r, p->soon && !available(p)? faded: nil);
 
 	word = p->state;
 	col = dimtext;
 	if(p->doing != nil){
 		word = p->doing;
 		col = colour(DText);
-	}else if(!installed(p) && p->soon)
+	}else if(p->inbin)
+		word = "in /bin";
+	else if(!installed(p) && p->soon)
 		word = "soon";
 	else if(!installed(p) && p->build)
 		word = "source";
@@ -2634,7 +2660,7 @@ threadmain(int argc, char *argv[])
 	readdescriptions();
 	dark = isdark();
 	readfaces();
-	qsort(progs, nprog, sizeof progs[0], progcmp);
+	sortprogs();
 	if(argc == 1){
 		current = findprog(argv[0]);
 		picked = current != nil;
