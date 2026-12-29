@@ -1,6 +1,4 @@
-# programs from outside, bound behind the system's; see dist(1)
-bind -qc /n/other/soft /n/soft
-
+# bind the programs from outside behind the system's; see dist(1)
 bind -qa /n/soft/$cputype/bin /bin
 bind -qa /n/soft/rc/bin /bin
 

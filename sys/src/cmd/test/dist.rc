@@ -9,8 +9,7 @@ mkdir -p $t/replica/index || exit tmp
 ramfs -m /n/soft
 bind -c $t/replica /dist/replica || exit bind
 dist/init /n/soft >/dev/null
-sed 's/^bind.*\/n\/soft$//' /lib/namespace.soft >$t/ns
-. $t/ns
+. /lib/namespace.soft
 
 # expect what [text] command: it says text, and nothing else
 fn expect {

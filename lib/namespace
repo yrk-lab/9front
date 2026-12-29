@@ -37,11 +37,17 @@ mount -a /srv/dns /net
 mount -a /srv/net /net
 
 mount -C /srv/boot /n/other other
+mount -C /srv/gefs.other /n/other other
 bind -c /n/other/usr/$user/tmp /usr/$user/tmp
 
 bind -c /usr/$user/tmp /tmp
 cd /usr/$user
 
+# programs from outside, see dist(1); the files below may put them elsewhere
+bind -c /n/other/soft /n/soft
+
 . /lib/namespace.local
 . /lib/namespace.$sysname
 . /cfg/$sysname/namespace
+
+. /lib/namespace.soft

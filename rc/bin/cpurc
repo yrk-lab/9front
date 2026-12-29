@@ -30,6 +30,12 @@ nusbrc
 if(test -e /rc/bin/cpurc.local)
 	. /rc/bin/cpurc.local
 
+# programs from outside, if their file system was only started now
+if(! test -d /n/soft/rc && test -d /n/other/soft){
+	bind -c /n/other/soft /n/soft
+	. /lib/namespace.soft
+}
+
 # cs sets sysname (cpurc.local may already have started it so check)
 if(! test -e /srv/cs && ! test -e /net/cs)
 	ndb/cs

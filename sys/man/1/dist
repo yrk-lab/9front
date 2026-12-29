@@ -134,23 +134,22 @@ makes the tree's directories in
 .IR dir ,
 by default
 .BR /n/other/soft .
-.B /lib/namespace.soft
-then binds that to
+.B /lib/namespace
+binds that to
 .B /n/soft
-and the parts of
+and, with
+.BR /lib/namespace.soft ,
+the parts of
 .B /n/soft
 behind the system's directories.
-It is read at the start if
-.B /lib/namespace.local
-has the line
-.IP
-.EX
-\&. /lib/namespace.soft
-.EE
+Until the directories are made, nothing changes.
 .PP
-To keep the programs elsewhere, put a bind or mount of another
+To keep the programs elsewhere, bind or mount another
 .I dir
-in place of its first line.
+on
+.B /n/soft
+in
+.BR /lib/namespace.local .
 Programs may only have files in the directories listed in
 .BR /rc/bin/dist/places .
 .SH EXAMPLE
