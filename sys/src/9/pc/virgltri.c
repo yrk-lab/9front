@@ -79,7 +79,8 @@ struct Map
 	int	bx, by;	/* sp - src->r.min */
 	int	tw, th;
 	int	z16;	/* Z16: depth k/(2^16-1), k = z>>16 (arith/virtio §4) */
-	int	npass;	/* a program's passed-on values, in fours, or 0 */
+	int	prog;	/* a program's pixel part draws it */
+	int	npass;	/* its passed-on values, in fours */
 	int	nf;	/* floats in a vertex */
 };
 
@@ -116,8 +117,8 @@ static struct {
 	int	dsa[2][8][2];
 	int	samp[4][4][2][2];
 	Vprog	prog[Nprog];
-	int	pvs[Maxpass+1], pve[Maxpass+1];	/* for programs' vertices, by npass */
-	int	npass;	/* of those bound; 0: vs and ve */
+	int	pvs[Maxpass+2], pve[Maxpass+2];	/* for programs' vertices, by the fours in one */
+	int	nfour;	/* of those bound; 0: vs and ve */
 	int	vbuf;
 	int	ring;	/* the next draw's place in vbuf */
 	Vimg	img[Nimg];
@@ -1029,48 +1030,48 @@ view(Vimg *v, int kind)
 	return v->view;
 }
 
-/* the vertices are now those without a program, or with npass values */
+/* the vertices are now those without a program, or a program's: n fours, the first the place */
 static void
-usevs(int npass)
+usevs(int n)
 {
 	char *s, *p, *e;
 	int i, h;
 
-	if(npass == vg.npass)
+	if(n == vg.nfour)
 		return;
-	if(npass > 0 && vg.pvs[npass] == 0){
+	if(n > 0 && vg.pvs[n] == 0){
 		s = malloc(2048);
 		if(s == nil)
 			return;
 		p = s;
 		e = s+2048;
 		p = seprint(p, e, "VERT\n");
-		for(i=0; i<=npass; i++)
+		for(i=0; i<n; i++)
 			p = seprint(p, e, "DCL IN[%d]\n", i);
 		p = seprint(p, e, "DCL OUT[0], POSITION\n");
-		for(i=0; i<npass; i++)
-			p = seprint(p, e, "DCL OUT[%d], GENERIC[%d]\n", i+1, i);
-		for(i=0; i<=npass; i++)
+		for(i=1; i<n; i++)
+			p = seprint(p, e, "DCL OUT[%d], GENERIC[%d]\n", i, i-1);
+		for(i=0; i<n; i++)
 			p = seprint(p, e, "MOV OUT[%d], IN[%d]\n", i, i);
 		seprint(p, e, "END\n");
-		vg.pvs[npass] = mkshader(VSvertex, s, 1024);
+		vg.pvs[n] = mkshader(VSvertex, s, 1024);
 		free(s);
 		h = ++vg.handle;
-		cmd0(VCcreate, VOvelems, 1+4*(npass+1));
+		cmd0(VCcreate, VOvelems, 1+4*n);
 		cmd(h);
-		for(i=0; i<=npass; i++){
+		for(i=0; i<n; i++){
 			cmd(16*i);
 			cmd(0);
 			cmd(0);
 			cmd(VFr32g32b32a32);
 		}
-		vg.pve[npass] = h;
+		vg.pve[n] = h;
 	}
 	cmd0(VCbindshader, 0, 2);
-	cmd(npass ? vg.pvs[npass] : vg.vs);
+	cmd(n > 0 ? vg.pvs[n] : vg.vs);
 	cmd(VSvertex);
-	bind(VOvelems, npass ? vg.pve[npass] : vg.ve);
-	vg.npass = npass;
+	bind(VOvelems, n > 0 ? vg.pve[n] : vg.ve);
+	vg.nfour = n;
 }
 
 static void
@@ -1232,7 +1233,7 @@ tri(Map *m, Vertex *v, u32int *pass, ulong mode, float *g)
 	}
 	if(inside){
 		for(i=0; i<3; i++)
-			if(m->npass > 0){
+			if(m->prog){
 				place(m, g+i*m->nf, x[i], y[i], v[i].z, q[i]);
 				memmove(g+i*m->nf+4, pass+i*4*m->npass, 16*m->npass);
 			}else
@@ -1270,7 +1271,7 @@ tri(Map *m, Vertex *v, u32int *pass, ulong mode, float *g)
 			for(k=0; k<4; k++)
 				lc[k] += lam[i]*c[i][k];
 		}
-		if(m->npass > 0){
+		if(m->prog){
 			for(i=0; i<3; i++)
 				lam[i] *= q[i]/lq;
 			place(m, g+(3*n+j)*m->nf, a[j].x, a[j].y, lz, lq);
@@ -2191,6 +2192,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	m.z16 = zf == VFz16;
 	m.nf = Vfloats;
 	if(code != nil){
+		m.prog = 1;
 		m.npass = code->npass;
 		m.nf = 4 + 4*code->npass;
 	}else{
@@ -2218,7 +2220,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	if(vg.dsa[zt != nil][zfunc][zw] == 0)
 		vg.dsa[zt != nil][zfunc][zw] = mkdsa(zt != nil, zfunc, zw);
 
-	usevs(m.npass);
+	usevs(m.prog ? 1+m.npass : 0);
 	usefs(fs);
 	target(surf, zt != nil ? zt->surf : 0, &m, rectsubpt(r, org));
 	bind(VOblend, vg.blend[p->op&15][alpha]);
