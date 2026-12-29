@@ -356,6 +356,7 @@ vgactl(VGAscr *scr, Cmdbuf *cb)
 				scr->cur = gpucur;	/* as vgavesa has none */
 			if(scr->cur->enable)
 				scr->cur->enable(scr);
+			hwpointer = movepointer;
 			cursoron();
 			qunlock(&drawlock);
 			return;

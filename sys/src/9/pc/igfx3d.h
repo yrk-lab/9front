@@ -331,6 +331,7 @@ u32int*	pln(u32int*, int, Op, int, int, int);
 #define	imm	igop(Fimm, 0, 0, 0)	/* a float; dw3 set after */
 
 void	mkkernel(u32int*, Call*);
+int	blendfactors(Call*, int*, int*);
 void	mkyuvkernel(u32int*, double[3][4]);
 int	gpuidle(void);
 

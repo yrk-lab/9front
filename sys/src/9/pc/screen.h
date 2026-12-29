@@ -80,6 +80,7 @@ struct VGAcur {
 	void	(*disable)(VGAscr*);
 	void	(*load)(VGAscr*, Cursor*);
 	int	(*move)(VGAscr*, Point);
+	int	nolock;	/* move needs no drawlock */
 };
 
 /*
@@ -155,6 +156,8 @@ extern void	addvgaseg(char*, uvlong, vlong);
 extern Memdata*	attachscreen(Rectangle*, ulong*, int*, int*, int*);
 extern void	flushmemscreen(Rectangle);
 extern void	cursoron(void);
+extern int	movepointer(void);
+extern int	(*hwpointer)(void);	/* devmouse.c */
 extern void	cursoroff(void);
 extern void	setcursor(Cursor*);
 extern int	screenaperture(VGAscr*, int, int);

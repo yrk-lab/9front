@@ -254,7 +254,7 @@ setstate(Call *c)
 {
 	Csrc *t;
 	u32int *s;
-	int i, zf;
+	int i, zf, sf, df;
 
 	memset(gpage(State), 0, Skern);
 	s = gpage(State + Ssurf);
@@ -278,12 +278,10 @@ setstate(Call *c)
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
 	s = gpage(State + Sblend);	/* BLEND_STATE, target 0 */
-	if(c->op == SoverD && !c->opaque){
+	if(blendfactors(c, &sf, &df)){
 		s[0] = 1<<31			/* colour blend enable */
-			| 0x01<<20		/* alpha: one */
-			| 0x13<<15		/* + (1 - source alpha)·destination */
-			| 0x01<<5		/* colour: one, premultiplied */
-			| 0x13;			/* + (1 - source alpha)·destination */
+			| sf<<20 | df<<15	/* alpha */
+			| sf<<5 | df;		/* colour, premultiplied */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
 	if(c->zonly)

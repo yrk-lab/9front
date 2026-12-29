@@ -797,8 +797,11 @@ enum {
 
 static u32int*	igfxcurregs(VGAscr*, int);
 
+static Lock curlock;	/* the cursor registers: moves come without drawlock */
+static int curup;
+
 static void
-igfxcurload(VGAscr* scr, Cursor* curs)
+curload(VGAscr* scr, Cursor* curs)
 {
 	uchar set, clr;
 	u32int *p, *r;
@@ -968,7 +971,7 @@ igfxcurshow(VGAscr* scr, u32int *r, int i, int on)
 }
 
 static int
-igfxcurmove(VGAscr* scr, Point p)
+curmove(VGAscr* scr, Point p)
 {
 	int i, x, y;
 	u32int *r;
@@ -1029,13 +1032,35 @@ igfxcurenable(VGAscr* scr)
 	int i;
 
 	igfxenable(scr);
-	igfxcurload(scr, &cursor);
+	lock(&curlock);
+	curload(scr, &cursor);
 	for(i=0; i<NPIPE; i++){
 		curorg[i] = igfxplaneorg(scr, i);
 		cursz[i] = igfxpipesize(scr, i);
 		curon[i] = -1;
 	}
-	igfxcurmove(scr, ZP);
+	curup = 1;
+	curmove(scr, ZP);
+	unlock(&curlock);
+}
+
+static void
+igfxcurload(VGAscr* scr, Cursor* curs)
+{
+	lock(&curlock);
+	curload(scr, curs);
+	unlock(&curlock);
+}
+
+/* also without drawlock: a move that comes after the cursor is off does nothing */
+static int
+igfxcurmove(VGAscr* scr, Point p)
+{
+	lock(&curlock);
+	if(curup)
+		curmove(scr, p);
+	unlock(&curlock);
+	return 0;
 }
 
 static void
@@ -1044,12 +1069,15 @@ igfxcurdisable(VGAscr* scr)
 	u32int *r;
 	int i;
 
+	lock(&curlock);
+	curup = 0;
 	for(i=0; i<NPIPE; i++){
 		if((r = igfxcurregs(scr, i)) != nil){
 			r[CURCTL] &= ~(1<<5 | 7);
 			r[CURBASE] = 0;
 		}
 	}
+	unlock(&curlock);
 }
 
 VGAcur vgaigfxcur = {
@@ -1058,4 +1086,5 @@ VGAcur vgaigfxcur = {
 	igfxcurdisable,
 	igfxcurload,
 	igfxcurmove,
+	1,	/* curlock covers it, not drawlock */
 };
