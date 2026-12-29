@@ -59,6 +59,14 @@ fn same {
 	~ $"a $"b && cmp -s $1/proto $2/proto
 }
 
+# $d is the description of $p, of something to be had
+fn describe {
+	d=$index/$p
+	test -f $d/source || die $p: not in the index
+	if(grep -s '^soon' $d/source)
+		die $p: coming soon
+}
+
 # leave the source of a description, checked, at $w/src
 fn getsource {
 	mkdir -p $w/src

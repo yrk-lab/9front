@@ -145,6 +145,14 @@ release made 1
 echo build . >>$index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
+
+mkdir -p $index/later
+echo 'soon
+about later' >$index/later/source
+expect 'not yet' 'later soon later' dist/ls later
+expect 'nothing to pull' 'dist/pull: later: coming soon' dist/pull later
+expect 'nothing to build' 'dist/build: later: coming soon' dist/build later
+
 expect 'others may read what was built' '--rwxr-xr-x' walk -n0 -e x /n/soft/$objtype/bin/made
 expect 'built program' hello /n/soft/$objtype/bin/made hello
 

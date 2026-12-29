@@ -5,7 +5,7 @@ cmd=diff
 . /rc/bin/dist/common.rc
 
 fn diff {
-	d=$index/$p
+	describe
 	>$w/new
 	>$w/mine
 	if(! grep -s '^build' $d/source){

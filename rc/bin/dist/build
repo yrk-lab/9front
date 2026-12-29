@@ -5,8 +5,7 @@ cmd=build
 . /rc/bin/dist/common.rc
 
 fn build {
-	d=$index/$p
-	test -f $d/source || die $p: not in the index
+	describe
 	sub=`{get $d build}
 	grep -s '^build' $d/source || die $p: is ready made, use dist/pull $p
 	getsource $d

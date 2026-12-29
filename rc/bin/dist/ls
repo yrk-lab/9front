@@ -24,6 +24,8 @@ fn state {
 		if(lost $rec/$p/db)
 			st=missing
 	}
+	if not if(grep -s '^soon' $d/source)
+		st=soon
 	if not if(grep -s '^build' $d/source)
 		st=source
 	if(test -f $rec/$p/db.new)

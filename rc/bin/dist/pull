@@ -12,8 +12,7 @@ while(~ $1 -*){
 }
 
 fn pull {
-	d=$index/$p
-	test -f $d/source || die $p: not in the index
+	describe
 	r=$rec/$p
 	# nothing to do for the release that is here already
 	if(~ $#take 0 && test -f $r/db && ! test -f $r/db.new && same $d $r){

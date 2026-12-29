@@ -67,9 +67,11 @@ The states are
 .B missing
 (its files are gone),
 .B unfinished
-(a pull was stopped) and
+(a pull was stopped),
 .B source
-(not installed, and must be built).
+(not installed, and must be built) and
+.B soon
+(it cannot be had yet).
 .PP
 .I Diff
 prints what a pull would add
@@ -127,6 +129,9 @@ a git repository and a full commit hash
 source to be built, by the mkfile in
 .I dir
 .TP
+.B soon
+the program is still to come: it is shown, but there is nothing to pull or build
+.TP
 .BI release " text"
 .TP
 .BI licence " text"
@@ -148,6 +153,7 @@ Under each is its state as
 gives it, or
 .B source
 if it has to be built.
+Those still to come are last and faded.
 A face is the image
 .B face
 (see

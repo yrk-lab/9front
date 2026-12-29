@@ -43,13 +43,14 @@ struct Prog
 	char	*home;		/* its home page */
 	char	*bugs;		/* where to report them, a page or a mail address */
 	int	build;		/* source only */
+	int	soon;		/* cannot be had yet */
 	int	indexed;
 	char	*here;		/* the installed release */
 	char	*state;		/* as dist/ls says; "" when not installed */
 	char	*doing;		/* what waits or runs for it, or nil */
 	char	*said;		/* by the last command */
 	Image	*face;		/* as it came, of any size */
-	Image	*icon;		/* that in the size of the wall's */
+	Image	*icon;		/* it, or a letter, in the size of the wall's */
 	Rectangle	r;	/* on the wall, when shown */
 	int	shown;
 };
@@ -128,6 +129,7 @@ Channel	*jobs;			/* Job*, to the runner */
 Channel	*done;			/* Job*, from it */
 
 Image	*facecol[Ncolour];
+Image	*faded;			/* the mask for a face still to come */
 Font	*bigfont;		/* for the letter of one without a face */
 Font	*hugefont;		/* and twice as big */
 Rectangle	barr;
@@ -244,10 +246,13 @@ readsource(Prog *p, char *dir)
 	if(b == nil)
 		return;
 	p->build = 0;
+	p->soon = 0;
 	while((line = Brdstr(b, '\n', 1)) != nil){
 		n = getfields(line, f, 2, 1, " \t");
 		if(n > 0 && strcmp(f[0], "build") == 0)
 			p->build = 1;
+		if(n > 0 && strcmp(f[0], "soon") == 0)
+			p->soon = 1;
 		if(n == 2){
 			if(strcmp(f[0], "about") == 0)
 				setstr(&p->about, f[1]);
@@ -367,7 +372,7 @@ newer(Prog *p)
 	return strcmp(p->state, "newer") == 0;
 }
 
-/* installed ones first, of those the ones with a newer release, then by name */
+/* installed ones first, of those the ones with a newer release, then by name; those to come last */
 int
 progcmp(void *a, void *b)
 {
@@ -379,6 +384,8 @@ progcmp(void *a, void *b)
 		return installed(q) - installed(p);
 	if(newer(p) != newer(q))
 		return newer(q) - newer(p);
+	if(p->soon != q->soon)
+		return p->soon - q->soon;
 	return strcmp(p->name, q->name);
 }
 
@@ -700,7 +707,7 @@ can(Prog *p, int verb)
 		return cmd != nil;
 	case Pull:
 	case Build:
-		if(!may || p->build != (verb == Build))
+		if(!may || p->soon || p->build != (verb == Build))
 			return 0;
 		return p->indexed && strcmp(p->state, "here") != 0 && strcmp(p->state, "edited") != 0;
 	case Diff:
@@ -796,7 +803,7 @@ setdetail(void)
 	else if(p == nil)
 		fmtprint(&f, "Nothing has these words.\n");
 	else{
-		fmtprint(&f, "%s %s", p->name, installed(p)? p->here: p->release);
+		fmtprint(&f, "%s %s", p->name, installed(p)? p->here: p->soon? "is coming soon": p->release);
 		if(newer(p)){
 			if(strcmp(p->here, p->release) == 0)
 				fmtprint(&f, ", the description has changed");
@@ -805,7 +812,8 @@ setdetail(void)
 		}
 		fmtprint(&f, "\n%s\n", p->about);
 		fmtprint(&f, "licence %s\n", p->licence);
-		fromwhere(&f, p);
+		if(p->from[0] != 0)
+			fromwhere(&f, p);
 		best = commands(p, all, sizeof all);
 		if(best != nil && strcmp(all+1, p->name) != 0)
 			fmtprint(&f, "commands%s\n", all);
@@ -955,6 +963,8 @@ layout(void)
 		bigfont = letterfont("/mnt/font/Go-Bold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(hugefont == nil)
 		hugefont = letterfont("/mnt/font/Go-Bold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+	if(faded == nil)
+		faded = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x707070FF);
 	for(i = 0; i < Ncolour; i++)
 		if(facecol[i] == nil)
 			facecol[i] = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, colours[i]);
@@ -1119,55 +1129,57 @@ fitted(Image *i, int dx, int dy)
 }
 
 /* what stands for a program without a face: its first letter */
-void
-drawletter(Image *dst, Prog *p, Rectangle r)
+Image*
+letterface(Prog *p, int size)
 {
 	char letter[UTFmax+1], *s;
+	Image *i;
 	Rune c;
 	Font *f;
 	ulong hash;
 
+	i = allocimage(display, Rect(0, 0, size, size), RGB24, 0, DNofill);
+	if(i == nil)
+		return nil;
 	hash = 0;
 	for(s = p->name; *s != 0; s++)
 		hash = hash*31 + (uchar)*s;
-	draw(dst, r, facecol[hash%Ncolour], nil, ZP);
+	draw(i, i->r, facecol[hash%Ncolour], nil, ZP);
 	chartorune(&c, p->name);
 	letter[runetochar(letter, &c)] = 0;
-	f = Dx(r) > facesize? hugefont: bigfont;
-	centre(dst, r, r.min.y + (Dy(r)-f->height)/2, f, display->white, letter);
+	f = size > facesize? hugefont: bigfont;
+	centre(i, i->r, (size-f->height)/2, f, display->white, letter);
+	return i;
 }
 
-/* i in the middle of r */
-void
-drawmiddle(Image *dst, Rectangle r, Image *i)
+Image*
+sizedface(Prog *p, int size)
 {
-	Point p;
-
-	if(i == nil)
-		return;
-	p = Pt((Dx(r)-Dx(i->r))/2, (Dy(r)-Dy(i->r))/2);
-	draw(dst, rectaddpt(i->r, addpt(r.min, p)), i, nil, ZP);
+	if(p->face == nil)
+		return letterface(p, size);
+	return fitted(p->face, size, size);
 }
 
-/* p's face as large as r, which is most often a place on the wall */
+/* p's face in the middle of r and as large, faded if it is still to come */
 void
 drawface(Image *dst, Prog *p, Rectangle r)
 {
 	Image *i;
+	Point q;
 
-	if(p->face == nil){
-		drawletter(dst, p, r);
-		return;
-	}
-	if(Dx(r) == facesize){
+	if(Dx(r) != facesize)
+		i = sizedface(p, Dx(r));
+	else{
 		if(p->icon == nil)
-			p->icon = fitted(p->face, facesize, facesize);
-		drawmiddle(dst, r, p->icon);
-		return;
+			p->icon = sizedface(p, facesize);
+		i = p->icon;
 	}
-	i = fitted(p->face, Dx(r), Dy(r));
-	drawmiddle(dst, r, i);
-	freeimage(i);
+	if(i == nil)
+		return;
+	q = Pt((Dx(r)-Dx(i->r))/2, (Dy(r)-Dy(i->r))/2);
+	draw(dst, rectaddpt(i->r, addpt(r.min, q)), i, p->soon? faded: nil, ZP);
+	if(i != p->icon)
+		freeimage(i);
 }
 
 /* in place of a picture: the icon, twice as big, on a blurred part of itself */
@@ -1265,7 +1277,9 @@ drawprog(Prog *p)
 	if(p->doing != nil){
 		word = p->doing;
 		col = colour(DText);
-	}else if(!installed(p) && p->build)
+	}else if(!installed(p) && p->soon)
+		word = "soon";
+	else if(!installed(p) && p->build)
 		word = "source";
 	centre(screen, p->r, y+font->height, font, col, word);
 }
