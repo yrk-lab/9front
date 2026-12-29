@@ -30,6 +30,7 @@
 #include <draw.h>
 #include <memdraw.h>
 #include "v3d.h"
+#include "../../libmemdraw/prog.h"
 #include "../port/video.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
@@ -54,8 +55,8 @@ enum {
 	Srcl		= 64*KiB,	/* the rendering list */
 	Rclsize		= 128*KiB,
 	Sshader		= 192*KiB,	/* the fragment shader */
-	Sunif		= 200*KiB,	/* its uniforms */
-	Snv		= 204*KiB,	/* the NV shader record */
+	Sunif		= 208*KiB,	/* its uniforms */
+	Snv		= 212*KiB,	/* the NV shader record */
 	Stsda		= 256*KiB,	/* tile state data, 48 bytes a tile */
 	Salloc		= 512*KiB,	/* tile lists */
 	Allocsize	= 2560*KiB,
@@ -77,11 +78,16 @@ enum {
 
 	Maxtex		= 2,	/* textures of a call */
 	Texvary		= 4,	/* varyings of each: u, v, q if perspective, the level if mipmapped */
-	Maxvary		= 4 + Maxtex*Texvary + 5,	/* colour, textures, depth plane */
+	Maxsrc		= 16,	/* of a program */
+	Maxhwvary	= 32,	/* varyings the engine takes */
+	Ncol		= Maxhwvary,	/* of a vertex: r g b a, then each texture's u v q s; or a program's */
+	Maxvary		= Ncol + 5,	/* and the depth plane */
 	Maxvbytes	= 12 + 4*Maxvary,
-	Maxshader	= 1024,	/* instructions: Sshader's 8K */
-	Maxunif		= 32,
+	Maxshader	= 2048,	/* instructions: Sshader's 16K */
+	Maxunif		= 1024,	/* Sunif's 4K */
 	Texoff		= 16,	/* added to u, v that do not wrap, so they stay positive */
+
+	Far		= 1<<24,	/* where a program's u, v end */
 
 	Mindraw		= 64*64,	/* pixels: smaller 'd's stay on the CPU */
 
@@ -774,55 +780,14 @@ qtex(Qinst *q, Mtex *t, int persp, int mulc)
 }
 
 /*
- * The shader for a call: gouraud, colour from varyings (times the
- * colour in the first uniform if mulsrc), else from a uniform;
- * the ntex textures t, multiplied, times c if mulc (persp as qtex);
- * zbits 0, 16 or 24; blend, SoverD (else S). Returns its length in
- * instructions.
+ * The end of a shader, its colour in ra1: the depth, zbits 0, 16 or
+ * 24; blend, SoverD (else S); drop, neither where the Z flag is set.
  */
-static int
-mkshader(Qinst *q0, int gouraud, int mulsrc, Mtex *t, int ntex, int persp, int mulc,
-	int zbits, int blend)
+static Qinst*
+mkend(Qinst *q, int zbits, int blend, int drop)
 {
-	Qinst *q;
 	int i, sh;
 
-	q = q0;
-	if(gouraud && mulsrc)
-		MOV(Fa+3, Unif);
-	if(gouraud){
-		/* each byte: the varying plus ½, toward zero, into ra1 */
-		for(i = 0; i < 4; i++){
-			q = qvary(q, Wr0, Mux0);
-			ADD(Opfadd, Wr0, 0, Imm+Imhalf);
-			ADD(Opftoi, Fa+1, 0, 0);
-			q[-1].hi |= (Pack8a+i)<<20;
-		}
-		if(mulsrc)
-			q = qcalc11(q);
-	}else
-		MOV(Fa+1, Unif);
-	if(ntex == 1)
-		q = qtex(q, t, persp, mulc);
-	else if(ntex == 2){
-		/* the textures' product first, then c, as memdraw rounds */
-		if(mulc){
-			*q++ = qnop(Signone);	/* ra1's gap */
-			MOV(Fa+12, Fa+1);
-		}
-		q = qtex(q, t, persp, 0);
-		q = qtex(q, t+1, persp, 1);
-		if(mulc){
-			MOV(Fa+3, Fa+12);
-			q = qcalc11(q);
-		}
-	}
-	if(blend){
-		/* flags: Z where ra1, the fragment, is 0 (discarded) */
-		*q++ = qnop(Signone);		/* ra1's gap */
-		ADD(Opor, Wnop, Fa+1, Fa+1);
-		q[-1].hi |= Sf;
-	}
 	if(zbits){
 		/*
 		 * z = z0 + dzdx·(px - x0) + dzdy·(py - y0), in 24-bit
@@ -858,7 +823,7 @@ mkshader(Qinst *q0, int gouraud, int mulsrc, Mtex *t, int ntex, int persp, int m
 			ADD(Opshl, Wr1, 1, Imm+Im8);	/* back to 24 */
 		*q++ = qnop(Sigsbwait);
 		MOV(Wtlbz, 1);
-		if(blend)
+		if(drop)
 			q[-1].hi = (q[-1].hi & ~(7<<17)) | Condzc<<17;
 	}else
 		*q++ = qnop(Sigsbwait);		/* also ra1's gap */
@@ -900,14 +865,68 @@ mkshader(Qinst *q0, int gouraud, int mulsrc, Mtex *t, int ntex, int persp, int m
 				ADD(Opor, Wr2, 2, 0);
 		}
 		MOV(Wtlbcolour, 2);
-		q[-1].hi = (q[-1].hi & ~(7<<17)) | Condzc<<17;
 	}else
 		MOV(Wtlbcolour, Fa+1);
+	if(drop)
+		q[-1].hi = (q[-1].hi & ~(7<<17)) | Condzc<<17;
 	*q++ = qnop(Sigsbdone);
 	*q++ = qnop(Sigend);
 	*q++ = qnop(Signone);
 	*q++ = qnop(Signone);
-	return q - q0;
+	return q;
+}
+
+/*
+ * The shader for a call: gouraud, colour from varyings (times the
+ * colour in the first uniform if mulsrc), else from a uniform;
+ * the ntex textures t, multiplied, times c if mulc (persp as qtex);
+ * zbits 0, 16 or 24; blend, SoverD (else S). Returns its length in
+ * instructions.
+ */
+static int
+mkshader(Qinst *q0, int gouraud, int mulsrc, Mtex *t, int ntex, int persp, int mulc,
+	int zbits, int blend)
+{
+	Qinst *q;
+	int i;
+
+	q = q0;
+	if(gouraud && mulsrc)
+		MOV(Fa+3, Unif);
+	if(gouraud){
+		/* each byte: the varying plus ½, toward zero, into ra1 */
+		for(i = 0; i < 4; i++){
+			q = qvary(q, Wr0, Mux0);
+			ADD(Opfadd, Wr0, 0, Imm+Imhalf);
+			ADD(Opftoi, Fa+1, 0, 0);
+			q[-1].hi |= (Pack8a+i)<<20;
+		}
+		if(mulsrc)
+			q = qcalc11(q);
+	}else
+		MOV(Fa+1, Unif);
+	if(ntex == 1)
+		q = qtex(q, t, persp, mulc);
+	else if(ntex == 2){
+		/* the textures' product first, then c, as memdraw rounds */
+		if(mulc){
+			*q++ = qnop(Signone);	/* ra1's gap */
+			MOV(Fa+12, Fa+1);
+		}
+		q = qtex(q, t, persp, 0);
+		q = qtex(q, t+1, persp, 1);
+		if(mulc){
+			MOV(Fa+3, Fa+12);
+			q = qcalc11(q);
+		}
+	}
+	if(blend){
+		/* flags: Z where ra1, the fragment, is 0 (discarded) */
+		*q++ = qnop(Signone);		/* ra1's gap */
+		ADD(Opor, Wnop, Fa+1, Fa+1);
+		q[-1].hi |= Sf;
+	}
+	return mkend(q, zbits, blend, blend) - q0;
 }
 
 /*
@@ -1445,17 +1464,17 @@ struct Call
 	int	gouraud;
 	int	mulsrc;		/* the shader multiplies c by srgba */
 	int	ntex;
-	Mtex	t[Maxtex];
+	Mtex	t[Maxsrc];
+	int	prog;		/* the shader is a program's: its varyings are q if persp and */
+	int	npass;
+	int	nin;		/* so many of the numbers its vertices pass on, */
+	uchar	in[Maxhwvary];	/* these, times q */
 	int	persp;
 	int	zbits;		/* 16, 24, or 0 */
 	int	nvary;
 	Rectangle	clip;	/* the drawing rectangle and Margin, from o */
 	uchar	*v;		/* where the next vertex goes */
 	int	nv;
-};
-
-enum {
-	Ncol	= 4 + Maxtex*Texvary,	/* of a vertex: r g b a, then each texture's u v q s */
 };
 
 typedef struct Pt2 Pt2;
@@ -1493,13 +1512,15 @@ emit(Call *c, vlong x, vlong y, double col[Ncol], double *zp)
 	p = put16(p, y);
 	p = putf(p, 0.5);
 	p = putf(p, 1.0);
+	for(i = 0; c->prog && i < c->persp + c->nin; i++)
+		p = putf(p, col[i]);
 	if(c->gouraud){
 		for(i = 0; i < 4; i++)
 			f[obyte[i]] = col[i];
 		for(i = 0; i < 4; i++)
 			p = putf(p, f[i]);
 	}
-	for(i = 0; i < c->ntex; i++){
+	for(i = 0; !c->prog && i < c->ntex; i++){
 		p = putf(p, col[4+i*Texvary]);
 		p = putf(p, col[4+i*Texvary+1]);
 		if(c->persp)
@@ -1822,17 +1843,20 @@ levels(Memtriparam *p, int second, int persp, int w, int h)
 	return k;
 }
 
-/* one triangle's vertices: none, 3, or a fan's; uv2 the second texture's u, v, if any */
+/*
+ * One triangle's vertices: none, 3, or a fan's; uv2 the second
+ * texture's u, v, if any, pass a program's passed-on numbers.
+ */
 static void
-tri(Call *c, Vertex *v, Point *uv2, ulong mode)
+tri(Call *c, Vertex *v, Point *uv2, u32int *pass, ulong mode)
 {
 	vlong x[3], y[3], o;
 	double col[3][Ncol], lam[3], A, lc[Ncol], zp[5], zx, zy;
-	double dx1, dy1, dx2, dy2, dz1, dz2;
+	double dx1, dy1, dx2, dy2, dz1, dz2, q0;
 	Pt2 a[Maxclip+2], b[Maxclip+2], *q;
 	Point uv[3];
 	u32int qs[3];
-	int i, j, k, n, p, r, front, cull, inside;
+	int i, j, k, n, nt, p, r, front, cull, inside;
 
 	o = ((vlong)v[1].xy.x - v[0].xy.x)*((vlong)v[2].xy.y - v[0].xy.y)
 		- ((vlong)v[1].xy.y - v[0].xy.y)*((vlong)v[2].xy.x - v[0].xy.x);
@@ -1861,11 +1885,24 @@ tri(Call *c, Vertex *v, Point *uv2, ulong mode)
 		uv[i] = v[i].uv;
 		qs[i] = v[i].q;
 	}
-	if(c->ntex > 0)
+	nt = c->ntex;
+	if(c->prog){
+		nt = 0;
+		A = qs[0] > qs[1] ? qs[0] : qs[1];
+		if(qs[2] > A)
+			A = qs[2];
+		for(i = 0; i < 3; i++){
+			q0 = c->persp ? qs[i]/A : 1;
+			col[i][0] = q0;
+			for(k = 0; k < c->nin; k++)
+				col[i][c->persp+k] = q0*((float*)pass)[i*4*c->npass + c->in[k]];
+		}
+	}
+	if(nt > 0)
 		texvals(&c->t[0], uv, qs, c->persp, col, 4);
-	if(c->ntex > 1)
+	if(nt > 1)
 		texvals(&c->t[1], uv2, qs, c->persp, col, 4+Texvary);
-	for(k = 0; k < c->ntex; k++)
+	for(k = 0; k < nt; k++)
 		if(c->t[k].lod){
 			/* qlevel's: ρ^-½·2^-24, up to a ρ of 2^-20 */
 			changes(v, k == 0 ? uv : uv2, c->persp, lam);
@@ -2209,7 +2246,11 @@ texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 
 	if(s->chan != ARGB32 && s->chan != XRGB32 && s->chan != RGBA32)
 		return 0;
-	reach(b, sp, p, second);
+	if(p->code != nil){
+		b[0] = b[2] = -Far;
+		b[1] = b[3] = Far;
+	}else
+		reach(b, sp, p, second);
 	k = s->r;
 	repl = (s->flags&Frepl) != 0;
 	t->pastu = axis(repl, (how&Gclampu) != 0, &k.min.x, &k.max.x,
@@ -2227,6 +2268,17 @@ texture(Mtex *t, Memimage *s, Point sp, ulong how, Memtriparam *p, int second)
 	t->tw = Dx(k);
 	t->th = Dy(k);
 	return 1;
+}
+
+/* t is to be read from its levels; 0 if they are too large */
+static int
+mipplace(Mtex *t, Memmips *mm)
+{
+	t->mip = mm;
+	t->i = mm->i;
+	t->b = byteaddr(t->i, ZP);
+	return (ulong)t->th*t->i->width*4 < 1<<24
+		&& inram(t->b, Dy(t->i->r)*t->i->width*4);
 }
 
 /* t's uniforms, as qtex reads them; returns where the next go */
@@ -2271,17 +2323,487 @@ nogo(char *why)
 	return gpuleft(why);
 }
 
+/*
+ * The shader of a program's pixel part (drawprog(6)), from
+ * libmemdraw's list of operations on one number a pixel
+ * (progscalar.c). Its values are in ra4 on, then rb22 on, then rb10
+ * on; ra0-ra3 and rb0-rb9 are a sample's, rb19 has 1/q, and rb21 is
+ * 0 once kil dropped the pixel. An operation takes its operands
+ * into r0-r2 first. The uniforms are in the order they are read.
+ */
+typedef struct Pc Pc;
+struct Pc
+{
+	Qinst	*q;
+	int	last;	/* the register file write of the instruction before */
+	Memtriparam	*p;
+	Progscalar	*s;
+	Call	*c;
+	u32int	*u;	/* where the next uniform goes */
+	float	src[Maxsrc][4];
+};
+
+static Qinst	progq[Maxshader];
+static u32int	progunif[Maxunif];
+
+/* an ALU operation, after the gap a register file write needs */
+static void
+pop(Pc *c, int mul, int op, int d, int a, int b)
+{
+	if(c->last != 0 && (a == c->last || b == c->last))
+		*c->q++ = qnop(Signone);
+	*c->q++ = qop(mul, op, d, a, b);
+	c->last = d & 0x300 ? d : 0;
+}
+
+#define	PADD(op, d, a, b)	pop(c, 0, op, d, a, b)
+#define	PMUL(op, d, a, b)	pop(c, 1, op, d, a, b)
+#define	PMOV(d, a)	pop(c, 0, Opor, d, a, a)
+
+/* the last operation sets the flags; or is done only where they are negative */
+static void
+pflags(Pc *c)
+{
+	c->q[-1].hi |= Sf;
+}
+
+static void
+pneg(Pc *c)
+{
+	c->q[-1].hi = (c->q[-1].hi & ~(7<<17)) | Condns<<17;
+}
+
+static int
+preg(int n)
+{
+	if(n < 28)
+		return Fa+4+n;
+	if(n < 38)
+		return Fb+22+n-28;
+	return Fb+10+n-38;
+}
+
+/* accumulator r = a uniform */
+static void
+punif(Pc *c, int r, u32int v)
+{
+	PMOV(32+r, Unif);
+	*c->u++ = v;
+}
+
+static void
+punif1(Pc *c, int r, float f)
+{
+	u32int w;
+
+	memmove(&w, &f, sizeof w);
+	punif(c, r, w);
+}
+
+/* accumulator r = operand a */
+static void
+parg(Pc *c, int r, Sarg a)
+{
+	if(a.file == Suni){
+		punif(c, r, _progunival(c->p->code, c->s, a.n, c->src, c->p->arg) ^ (u32int)a.neg<<31);
+		return;
+	}
+	PMOV(32+r, preg(a.n));
+	if(a.neg)
+		PADD(Opfsub, 32+r, Imm+0, r);
+}
+
+/*
+ * r2 = how much accumulator a (r0 or r1) changes to the next pixel
+ * of the block, across for n 1 and down for n 2; r3 goes
+ */
+static void
+pchange(Pc *c, int a, int n)
+{
+	PMUL(Opv8min, Wr2, a, a);	/* from the one after */
+	c->q[-1].hi = c->q[-1].hi & ~(0xFU<<28) | (u32int)Sigsmallimm<<28;
+	c->q[-1].lo = c->q[-1].lo & ~(0x3F<<12) | (Imrot+16-n)<<12;
+	PMUL(Opv8min, Wr3, a, a);	/* from the one before */
+	c->q[-1].hi = c->q[-1].hi & ~(0xFU<<28) | (u32int)Sigsmallimm<<28;
+	c->q[-1].lo = c->q[-1].lo & ~(0x3F<<12) | (Imrot+n)<<12;
+	PADD(Opfsub, Wr2, 2, a);
+	PADD(Opfsub, Wr3, a, 3);
+	PADD(Opand, Wnop, Fa+Relem, Imm+n);
+	pflags(c);
+	PMOV(Wr2, 3);
+	c->q[-1].hi = (c->q[-1].hi & ~(7<<17)) | Condzc<<17;
+}
+
+/* r4 = special function w of r0 */
+static void
+psfu(Pc *c, int w)
+{
+	PMOV(w, 0);
+	*c->q++ = qnop(Signone);
+	*c->q++ = qnop(Signone);
+}
+
+/* r0 = byte sh/8 of the texel in ra k */
+static void
+pchan(Pc *c, int k, int sh)
+{
+	PMOV(Wr0, Fa+k);
+	if(sh)
+		PADD(Opshr, Wr0, 0, sh == 24 ? Imm+Im24 : Imm+sh);
+	PADD(Opand, Wr0, 0, Fb+7);
+	PADD(Opitof, Wr0, 0, 0);
+}
+
+/*
+ * psample's place in the level for the pixel (protocol.md §10.3), as
+ * qlevel, but from how u, v in r0, r1 change in the block: the least
+ * k with ρ² ≤ 2·4^k. They become the level's own, and rb2, rb3 and
+ * rb5 its width and height less 1 and its first texel.
+ */
+static void
+plevel(Pc *c, Mtex *t)
+{
+	u32int row;
+	int i;
+
+	row = t->i->width*4;
+	for(i = 0; i < 2; i++){
+		pchange(c, 0, 1+i);
+		PMUL(Opfmul, Wr2, 2, 2);
+		PMOV(Fb+8, 2);
+		pchange(c, 1, 1+i);
+		PMUL(Opfmul, Wr2, 2, 2);
+		PADD(Opfadd, Fb+i, 2, Fb+8);
+	}
+	PMOV(Wr3, Fb+1);
+	PADD(Opfmax, Wr2, 3, Fb+0);
+	/* 2·4^k's bits less 1 are 63+k in the top byte */
+	PADD(Opadd, Wr2, 2, Imm+Imneg1);
+	PADD(Opmax, Wr2, 2, Imm+0);
+	PADD(Opshr, Wr2, 2, Imm+Im24);
+	punif(c, 3, 63);
+	PADD(Opsub, Wr2, 2, 3);
+	PADD(Opmax, Wr2, 2, Imm+0);
+	punif(c, 3, t->lod);
+	PADD(Opmin, Wr2, 2, 3);	/* k */
+	PADD(Opshl, Wr3, 2, Imm+23);
+	PADD(Opsub, Wr3, Imm+Imf1, 3);	/* 2^-k */
+	PMUL(Opfmul, Wr0, 0, 3);
+	PMUL(Opfmul, Wr1, 1, 3);
+	punif(c, 3, t->tw - 1);
+	PADD(Opshr, Fb+2, 3, 2);
+	punif(c, 3, t->th - 1);
+	PADD(Opshr, Fb+3, 3, 2);
+	/* from level 2 on; below that, k times level 0's bytes */
+	punif(c, 3, 2*t->th*row);
+	PADD(Opshr, Wr3, 3, 2);
+	PMOV(Fb+8, 3);
+	punif(c, 3, bus(t->b) + (t->th + t->th/2)*row + (t->lod > 1 ? t->mip->level[2].min.x*4 : 0));
+	PADD(Opsub, Fb+5, 3, Fb+8);
+	punif(c, 3, t->th*row);
+	PMUL(Opmul24, Fb+8, 2, 3);
+	punif(c, 3, bus(t->b));
+	PADD(Opsub, Wnop, 2, Imm+Im2);
+	pflags(c);
+	PADD(Opadd, Fb+5, 3, Fb+8);
+	pneg(c);
+}
+
+/* the sample of t at u, v in r0, r1, from its corner in texels; into value d and the three after */
+static void
+psample(Pc *c, Mtex *t, int d)
+{
+	static int shift[4] = {16, 8, 0, 24};	/* of r g b a */
+	int i, k, zero, sh;
+
+	zero = t->pastu == Azero || t->pastv == Azero;
+	if(t->mip != nil)
+		plevel(c, t);
+	else{
+		punif(c, 2, t->tw - 1);
+		PMOV(Fb+2, 2);
+		punif(c, 2, t->th - 1);
+		PMOV(Fb+3, 2);
+		punif(c, 2, bus(t->b));
+		PMOV(Fb+5, 2);
+	}
+	punif(c, 2, t->i->width*4);
+	PMOV(Fb+4, 2);
+	punif(c, 2, t->i->chan == XRGB32 ? 0xFF000000 : 0);
+	PMOV(Fb+6, 2);
+
+	/* the texel's column and row, rb8 and rb9, and how far in it is, rb0 and rb1 */
+	for(i = 0; i < 2; i++){
+		if(t->smooth)
+			PADD(Opfsub, 32+i, i, Imm+Imhalf);
+		PADD(Opftoi, Wr2, i, i);
+		PADD(Opitof, Wr3, 2, 2);
+		PADD(Opfsub, Wr3, i, 3);
+		pflags(c);
+		PADD(Opadd, Wr2, 2, Imm+Imneg1);
+		pneg(c);
+		PADD(Opfadd, Wr3, 3, Imm+Imf1);
+		pneg(c);
+		PMOV(Fb+8+i, 2);
+		PMOV(Fb+i, 3);
+	}
+	for(k = 0; k < (t->smooth ? 4 : 1); k++){
+		PMOV(Wr0, Fb+8);
+		if(k & 1)
+			PADD(Opadd, Wr0, 0, Imm+Im1);
+		PMOV(Wr1, Fb+9);
+		if(k & 2)
+			PADD(Opadd, Wr1, 1, Imm+Im1);
+		if(zero){
+			/* rb7 negative: it is outside */
+			c->q = qoutside(c->q, t->pastu, 0, 2, 2, Wr2);
+			c->q = qoutside(c->q, t->pastv, 1, 3, 3, Wr3);
+			PADD(Opor, Fb+7, 2, 3);
+		}
+		c->q = qinside(c->q, t->pastu, 0, 2);
+		c->q = qinside(c->q, t->pastv, 1, 3);
+		PMUL(Opmul24, Wr1, 1, Fb+4);
+		PADD(Opshl, Wr0, 0, Imm+Im2);
+		PADD(Opadd, Wr0, 0, 1);
+		PADD(Opadd, Wtmu0s, 0, Fb+5);
+		*c->q++ = qnop(Sigloadtmu0);
+		if(t->i->chan == RGBA32)
+			PADD(Opror, Wr2, 4, Imm+Im8);
+		else
+			PADD(Opor, Wr2, 4, Fb+6);
+		if(zero){
+			PMOV(Wnop, Fb+7);
+			pflags(c);
+			PMOV(Wr2, Imm+0);
+			pneg(c);
+		}
+		PMOV(Fa+k, 2);
+	}
+	punif(c, 2, 255);
+	PMOV(Fb+7, 2);
+	for(i = 0; i < 4; i++){
+		sh = shift[i];
+		pchan(c, 0, sh);
+		if(t->smooth){
+			PMOV(Wr1, 0);
+			pchan(c, 1, sh);
+			PADD(Opfsub, Wr0, 0, 1);
+			PMUL(Opfmul, Wr0, 0, Fb+0);
+			PADD(Opfadd, Wr1, 1, 0);
+			pchan(c, 2, sh);
+			PMOV(Wr2, 0);
+			pchan(c, 3, sh);
+			PADD(Opfsub, Wr0, 0, 2);
+			PMUL(Opfmul, Wr0, 0, Fb+0);
+			PADD(Opfadd, Wr0, 0, 2);
+			PADD(Opfsub, Wr0, 0, 1);
+			PMUL(Opfmul, Wr0, 0, Fb+1);
+			PADD(Opfadd, Wr0, 0, 1);
+		}
+		punif1(c, 1, 1.0/255);
+		PMUL(Opfmul, preg(d+i), 0, 1);
+	}
+}
+
+/* 0 for what the engine has no room for */
+static int
+poperation(Pc *c, Sop *o)
+{
+	int d;
+
+	d = preg(o->d);
+	switch(o->op){
+	case Oin:
+		if(c->c->nin == Maxhwvary)
+			return 0;
+		PMOV(Wr0, Vary);
+		PADD(Opfadd, Wr0, 0, 5);
+		if(c->c->persp)
+			PMUL(Opfmul, d, 0, Fb+19);
+		else
+			PMOV(d, 0);
+		c->c->in[c->c->nin++] = o->n;
+		return 1;
+	}
+	parg(c, 0, o->s[0]);
+	if(o->s[1].file != Snone)
+		parg(c, 1, o->s[1]);
+	switch(o->op){
+	case Oddx:
+	case Oddy:
+		pchange(c, 0, o->op == Oddx ? 1 : 2);
+		PMOV(d, 2);
+		break;
+	case Oadd:
+		PADD(Opfadd, d, 0, 1);
+		break;
+	case Omul:
+		PMUL(Opfmul, d, 0, 1);
+		break;
+	case Omad:
+		PMUL(Opfmul, Wr0, 0, 1);
+		parg(c, 1, o->s[2]);
+		PADD(Opfadd, d, 0, 1);
+		break;
+	case Omin:
+		PADD(Opfmin, d, 0, 1);
+		break;
+	case Omax:
+		PADD(Opfmax, d, 0, 1);
+		break;
+	case Ocmp:
+		parg(c, 2, o->s[2]);
+		PADD(Opfadd, Wnop, 0, Imm+0);	/* -0 is not below 0 */
+		pflags(c);
+		PMOV(Wr2, 1);
+		pneg(c);
+		PMOV(d, 2);
+		break;
+	case Oflr:
+	case Ofrc:
+		PADD(Opftoi, Wr1, 0, 0);
+		PADD(Opitof, Wr1, 1, 1);
+		PADD(Opfsub, Wr0, 0, 1);
+		pflags(c);
+		if(o->op == Oflr){
+			PADD(Opfsub, Wr1, 1, Imm+Imf1);
+			pneg(c);
+			PMOV(d, 1);
+		}else{
+			PADD(Opfadd, Wr0, 0, Imm+Imf1);
+			pneg(c);
+			PMOV(d, 0);
+		}
+		break;
+	case Orcp:
+		/* the engine's is rough: a Newton step, r·(2 - a·r) */
+		psfu(c, Wsfurecip);
+		PMUL(Opfmul, Wr1, 0, 4);
+		PADD(Opfsub, Wr1, Imm+Imf2, 1);
+		PMUL(Opfmul, d, 1, 4);
+		break;
+	case Orsq:
+		/* r·(1.5 - a·r²/2) */
+		psfu(c, Wsfursqrt);
+		PMUL(Opfmul, Wr1, 4, 4);
+		PMUL(Opfmul, Wr1, 1, 0);
+		PMUL(Opfmul, Wr1, 1, Imm+Imhalf);
+		punif1(c, 2, 1.5);
+		PADD(Opfsub, Wr1, 2, 1);
+		PMUL(Opfmul, d, 1, 4);
+		break;
+	case Olg2:
+		psfu(c, Wsfulog);
+		PMOV(d, 4);
+		break;
+	case Oex2:
+		psfu(c, Wsfuexp);
+		PMOV(d, 4);
+		break;
+	case Okil:
+		PADD(Opfadd, Wnop, 0, Imm+0);
+		pflags(c);
+		PMOV(Fb+21, Imm+0);
+		pneg(c);
+		break;
+	case Otex:
+		psample(c, &c->c->t[o->n], o->d);
+		break;
+	}
+	return 1;
+}
+
+/*
+ * p->code's shader in progq and its uniforms in progunif; its length,
+ * or 0. c->in tells what it takes from a vertex.
+ */
+static int
+mkprogshader(Call *c0, Memtriparam *p, int zbits, int blend, int *nunif)
+{
+	static Pc pc;
+	static int channel[4] = {2, 1, 0, 3};	/* of a pixel word's bytes */
+	Pc *c;
+	Mtex *t;
+	int i, n, kil;
+
+	c = &pc;
+	c->q = progq;
+	c->u = progunif;
+	c->last = 0;
+	c->p = p;
+	c->c = c0;
+	c0->nin = 0;
+	for(i = 0; i < c0->ntex; i++){
+		t = &c0->t[i];
+		c->src[i][0] = t->ts.x;
+		c->src[i][1] = t->ts.y;
+		c->src[i][2] = c->src[i][3] = 1;	/* psample takes texels */
+	}
+	if((c->s = _progscalar(p->code, 0, Maxunif)) == nil)
+		return 0;
+	n = 0;
+	if(c->s->nreg > 28+10+9)
+		goto out;
+	kil = 0;
+	for(i = 0; i < c->s->n; i++)
+		if(c->s->o[i].op == Okil)
+			kil = 1;
+	if(kil)
+		PMOV(Fb+21, Imm+Im1);
+	if(c0->persp){
+		PMOV(Wr0, Vary);
+		PADD(Opfadd, Wr0, 0, 5);
+		psfu(c, Wsfurecip);
+		PMUL(Opfmul, Wr1, 0, 4);
+		PADD(Opfsub, Wr1, Imm+Imf2, 1);
+		PMUL(Opfmul, Fb+19, 1, 4);
+	}
+	for(i = 0; i < c->s->n; i++){
+		/* room for the longest, a smooth sample, and for the end */
+		if(c->q > progq + Maxshader - 400 || c->u > progunif + Maxunif - 32)
+			goto out;
+		if(!poperation(c, &c->s->o[i]))
+			goto out;
+	}
+	if(c0->nin + c0->persp + (zbits != 0 ? 5 : 0) > Maxhwvary)
+		goto out;
+	for(i = 0; i < 4; i++){
+		parg(c, 0, c->s->out[channel[i]]);
+		PADD(Opfmax, Wr0, 0, Imm+0);
+		PADD(Opfmin, Wr0, 0, Imm+Imf1);
+		punif1(c, 1, 255);
+		PMUL(Opfmul, Wr0, 0, 1);
+		PADD(Opfadd, Wr0, 0, Imm+Imhalf);
+		PADD(Opftoi, Fa+1, 0, 0);
+		c->q[-1].hi |= (Pack8a+i)<<20;
+	}
+	if(kil){
+		PMOV(Wnop, Fb+21);	/* Z where it is dropped */
+		pflags(c);
+	}
+	if(blend){
+		*c->u++ = 255;
+		*c->u++ = 128;
+	}
+	n = mkend(c->q, zbits, blend, kil) - progq;
+	*nunif = c->u - progunif;
+out:
+	free(c->s);
+	return n;
+}
+
 static int
 v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src;
+	Memimage *dst, *zb, *src, *im;
 	Memmips *mm;
-	Call c;
 	Zcopy *z;
 	uchar *s, *fb, *vend;
 	Rectangle dr;
-	static Qinst q[Maxshader];	/* off the kernel stack */
-	u32int w, unif[Maxunif], *u;
+	static Call c;		/* off the kernel stack */
+	static Qinst fixq[Maxshader];
+	Qinst *q;
+	u32int w, fixunif[32], *unif, *u;
 	ulong fbb;
 	vlong b[4];
 	int i, j, n, blend, opaque, mulc, started;
@@ -2291,22 +2813,53 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	src = p->src;
 	if(dq.n != 0)
 		dqflush();	/* queued draws come first */
-	if(p->code != nil || p->prog != 0 && p->prog != Pmul)
+	if(p->code != nil && p->code->nsrc > Maxsrc
+	|| p->code == nil && p->prog != 0 && p->prog != Pmul)
 		return nogo("program");
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
-	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
+	if(dst->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return nogo("dst");
-	if(dst->chan != XRGB32 && dst->chan != ARGB32 || src->data == dst->data
-	|| p->prog == Pmul && p->more[0].i->data == dst->data)
+	if(dst->chan != XRGB32 && dst->chan != ARGB32)
 		return nogo("dst");
+	n = p->code != nil ? p->code->nsrc : 1+p->nmore;
+	for(i = 0; i < n; i++){
+		im = i == 0 ? src : p->more[i-1].i;
+		if(im->data == dst->data || im->flags&Fbuf)
+			return nogo("src");
+	}
 	if(!memapart(dst->data))
 		return nogo("dst");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
 	c.srgba = 0xFFFFFFFF;
-	if(p->prog == Pmul || !(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
+	if(p->code != nil){
+		for(i = 0; i < n; i++){
+			mm = i == 0 ? p->mip : p->more[i-1].mip;
+			im = i == 0 ? src : p->more[i-1].i;
+			if(!texture(&c.t[i], im, ZP, i == 0 ? p->mode : p->more[i-1].how, p, 0))
+				return nogo("src");
+			if(mm != nil){
+				/* one that isn't square goes on, 1 wide or high */
+				if(!pow2(c.t[i].tw) || c.t[i].tw != c.t[i].th)
+					return nogo("src");
+				for(j = 0; 2<<j <= c.t[i].tw; j++)
+					;
+				c.t[i].lod = j;
+				if(!mipplace(&c.t[i], mm))
+					return nogo("size");
+			}
+			if(c.t[i].i->data->hw != nil)
+				memsync(c.t[i].i, c.t[i].i->r, Mread);
+		}
+		c.ntex = n;
+		c.prog = 1;
+		c.npass = p->code->npass;
+		for(i = 1; i < p->n; i++)
+			if(p->v[i].q != p->v[0].q)
+				c.persp = 1;
+	}else if(p->prog == Pmul || !(src->flags&Frepl) || Dx(src->r) != 1 || Dy(src->r) != 1){
 		if(!texture(&c.t[0], src, p->sp, p->mode, p, 0))
 			return nogo("src");
 		c.ntex = 1;
@@ -2325,14 +2878,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 			c.t[i].lod = levels(p, i, c.persp, c.t[i].tw, c.t[i].th);
 			if(c.t[i].lod < 0)
 				return nogo("src");
-			if(c.t[i].lod > 0){
-				c.t[i].mip = mm;
-				c.t[i].i = mm->i;
-				c.t[i].b = byteaddr(c.t[i].i, ZP);
-				if((ulong)c.t[i].th*c.t[i].i->width*4 >= 1<<24
-				|| !inram(c.t[i].b, Dy(c.t[i].i->r)*c.t[i].i->width*4))
-					return nogo("size");
-			}
+			if(c.t[i].lod > 0 && !mipplace(&c.t[i], mm))
+				return nogo("size");
 		}
 		for(i = 0; i < c.ntex; i++)
 			if(c.t[i].i->data->hw != nil)
@@ -2392,6 +2939,17 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	c.gouraud = 0;
+	if(c.prog){
+		q = progq;
+		unif = progunif;
+		if((n = mkprogshader(&c, p, c.zbits, p->op == SoverD, &i)) == 0)
+			return nogo("program");
+		u = unif + i;
+		c.nvary = c.persp + c.nin + (c.zbits ? 5 : 0);
+		for(i = 0; i < c.ntex; i++)
+			cachedwbse(byteaddr(c.t[i].i, c.t[i].i->r.min), Dy(c.t[i].i->r)*c.t[i].i->width*4);
+		goto draw;
+	}
 	for(i = 1; i < p->n; i++)
 		if(p->v[i].c != p->v[0].c){
 			c.gouraud = 1;
@@ -2422,12 +2980,12 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		for(j = 0; j < 4; j++)
 			w |= (c.srgba >> (24-8*j) & 0xFF) << 8*obyte[j];
 	}
+	q = fixq;
+	unif = fixunif;
 	n = mkshader(q, c.gouraud, c.mulsrc, c.t, c.ntex, c.persp, mulc,
 		c.zbits, blend);
 	if(n > Maxshader)	/* q has overflowed: a bug here */
 		panic("v3d: a shader of %d instructions", n);
-	if(n > v3d.longest)
-		v3d.longest = n;
 	u = unif;
 	if(!c.gouraud || c.mulsrc)	/* the shader reads it */
 		*u++ = w;
@@ -2441,6 +2999,9 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		*u++ = 128;
 	}
 
+draw:
+	if(n > v3d.longest)
+		v3d.longest = n;
 	/*
 	 * In pieces of what a slot's vertices hold, each made while the
 	 * GPU draws the one before, or the last call, from the other slot.
@@ -2455,7 +3016,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.nv = 0;
 		vend = s + Sverts + Vertsize - 3*(Maxclip-2)*Maxvbytes;
 		while(i+3 <= p->n && c.v <= vend){
-			tri(&c, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil, p->mode);
+			tri(&c, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil,
+				c.prog ? p->pass + i*4*c.npass : nil, p->mode);
 			i += 3;
 		}
 		if(c.nv == 0)
