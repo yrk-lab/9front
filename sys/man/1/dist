@@ -156,7 +156,8 @@ square, beside
 .BR source ,
 or else the program's first letter.
 It is scaled to the monitor's dpi, 48 pixels at 112 and
-twice that in place of a picture; 192 is enough for all.
+twice that in place of a picture;
+one of 256 or 512 pixels looks good on every monitor.
 In a dark theme an image
 .B face.dark
 takes its place if there is one, and in a light theme
