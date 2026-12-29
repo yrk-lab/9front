@@ -146,6 +146,13 @@ expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
 expect 'built program' hello /n/soft/$objtype/bin/made hello
 
+mkdir -p $t/taken
+echo 'install:V:
+	cp /bin/echo /$objtype/bin/ls' >$t/taken/mkfile
+release taken 1
+echo build . >>$index/taken/source
+expect 'build a name of the system' 'dist/build: taken: not installed, the system has /'$objtype'/bin/ls' dist/build taken
+
 echo mine >>$conf
 expect 'remove, but not edits' '! sys/lib/wid/conf: edited here, kept' dist/rm wid
 expect 'edits stay' /n/soft/sys/lib/wid/conf walk -f /n/soft/sys/lib
