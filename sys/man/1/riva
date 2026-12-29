@@ -261,7 +261,12 @@ Button 1 on the mark shows the desktop
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
 Windows that open or end meanwhile gain or lose their tiles.
-Button 1 on one makes it current; Escape or the mark again leaves.
+The desktop's hidden windows follow, dimmed, rising from where they
+were, but not
+.BR kprint ,
+which the menus list; they are not dragged.
+Button 1 on one makes it current, a hidden one shown again where it
+was; Escape or the mark again leaves.
 Over them is a row of the desktops and fullscreen spaces, each a
 picture of it with its name under it, the current one ringed.
 Button 1 on one, on a desktop's miniature, Super-Left, Super-Right or
@@ -280,7 +285,8 @@ Button 1 on the bar's
 .B +
 adds a desktop and goes to it.
 Button 2 on the mark is a menu of the desktop's windows, top first,
-then the hidden ones; like the button 3 menu it opens at the mouse
+then the hidden ones, the desktop's and then those of the other
+desktops, as in the button 3 menu; like the button 3 menu it opens at the mouse
 with the last item chosen under it, and the window chosen on release
 comes to the top.
 Button 3 on the mark is the button 3 menu.
@@ -322,7 +328,11 @@ When a monitor goes, its windows come to the first one's desktop
 shown; when the screen changes, the windows keep their place on
 their monitor.
 .PP
-The button 3 menu has two items after
+The button 3 menu lists, after its items, the hidden windows, first
+the desktop's and then those hidden on its other desktops, and then
+those covered; a hidden one chosen comes back where it was, on the
+desktop shown.
+It has two items after
 .BR Hide :
 .B Overview
 is as above.

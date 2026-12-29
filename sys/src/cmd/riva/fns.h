@@ -136,6 +136,7 @@ void	waitdrawn(Window*, Image*);
 int	desksoloed(Window*);
 void	kprintinit(void);
 void	kprintstop(void);
+int	hiddenwins(Window**, int);
 void	windowlist(Mousectl*);
 void	overview(void);
 void	overviewnote(void);

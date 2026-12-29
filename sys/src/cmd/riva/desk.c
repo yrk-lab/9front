@@ -1157,10 +1157,29 @@ wfullscreen(Window *w)
 	freeimage(b);
 }
 
+/* a hidden window gets a new image, so it repaints and its program redraws */
+static void
+hiddenanew(Window *w)
+{
+	Image *im;
+
+	if(w->deleted || w->fullscreen || w->i == nil || w->cctl->n >= w->cctl->s)
+		return;
+	im = allocimage(display, w->i->r, w->i->chan, 0, DNofill);
+	if(im == nil)
+		return;
+	/* the picture it had, should its program not redraw */
+	draw(im, im->r, w->i, nil, w->i->r.min);
+	incref(w);
+	wsendctlmesg(w, Reshaped, ZR, im);
+	wclose(w);
+}
+
 /*
  * to theme th, or the same one again: the colours change in place,
  * then every window shown gets a new image, as after a resize, so
- * it repaints and its program redraws
+ * it repaints and its program redraws; those hidden too, out of
+ * sight, as Overview shows them
  */
 void
 themeto(int th)
@@ -1185,8 +1204,10 @@ themeto(int th)
 	for(i=0; i<nwindow && n<Maxwin; i++)
 		if(!window[i]->deleted && Dx(window[i]->screenr) > 0)
 			v[n++] = window[i];
-		else
+		else{
 			window[i]->parked = 0;	/* to be drawn anew once back */
+			hiddenanew(window[i]);
+		}
 	qsort(v, n, sizeof v[0], wtopcmp);
 	for(i=0; i<n; i++){
 		r = v[i]->screenr;
@@ -1234,6 +1255,29 @@ themeswitch(void)
 }
 
 /*
+ * the windows hidden by Hide or the bar on this monitor, not those
+ * of a desktop not shown: the desktop's own first, then the others',
+ * so one hidden on another desktop is found too; how many
+ */
+int
+hiddenwins(Window **v, int max)
+{
+	int i, k, pass;
+	Window *w;
+
+	k = 0;
+	for(pass=0; pass<2; pass++)
+		for(i=0; i<nhidden && k<max; i++){
+			w = hidden[i];
+			if(w->deleted || w == wkeyboard || !onmon(w) || w->deskaway)
+				continue;
+			if((w->desk == curdesk) == (pass == 0))
+				v[k++] = w;
+		}
+	return k;
+}
+
+/*
  * the tiles' button 2 menu, a menu like button 3's: the desktop's
  * windows, top first, then the hidden ones; it opens at the mouse
  * with the last one chosen under it
@@ -1258,11 +1302,9 @@ windowlist(Mousectl *mc)
 		listw[k] = v[i];
 		liststr[k++] = shortlabel(v[i]->label);
 	}
-	for(i=0; i<nhidden && k<Maxwin; i++)
-		if(hidden[i]->desk == curdesk && onmon(hidden[i]) && !hidden[i]->deskaway && hidden[i] != wkeyboard){
-			listw[k] = hidden[i];
-			liststr[k++] = shortlabel(hidden[i]->label);
-		}
+	k += hiddenwins(listw+k, Maxwin-k);
+	for(i=n; i<k; i++)
+		liststr[i] = shortlabel(listw[i]->label);
 	liststr[k] = nil;
 	if(k == 0)
 		return;

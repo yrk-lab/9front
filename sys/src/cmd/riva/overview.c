@@ -250,6 +250,7 @@ struct Ov
 	Window	*v[Maxwin];
 	Rectangle	tr[Maxwin];
 	int	n;
+	int	nshown;	/* tiles of windows shown; the hidden after them */
 	int	cols;
 	int	cw;
 	int	sel;
@@ -265,6 +266,7 @@ static Ov	*ov = ovs;
 #define	rowcw	(ov->orowcw)
 
 static Channel	*ovc;	/* chan(ulong): a window came or went */
+static Window	*ovpick;	/* the window picked, as the tiles go */
 
 /* a window came or went: its tile too, if Overview is up */
 void
@@ -301,6 +303,41 @@ setov(int m)
 	ov = &ovs[curmonn()];
 }
 
+/* w hidden by Hide or the bar, not by being on a desktop not shown */
+static int
+ovhidden(Window *w)
+{
+	int j;
+
+	for(j=0; j<nhidden; j++)
+		if(hidden[j] == w)
+			return !w->deskaway;
+	return 0;
+}
+
+/* where w's tile is taken from: where it is, or was when hidden */
+static Rectangle
+ovsrc(Window *w)
+{
+	return Dx(w->screenr) > 0 ? w->screenr : w->i->r;
+}
+
+/* a hidden window's tile dimmed, so it stands apart from those shown */
+static void
+veil(Image *o, Rectangle r)
+{
+	static Image *v;
+	static int vtheme = -1;
+
+	if(vtheme != theme){
+		freeimage(v);
+		v = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, theme == 0? 0x00000080 : 0x3434348C);
+		vtheme = theme;
+	}
+	if(v != nil)
+		draw(o, r, v, nil, ZP);
+}
+
 /*
  * the windows glide from where they are to their tiles (out) or
  * back, shrinking or growing on the way, easing in to rest, on every
@@ -333,6 +370,8 @@ ovprune(void)
 				o->tr[k] = o->tr[k+1];
 			}
 			o->n--;
+			if(i < o->nshown)
+				o->nshown--;
 			if(o->sel > i || o->sel >= o->n)
 				o->sel--;
 			if(o->sel < 0)
@@ -346,6 +385,7 @@ static void
 glide(int out)
 {
 	Image *b[Maxmon];
+	Rectangle r;
 	vlong t0;
 	int i, m, t, k;
 
@@ -369,8 +409,15 @@ glide(int out)
 			setov(m);
 			ovprune();
 			overviewback(b[m], k);
-			for(i=0; i<ov->n; i++)
-				shrink(b[m], between(ov->v[i]->screenr, ov->tr[i], k), ov->v[i]->i, ov->v[i]->screenr);
+			for(i=0; i<ov->n; i++){
+				/* hidden ones not picked stay hidden: they go with the tiles */
+				if(!out && i >= ov->nshown && ov->v[i] != ovpick)
+					continue;
+				r = between(ovsrc(ov->v[i]), ov->tr[i], k);
+				shrink(b[m], r, ov->v[i]->i, ovsrc(ov->v[i]));
+				if(i >= ov->nshown)
+					veil(b[m], r);
+			}
 			barshade(b[m]);
 			draw(ov->o, deskr, b[m], nil, deskr.min);
 		}
@@ -556,8 +603,8 @@ rowslot(Point p)
 }
 
 /*
- * the tiles for the windows shown on the desktop, bottom first, in a
- * grid under the row; their number
+ * the tiles for the windows shown on the desktop, bottom first, and
+ * then its hidden ones, in a grid under the row; their number
  */
 static int
 tiles(void)
@@ -577,6 +624,16 @@ tiles(void)
 			v[n++] = w;
 	}
 	qsort(v, n, sizeof v[0], wtopcmp);
+	ov->nshown = n;
+	/*
+	 * then the hidden ones, so they are found, not lost; not the
+	 * kernel's prints, hidden from the start: the menus have them
+	 */
+	for(i=0; i<nhidden && n<Maxwin; i++){
+		w = hidden[i];
+		if(!w->deleted && w != wkeyboard && w != wkprint && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
+			v[n++] = w;
+	}
 	for(cols=1; cols*cols<n; cols++)
 		;
 	rows = n > 0? (n+cols-1)/cols : 1;
@@ -586,7 +643,7 @@ tiles(void)
 	ch = Dy(a)/rows;
 	for(i=0; i<n; i++){
 		w = v[i];
-		r = w->screenr;
+		r = ovsrc(w);
 		/* at most a third of the desktop each way */
 		dw = min(cw-48, Dx(deskr)/3);
 		dh = min(ch-40-Labelgap-labelfont()->height, Dy(deskr)/3);
@@ -620,7 +677,9 @@ canvas(Image *o)
 	overviewback(o, 1000);
 	deskrow(o);
 	for(i=0; i<ov->n; i++){
-		shrink(o, ov->tr[i], ov->v[i]->i, ov->v[i]->screenr);
+		shrink(o, ov->tr[i], ov->v[i]->i, ovsrc(ov->v[i]));
+		if(i >= ov->nshown)
+			veil(o, ov->tr[i]);
 		border(o, insetrect(ov->tr[i], -1), 1, role[DBorder], ZP);
 		label(o, ov->v[i]->label, ov->tr[i], ov->cw, i == ov->sel);
 	}
@@ -629,13 +688,13 @@ canvas(Image *o)
 	barshade(o);
 }
 
-/* the ring on the current window, else the top one */
+/* the ring on the current window, else the top one shown, else the one hidden last */
 static void
 cursel(void)
 {
 	int i;
 
-	ov->sel = ov->n-1;
+	ov->sel = (ov->nshown > 0? ov->nshown : ov->n) - 1;
 	for(i=0; i<ov->n; i++)
 		if(ov->v[i] == input)
 			ov->sel = i;
@@ -1048,6 +1107,18 @@ overview(void)
 				break;
 		if(i == ov->n)
 			continue;
+		/* a hidden window's tile is picked, not dragged */
+		if(i >= ov->nshown){
+			w = ov->v[i];
+			tr = ov->tr[i];
+			while(mouse->buttons)
+				readmouse(mousectl);
+			if(ptinrect(mouse->xy, tr)){
+				pick = w;
+				break;
+			}
+			continue;
+		}
 		/* a click picks the tile; dragged, it moves */
 		w = ov->v[i];
 		tr = ov->tr[i];
@@ -1108,7 +1179,9 @@ Out:
 	while(nbrecv(k, &s) > 0)
 		free(s);
 	chanfree(k);
+	ovpick = pick;
 	glide(0);
+	ovpick = nil;
 	for(m=0; m<nmon; m++){
 		setov(m);
 		freeimage(ov->o);
@@ -1118,8 +1191,14 @@ Out:
 	while(mouse->buttons)
 		readmouse(mousectl);
 	for(i=0; i<nwindow; i++)
-		if(window[i] == pick)
-			wmakecurrent(pick);
+		if(window[i] == pick && !pick->deleted){
+			if(ovhidden(pick)){
+				/* back where it was, on its monitor */
+				setov(pick->mon);
+				wunhide(pick);
+			}else
+				wmakecurrent(pick);
+		}
 	for(m=0; m<nmon; m++){
 		setov(m);
 		barpeek(ov->was);
