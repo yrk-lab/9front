@@ -1,0 +1,20 @@
+#!/bin/rc
+# make the directories of the tree, by default where /lib/namespace.soft looks
+rfork en
+fn die { echo dist/init: $* >[1=2]; exit $"* }
+~ $#* [01] || die usage: dist/init '[dir]'
+dir=$1
+if(~ $#dir 0){
+	dir=/n/other/soft
+	# as 9fs other, but so that files can be made in its root
+	srv=/srv/boot
+	if(test -e /srv/gefs.other)
+		srv=/srv/gefs.other
+	mount -c $srv /n/other other || die no file system other, name a directory
+}
+mkdir -p $dir && chmod 775 $dir || die cannot make $dir
+mkdir -p $dir/^`{awk 'NF==2 {print $1}' /rc/bin/dist/places}
+if(! grep -s namespace.soft /lib/namespace.local >[2]/dev/null)
+	echo 'now add this line to /lib/namespace.local, and restart:
+. /lib/namespace.soft'
+exit ''

@@ -1,0 +1,5 @@
+git https://github.com/yrk-lab/rd c3ce1b34bdb4335fe5bd5f07de7a2c438cc9dff1
+build .
+release 2026.12.23
+licence GPL-2.0-or-later
+about remote desktop client

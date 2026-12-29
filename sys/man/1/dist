@@ -1,0 +1,184 @@
+.TH DIST 1
+.SH NAME
+ls, diff, pull, build, rm, init, without \- programs from outside the system
+.SH SYNOPSIS
+.B dist/ls
+[
+.I name ...
+]
+.br
+.B dist/diff
+.I name ...
+.br
+.B dist/pull
+[
+.B -s
+.I file
+]
+.I name ...
+.br
+.B dist/build
+.I name ...
+.br
+.B dist/rm
+.I name ...
+.br
+.B dist/init
+[
+.I dir
+]
+.br
+.B dist/without
+.I command
+[
+.I arg ...
+]
+.SH DESCRIPTION
+These commands keep programs that are not part of the system in
+.BR /n/soft ,
+a tree laid out like
+.B /
+and bound behind it.
+A program is described by two files in
+.BI /dist/replica/index/ name\fR:
+.B source
+says where it comes from, and
+.B proto
+names its files (see
+.IR proto (2)).
+What was installed is recorded in
+.BI /dist/replica/ name .
+.PP
+.I Ls
+prints a line for each program: its name, state, release and what it is.
+With no names it lists the installed programs.
+The states are
+.B here
+(installed),
+.B newer
+(the index has another release),
+.B edited
+(files were changed here),
+.B missing
+(its files are gone),
+.B unfinished
+(a pull was stopped) and
+.B source
+(not installed, and must be built).
+.PP
+.I Diff
+prints what a pull would add
+.RB ( a ),
+change
+.RB ( c )
+or remove
+.RB ( d ),
+and marks with
+.B !
+what was edited here.
+.PP
+.I Pull
+installs programs or brings them to the release in the index.
+A file edited or removed here is left as it is, and named once.
+.B -s
+takes the release's copy of
+.I file
+instead, a path relative to the root.
+Nothing is copied if a file belongs to the system or to another program.
+A stopped pull is completed by pulling again.
+The old copy of a command is kept as
+.BI _ name
+until the next pull, since it may be running.
+.PP
+.I Build
+fetches a program's source, runs
+.B "mk install"
+and installs what that wrote.
+The build sees the system read-only, and no network, keys or home directory.
+.PP
+.I Rm
+removes programs, except for files edited here.
+.PP
+.I Without
+runs a command with the installed programs out of sight.
+Use it for
+.B sysupdate
+and for
+.B "mk install"
+in
+.BR /sys/src ,
+which might otherwise write into a program's file of the same name.
+.SS "The source file"
+Each line is a keyword and its values.
+.TF "\fLtgz\fP \fIaddress hash\fP"
+.TP
+.BI tgz " address hash"
+a compressed tar file, at a URL or a path, and its SHA-256
+.TP
+.BI git " address commit"
+a git repository and a full commit hash
+.TP
+.BI build " dir"
+source to be built, by the mkfile in
+.I dir
+.TP
+.BI release " text"
+.TP
+.BI licence " text"
+.TP
+.BI about " text"
+.PD
+.SS "The place"
+.I Init
+makes the tree's directories in
+.IR dir ,
+by default
+.BR /n/other/soft .
+.B /lib/namespace.soft
+then binds that to
+.B /n/soft
+and the parts of
+.B /n/soft
+behind the system's directories.
+It is read at the start if
+.B /lib/namespace.local
+has the line
+.IP
+.EX
+\&. /lib/namespace.soft
+.EE
+.PP
+To keep the programs elsewhere, put a bind or mount of another
+.I dir
+in place of its first line.
+Programs may only have files in the directories listed in
+.BR /rc/bin/dist/places .
+.SH EXAMPLE
+See what there is, and install a game:
+.IP
+.EX
+lc /dist/replica/index
+dist/pull openttd
+.EE
+.SH FILES
+.TF /rc/bin/dist/places
+.TP
+.B /n/soft
+the installed files
+.TP
+.B /dist/replica
+records of what was installed
+.TP
+.B /dist/replica/index
+descriptions
+.TP
+.B /rc/bin/dist/places
+.PD
+.SH SOURCE
+.B /rc/bin/dist
+.SH SEE ALSO
+.IR replica (8),
+.IR proto (2),
+.IR namespace (6)
+.SH BUGS
+File names with spaces or quotes are refused.

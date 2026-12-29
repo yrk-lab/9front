@@ -1,0 +1,41 @@
+#!/bin/rc
+# install programs, or bring them up to date
+rfork en
+cmd=pull
+. /rc/bin/dist/common.rc
+
+take=()
+while(~ $1 -*){
+	~ $1 -s && ~ $#* [~01] || die usage: dist/pull '[-s file] name ...'
+	take=($take $2)
+	shift 2
+}
+
+fn pull {
+	d=$index/$p
+	test -f $d/source || die $p: not in the index
+	r=$rec/$p
+	# nothing to do for the release that is here already
+	if(~ $#take 0 && test -f $r/db && ! test -f $r/db.new &&
+	   cmp -s $d/source $r/source && cmp -s $d/proto $r/proto){
+		edits $r/db >$w/mine
+		if(! lost $r/db)
+			exit ''
+	}
+
+	getsource $d
+	if(grep -s '^build' $d/source){
+		echo $p: source only, use dist/build $p
+		exit ''
+	}
+	compare $d
+	apply $d
+
+	# the sources of older releases
+	for(i in $keep/*)
+		if(! ~ $i $got)
+			rm -rf $i
+	exit ''
+}
+fn all { each pull $* }
+locked all $*

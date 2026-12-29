@@ -1,0 +1,23 @@
+# where a program may put files
+# any: anything.  own: only a directory with the program's name
+386/bin any
+amd64/bin any
+arm/bin any
+arm64/bin any
+rc/bin any
+sys/man/1 any
+sys/man/2 any
+sys/man/3 any
+sys/man/4 any
+sys/man/5 any
+sys/man/6 any
+sys/man/7 any
+sys/man/8 any
+sys/lib own
+lib own
+lib/font/bit any
+lib/font/ttf any
+lib/firmware any
+lib/image any
+lib/music any
+lib/video any

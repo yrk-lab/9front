@@ -1,0 +1,227 @@
+# shared by the dist commands; $cmd is the command's name
+rec=/dist/replica	# records: for each program source, proto and db
+index=$rec/index	# descriptions: for each program source and proto
+soft=/n/soft		# the installed files, laid out like /
+lib=/rc/bin/dist
+places=`{awk 'NF==2 {print $1}' $lib/places}
+path=/bin
+nl='
+'
+
+fn die {
+	echo dist/$cmd: $* >[1=2]
+	exit $"*
+}
+fn sigint { exit interrupt }
+fn sigexit { cd /; rm -rf $w }
+
+w=/tmp/dist.$pid
+mkdir -p $w && chmod 700 $w || exit tmp
+
+# run a function for each program $p, each in its own name space
+fn each {
+	f=$1
+	shift
+	bad=()
+	for(p in $*){
+		@{
+			fn sigexit
+			rfork en
+			~ $p index '' *[~-._+a-z0-9]* && die $"p: bad name
+			rm -rf $w/*
+			$f
+		} || bad=($bad $p)
+	}
+	~ $#bad 0 || exit failed
+	exit ''
+}
+
+# run a command while no other one changes the tree
+fn locked {
+	lock=$soft/dist/lock
+	test -d $soft/dist || mkdir $soft/dist >[2]/dev/null || die no tree at $soft, see dist'(1)'
+	if(! test -e $lock){
+		>$lock
+		chmod +l $lock
+	}
+	rc -c '{status=()} <>[9]$lock' >[2]/dev/null || die another dist command is at work in $soft
+	$* <>[9]$lock
+}
+
+# the words after a keyword in a description's source
+fn get { sed -n 's/^'$2'[ 	]+//p' $1/source }
+
+# leave the source of a description, checked, at $w/src
+fn getsource {
+	mkdir -p $w/src
+	keep=$soft/dist/$p
+	mkdir -p $keep >[2]/dev/null || keep=$w/keep
+	mkdir -p $keep
+	tgz=`{get $1 tgz}
+	git=`{get $1 git}
+	~ $tgz(1) $git(1) -* && die $p: bad address
+	if(~ $#tgz 2)
+		gettgz $tgz
+	if not if(~ $#git 2)
+		getgit $git
+	if not
+		die $p: no source given
+}
+
+# address, sha256
+fn gettgz {
+	sum=`{echo $2 | sed 's/^sha256=//'}
+	~ $sum *[~0-9a-f]* && die $p: bad hash
+	got=$keep/$sum
+	if(! test -f $got){
+		switch($1){
+		case /*
+			cp $1 $got.new
+		case *
+			hget $1 >$got.new
+		} || {
+			rm -f $got.new
+			die $p: cannot fetch $1
+		}
+		is=`{sha1sum -2 256 $got.new}
+		if(! ~ $is(1) $sum){
+			rm -f $got.new
+			die $p: $1 is not the file that was described
+		}
+		mv $got.new $got
+	}
+	gunzip <$got >$w/tar && fs/tarfs -m $w/src $w/tar || die $p: cannot unpack
+}
+
+# address, commit
+fn getgit {
+	~ $2 *[~0-9a-f]* && die $p: bad commit
+	got=$keep/git
+	tree=$w/git/object/$2/tree
+	mkdir -p $w/git
+	if(! test -d $got/.git)
+		git/clone $1 $got >$w/log >[2=1] || {
+			cat $w/log >[1=2]
+			rm -rf $got
+			die $p: cannot fetch $1
+		}
+	cd $got
+	git/fs -m $w/git || die git/fs
+	if(! test -d $tree){
+		unmount $w/git
+		git/pull -f >$w/log >[2=1] || {
+			cat $w/log >[1=2]
+			die $p: cannot fetch $1
+		}
+		git/fs -m $w/git || die git/fs
+		test -d $tree || die $p: no commit $2 in $1
+	}
+	cd /
+	bind $tree $w/src || die bind
+}
+
+# proto, root, db: where the tree at root differs from the db
+fn changes {
+	cp $3 $w/scandb && chmod 600 $w/scandb
+	replica/updatedb -l -p $1 -r $2 $w/scandb >$w/raw >[2]$w/warn && ! test -s $w/warn || {
+		cat $w/warn >[1=2]
+		die $p: the proto does not fit the source
+	}
+	awk -f $lib/check.awk -v 'prog='$p $lib/places $w/raw || die $p: not installed
+}
+
+# db: what was edited (c) or removed (d) here since it was written
+fn edits {
+	awk '{print $1}' $1 | tr / '\001' | sort | tr '\001' / | awk -f $lib/names.awk >$w/names
+	cp $1 $w/scandb && chmod 600 $w/scandb
+	replica/updatedb -l -p $w/names -r $soft $w/scandb >[2]/dev/null |
+		awk '$1=="c" || $1=="d" {print $1, $2}'
+}
+
+# db: the tree was lost if all its files are gone; $w/mine has its edits
+fn lost {
+	test -s $1 && ~ `{grep -c '^d' $w/mine} `{wc -l <$1}
+}
+
+# description: what a pull has to do, in $w/new, $w/mine and $w/db
+fn compare {
+	proto=$1/proto
+	db=$rec/$p/db
+	grep -s '\.\.' $proto && die $p: .. in the proto
+	>$w/none
+	changes $proto $w/src $w/none >$w/all
+
+	>$w/old
+	if(test -f $db)
+		cp $db $w/old
+	edits $w/old >$w/mine
+	if(lost $w/old){
+		>$w/old
+		>$w/mine
+	}
+
+	# files to take from the release are as good as never installed
+	for(f in $take){
+		grep -s '^'$f' ' $w/old || die $p: has no file $f
+		for(i in old mine){
+			awk -v 'f='$f '$1!=f && $2!=f' $w/$i >$w/t
+			mv $w/t $w/$i
+		}
+	}
+	changes $proto $w/src $w/old >$w/new
+
+	# the db without the places themselves
+	>$w/db
+	replica/updatedb -p $proto -r $w/src $w/db >/dev/null || die $p: cannot write the db
+	awk '
+		FILENAME ~ /all$/ {ok[$2] = 1; next}
+		$1 in ok
+	' $w/all $w/db >$w/t && mv $w/t $w/db
+
+	awk '$1=="a" && $4 !~ /^20000000/ {print $2, $3, $6}' $w/new >$w/added
+	if(test -s $w/added)
+		clash
+}
+
+# stop if a name in $w/added is taken by the system, another program or anybody
+fn clash {
+	has=`{$lib/without ls -d /^`{awk '{print $3}' $w/added | sort -u} >[2]/dev/null}
+	~ $#has 0 || die $p: not installed, the system has $has
+
+	others=`{ls $rec/*/db $rec/*/db.new >[2]/dev/null | grep -v '^'$rec/$p/}
+	awk '
+		FILENAME ~ /added$/ {new[$1] = 1; next}
+		$1 in new {n = split(FILENAME, a, "/"); print a[n-1], $1}
+	' $w/added $others /dev/null >$w/t
+	if(test -s $w/t){
+		first=`{sed 1q $w/t}
+		more=`{sed 1d $w/t | wc -l}
+		die $p: not installed, $first(1) already has $first(2) and $more more
+	}
+
+	# files left by a stopped pull, or taken with -s, are ours
+	cat $db $db.new >[2]/dev/null >$w/ours
+	awk '
+		FILENAME ~ /ours$/ {ours[$1] = 1; next}
+		!($1 in ours) {print $1}
+	' $w/ours $w/added | present >$w/t
+	for(f in `{cat $w/t}){
+		from=`{awk -v 'f='$f '$1==f {print $2}' $w/added}
+		cmp -s $w/src/$from $soft/$f || die $p: not installed, $f exists
+	}
+}
+
+# those of the names on standard input that exist in the tree
+fn present {
+	@{cd $soft && ls -d `{cat} /dev/null >[2]/dev/null | grep -v '^/dev/null$'}
+}
+
+# description: do what compare found.  The db is written last.
+fn apply {
+	mkdir -p $rec/$p $soft/$places || die cannot write in $soft or $rec
+	awk '{print $2}' $w/new | present >$w/exists
+	awk -f $lib/todo.awk -v 'soft='$soft -v 'src='$w/src $w/mine $w/exists $w/new >$w/todo
+	cp $w/db $db.new && chmod 664 $db.new || die cannot write in $rec
+	rc -e $w/todo || die $p: stopped, pull it again
+	cp $1/source $1/proto $rec/$p && mv $db.new $db
+}

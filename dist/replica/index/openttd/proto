@@ -1,0 +1,8 @@
+amd64	d775 sys sys /openttd
+	bin	d775 sys sys /openttd
+		openttd	775 sys sys /openttd/6.openttd
+sys	d775 sys sys /openttd
+	lib	d775 sys sys /openttd
+		openttd	d775 sys sys /openttd
+			skip=^6\.openttd$
+			+ - - - /openttd

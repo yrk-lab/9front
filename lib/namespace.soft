@@ -1,0 +1,35 @@
+# programs from outside, bound behind the system's; see dist(1)
+bind -qc /n/other/soft /n/soft
+
+bind -qa /n/soft/$cputype/bin /bin
+bind -qa /n/soft/rc/bin /bin
+
+# each directory first on itself, so that files can still be made in it
+bind -qc /sys/man/1 /sys/man/1
+bind -qa /n/soft/sys/man/1 /sys/man/1
+bind -qc /sys/man/2 /sys/man/2
+bind -qa /n/soft/sys/man/2 /sys/man/2
+bind -qc /sys/man/3 /sys/man/3
+bind -qa /n/soft/sys/man/3 /sys/man/3
+bind -qc /sys/man/4 /sys/man/4
+bind -qa /n/soft/sys/man/4 /sys/man/4
+bind -qc /sys/man/5 /sys/man/5
+bind -qa /n/soft/sys/man/5 /sys/man/5
+bind -qc /sys/man/6 /sys/man/6
+bind -qa /n/soft/sys/man/6 /sys/man/6
+bind -qc /sys/man/7 /sys/man/7
+bind -qa /n/soft/sys/man/7 /sys/man/7
+bind -qc /sys/man/8 /sys/man/8
+bind -qa /n/soft/sys/man/8 /sys/man/8
+bind -qc /lib/font/bit /lib/font/bit
+bind -qa /n/soft/lib/font/bit /lib/font/bit
+bind -qc /lib/font/ttf /lib/font/ttf
+bind -qa /n/soft/lib/font/ttf /lib/font/ttf
+bind -qc /lib/firmware /lib/firmware
+bind -qa /n/soft/lib/firmware /lib/firmware
+bind -qc /lib/image /lib/image
+bind -qa /n/soft/lib/image /lib/image
+bind -qc /sys/lib /sys/lib
+bind -qa /n/soft/sys/lib /sys/lib
+bind -qc /lib /lib
+bind -qa /n/soft/lib /lib

@@ -1,0 +1,36 @@
+#!/bin/rc
+# one line for each program: name, state, releases, what it is
+rfork en
+cmd=ls
+. /rc/bin/dist/common.rc
+
+fn state {
+	r=$rec/$p
+	d=$index/$p
+	test -f $r/source || r=$d
+	test -f $d/source || d=$r
+	test -f $r/source || die $p: not in the index
+	rel=`{get $r release}
+	st=()
+	if(test -f $rec/$p/db){
+		edits $rec/$p/db >$w/mine
+		st=here
+		if(test -s $w/mine)
+			st=edited
+		if(! cmp -s $r/source $d/source || ! cmp -s $r/proto $d/proto){
+			st=newer
+			rel=($rel `{get $d release})
+		}
+		if(lost $rec/$p/db)
+			st=missing
+	}
+	if not if(grep -s '^build' $d/source)
+		st=source
+	if(test -f $rec/$p/db.new)
+		st=unfinished
+	echo $p^'	'^$"st^'	'^$"rel^'	'^`$nl{get $d about}
+	exit ''
+}
+if(~ $#* 0)
+	*=`{ls -p $rec >[2]/dev/null | grep -v '^index$'}
+each state $*

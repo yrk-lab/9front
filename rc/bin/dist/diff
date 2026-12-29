@@ -1,0 +1,21 @@
+#!/bin/rc
+# what a pull would change, and what was edited here
+rfork en
+cmd=diff
+. /rc/bin/dist/common.rc
+
+fn diff {
+	d=$index/$p
+	>$w/new
+	>$w/mine
+	if(! grep -s '^build' $d/source){
+		getsource $d
+		compare $d
+	}
+	if not if(test -f $rec/$p/db)
+		edits $rec/$p/db >$w/mine
+	awk '$1 != "m" {print $1, $2}' $w/new
+	sed 's/^c (.*)/! \1: edited here/; s/^d (.*)/! \1: removed here/' $w/mine
+	exit ''
+}
+each diff $*

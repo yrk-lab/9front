@@ -1,0 +1,53 @@
+#!/bin/rc
+# build programs from source, closed off from the rest, and install them
+rfork en
+cmd=build
+. /rc/bin/dist/common.rc
+
+fn build {
+	d=$index/$p
+	test -f $d/source || die $p: not in the index
+	sub=`{get $d build}
+	grep -s '^build' $d/source || die $p: is ready made, use dist/pull $p
+	getsource $d
+
+	log=$keep/log
+	mkdir -p $w/tmp/src $w/root/$places $w/empty $w/system
+	dircp $w/src $w/tmp/src
+	$lib/without srvfs -R dist.$pid $rootdir/. || die srvfs
+	mount -c /srv/dist.$pid $w/system || die mount
+	rm -f /srv/dist.$pid
+	@{ closed } >$log >[2=1] || {
+		tail -5 $log >[1=2]
+		die $p: build failed, see $log
+	}
+	unmount $w/src
+	bind $w/root $w/src
+	compare $d
+	apply $d
+	exit ''
+}
+
+# mk install, with the system read only and nothing else of the machine.
+# What it writes in a place for programs lands in $w/root.
+fn closed {
+	rfork ne
+	for(i in 386 amd64 arm arm64 acme lib rc sys)
+		bind $w/system/$i /$i
+	bind /$objtype/bin /bin
+	bind -a /rc/bin /bin
+	# places inside lib would hide the system's: not for builds
+	for(i in `{echo $places | tr ' ' '\012' | grep -v '^lib/'})
+		if(test -d /$i)
+			bind -bc $w/root/$i /$i
+	for(i in usr srv proc net mnt root dist mail cron cfg adm)
+		if(test -d /$i)
+			bind $w/empty /$i
+	bind -c $w/tmp /tmp || exit bind
+	bind /usr /n
+	chdev -r MsIla
+	home=/tmp
+	cd /tmp/src/$"sub && mk install
+}
+fn all { each build $* }
+locked all $*

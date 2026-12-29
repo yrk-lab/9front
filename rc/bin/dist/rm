@@ -1,0 +1,25 @@
+#!/bin/rc
+# remove programs; what was edited here stays
+rfork en
+cmd=rm
+. /rc/bin/dist/common.rc
+
+fn remove {
+	r=$rec/$p
+	cat $r/db $r/db.new >[2]/dev/null >$w/t
+	test -s $w/t || die $p: not installed
+	sort -u +0 -1 $w/t >$w/old
+	if(test -f $r/db)
+		edits $r/db >$w/mine
+	if not
+		>$w/mine
+	# the last names first, so that directories are empty when their turn comes
+	awk '{print "d", $1, $1, $3}' $w/old | sort -r +1 >$w/new
+	>$w/exists
+	awk -f $lib/todo.awk -v 'soft='$soft -v 'src=/' $w/mine $w/exists $w/new >$w/todo
+	rc -e $w/todo || die $p: stopped
+	rm -rf $r $soft/dist/$p
+	exit ''
+}
+fn all { each remove $* }
+locked all $*

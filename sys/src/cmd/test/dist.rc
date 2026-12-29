@@ -1,0 +1,157 @@
+#!/bin/rc
+# dist(1) on small made-up programs, in a tree of its own
+rfork en
+
+t=/tmp/disttest.$pid
+index=/dist/replica/index
+fn sigexit { rm -rf $t }
+mkdir -p $t/replica/index || exit tmp
+ramfs -m /n/soft
+bind -c $t/replica /dist/replica || exit bind
+dist/init /n/soft >/dev/null
+sed 's/^bind.*\/n\/soft$//' /lib/namespace.soft >$t/ns
+. $t/ns
+
+# expect what [text] command: it says text, and nothing else
+fn expect {
+	what=$1
+	text=$2
+	shift 2
+	got=`''{$* >[2=1]}
+	got=`{echo $got}
+	text=`{echo $text}
+	if(! ~ $"got $"text){
+		echo $what: >[1=2]
+		echo '	want '$"text >[1=2]
+		echo '	got  '$"got >[1=2]
+		exit $what
+	}
+}
+
+# pack $t/name as a release of name, and describe it
+fn release {
+	tgz=$t/$1-$2.tgz
+	@{cd $t/$1 && tar c * | gzip >$tgz}
+	hash=`{sha1sum -2 256 $tgz}
+	mkdir -p $index/$1
+	{
+		echo tgz $tgz sha256'='$hash(1)
+		echo release $2
+		echo about test
+	} >$index/$1/source
+	echo + >$index/$1/proto
+}
+
+# a release of the program wid
+fn mkwid {
+	d=$t/wid
+	rm -rf $d
+	mkdir -p $d/rc/bin $d/sys/lib/wid/sub $d/sys/man/1
+	echo '#!/bin/rc
+echo wid '$1 >$d/rc/bin/wid
+	chmod 777 $d/rc/bin/wid
+	echo version $1 >$d/sys/lib/wid/conf
+	echo data $1 >$d/sys/lib/wid/sub/data
+	echo only $1 >$d/sys/lib/wid/only$1
+	echo manual >$d/sys/man/1/wid
+	release wid $1
+	cp $index/wid/source $t/source$1
+}
+mkwid 1
+sleep 1
+mkwid 2
+fn describe { cp $t/source$1 $index/wid/source }
+conf=/n/soft/sys/lib/wid/conf
+
+describe 1
+expect 'not installed' 'wid 1 test' dist/ls wid
+expect install '' dist/pull wid
+expect installed 'wid here 1 test' dist/ls
+expect runs 'wid 1' /bin/wid
+expect 'nobody else may write' '--rwxr-xr-x' walk -n0 -e x /n/soft/rc/bin/wid
+expect 'nothing to do' '' dist/pull wid
+
+echo mine >>$conf
+expect edited 'wid edited 1 test' dist/ls wid
+describe 2
+expect newer 'wid newer 1 2 test' dist/ls wid
+expect 'edited file stays' '! sys/lib/wid/conf: edited here, kept' dist/pull wid
+expect 'and still has the edit' 'version 1 mine' cat $conf
+expect upgraded 'wid 2' /bin/wid
+expect 'only the new files' only2 ls -p /n/soft/sys/lib/wid/only*
+expect 'said once' '' dist/pull wid
+expect 'take the new copy' '' dist/pull -s sys/lib/wid/conf wid
+expect 'new copy taken' 'version 2' cat $conf
+
+describe 1
+expect 'back a release' '' dist/pull wid
+expect 'older files' 'data 1' cat /n/soft/sys/lib/wid/sub/data
+rm /n/soft/sys/lib/wid/sub/data
+describe 2
+expect 'removed file' '! sys/lib/wid/sub/data: removed here, left out' dist/pull wid
+
+rm -rf /n/soft/rc/bin/* /n/soft/sys/lib/wid /n/soft/sys/man/1/wid
+expect lost 'wid missing 2 test' dist/ls wid
+expect 'lost tree back' '' dist/pull wid
+expect 'all of it' 'wid here 2 test' dist/ls wid
+
+mv /dist/replica/wid/db /dist/replica/wid/db.new
+rm /n/soft/sys/man/1/wid
+expect stopped 'wid unfinished 2 test' dist/ls wid
+expect 'carry on' '' dist/pull wid
+expect 'complete' 'wid here 2 test' dist/ls wid
+
+mkdir -p $t/rival/rc/bin
+echo x >$t/rival/rc/bin/wid
+release rival 1
+expect 'of another program' 'dist/pull: rival: not installed, wid already has rc/bin/wid and 0 more' dist/pull rival
+
+mkdir -p $t/own/rc/bin
+echo x >$t/own/rc/bin/own
+release own 1
+echo y >/n/soft/rc/bin/own
+expect 'of nobody' 'dist/pull: own: not installed, rc/bin/own exists' dist/pull own
+echo x >/n/soft/rc/bin/own
+expect 'of nobody, but the same' '' dist/pull own
+
+mkdir -p $t/system/rc/bin
+echo x >$t/system/rc/bin/man
+release system 1
+expect 'of the system' 'dist/pull: system: not installed, the system has /rc/bin/man' dist/pull system
+
+mkdir -p $t/bad/rc/lib
+echo x >$t/bad/rc/lib/x
+release bad 1
+expect 'not a place' 'bad: rc/lib: not a place for programs bad: rc/lib/x: not a place for programs dist/pull: bad: not installed' dist/pull bad
+rm -r $t/bad/rc/lib
+mkdir $t/bad/rc/bin
+echo x >$t/bad/rc/bin/termrc.local
+release bad 1
+expect 'a .local name' 'bad: rc/bin/termrc.local: names in .local belong to the machine dist/pull: bad: not installed' dist/pull bad
+echo 'rc - - - /../../lib' >$index/bad/proto
+expect 'dots' 'dist/pull: bad: .. in the proto' dist/pull bad
+echo tgz $t/bad-1.tgz 0123 >$index/bad/source
+expect 'wrong hash' 'dist/pull: bad: '^$t^'/bad-1.tgz is not the file that was described' dist/pull bad
+echo tgz /tmp/x ../../x >$index/bad/source
+expect 'path as hash' 'dist/pull: bad: bad hash' dist/pull bad
+expect 'bad name' 'dist/pull: ../x: bad name' dist/pull ../x
+
+mkdir -p $t/made
+echo 'install:V:
+	cp /bin/echo /$objtype/bin/made
+	test ! -e /n/other -a ! -e /srv/boot -a ! -e /n/soft/rc' >$t/made/mkfile
+release made 1
+echo build . >>$index/made/source
+expect 'source only' 'made: source only, use dist/build made' dist/pull made
+expect build '' dist/build made
+expect 'built program' hello /n/soft/$objtype/bin/made hello
+
+echo mine >>$conf
+expect 'remove, but not edits' '! sys/lib/wid/conf: edited here, kept' dist/rm wid
+expect 'edits stay' /n/soft/sys/lib/wid/conf walk -f /n/soft/sys/lib
+expect 'not installed any more' 'dist/rm: wid: not installed' dist/rm wid
+
+sleep 5 <>[9]/n/soft/dist/lock &
+sleep 1
+expect 'one at a time' 'dist/rm: another dist command is at work in /n/soft' dist/rm own
+exit ''
