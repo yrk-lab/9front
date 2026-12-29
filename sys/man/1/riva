@@ -409,7 +409,8 @@ or
 says which, whatever the screen.
 .PP
 Button 1 on the label in the bar edits it in place, as text in a
-window: the tick is a window's, button 1 selects, button 2 is a menu of
+window: the tick is a window's, button 1 selects, twice a word, or all
+of it at either end, button 2 is a menu of
 .BR cut ,
 .B paste
 and
