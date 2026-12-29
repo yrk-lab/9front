@@ -45,7 +45,7 @@ enum {
 
 	Nfidtab	= 1024,			/* number of fit hash entries */
 	Nflushtab = 1024,		/* flush table size */
-	Maxsyncreq = 5,		/* syncs for programs between two of our own */
+	Maxsyncreq = 1000,	/* syncs for programs that can be saved up, at one a second */
 	Ndtab	= 1024,			/* number of dir tab entries */
 	Max9p	= 32*KiB,		/* biggest message size we're willing to negotiate */
 	Nsec	= 1000LL*1000*1000,	/* nanoseconds to the second */

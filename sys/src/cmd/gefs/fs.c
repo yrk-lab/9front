@@ -3059,12 +3059,14 @@ runadm(int id, void *)
 	Bptr bp, nb, *oldhd;
 	Tree *t, *n;
 	Fcall r;
-	int i, ok, halting, nreq;
+	int i, ok, halting;
+	vlong now, last, credit;
 	Arena *a;
 	Amsg *am;
 	Blk *b;
 
-	nreq = 0;
+	credit = (vlong)Maxsyncreq*Nsec;
+	last = nsec();
 	halting = 0;
 	if((oldhd = calloc(fs->narena, sizeof(Bptr))) == nil)
 		sysfatal("malloc log heads");
@@ -3125,15 +3127,27 @@ runadm(int id, void *)
 				goto Syncout;
 			/*
 			 * Every sync writes at least a few dozen blocks,
-			 * and any program can ask for one: past a few,
-			 * let them wait for the next one of runtasks().
+			 * and any program can ask for one: they get one a
+			 * second, and what they don't use is saved up.
+			 * Past that, let them wait for the next one of
+			 * runtasks(), and share it.
 			 */
-			if(am->m == nil)
-				nreq = 0;
-			else if(am->m->type == Twstat && ++nreq > Maxsyncreq){
-				syncwait(am->m);
-				am->m = nil;
-				goto Syncout;
+			now = nsec();
+			if(now > last)
+				credit += now - last;
+			last = now;
+			if(credit > (vlong)Maxsyncreq*Nsec)
+				credit = (vlong)Maxsyncreq*Nsec;
+			if(am->m == nil){
+				if(fs->held != nil)
+					credit -= Nsec;
+			}else if(am->m->type == Twstat){
+				if(credit < Nsec){
+					syncwait(am->m);
+					am->m = nil;
+					goto Syncout;
+				}
+				credit -= Nsec;
 			}
 			for(i = 0; i < fs->narena; i++){
 				a = &fs->arenas[i];
@@ -3417,11 +3431,13 @@ runtasks(int, void *)
 	Mount *mnt;
 	Amsg *a;
 	Tm tm;
-	int i;
+	int i, n;
 
 	tmnow(&tm, nil);
-	while(1){
-		sleep(5000);
+	for(n = 1;; n++){
+		sleep(1000);
+		if(n%5 != 0 && fs->held == nil)
+			continue;
 		if(waserror()){
 			fprint(2, "task error: %s\n", errmsg());
 			continue;
@@ -3430,7 +3446,7 @@ runtasks(int, void *)
 		a = emalloc(sizeof(Amsg), 1);
 		a->op = AOsync;
 		chsend(fs->admchan, a);
-		if(agetl(&fs->rdonly)){
+		if(n%5 != 0 || agetl(&fs->rdonly)){
 			poperror();
 			continue;
 		}

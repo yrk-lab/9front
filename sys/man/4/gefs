@@ -140,9 +140,10 @@ and when a program asks for it with a
 .B wstat
 that changes nothing (see
 .IR stat (5)).
-Only the first five such requests in five seconds are served at once,
-to spare the drive;
-the others are answered after the next save.
+To spare the drive, programs get one such save a second.
+Up to a thousand that they don't use are kept for later;
+when these are used up,
+requests wait up to a second and share a save.
 If nothing has changed since the last save, there is nothing to write
 and the answer is immediate.
 A crash or a loss of power loses only what came after the last save.
