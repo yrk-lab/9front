@@ -168,6 +168,7 @@ ulong	search0;		/* what is selected of it, or the tick */
 ulong	search1;
 char	*message;		/* what ls had to complain of */
 int	loading;
+ulong	seen;			/* stamp when the states were read */
 
 Mousectl	*mctl;
 Keyboardctl	*kctl;
@@ -620,6 +621,35 @@ matches(Prog *p)
 	return 1;
 }
 
+/* changes when a program is installed or removed, here or elsewhere */
+ulong
+stamp(void)
+{
+	char *file;
+	ulong t;
+	Dir *d;
+	int i;
+
+	t = 0;
+	d = dirstat(Rec);
+	if(d != nil)
+		t = d->mtime;
+	free(d);
+	for(i = 0; i < nprog; i++){
+		file = smprint(Rec "/%s", progs[i]->name);
+		d = dirstat(file);
+		if(d != nil)
+			t += d->mtime;
+		free(d);
+		free(file);
+		file = smprint("/bin/%s", progs[i]->name);
+		if(access(file, AEXEC) == 0)
+			t++;
+		free(file);
+	}
+	return t;
+}
+
 /* choose what is shown; keep the program the user picked if it still is */
 void
 choose(void)
@@ -868,6 +898,25 @@ ask(Prog *p, int verb)
 	}
 }
 
+/* the pointer is back after a while: read the states again if they changed */
+void
+lookagain(ulong msec)
+{
+	static ulong last;
+	ulong idle;
+	int i;
+
+	idle = msec - last;
+	last = msec;
+	if(idle < 1000 || loading)
+		return;
+	for(i = 0; i < nprog; i++)
+		if(progs[i]->doing != nil)
+			return;
+	if(stamp() != seen)
+		ask(nil, 0);
+}
+
 /* is the draw device's name in the program? */
 int
 isgraphical(char *cmd)
@@ -981,7 +1030,7 @@ can(Prog *p, int verb)
 	char all[1024], *cmd;
 	int may;
 
-	may = p->doing == nil && !loading && access(Soft "/rc", AEXIST) == 0;
+	may = p->doing == nil && seen != 0 && access(Soft "/rc", AEXIST) == 0;
 	switch(verb){
 	case Run:
 		if(!available(p))
@@ -2619,6 +2668,7 @@ finish(Job *j)
 	}else if(j->p == nil){
 		loading--;
 		takestates(j->text);
+		seen = stamp();
 		choose();
 	}else{
 		j->p->doing = nil;
@@ -2694,6 +2744,7 @@ threadmain(int argc, char *argv[])
 		switch(alt(a)){
 		case 0:
 			mctl->Mouse = m;
+			lookagain(m.msec);
 			domouse();
 			break;
 		case 1:
