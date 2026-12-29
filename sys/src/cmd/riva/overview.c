@@ -625,10 +625,13 @@ tiles(void)
 	}
 	qsort(v, n, sizeof v[0], wtopcmp);
 	ov->nshown = n;
-	/* then the hidden ones, so they are found, not lost */
+	/*
+	 * then the hidden ones, so they are found, not lost; not the
+	 * kernel's prints, hidden from the start: the menus have them
+	 */
 	for(i=0; i<nhidden && n<Maxwin; i++){
 		w = hidden[i];
-		if(!w->deleted && w != wkeyboard && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
+		if(!w->deleted && w != wkeyboard && w != wkprint && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
 			v[n++] = w;
 	}
 	for(cols=1; cols*cols<n; cols++)

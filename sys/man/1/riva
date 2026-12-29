@@ -261,8 +261,10 @@ Button 1 on the mark shows the desktop
 its windows, made small, in a grid with their labels under them,
 each gliding from its place to its tile, and back on leaving.
 Windows that open or end meanwhile gain or lose their tiles.
-The desktop's hidden windows follow, veiled, rising from where they
-were; they are not dragged.
+The desktop's hidden windows follow, dimmed, rising from where they
+were, but not
+.BR kprint ,
+which the menus list; they are not dragged.
 Button 1 on one makes it current, a hidden one shown again where it
 was; Escape or the mark again leaves.
 Over them is a row of the desktops and fullscreen spaces, each a
