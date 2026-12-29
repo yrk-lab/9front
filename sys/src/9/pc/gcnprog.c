@@ -13,6 +13,8 @@
  *	s8	a source's descriptors, or a uniform past the first Nfast
  *	s24	the first Nfast uniforms
  *
+ * Constants that did not get to be of those are in the instructions.
+ *
  * Vector registers: v0 v1 the pixels' place in the triangle, then the
  * operations', then four more.
  *
@@ -37,8 +39,6 @@
 #include "gcn.h"
 
 enum {
-	Nfast	= 64,
-
 	Stab	= 0,
 	Suniforms	= 2,
 	Sprim	= 4,
@@ -138,10 +138,22 @@ sload(Gc *c, int op, int d, int base, int off)
 static int
 source(Gc *c, Sarg a, int i, int *ns)
 {
+	/* the numbers that have a name: Shalf and on */
+	static float named[] = { 0.5, -0.5, 1, -1, 2, -2, 4, -4 };
 	int s;
 
 	if(a.file == Sreg)
 		return Sv + Vtemp + a.n;
+	if(a.file == Snum){
+		if(a.n == 0)
+			return Szero;
+		for(s = 0; s < nelem(named); s++)
+			if(a.n == *(u32int*)&named[s])
+				return Shalf + s;
+		vmov(c, c->tmp+i, Slit);
+		w1(c, a.n);
+		return Sv + c->tmp+i;
+	}
 	s = Sfast + a.n;
 	if(a.n >= Nfast){
 		s = c->spare;
@@ -170,6 +182,18 @@ move(Gc *c, Sarg a, int i)
 		w1(c, 0x3A000000 | (c->tmp+i)<<17 | (c->tmp+i)<<9 | Slit);
 		w1(c, 1U<<31);
 	}
+}
+
+/* a as an operand that is neither negated nor a scalar register */
+static int
+pick(Gc *c, Sarg a, int i)
+{
+	int ns;
+
+	if(a.file == Snum || a.file == Sreg && !a.neg)
+		return source(c, a, i, &ns);
+	move(c, a, i);
+	return Sv + c->tmp+i;
 }
 
 static void
@@ -265,7 +289,7 @@ field2(Gc *c, int d, int n)
 static void
 operation(Gc *c, Sop *o)
 {
-	int d, i, s, ns;
+	int d, i, j, s, ns;
 
 	if(c->wait && o->op != Oarg){
 		loaded(c);
@@ -299,12 +323,12 @@ operation(Gc *c, Sop *o)
 		alu(c, Vmax, o, 2);
 		break;
 	case Ocmp:
-		move(c, o->s[1], 1);
-		move(c, o->s[2], 2);
+		i = pick(c, o->s[1], 1);
+		j = pick(c, o->s[2], 2);
 		ns = 0;
 		s = source(c, o->s[0], 0, &ns);
 		vop3(c, Vcmplt, Svcc, o->s[0].neg != 0, s, Szero, 0);
-		vop3(c, Vcndmask, d, 0, Sv + c->tmp+2, Sv + c->tmp+1, Svcc);
+		vop3(c, Vcndmask, d, 0, j, i, Svcc);
 		break;
 	case Oflr:
 		alu(c, Vfloor, o, 1);

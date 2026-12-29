@@ -295,6 +295,7 @@ void	gcnidle(void);
 enum {
 	Gdesc		= 12,		/* words for a texture and its sampler */
 	Maxuni		= 256,		/* what a load can reach */
+	Nfast		= 64,		/* a pixel part's uniforms in registers */
 	Vtable		= 12,		/* words for a vertex part: vertices, args, and its place */
 	Maxpassed	= 15,		/* a program's passed-on values, in fours */
 };

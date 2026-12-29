@@ -38,7 +38,9 @@ enum {
 	Vscale	= 4096,
 	Far	= 1<<24,	/* where a program's u, v end */
 	Nkern	= 64,		/* shaders kept */
-	Kernsz	= 32*1024,
+	Kernsz	= 32*1024,	/* one's room; a longer one takes several */
+	Maxkern	= 32,		/* so many at most, */
+	Maxvkern	= 8,	/* and a vertex part's, which leaves its call's pixel part where it is */
 	Codesz	= 64*1024 + Nkern*Kernsz,
 	Passvs	= 32*1024,	/* the vertex shaders that pass 0, 1... fours on, */
 	Passvssz	= 512,	/* so far apart */
@@ -67,7 +69,11 @@ enum {
 	Nshader	= 8,
 };
 
-/* the shader of a part of a program (gcnprog.c), at Kernsz times its place */
+/*
+ * The shader of a part of a program (gcnprog.c), at Kernsz times its
+ * place. One that takes more has the places after it too, whose first
+ * says so.
+ */
 typedef struct Kern Kern;
 struct Kern
 {
@@ -78,7 +84,8 @@ struct Kern
 	Progscalar	*s;
 	int	nv;	/* vector registers */
 	int	kil;
-	int	placed;	/* it is in card memory */
+	int	placed;	/* it is in card memory: how many places it takes */
+	Kern	*first;	/* the shader this place is part of, or nil */
 	u32int	seq;	/* the last job that uses it */
 	ulong	used;
 };
@@ -1292,61 +1299,100 @@ kernplace(Kern *kn)
 	return gc.base + gt.code + 64*1024 + (kn - gt.kern)*Kernsz;
 }
 
+/*
+ * n places in a row, free from now on: of those whose shaders were
+ * last used the longest ago.
+ */
+static Kern*
+kernroom(int n)
+{
+	Kern *kn, *o, *f;
+	ulong t, oldest;
+	int i, j;
+
+	o = gt.kern;
+	oldest = ~0;
+	for(kn = gt.kern; kn <= gt.kern+Nkern-n; kn++){
+		t = 0;
+		for(i = 0; i < n; i++)
+			if((f = kn[i].first) != nil && f->used > t)
+				t = f->used;
+		if(t < oldest){
+			oldest = t;
+			o = kn;
+		}
+	}
+	for(i = 0; i < n; i++){
+		if((f = o[i].first) == nil)
+			continue;
+		waitjob(f->seq);
+		free(f->w);
+		free(f->s);
+		for(j = f->placed; --j >= 0;)
+			memset(&f[j], 0, sizeof f[j]);
+	}
+	return o;
+}
+
 /* the shader for a part of p, in card memory, or nil */
 static Kern*
 getkern(Memprog *p, int part)
 {
-	Kern *kn, *o;
+	Kern *kn;
 	Progscalar *s;
-	u32int *k;
-	int n, nf;
+	u32int *k, *w, *h;
+	int n, nh, nk, max, nv, kil, i;
 
-	n = Pins*(part == 0 ? p->nvert : p->npix);
-	nf = part == 0 ? p->n[Hfield] : 0;
-	o = gt.kern;
-	for(kn = gt.kern; kn < gt.kern+Nkern; kn++){
-		if(kn->placed && kn->part == part && kn->nw == nf+n
+	/* what it is of: a vertex part's fields or a pixel part's constants, and the instructions */
+	h = part == 0 ? p->field : p->konst;
+	nh = part == 0 ? p->n[Hfield] : 4*p->n[Hconst];
+	nk = Pins*(part == 0 ? p->nvert : p->npix);
+	for(kn = gt.kern; kn < gt.kern+Nkern; kn++)
+		if(kn->placed && kn->part == part && kn->nw == nh+nk
 		&& kn->npass == p->npass && kn->nsrc == p->nsrc
 		&& kn->narg == p->narg && kn->nkonst == p->n[Hconst]
-		&& memcmp(kn->w, p->field, nf*sizeof(u32int)) == 0
-		&& memcmp(kn->w+nf, p->ins[part], n*sizeof(u32int)) == 0){
+		&& memcmp(kn->w, h, nh*sizeof(u32int)) == 0
+		&& memcmp(kn->w+nh, p->ins[part], nk*sizeof(u32int)) == 0){
 			kn->used = ++gt.tick;
 			return kn;
 		}
-		if(kn->used < o->used)
-			o = kn;
+	k = nil;
+	n = kil = 0;
+	w = malloc((nh+nk)*sizeof(u32int));
+	s = part == 0 ? _progvscalar(p, Maxuni, Maxuni) : _progscalar(p, 0, Maxuni, Nfast);
+	if(s != nil && w != nil){
+		max = 16*s->n + 1024;	/* words */
+		i = part == 0 ? Maxvkern : Maxkern;
+		if(max > (i*Kernsz-256)/4)
+			max = (i*Kernsz-256)/4;
+		if((k = malloc(max*sizeof(u32int))) != nil)
+			if(part == 0)
+				n = gcnvprog(p, s, k, max, &nv);
+			else
+				n = gcnprog(s, k, max, &nv, &kil);
 	}
-	kn = o;
-	if(kn->placed)
-		waitjob(kn->seq);
-	free(kn->w);
-	free(kn->s);
-	memset(kn, 0, sizeof *kn);
-	kn->nw = nf+n;
-	s = part == 0 ? _progvscalar(p, Maxuni, Maxuni) : _progscalar(p, 0, Maxuni, Maxuni);
-	k = malloc(Kernsz);
-	kn->w = malloc(kn->nw*sizeof(u32int));
-	n = 0;
-	if(s != nil && k != nil && kn->w != nil)
-		if(part == 0)
-			n = gcnvprog(p, s, k, (Kernsz-256)/4, &kn->nv);
-		else
-			n = gcnprog(s, k, (Kernsz-256)/4, &kn->nv, &kn->kil);
 	if(n == 0){
 		free(s);
 		free(k);
-		free(kn->w);
-		kn->w = nil;
+		free(w);
 		return nil;
 	}
+	i = (n*sizeof(u32int) + 256 + Kernsz-1)/Kernsz;
+	kn = kernroom(i);
+	kn->placed = i;
+	while(--i >= 0)
+		kn[i].first = kn;
 	gcvwrite(kernplace(kn)-gc.base, k, n*sizeof(u32int));
 	gt.copied = 1;		/* the card may know what was there before */
 	free(k);
 	kn->s = s;
-	kn->placed = 1;
+	kn->nv = nv;
+	kn->kil = kil;
 	kn->part = part;
-	memmove(kn->w, p->field, nf*sizeof(u32int));
-	memmove(kn->w+nf, p->ins[part], (kn->nw-nf)*sizeof(u32int));
+	kn->nw = nh+nk;
+	kn->w = w;
+	memmove(w, h, nh*sizeof(u32int));
+	memmove(w+nh, p->ins[part], nk*sizeof(u32int));
 	kn->npass = p->npass;
 	kn->nsrc = p->nsrc;
 	kn->narg = p->narg;
@@ -2155,8 +2201,11 @@ start(void)
 	}
 	for(i = 0; i <= Maxpass; i++)
 		gcvwrite(gt.code + Passvs + i*Passvssz, vs, gcnpassvs(i, vs)*sizeof(u32int));
-	for(i = 0; i < Nkern; i++)
-		gt.kern[i].placed = 0;
+	for(i = 0; i < Nkern; i++){
+		free(gt.kern[i].w);
+		free(gt.kern[i].s);
+	}
+	memset(gt.kern, 0, sizeof gt.kern);
 	memsynchook = gcnsync;
 	memfreehook = gcnfreed;
 	return 1;
