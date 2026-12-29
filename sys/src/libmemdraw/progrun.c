@@ -57,11 +57,8 @@ vertsize(Memprog *p)
 	return sizeof(Progvert) + 4*p->n[Hpass]*sizeof(u32int);
 }
 
-static Progvert*
-vert(Memprogtris *m, int i)
-{
-	return (Progvert*)((uchar*)m->done + i*vertsize(m->p));
-}
+/* the i'th of m->done; as often as this is used, a function shows */
+#define	vert(m, i)	((Progvert*)((uchar*)(m)->done + (i)*(m)->size))
 
 /* how many vertices of p are taken at a time */
 int
@@ -263,21 +260,23 @@ static void
 project(Memprogtris *m, int o, int n)
 {
 	u32int *w, d[W], full[W], *x;
-	Progvert *t;
+	Progvert *t, *v[W];
 	Regs *r;
 	vlong f[W];
 	int i, k, nk;
 
 	r = m->regs;
 	nk = nwords(r->p);
+	for(i=0; i<n; i++)
+		v[i] = vert(m, o+i);
 	for(k=0; k<nk; k++){
 		x = k < Ppass ? r->pos[0][k] : r->pass[(k-Ppass)/4][(k-Ppass)%4];
 		for(i=0; i<n; i++)
-			vert(m, o+i)->x[k] = x[i];
+			v[i]->x[k] = x[i];
 	}
 	w = r->pos[0][3];
 	for(i=0; i<n; i++){
-		t = vert(m, o+i);
+		t = v[i];
 		t->how = 0;
 		for(k=0; k<4; k++)
 			if(!_flfinite(t->x[k]))
@@ -291,7 +290,7 @@ project(Memprogtris *m, int o, int n)
 		_progdiv(d, r->pos[0][k], w, n);
 		_progfix(f, d, 4, n);
 		for(i=0; i<n; i++){
-			t = vert(m, o+i);
+			t = v[i];
 			if(f[i] < -(1<<30) || f[i] >= 1<<30)
 				t->how |= Off;
 			if(k == 0)
@@ -303,7 +302,7 @@ project(Memprogtris *m, int o, int n)
 	_progdiv(d, r->pos[0][2], w, n);
 	_progfix(f, d, 32, n);
 	for(i=0; i<n; i++){
-		t = vert(m, o+i);
+		t = v[i];
 		t->v.z = clamp(f[i], 0, 0xFFFFFFFF);
 		t->v.uv = ZP;
 		t->v.c = 0;
@@ -314,16 +313,16 @@ project(Memprogtris *m, int o, int n)
 		_progfix(f, r->pass[0][k], 16, n);
 		for(i=0; i<n; i++)
 			if(k == 0)
-				vert(m, o+i)->v.uv.x = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
+				v[i]->v.uv.x = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
 			else
-				vert(m, o+i)->v.uv.y = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
+				v[i]->v.uv.y = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
 	}
 	fill(full, _flflt(255, 0), n);
 	for(k=0; k<4; k++){
 		_progop(Omul, d, r->pass[1][k], full, nil, n);
 		_progfix(f, d, 0, n);
 		for(i=0; i<n; i++){
-			t = vert(m, o+i);
+			t = v[i];
 			t->v.c = t->v.c<<8 | (u32int)clamp(f[i], 0, 255);
 		}
 	}
@@ -465,7 +464,8 @@ batch(Memprogtris *m, int n)
 		nd = m->nv < m->n ? m->nv : m->n;
 		if(nd > memprogbatch(p))
 			nd = memprogbatch(p);
-		m->done = malloc((Maxpoly+nd)*vertsize(p));
+		m->size = vertsize(p);
+		m->done = malloc((Maxpoly+nd)*m->size);
 		m->at = malloc(memprogbatch(p)*sizeof(ushort));
 		if(m->i != nil)
 			m->where = malloc(65536*sizeof(ushort));

@@ -269,6 +269,7 @@ struct Memprogtris
 	int	nin;	/* indices in the batch */
 	int	in;	/* of them, those that v has had */
 	void	*done;	/* the batch's vertices, after the program */
+	ulong	size;	/* of each */
 	ushort	*at;	/* where in done each index's is */
 	ushort	*where;	/* and that of each vertex an index can name */
 	u32int	*cut;	/* a triangle being clipped */
