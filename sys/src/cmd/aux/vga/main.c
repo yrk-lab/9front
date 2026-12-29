@@ -703,6 +703,27 @@ keepmode(char *mode)
 	close(fd);
 }
 
+/*
+ * one at a time: vgawatch, riva and people run it, and two reading
+ * EDIDs at once spoil each other's.  The name goes away with the
+ * process; one that hangs is not waited for forever
+ */
+static void
+onlyone(void)
+{
+	char err[ERRMAX];
+	int i;
+
+	for(i=0; i<500; i++){
+		if(create("#s/vga.lock", OWRITE|ORCLOSE, 0600) >= 0)
+			return;
+		rerrstr(err, sizeof err);
+		if(strstr(err, "exists") == nil)
+			return;
+		sleep(20);
+	}
+}
+
 void
 main(int argc, char** argv)
 {
@@ -812,6 +833,8 @@ main(int argc, char** argv)
 		strncpy(vga->bios, p, len);
 		trace("main->BIOS %s\n", bios);
 	}
+
+	onlyone();
 
 	/*
 	 * Try to identify the VGA card and grab
