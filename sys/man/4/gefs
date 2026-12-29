@@ -141,7 +141,7 @@ and when a program asks for it with a
 that changes nothing (see
 .IR stat (5)).
 To spare the drive, programs get one such save a second.
-Up to a thousand that they don't use are kept for later;
+Those that they don't use are kept for later, up to a day's worth;
 when these are used up,
 requests wait up to a second and share a save.
 If nothing has changed since the last save, there is nothing to write
