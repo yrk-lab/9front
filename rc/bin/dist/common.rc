@@ -16,7 +16,8 @@ fn sigint { exit interrupt }
 fn sigexit { cd /; rm -rf $w }
 
 w=/tmp/dist.$pid
-mkdir -p $w && chmod 700 $w || exit tmp
+# files made in it get no more permissions than it has, also those of a build
+mkdir -p $w && chmod 755 $w || exit tmp
 
 # run a function for each program $p, each in its own name space
 fn each {

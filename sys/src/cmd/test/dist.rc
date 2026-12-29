@@ -144,6 +144,7 @@ release made 1
 echo build . >>$index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
+expect 'others may read what was built' '--rwxr-xr-x' walk -n0 -e x /n/soft/$objtype/bin/made
 expect 'built program' hello /n/soft/$objtype/bin/made hello
 
 mkdir -p $t/taken
