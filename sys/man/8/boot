@@ -256,6 +256,14 @@ is started.
 is the guest's address and its gateway's, else they come from DHCP, and
 .B dns
 a name server.
+If
+.B vol
+is set, its words are where to mount the directories
+.BR 0 ,
+.B 1
+and so on of the first
+.IR virtio9p (3)
+device.
 The script's exit status is written to
 .BR /dev/eia1 .
 .TP 8
