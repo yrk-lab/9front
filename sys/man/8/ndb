@@ -463,6 +463,13 @@ are never asked of the DNS servers:
 .I dns
 asks the local link, sending a multicast DNS query
 from each interface and collecting the answers for a second or two.
+Only names in a
+.B dnsdomain
+of ours below
+.BR .local ,
+such as
+.BR cluster.local ,
+are asked of the servers.
 With
 .BR -m ,
 .I dns

@@ -336,6 +336,30 @@ issuequery(Query *qp, char *name, int class, int recurse)
 	return nil;
 }
 
+/*
+ *  is the name in one of our dnsdomains?  such a domain can be below
+ *  .local, as Kubernetes' cluster.local, and has servers then.
+ */
+static int
+inmydomain(char *name, int class)
+{
+	RR *drp, *rp;
+	char *dom;
+	int n, l, yes;
+
+	yes = 0;
+	n = strlen(name);
+	drp = domainlist(class);
+	for(rp = drp; rp != nil && !yes; rp = rp->next){
+		dom = rp->ptr->name;
+		l = strlen(dom);
+		if(strchr(dom, '.') != nil && n > l && name[n-l-1] == '.')
+			yes = cistrcmp(name+n-l, dom) == 0;
+	}
+	rrfreelist(drp);
+	return yes;
+}
+
 static RR*
 dnresolve1(char *name, int class, int type, Request *req, int depth, int recurse)
 {
@@ -400,7 +424,7 @@ dnresolve1(char *name, int class, int type, Request *req, int depth, int recurse
 	}
 
 	/* the local link answers for itself */
-	if(mdnsname(dp->name)){
+	if(mdnsname(dp->name) && !inmydomain(dp->name, class)){
 		if((rp = mdnslocal(dp, type)) != nil)
 			return rp;
 		/* responders give a cname with the answer */
