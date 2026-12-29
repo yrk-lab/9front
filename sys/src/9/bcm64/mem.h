@@ -36,7 +36,7 @@
 #define	MAXMACH		4			/* max # cpus system can run */
 #define	MACHSIZE	(8*KiB)
 
-#define KSTACK		(8*KiB)
+#define KSTACK		(16*KiB)		/* 8 is too few to draw with v3d */
 #define STACKALIGN(sp)	((sp) & ~7)		/* bug: assure with alloc */
 #define TRAPFRAMESIZE	(38*8)
 
