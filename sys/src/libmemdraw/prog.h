@@ -63,7 +63,8 @@ enum
 	Otxl,	/* as tex, from the level its first operand's z gives */
 	Nopcode,
 
-	Oin	= Nopcode,	/* progscalar.c's: passed-on value n/4's part n%4 */
+	Oin	= Nopcode,	/* progscalar.c's: passed-on value or field n/4's part n%4 */
+	Oarg,	/* arg n/4 and an operand on from there, its part n%4; 0 if there is none */
 
 	/* an operand: file, order<<4 with x's lowest, address part<<13, number<<16 */
 	Oneg	= 1<<3,
@@ -127,7 +128,7 @@ extern void*	_progsources(Memtriparam*);
 extern void	_progsourcesfree(void*);
 extern Progtex	_progtex;
 
-/* progscalar.c: the pixel part, one number a pixel at a time */
+/* progscalar.c: a part, one number a pixel or vertex at a time */
 typedef struct Sarg Sarg;
 typedef struct Sop Sop;
 typedef struct Progscalar Progscalar;
@@ -151,7 +152,7 @@ struct Sop
 	uchar	op;
 	uchar	nd;	/* results, from register d on: 0 of Okil, 4 of Otex and Otxl, or 1 */
 	ushort	d;
-	ushort	n;	/* Otex's and Otxl's source, Oin's number */
+	ushort	n;	/* Otex's and Otxl's source, Oin's and Oarg's number */
 	Sarg	s[3];
 };
 
@@ -162,10 +163,12 @@ struct Progscalar
 	int	nreg;	/* registers used */
 	int	nuni;
 	ushort	*uni;	/* where each uniform is: four of each source, args, constants */
-	Sarg	out[4];	/* the colour */
+	int	nout;	/* the colour's four; or four of the position, and of each value passed on */
+	Sarg	*out;	/* file Snone: not written */
 };
 
 extern Progscalar*	_progscalar(Memprog*, ulong, int);
+extern Progscalar*	_progvscalar(Memprog*, int);
 extern u32int	_progunival(Memprog*, Progscalar*, int, float(*)[4], u32int*);
 extern int	_progbetween(u32int*, u32int*, int, double*);
 

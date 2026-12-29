@@ -1,10 +1,10 @@
 /*
- * gcntri.c's shaders for the pixel part of programs (drawprog(6)),
- * from libmemdraw's list of operations on one number a pixel
+ * gcntri.c's shaders for the parts of programs (drawprog(6)), from
+ * libmemdraw's list of operations on one number a pixel or vertex
  * (progscalar.c). AMD's Southern Islands instruction set manual has
  * the encodings.
  *
- * Scalar registers:
+ * Scalar registers of the pixel part:
  *
  *	s0 s1	where the descriptors are, Gdesc words for each source
  *	s2 s3	where the uniforms are
@@ -15,6 +15,11 @@
  *
  * Vector registers: v0 v1 the pixels' place in the triangle, then the
  * operations', then four more.
+ *
+ * In the vertex part s0 s1 have where Vtable's words are, s4 is what to
+ * add to v0, which vertex it is, and there is no s6. The vertices' and
+ * the args' descriptors are in s8 and s12, and in s16 what makes the
+ * position the clipper's. After the four are the results.
  *
  * Each wait is for all there is to wait for, at once: a load takes
  * little beside a texture read, and those mostly depend on each other.
@@ -41,6 +46,12 @@ enum {
 	Sdesc	= 8,
 	Sfast	= 24,
 
+	Sbase	= 4,		/* the vertex part's */
+	Svert	= 8,
+	Sparam	= 12,
+	Splace	= 16,
+	Sspare	= 20,
+
 	Vtemp	= 2,
 
 	/* operands */
@@ -48,6 +59,7 @@ enum {
 	Sexec	= 126,
 	Szero	= 128,
 	Shalf	= 240,		/* 0.5 */
+	Sone	= 242,		/* 1.0 */
 	Slit	= 255,		/* the next word */
 	Sv	= 256,		/* a vector register */
 
@@ -67,6 +79,15 @@ enum {
 	Vlog	= 0x1A7,
 	Vrcp	= 0x1AA,
 	Vrsq	= 0x1AE,
+
+	/* loads from a buffer, by a vector register's index */
+	Ldbyte	= 0xE0202000,
+	Ldword	= 0xE0302000,
+
+	/* on one operand, to the same register: conversions */
+	Cinttof	= 5,
+	Cunstof	= 6,
+	Cftoint	= 8,
 };
 
 typedef struct Gc Gc;
@@ -74,6 +95,9 @@ struct Gc
 {
 	u32int	*k;
 	int	tmp;	/* four vector registers */
+	int	spare;	/* a scalar one */
+	int	wait;	/* args are on their way */
+	Memprog	*p;	/* whose vertex part it is */
 };
 
 static void
@@ -120,7 +144,7 @@ source(Gc *c, Sarg a, int i, int *ns)
 		return Sv + Vtemp + a.n;
 	s = Sfast + a.n;
 	if(a.n >= Nfast){
-		s = Sdesc;
+		s = c->spare;
 		sload(c, 0, s, Suniforms, a.n);
 		loaded(c);
 		vmov(c, c->tmp+i, s);
@@ -177,13 +201,84 @@ across(Gc *c, Sop *o, int a, int b)
 	vop3(c, Vsub, Vtemp + o->d, 0, Sv + c->tmp+2, Sv + c->tmp+1, 0);
 }
 
+/* d, whose number is of another kind, made one of these */
+static void
+convert(Gc *c, int how, int d)
+{
+	w1(c, 0x7E000000 | d<<17 | how<<9 | Sv+d);
+}
+
+/* v op a, a float32; v_add_f32 is 3, v_mul_f32 8 */
+static void
+byconst(Gc *c, int op, int d, int v, float a)
+{
+	w1(c, op<<25 | d<<17 | v<<9 | Slit);
+	w1(c, *(u32int*)&a);
+}
+
+static void
+bufload(Gc *c, u32int op, int d, int which, int desc, int off)
+{
+	w1(c, op | off);
+	w1(c, (u32int)Szero<<24 | desc/4<<16 | d<<8 | which);
+}
+
+/* part n%4 of field n/4 into d; once that is there, field2 */
+static void
+field1(Gc *c, int d, int n)
+{
+	u32int f;
+
+	f = c->p->field[n/4];
+	n %= 4;
+	if(n >= f>>24)
+		return;
+	if((f>>16 & 0xFF) == Fcolour)	/* its bytes are A B G R */
+		bufload(c, Ldbyte, d, 0, Svert, (f & 0xFFFF) + 3-n);
+	else
+		bufload(c, Ldword, d, 0, Svert, (f & 0xFFFF) + 4*n);
+}
+
+static void
+field2(Gc *c, int d, int n)
+{
+	u32int f;
+
+	f = c->p->field[n/4];
+	n %= 4;
+	if(n >= f>>24){
+		vmov(c, d, n == 3 ? Sone : Szero);
+		return;
+	}
+	switch(f>>16 & 0xFF){
+	case Ffixed:
+		convert(c, Cinttof, d);
+		byconst(c, 8, d, d, 1.0/65536);
+		break;
+	case Fcolour:
+		convert(c, Cunstof, d);
+		byconst(c, 8, d, d, 1.0/255);
+		break;
+	}
+}
+
 static void
 operation(Gc *c, Sop *o)
 {
 	int d, i, s, ns;
 
+	if(c->wait && o->op != Oarg){
+		loaded(c);
+		c->wait = 0;
+	}
 	d = Vtemp + o->d;
 	switch(o->op){
+	case Oarg:	/* past the last, a load gives 0 */
+		byconst(c, 3, c->tmp, Vtemp + o->s[0].n, o->n/4);
+		convert(c, Cftoint, c->tmp);
+		bufload(c, Ldword, d, c->tmp, Sparam, o->n%4*4);
+		c->wait = 1;
+		break;
 	case Oin:
 		for(i = 0; i < 2; i++)		/* v_interp_p1_f32, _p2_ */
 			w1(c, 0xC8000000 | d<<18 | i<<16 | o->n/4<<10 | o->n%4<<8 | i);
@@ -275,8 +370,10 @@ gcnprog(Progscalar *s, u32int *k, int max, int *nv, int *kil)
 	Sop *o;
 	int i;
 
+	memset(&c, 0, sizeof c);
 	c.k = k;
 	c.tmp = Vtemp + s->nreg;
+	c.spare = Sdesc;
 	*nv = c.tmp + 4;
 	*kil = 0;
 	if(*nv > 256)
@@ -307,6 +404,70 @@ gcnprog(Progscalar *s, u32int *k, int max, int *nv, int *kil)
 	return c.k - k;
 }
 
+/* the same of p's vertex part */
+int
+gcnvprog(Memprog *p, Progscalar *s, u32int *k, int max, int *nv)
+{
+	Gc c;
+	Sop *o, *e;
+	int i, v, reg[4*(1+Maxpassed)];
+
+	memset(&c, 0, sizeof c);
+	c.p = p;
+	c.k = k;
+	c.tmp = Vtemp + s->nreg;
+	c.spare = Sspare;
+	*nv = c.tmp + 4 + s->nout;
+	if(*nv > 256 || s->nout > nelem(reg))
+		return 0;
+	sload(&c, 3, Svert, Stab, 0);
+	sload(&c, 2, Splace, Stab, 8);
+	for(i = 0; i < Nfast && i < s->nuni; i += 16)
+		sload(&c, 4, Sfast+i, Suniforms, i);
+	w1(&c, 0x4A000000 | 0<<17 | 0<<9 | Sbase);	/* v_add_i32 v0 */
+	loaded(&c);
+	e = s->o + s->n;
+	for(o = s->o; o < e && o->op == Oin; o++)
+		field1(&c, Vtemp + o->d, o->n);
+	loaded(&c);
+	for(o = s->o; o < e && o->op == Oin; o++)
+		field2(&c, Vtemp + o->d, o->n);
+	for(; o < e; o++){
+		if(c.k + 32 > k + max)
+			return 0;
+		operation(&c, o);
+	}
+	if(c.wait)
+		loaded(&c);
+	if(c.k + 8*s->nout + 32 > k + max)
+		return 0;
+	for(i = 0; i < s->nout; i++){
+		reg[i] = c.tmp+4+i;
+		if(s->out[i].file == Snone)
+			vmov(&c, reg[i], Szero);
+		else if(i > 3 && s->out[i].file == Sreg && !s->out[i].neg)
+			reg[i] = Vtemp + s->out[i].n;
+		else
+			move(&c, s->out[i], 4+i);
+	}
+	/*
+	 * The position is in pixels, times w. The clipper keeps what is
+	 * within w either way: x + a*w, y + b*w, both divided by Vscale.
+	 */
+	for(i = 0; i < 2; i++){
+		v = reg[i];
+		vop3(&c, Vmad, v, 0, Splace+i, Sv + reg[3], Sv + v);
+		vop3(&c, Vmul, v, 0, Splace+2, Sv + v, 0);
+	}
+	for(i = 0; i < s->nout; i += 4){	/* exp pos0, done; then exp param0 and on */
+		w1(&c, 0xF8000000 | (i == 0)<<11 | (i == 0 ? 12 : 32+i/4-1)<<4 | 0xF);
+		w1(&c, (u32int)reg[i+3]<<24 | reg[i+2]<<16 | reg[i+1]<<8 | reg[i]);
+	}
+	loaded(&c);
+	w1(&c, 0xBF810000);
+	return c.k - k;
+}
+
 /* the vertex shader that passes n fours on, into k; returns its words */
 int
 gcnpassvs(int n, u32int *k)
@@ -314,6 +475,7 @@ gcnpassvs(int n, u32int *k)
 	Gc c;
 	int i, v;
 
+	memset(&c, 0, sizeof c);
 	c.k = k;
 	for(i = 0; i <= n; i++){	/* buffer_load_dwordx4 v[4+4i:7+4i], v0, s[0:3], 0 idxen */
 		w1(&c, 0xE0382000 | 16*i);

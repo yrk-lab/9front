@@ -19,6 +19,7 @@
 #include "gcn.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
+extern int (*gpuverts)(Memtriparam*, Rectangle, Point);
 extern int (*gpudraw)(Memdrawparam*);
 extern int gpuleft(char*);
 extern int hwaccel;
@@ -304,6 +305,12 @@ gcngo(Memtriparam *p, Rectangle r, Point zoff)
 	return pg.init < 0 && othertri != nil ? othertri(p, r, zoff) : 0;
 }
 
+static int
+gcnverts(Memtriparam *p, Rectangle r, Point zoff)
+{
+	return hwaccel && gcntri(p, r, zoff);
+}
+
 /* not with a Lock held, as the console draws: see igfxtri's may2d */
 static int
 gcn2d(Memdrawparam *par)
@@ -336,6 +343,7 @@ gcnpclink(void)
 		return;
 	othertri = gputri;
 	gputri = gcngo;
+	gpuverts = gcnverts;
 	otherdraw = gpudraw;
 	gpudraw = gcn2d;
 	gpushow = gcnshow;

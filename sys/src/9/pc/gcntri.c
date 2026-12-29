@@ -32,9 +32,12 @@ enum {
 	Tabsz	= 256,		/* a call's descriptors and constants, before its vertices */
 	Ptabsz	= 2048,		/* and a program's: */
 	Maxsrc	= 16,
-	Maxpass	= 15,
+	Maxpass	= Maxpassed,
+	Vtabsz	= 64 + Maxuni*4,	/* and its vertex part's, but for all the args */
+	Vmid	= 2048,		/* that draws the pixels from -Vscale to Vscale around it */
+	Vscale	= 4096,
 	Far	= 1<<24,	/* where a program's u, v end */
-	Nkern	= 32,		/* shaders kept */
+	Nkern	= 64,		/* shaders kept */
 	Kernsz	= 32*1024,
 	Codesz	= 64*1024 + Nkern*Kernsz,
 	Passvs	= 32*1024,	/* the vertex shaders that pass 0, 1... fours on, */
@@ -53,6 +56,7 @@ enum {
 	Krows	= 0,
 	Kmips,			/* the levels of a Memmips */
 	Kdepth,
+	Kbytes,			/* a buffer's rows, one after another */
 
 	/* a shader: where the colour is from, and to drop 0 or not */
 	Sflat	= 0,
@@ -63,12 +67,13 @@ enum {
 	Nshader	= 8,
 };
 
-/* the shader of a program's pixel part (gcnprog.c), at Kernsz times its place */
+/* the shader of a part of a program (gcnprog.c), at Kernsz times its place */
 typedef struct Kern Kern;
 struct Kern
 {
-	u32int	*w;	/* the words of the instructions it is of; nil: none */
+	u32int	*w;	/* the words of the fields and instructions it is of; nil: none */
 	int	nw;
+	int	part;	/* 0 vertex, 1 pixel */
 	int	npass, nsrc, narg, nkonst;
 	Progscalar	*s;
 	int	nv;	/* vector registers */
@@ -510,6 +515,10 @@ getimg(Memimage *m, int kind, int left, Memmips *mm)
 		v->h = Dy(m->r)+7 & ~7;
 		v->pitch = w*v->bpp;
 		v->size = v->pitch*v->h;
+		break;
+	case Kbytes:
+		v->pitch = Dx(m->r)*v->bpp;
+		v->size = v->pitch*Dy(m->r);
 		break;
 	case Kmips:
 		v->mips = mm;
@@ -1012,6 +1021,12 @@ struct Call
 	} t[Maxsrc];
 	Kern	*kern;		/* a program's, and its uniforms */
 	u32int	uni[Maxuni];
+	Kern	*vert;		/* its vertex part's, if the card runs that, and that one's */
+	u32int	vuni[Maxuni];
+	float	place[3];	/* what moves the position, and 1/Vscale */
+	uvlong	va, ia;		/* the vertices and the indices, card addresses; ia 0: none */
+	ulong	nv;
+	Memprogtris	*vt;
 	float	k[14];		/* Pyuv's: what each colour takes of y, u, v and 1; u, v by those of y */
 };
 
@@ -1055,10 +1070,7 @@ common(void)
 		0x28a6c, 2,		/* VGT_GS_OUT_PRIM_TYPE: triangles */
 		0x286e8, 0,		/* SPI_TMPRING_SIZE */
 		0x28be4, 0<<3 | 2<<1 | 1,	/* PA_SU_VTX_CNTL: 1/16, centres at half */
-		0x28818, 3<<8,		/* PA_CL_VTE_CNTL: x y z as they are, w is 1/w */
-		0x28810, 1<<24 | 1<<16,	/* PA_CL_CLIP_CNTL: none */
 		0x2881c, 0,		/* PA_CL_VS_OUT_CNTL */
-		0x28814, 2<<8 | 2<<5,	/* PA_SU_SC_MODE_CNTL */
 		0x28230, 0xaaaaaaaa,	/* PA_SC_EDGERULE: top and left */
 		0x28234, 0,		/* PA_SU_HARDWARE_SCREEN_OFFSET */
 		0x28be8, 0x3f800000,	/* guard band */
@@ -1220,22 +1232,24 @@ kernplace(Kern *kn)
 	return gc.base + gt.code + 64*1024 + (kn - gt.kern)*Kernsz;
 }
 
-/* the shader for p's pixel part, in card memory, or nil */
+/* the shader for a part of p, in card memory, or nil */
 static Kern*
-getkern(Memprog *p)
+getkern(Memprog *p, int part)
 {
 	Kern *kn, *o;
 	Progscalar *s;
 	u32int *k;
-	int n;
+	int n, nf;
 
-	n = Pins*p->npix;
+	n = Pins*(part == 0 ? p->nvert : p->npix);
+	nf = part == 0 ? p->n[Hfield] : 0;
 	o = gt.kern;
 	for(kn = gt.kern; kn < gt.kern+Nkern; kn++){
-		if(kn->placed && kn->nw == n
+		if(kn->placed && kn->part == part && kn->nw == nf+n
 		&& kn->npass == p->npass && kn->nsrc == p->nsrc
 		&& kn->narg == p->narg && kn->nkonst == p->n[Hconst]
-		&& memcmp(kn->w, p->ins[1], n*sizeof(u32int)) == 0){
+		&& memcmp(kn->w, p->field, nf*sizeof(u32int)) == 0
+		&& memcmp(kn->w+nf, p->ins[part], n*sizeof(u32int)) == 0){
 			kn->used = ++gt.tick;
 			return kn;
 		}
@@ -1248,10 +1262,17 @@ getkern(Memprog *p)
 	free(kn->w);
 	free(kn->s);
 	memset(kn, 0, sizeof *kn);
-	s = _progscalar(p, 0, Maxuni);
+	kn->nw = nf+n;
+	s = part == 0 ? _progvscalar(p, Maxuni) : _progscalar(p, 0, Maxuni);
 	k = malloc(Kernsz);
-	kn->w = malloc(n*sizeof(u32int));
-	if(s == nil || k == nil || kn->w == nil || (n = gcnprog(s, k, (Kernsz-256)/4, &kn->nv, &kn->kil)) == 0){
+	kn->w = malloc(kn->nw*sizeof(u32int));
+	n = 0;
+	if(s != nil && k != nil && kn->w != nil)
+		if(part == 0)
+			n = gcnvprog(p, s, k, (Kernsz-256)/4, &kn->nv);
+		else
+			n = gcnprog(s, k, (Kernsz-256)/4, &kn->nv, &kn->kil);
+	if(n == 0){
 		free(s);
 		free(k);
 		free(kn->w);
@@ -1263,8 +1284,9 @@ getkern(Memprog *p)
 	free(k);
 	kn->s = s;
 	kn->placed = 1;
-	kn->nw = Pins*p->npix;
-	memmove(kn->w, p->ins[1], kn->nw*sizeof(u32int));
+	kn->part = part;
+	memmove(kn->w, p->field, nf*sizeof(u32int));
+	memmove(kn->w+nf, p->ins[part], (kn->nw-nf)*sizeof(u32int));
 	kn->npass = p->npass;
 	kn->nsrc = p->nsrc;
 	kn->narg = p->narg;
@@ -1273,21 +1295,49 @@ getkern(Memprog *p)
 	return kn;
 }
 
+/* what c's vertex part takes, into t: Vtabsz bytes, which are at a on the card, before the args */
+static void
+verttable(u32int *t, Call *c, uvlong a)
+{
+	enum { Words = 7<<12 | 4<<15 | 7<<9 | 6<<6 | 5<<3 | 4 };
+
+	t[0] = c->va;
+	t[1] = c->vt->p->vsize<<16 | c->va>>32 & 0xffff;
+	t[2] = c->nv;
+	t[3] = Words;
+	a += Vtabsz;
+	t[4] = a;
+	t[5] = 16<<16 | a>>32 & 0xffff;
+	t[6] = c->vt->p->narg/4;
+	t[7] = Words;
+	memmove(t+8, c->place, sizeof c->place);
+	t[11] = 0;
+	memmove(t+16, c->vuni, sizeof c->vuni);
+}
+
 /*
- * The n vertices at g drawn as c says: 0, or -1 if the engine stopped.
+ * The n vertices at g, or those c->vt names, drawn as c says: 0, or -1
+ * if the engine stopped.
  */
 static int
 drawv(Call *c, float *g, int n)
 {
-	static u32int tab[Ptabsz/4];
+	static u32int tab[(Ptabsz+Vtabsz)/4];
 	uvlong a, v;
-	int i, o[4], kill, tabsz, vsize, np;
-	Kern *kn;
+	int i, o[4], kill, tabsz, vsize, rest, np;
+	Kern *kn, *vk;
 
 	kn = c->kern;
 	tabsz = kn != nil ? Ptabsz : Tabsz;
 	vsize = c->m.nf*sizeof(float);
-	if((a = slotroom(tabsz + n*vsize)) == 0 || room(Drawroom) < 0)
+	vk = c->vert;
+	if(vk != nil){		/* its args are where the vertices would be */
+		g = (float*)c->vt->arg;
+		rest = c->vt->p->narg*sizeof(float);
+		tabsz += Vtabsz;
+	}else
+		rest = n*vsize;
+	if((a = slotroom(tabsz + rest)) == 0 || room(Drawroom) < 0)
 		return -1;
 	memset(tab, 0, tabsz);
 	for(i = 0; i < c->nt; i++)
@@ -1297,8 +1347,11 @@ drawv(Call *c, float *g, int n)
 	else
 		for(i = 0; i < nelem(c->k); i++)
 			tab[36+i] = fu(c->k[i]);
+	if(vk != nil)
+		verttable(tab + Ptabsz/4, c, gc.base + a+Ptabsz);
 	gcvwrite(a, tab, tabsz);
-	gcvwrite(a+tabsz, g, n*vsize);
+	if(rest > 0)
+		gcvwrite(a+tabsz, g, rest);
 
 	openjob();
 	if(!gt.set)
@@ -1349,6 +1402,24 @@ drawv(Call *c, float *g, int n)
 	}
 	ctx(0x2880c, kill<<6 | 1<<4);	/* DB_SHADER_CONTROL: test before the shader, and write after a kill */
 
+	/* PA_CL_CLIP_CNTL, PA_SU_SC_MODE_CNTL, PA_CL_VTE_CNTL */
+	if(vk != nil){
+		ctx(0x28810, 1<<24 | 1<<19);	/* clipped, z from 0 */
+		i = c->mode & Cullmask;
+		ctx(0x28814, 2<<8 | 2<<5 | ((c->mode & Gcw) != 0)<<2 | (i == Noback)<<1 | (i == Nofront)<<0);
+		ctx(0x28818, 1<<10 | 0x3f);	/* divided by w, and moved: */
+		ctx(0x2843c, fu(Vscale));	/* PA_CL_VPORT_XSCALE, _XOFFSET, _YSCALE... */
+		ctx(0x28440, fu(Vmid));
+		ctx(0x28444, fu(Vscale));
+		ctx(0x28448, fu(Vmid));
+		ctx(0x2844c, fu(4294967296.0*c->m.zs));
+		ctx(0x28450, fu(c->m.zb));
+	}else{
+		ctx(0x28810, 1<<24 | 1<<16);	/* not clipped, */
+		ctx(0x28814, 2<<8 | 2<<5);
+		ctx(0x28818, 3<<8);		/* x y z as they are, w is 1/w */
+	}
+
 	/*
 	 * SPI_VS_OUT_CONFIG and SPI_PS_IN_CONTROL: the parameters passed on.
 	 * SPI_PS_INPUT_ENA, _ADDR: centres in perspective, and linear for c.
@@ -1365,15 +1436,28 @@ drawv(Call *c, float *g, int n)
 		v += Passvs + np*Passvssz;
 		i = 4 + 4*(1+np);
 	}
+	if(vk != nil){
+		v = kernplace(vk);
+		i = vk->nv+3 & ~3;
+	}
 	sh(0xb120, v>>8);		/* SPI_SHADER_PGM_LO_VS, _HI, _RSRC1, _RSRC2 */
 	sh(0xb124, v>>40);
-	sh(0xb128, 1<<21 | 0xc0<<12 | 0<<6 | i/4-1);	/* i vector, 8 scalar registers */
-	sh(0xb12c, 4<<1);		/* 4 words of ours */
-	v = a + tabsz;
-	sh(0xb130, v);			/* the vertex buffer */
-	sh(0xb134, vsize<<16 | v>>32 & 0xffff);
-	sh(0xb138, n);
-	sh(0xb13c, 7<<12 | 4<<15 | 7<<9 | 6<<6 | 5<<3 | 4);
+	sh(0xb128, 1<<21 | 0xc0<<12 | (vk != nil ? 11 : 0)<<6 | i/4-1);	/* i vector, 8 or 96 scalar registers */
+	sh(0xb12c, (vk != nil ? 5 : 4)<<1);	/* words of ours */
+	if(vk != nil){
+		v = a + Ptabsz;
+		sh(0xb130, v);
+		sh(0xb134, v>>32);
+		sh(0xb138, v+64);
+		sh(0xb13c, v+64>>32);
+		sh(0xb140, c->ia != 0 ? c->vt->base : c->vt->base + c->vt->first);
+	}else{
+		v = a + tabsz;
+		sh(0xb130, v);		/* the vertex buffer */
+		sh(0xb134, vsize<<16 | v>>32 & 0xffff);
+		sh(0xb138, n);
+		sh(0xb13c, 7<<12 | 4<<15 | 7<<9 | 6<<6 | 5<<3 | 4);
+	}
 	v = gc.base + gt.code + gt.shoff[c->shader + (kill ? Skill : 0)];
 	if(kn != nil)
 		v = kernplace(kn);
@@ -1391,9 +1475,21 @@ drawv(Call *c, float *g, int n)
 		sh(0xb038, v);
 		sh(0xb03c, v>>32);
 	}
-	gcemit(PKT(Pdrawauto, 2));
-	gcemit(n);
-	gcemit(2);
+	if(vk != nil && c->ia != 0){
+		v = c->ia + 2*(uvlong)c->vt->first;
+		gcemit(PKT(Pindextype, 1));
+		gcemit(0);			/* of 16 bits */
+		gcemit(PKT(Pdrawindex, 5));
+		gcemit(n);
+		gcemit(v);
+		gcemit(v>>32);
+		gcemit(n);
+		gcemit(0);
+	}else{
+		gcemit(PKT(Pdrawauto, 2));
+		gcemit(n);
+		gcemit(2);
+	}
 	return 0;
 }
 
@@ -1454,6 +1550,13 @@ drawcall(Call *c, Memtriparam *p, Img **v, int nv)
 		c->m.zs = 1.0/256/16777215;
 		c->m.zb = -0.5/16777215;
 	}
+	if(c->vert != nil){
+		if(bring(v, nv) < 0 || drawv(c, nil, c->vt->n) < 0)
+			return -1;
+		c->vert->seq = c->kern->seq = thisjob();
+		n = c->vt->n;
+		goto done;
+	}
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
 		n += tri(&c->m, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil,
@@ -1474,7 +1577,8 @@ drawcall(Call *c, Memtriparam *p, Img **v, int nv)
 		if(c->kern != nil)
 			c->kern->seq = thisjob();
 	}
-	for(i = 1; i < nv; i++)
+done:
+	for(i = c->vert == nil; i < nv; i++)
 		if(v[i] != nil)
 			use(v[i]);
 	gckick();
@@ -1510,12 +1614,39 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memmips **mip)
 		c->t[i].wrapu = (m->flags & Frepl) != 0 && !(c->t[i].how & Gclampu);
 		c->t[i].wrapv = (m->flags & Frepl) != 0 && !(c->t[i].how & Gclampv);
 	}
-	if((c->kern = getkern(p->code)) == nil)
+	if((c->kern = getkern(p->code, 1)) == nil)
 		return gpuleft("program");
 	for(i = 0; i < c->kern->s->nuni; i++)
 		c->uni[i] = _progunival(p->code, c->kern->s, i, s, p->arg);
 	c->m.prog = 1;
 	c->m.npass = p->code->npass;
+	return 1;
+}
+
+/* and the shader for the vertex part of p's */
+static int
+setvert(Call *c, Memtriparam *p)
+{
+	Memprogtris *t;
+	uvlong n;
+	int i;
+
+	t = p->verts;
+	if(t->p->vtex)
+		return gpuleft("program");
+	n = (uvlong)t->nv*t->p->vsize;
+	if(t->vb == nil || t->i != nil && t->ib == nil || n >= 1<<30 || t->n > 1<<30
+	|| t->p->vsize >= 1<<14 || Ptabsz + Vtabsz + t->p->narg*4 > Slotsz)
+		return gpuleft("size");
+	for(i = 0; i < t->p->n[Hfield]; i++)
+		if((t->p->field[i] & 0xFFFF) + 16 > 1<<12)	/* what a load can reach */
+			return gpuleft("program");
+	if((c->vert = getkern(t->p, 0)) == nil)
+		return gpuleft("program");
+	c->vt = t;
+	c->nv = t->nv;
+	for(i = 0; i < c->vert->s->nuni; i++)
+		c->vuni[i] = _progunival(t->p, c->vert->s, i, nil, t->arg);
 	return 1;
 }
 
@@ -1530,7 +1661,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	Memimage *dst, *zb, *src, *im[Maxsrc];
 	Memmips *mm, *mip[Maxsrc];
 	Memprog *code;
-	Img *v[2+Maxsrc], *t;
+	Img *v[4+Maxsrc], *t;
 	Rectangle b;
 	int i, n, plain, nim, left, kind, o[4];
 
@@ -1538,6 +1669,8 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	zb = p->zbuf;
 	src = p->src;
 	code = p->code;
+	if(p->verts != nil && code == nil)
+		return gpuleft("program");
 	if(dst->flags&Fbuf || src != nil && code == nil && src->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
 	if(dst->depth != 32 || !byteorder(dst->chan, o))
@@ -1628,7 +1761,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if(!start())
 		return gpuleft("engine");
-	if(code != nil && !setcode(&c, p, im, mip))
+	if(code != nil && !setcode(&c, p, im, mip) || p->verts != nil && !setvert(&c, p))
 		return 0;
 	gpuleft("memory");	/* unless it says otherwise */
 
@@ -1691,6 +1824,21 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 		c.t[i].wrapu = p->prog != Pyuv && c.m.t[i].wrapu;
 		c.t[i].wrapv = p->prog != Pyuv && c.m.t[i].wrapv;
 	}
+	if(p->verts != nil){
+		if((t = getimg(p->verts->vb, Kbytes, 0, nil)) == nil)
+			goto no;
+		v[2+nim] = t;
+		c.va = gc.base + t->a;
+		if(p->verts->i != nil){
+			if((t = getimg(p->verts->ib, Kbytes, 0, nil)) == nil)
+				goto no;
+			v[3+nim] = t;
+			c.ia = gc.base + t->a;
+		}
+		c.place[0] = p->o.x - c.m.o.x - Vmid;
+		c.place[1] = p->o.y - c.m.o.y - Vmid;
+		c.place[2] = 1.0/Vscale;
+	}
 	c.dr = rectsubpt(r, c.m.o);
 	c.m.clip = insetrect(c.dr, -Margin);
 
@@ -1706,7 +1854,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 		if((p->v[i].c & 0xFF) != 0xFF)
 			c.opaque = 0;
 
-	n = drawcall(&c, p, v, 2+nim);
+	n = drawcall(&c, p, v, nelem(v));
 	if(n < 0)
 		goto no;
 	if(n > 0){

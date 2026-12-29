@@ -5,16 +5,17 @@
 #include "prog.h"
 
 /*
- * The pixel part of a program for a GPU whose instructions take one
- * number a pixel, not four: each of its instructions as one for each
+ * A part of a program for a GPU whose instructions take one number a
+ * pixel or vertex, not four: each of its instructions as one for each
  * part of the result, the result in a register of its own, from a pool
  * that starts at 0. There are no jumps, so a value is used up at the
  * last place that names it, and its register is free from there on.
  *
  * The changes made to it: a mov is only another name for what it
  * copies; what nothing uses is left out; dp3 and dp4 are mul and mad;
- * a passed-on value is brought in (Oin) where it is first used; and
- * u and v of a source are moved to its corner and divided by its size.
+ * a passed-on value is brought in (Oin) where it is first used, and the
+ * fields of a vertex before all else; and u and v of a source are moved
+ * to its corner and divided by its size.
  */
 
 enum
@@ -27,13 +28,15 @@ typedef struct Comp Comp;
 struct Comp
 {
 	Memprog	*p;
+	int	part;	/* 0 vertex, 1 pixel */
 	Progscalar	*s;
 	ulong	swap;
 	int	max;	/* room in s->o, */
 	int	maxuni;	/* and in s->uni */
 	int	nval;
 	Sarg	*temp;	/* what each part of a temp is now */
-	Sarg	*in;	/* and of a passed-on value; file Snone before it is used */
+	Sarg	*in;	/* and of a passed-on value or a field; file Snone before it is used */
+	Sarg	addr[4];
 	int	*reg;	/* a value's register, */
 	int	*last;	/* and the last operation that uses it */
 	int	fail;
@@ -112,6 +115,10 @@ operand(Comp *c, u32int w, int k)
 		a = c->in[i];
 		break;
 	case Rarg:
+		if(w & Orel){
+			a = op(c, Oarg, 1, &c->addr[SADDR(w)], 1, i);
+			break;
+		}
 		a = uniform(c, 4*p->nsrc + i);
 		break;
 	default:
@@ -203,12 +210,21 @@ instr(Comp *c, u32int *w)
 		break;
 	}
 	for(k=0; k<4; k++)
-		if(mask & 1<<k){
-			if(DFILE(w[0]) == Rout)
+		if(mask & 1<<k)
+			switch(DFILE(w[0])){
+			case Rpos:
 				c->s->out[k] = d[k];
-			else
+				break;
+			case Rout:
+				c->s->out[(c->part == 0 ? 4*(1+REG(w[0])) : 0) + k] = d[k];
+				break;
+			case Raddr:
+				c->addr[k] = op(c, Oflr, 1, &d[k], 1, 0);
+				break;
+			default:
 				c->temp[4*REG(w[0]) + k] = d[k];
-		}
+				break;
+			}
 }
 
 /* drop what nothing uses, and find where the rest is last used */
@@ -222,7 +238,7 @@ live(Comp *c)
 	s = c->s;
 	for(i=0; i<c->nval; i++)
 		c->last[i] = -1;
-	for(k=0; k<4; k++)
+	for(k=0; k<s->nout; k++)
 		if(s->out[k].file == Sreg)
 			c->last[s->out[k].n] = s->n;
 	for(i=s->n-1; i>=0; i--){
@@ -287,43 +303,53 @@ place(Comp *c)
 		*t++ = *o;
 	}
 	s->n = t - s->o;
-	for(k=0; k<4; k++)
+	for(k=0; k<s->nout; k++)
 		if(s->out[k].file == Sreg)
 			s->out[k].n = c->reg[s->out[k].n];
 }
 
-/*
- * Of the sources in swap, by bits, a sample comes with alpha first
- * and red last. Nil if there is no memory, or p uses more than maxuni
- * uniforms or Maxregs registers.
- */
-Progscalar*
-_progscalar(Memprog *p, ulong swap, int maxuni)
+static Progscalar*
+scalar(Memprog *p, int part, ulong swap, int maxuni)
 {
 	Comp c;
 	Progscalar *s;
 	u32int *w;
-	int i, max;
+	int i, j, k, n, nin, nout, max;
 
-	max = 4*p->npass;	/* Oin's; and what the others make */
-	w = p->ins[1];
-	for(i=0; i<p->npix; i++, w+=Pins)
+	n = part == 0 ? p->nvert : p->npix;
+	nin = 4*(part == 0 ? p->n[Hfield] : p->npass);
+	nout = part == 0 ? 4*(1+p->n[Hpass]) : 4;
+	max = nin;	/* Oin's; and what the others make */
+	w = p->ins[part];
+	for(i=0; i<n; i++, w+=Pins){
 		max += OP(w[0]) == Otex || OP(w[0]) == Otxl ? 5 : 4;
+		if(DFILE(w[0]) == Raddr)
+			max += 4;
+		for(j=1; j<=_opinfo[OP(w[0])].nsrc; j++)
+			if(w[j] & Orel)
+				max += 4;
+	}
 	memset(&c, 0, sizeof c);
 	c.p = p;
+	c.part = part;
 	c.swap = swap;
 	c.max = max;
 	c.maxuni = maxuni;
-	s = mallocz(sizeof *s + max*sizeof(Sop) + maxuni*sizeof(ushort), 1);
-	c.temp = mallocz((ulong)(p->ntemp[1] + p->npass)*4*sizeof(Sarg), 1);
+	s = mallocz(sizeof *s + max*sizeof(Sop) + nout*sizeof(Sarg) + maxuni*sizeof(ushort), 1);
+	c.temp = mallocz(((ulong)p->ntemp[part]*4 + nin)*sizeof(Sarg)+1, 1);
 	if(s == nil || c.temp == nil)
 		goto no;
 	s->o = (Sop*)(s+1);
-	s->uni = (ushort*)(s->o + max);
+	s->nout = nout;
+	s->out = (Sarg*)(s->o + max);
+	s->uni = (ushort*)(s->out + nout);
 	c.s = s;
-	c.in = c.temp + 4*p->ntemp[1];
-	w = p->ins[1];
-	for(i=0; i<p->npix; i++, w+=Pins)
+	c.in = c.temp + 4*p->ntemp[part];
+	w = p->ins[part];
+	if(part == 0)		/* those not used are dropped with the rest */
+		for(k=0; k<nin; k++)
+			c.in[k] = op(&c, Oin, 1, nil, 0, k);
+	for(i=0; i<n; i++, w+=Pins)
 		instr(&c, w);
 	if(c.fail)
 		goto no;
@@ -343,6 +369,24 @@ no:
 	free(c.temp);
 	free(c.reg);
 	return nil;
+}
+
+/*
+ * The pixel part. Of the sources in swap, by bits, a sample comes with
+ * alpha first and red last. Nil if there is no memory, or p uses more
+ * than maxuni uniforms or Maxregs registers.
+ */
+Progscalar*
+_progscalar(Memprog *p, ulong swap, int maxuni)
+{
+	return scalar(p, 1, swap, maxuni);
+}
+
+/* the vertex part; out is the position, then what it passes on */
+Progscalar*
+_progvscalar(Memprog *p, int maxuni)
+{
+	return scalar(p, 0, 0, maxuni);
 }
 
 /* what the operations take uniform i from: those of source j are add[2], 1/size[2] */

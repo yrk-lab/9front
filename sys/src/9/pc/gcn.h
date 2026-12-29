@@ -188,7 +188,9 @@ enum {
 	Pnop		= 0x10,
 	Psetbase	= 0x11,
 	Pclearstate	= 0x12,
+	Pdrawindex	= 0x27,
 	Pctxcontrol	= 0x28,
+	Pindextype	= 0x2a,
 	Pdrawauto	= 0x2d,
 	Pninst		= 0x2f,
 	Pwrite		= 0x37,
@@ -293,6 +295,9 @@ void	gcnidle(void);
 enum {
 	Gdesc		= 12,		/* words for a texture and its sampler */
 	Maxuni		= 256,		/* what a load can reach */
+	Vtable		= 12,		/* words for a vertex part: vertices, args, and its place */
+	Maxpassed	= 15,		/* a program's passed-on values, in fours */
 };
 int	gcnprog(struct Progscalar*, u32int*, int, int*, int*);
+int	gcnvprog(struct Memprog*, struct Progscalar*, u32int*, int, int*);
 int	gcnpassvs(int, u32int*);
