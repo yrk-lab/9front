@@ -85,6 +85,7 @@ enum
 	Fxrgb,
 	Fargb,
 	Fplane,	/* a video plane, sampled to 8.16 */
+	Fdepth,	/* a depth buffer, for a pixel part */
 
 	Ntex	= 3,	/* sources of a built-in program */
 
@@ -360,6 +361,10 @@ pixfmt(Memimage *i)
 		return Fxrgb;
 	case ARGB32:
 		return Fargb;
+	case Z16:
+	case Z24X8:
+	case ZAUTO:
+		return Fdepth;
 	}
 	return Fgen;
 }
@@ -429,6 +434,24 @@ putrgba(Memimage *i, Point p, u32int v)
 	}
 }
 
+/* a depth buffer's bits, and what is in them at p */
+static int
+depthbits(Memimage *i)
+{
+	return i->chan == Z24X8 ? 24 : i->depth;
+}
+
+static u32int
+depthat(Memimage *i, Point p)
+{
+	uchar *b;
+
+	b = byteaddr(i, p);
+	if(i->depth == 16)
+		return b[0] | b[1]<<8;
+	return getle(b) >> 32-depthbits(i);
+}
+
 /*
  * The texel at sp + (x, y), as draw does it (§5.3): the point must
  * lie in clipr; a replicated src repeats src->r over the plane, any
@@ -485,6 +508,8 @@ texel(Tex *t, vlong x, vlong y)
 		return 0;
 	if(t->sfmt == Fplane)
 		return *byteaddr(s, Pt(x, y));
+	if(t->sfmt == Fdepth)
+		return depthat(s, Pt(x, y));
 	return getrgba(s, t->sfmt, Pt(x, y));
 }
 
@@ -1307,6 +1332,12 @@ progtex(void *a, int i, u32int *u, u32int *v, u32int (*d)[W], int n)
 			if(k != tx->level)
 				setlevel(tx, k);
 		}
+		if(tx->sfmt == Fdepth){
+			d[0][l] = texel(tx, fu[l]>>16, fv[l]>>16);
+			d[1][l] = d[2][l] = 0;
+			d[3][l] = 255<<16;
+			continue;
+		}
 		sample(tx, fu[l], fv[l], s);
 		d[0][l] = s[0];
 		d[1][l] = s[1];
@@ -1314,7 +1345,10 @@ progtex(void *a, int i, u32int *u, u32int *v, u32int (*d)[W], int n)
 		d[3][l] = s[3];
 	}
 	for(k=0; k<4; k++)
-		_progunit(d[k], d[k], n);
+		if(k == 0 && tx->sfmt == Fdepth)
+			_progdepth(d[0], d[0], depthbits(tx->src), n);
+		else
+			_progunit(d[k], d[k], n);
 }
 
 /* the weights of v1 and v2 at the next n pixels of l */
@@ -2105,8 +2139,8 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt, int far)
 	/* every texel u, v can reach from sp */
 	reach = Rect(sp.x-far-1, sp.y-far-1, sp.x+far+1, sp.y+far+1);
 	t->sall = rectinrect(reach, s->clipr);
-	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && pow2(Dx(s->r)) && pow2(Dy(s->r));
-	t->sfast = t->sfmt != Fgen && (t->smask || !(s->flags&Frepl));
+	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && t->sfmt != Fdepth && pow2(Dx(s->r)) && pow2(Dy(s->r));
+	t->sfast = t->sfmt != Fgen && t->sfmt != Fdepth && (t->smask || !(s->flags&Frepl));
 	/* an edge that goes on is src->r's: k below must be all of it */
 	if((t->how&(Gclampu|Gclampv)) && !rectinrect(s->r, s->clipr))
 		t->sfast = 0;
@@ -2200,7 +2234,7 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	ulong fcr;
 	int i, bad;
 
-	if(par->src != nil && par->src->flags&Fbuf || par->dst->flags&Fbuf)
+	if(par->src != nil && par->src->flags&Fbuf && par->code == nil || par->dst->flags&Fbuf)
 		return;
 	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
 		return;

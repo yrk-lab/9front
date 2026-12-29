@@ -171,3 +171,4 @@ extern void	_progfix(vlong*, u32int*, int, int);
 extern void	_progfloat(u32int*, vlong*, int);
 extern void	_proglerp(u32int*, u32int*, u32int*, u32int*, int);
 extern void	_progunit(u32int*, u32int*, int);
+extern void	_progdepth(u32int*, u32int*, int, int);

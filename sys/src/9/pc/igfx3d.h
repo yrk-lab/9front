@@ -77,6 +77,8 @@ enum {
 	B8G8R8X8	= 0x0E9,
 	R8G8B8X8	= 0x0EB,
 	L8	= 0x146,
+	R16	= 0x10A,	/* depths: 16 bits, or 24 below 8 more; the rest 0, 0, 1 */
+	R24X8	= 0x0D9,
 	R32G32F	= 0x085,
 };
 
@@ -218,6 +220,7 @@ struct Csrc
 	int	how;		/* Gsmooth, Gclampu, Gclampv */
 	int	wrapu, wrapv;
 	int	lod;		/* its levels past the first (Gmip) */
+	int	tiled;		/* a depth buffer, Y major */
 };
 
 /* the shader of a program's pixel part (igfxprog.c) */

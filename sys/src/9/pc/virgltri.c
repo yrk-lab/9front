@@ -59,7 +59,7 @@ struct Vimg
 	int	gen;
 	int	surf;
 	int	view;
-	int	viewna;	/* view's alpha is one */
+	int	viewkind;	/* Talpha, Tnoalpha or Tdepth */
 	int	mip;	/* of a Memmips' image: its levels as a texture, */
 	int	mipview;
 	int	mipold;	/* not yet copied there */
@@ -695,6 +695,28 @@ depthfmt(ulong chan, int *bpp)
 	return 0;
 }
 
+/* what a program reads: colours with alpha or without, or depth */
+enum
+{
+	Tnone,
+	Talpha,
+	Tnoalpha,
+	Tdepth,
+};
+
+static int
+texkind(ulong chan, int *fmt, int *bpp)
+{
+	int alpha;
+
+	*bpp = 4;
+	if((*fmt = colorfmt(chan, &alpha)) != 0)
+		return alpha ? Talpha : Tnoalpha;
+	if((*fmt = depthfmt(chan, bpp)) != 0)
+		return Tdepth;
+	return Tnone;
+}
+
 static int
 empty(Rectangle r)
 {
@@ -972,8 +994,14 @@ surface(Vimg *v)
 }
 
 static int
-mkview(int res, int fmt, int noalpha, int levels)
+mkview(int res, int fmt, int kind, int levels)
 {
+	/* where red, green, blue and alpha come from; 4 is zero, 5 is one */
+	static int from[] = {
+	[Talpha]	0 | 1<<3 | 2<<6 | 3<<9,
+	[Tnoalpha]	0 | 1<<3 | 2<<6 | 5<<9,
+	[Tdepth]	0 | 4<<3 | 4<<6 | 5<<9,
+	};
 	int h;
 
 	h = ++vg.handle;
@@ -983,20 +1011,20 @@ mkview(int res, int fmt, int noalpha, int levels)
 	cmd(fmt);
 	cmd(0);
 	cmd(levels<<8);	/* from 0 to the last */
-	cmd(0 | 1<<3 | 2<<6 | (noalpha ? 5 : 3)<<9);
+	cmd(from[kind]);
 	return h;
 }
 
 static int
-view(Vimg *v, int noalpha)
+view(Vimg *v, int kind)
 {
-	if(v->view && v->viewna != noalpha){
+	if(v->view && v->viewkind != kind){
 		destroy(VOsview, v->view);
 		v->view = 0;
 	}
 	if(v->view == 0){
-		v->view = mkview(v->res, v->fmt, noalpha, 0);
-		v->viewna = noalpha;
+		v->view = mkview(v->res, v->fmt, kind, 0);
+		v->viewkind = kind;
 	}
 	return v->view;
 }
@@ -1941,21 +1969,23 @@ levels(Vimg *v, Memmips *m)
 
 /*
  * Whether the host's sampler reads s as protocol §5.3 says, for u, v
- * in r. Its border is transparent, which only texels with alpha can be.
+ * in r. Its border is transparent, which only texels with alpha can be;
+ * around a depth buffer, x is 0.
  */
 static int
 cansample(Vsrc *s, Rectangle r)
 {
 	Memimage *i;
-	int alpha, edges;
+	int fmt, bpp, kind, edges;
 
 	i = s->i;
-	if(i->flags&Fbuf || colorfmt(s->mip != nil ? s->mip->i->chan : i->chan, &alpha) == 0)
+	kind = texkind(s->mip != nil ? s->mip->i->chan : i->chan, &fmt, &bpp);
+	if(kind == Tnone)
 		return 0;
 	edges = (s->how & (Gclampu|Gclampv)) == (Gclampu|Gclampv);
 	if(edges || (i->flags & Frepl) == 0)
 		r = i->r;
-	if(!edges && (i->flags & Frepl) == 0 && !alpha)
+	if(!edges && (i->flags & Frepl) == 0 && kind == Tnoalpha)
 		return 0;
 	return s->mip != nil || rectinrect(r, i->clipr);
 }
@@ -1975,17 +2005,17 @@ setsources(Vsrc *s, int ns, Memprog *code, u32int *arg)
 	Vsrc *t;
 	u32int h[Maxsrc];
 	Rectangle r;
-	int i, n, alpha;
+	int i, n, fmt, bpp, kind;
 
 	if(ns > 0){
 		for(i=0; i<ns; i++){
 			t = &s[i];
-			colorfmt(t->mip != nil ? t->mip->i->chan : t->i->chan, &alpha);
+			kind = texkind(t->mip != nil ? t->mip->i->chan : t->i->chan, &fmt, &bpp);
 			if(t->mip == nil)
-				h[i] = view(t->v, !alpha);
+				h[i] = view(t->v, kind);
 			else{
 				if(t->v->mipview == 0)
-					t->v->mipview = mkview(t->v->mip, t->v->fmt, !alpha, t->mip->n);
+					t->v->mipview = mkview(t->v->mip, t->v->fmt, kind, t->mip->n);
 				h[i] = t->v->mipview;
 			}
 		}
@@ -2048,7 +2078,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	Map m;
 	Point org;
 	ulong mips;
-	int i, n, cf, zf, alpha, zbpp, zfunc, zw, surf, ns, fs;
+	int i, n, f, cf, zf, alpha, zbpp, zfunc, zw, surf, ns, fs;
 
 	dst = p->dst;
 	zb = p->zbuf;
@@ -2107,14 +2137,17 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	ct = getimg(dst, cf, VBrender|VBsampler, 4);
 	zt = nil;
 	if(zb != nil)
-		zt = getimg(zb, zf, VBdepth, zbpp);
+		zt = getimg(zb, zf, VBdepth|VBsampler, zbpp);
 	if(ct == nil || gpuuse(ct) < 0 || (zb != nil && (zt == nil || gpuuse(zt) < 0)))
 		goto no;
 	for(i=0; i<ns; i++){
 		dst = s[i].mip != nil ? s[i].mip->i : s[i].i;
 		if(vgscreen(dst->data->bdata, &n) != 0)
 			goto no;	/* not sampled: see hostcopy */
-		s[i].v = getimg(dst, colorfmt(dst->chan, &n), VBrender|VBsampler, 4);
+		if(texkind(dst->chan, &f, &n) == Tdepth)
+			s[i].v = getimg(dst, f, VBdepth|VBsampler, n);
+		else
+			s[i].v = getimg(dst, f, VBrender|VBsampler, n);
 		if(s[i].v == nil || gpuuse(s[i].v) < 0)
 			goto no;
 		if(s[i].mip != nil && levels(s[i].v, s[i].mip) < 0)
@@ -2237,7 +2270,7 @@ loadtaps(Memyuvparam *p, Rectangle r)
 		if(vg.taps <= 0)
 			return -1;
 		vg.tapw = w;
-		vg.tapview = mkview(vg.taps, VFr32g32b32a32, 0, 0);
+		vg.tapview = mkview(vg.taps, VFr32g32b32a32, Talpha, 0);
 	}
 	t = malloc(2*w*sizeof t[0]);
 	if(t == nil)
@@ -2267,7 +2300,7 @@ plane(Memimage *m)
 	v = getimg(m, VFr8, VBsampler, 1);
 	if(v == nil || gpuuse(v) < 0)
 		return nil;
-	view(v, 0);
+	view(v, Talpha);
 	return v;
 }
 

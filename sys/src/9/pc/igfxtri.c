@@ -1901,13 +1901,17 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
 	swap = 0;
 	for(i = 0; i < c->ns; i++){
 		m = im[i];
-		if((c->s[i].fmt = texfmt(tex[i]->chan, sw)) < 0)
+		sw[0] = 0;
+		if(m->flags & Fbuf){
+			c->s[i].fmt = m->depth == 16 ? R16 : R24X8;
+			c->s[i].tiled = 1;
+		}else if((c->s[i].fmt = texfmt(tex[i]->chan, sw)) < 0)
 			return gpuleft("src");
 		if(sw[0] != 0)
 			swap |= 1<<i;
-		/* past an edge, a surface without alpha answers alpha 1, not 0 */
+		/* past an edge, a surface without alpha answers alpha 1, not 0; a depth's is 1 */
 		if((c->s[i].how & (Gclampu|Gclampv)) != (Gclampu|Gclampv)
-		&& ((m->flags & Frepl) == 0 && (m->flags & Falpha) == 0
+		&& ((m->flags & Frepl) == 0 && (m->flags & (Falpha|Fbuf)) == 0
 			|| (m->flags & Frepl) != 0 && tex[i] == m && !rectinrect(Rect(-Far, -Far, Far, Far), m->clipr)))
 			return gpuleft("src");
 		if(tex[i] == m && !rectinrect(m->r, m->clipr))
@@ -1926,6 +1930,22 @@ setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
 	return 1;
 }
 
+/* where the GPU has zb's copy z, with what memdraw drew in it; ~0 if it can't */
+static ulong
+zuse(Memimage *zb, Zcopy *z)
+{
+	ulong ga;
+
+	ga = gaddr(&z->m, z->t, z->size);
+	if(ga != ~0 && z->state == Zcpu){
+		if(hwwait(zb->data->hw) < 0)
+			return ~0;
+		zupload(zb, z);
+		z->state = Zsame;
+	}
+	return ga;
+}
+
 /*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
@@ -1937,7 +1957,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	Memimage *dst, *zb, *src, *im[Maxsrc], *tex[Maxsrc];	/* tex: im, or all its levels */
 	Memmips *mip[Maxsrc];
 	Memprog *code;
-	Zcopy *z;
+	Zcopy *z, *sz;
 	Hw *hd, *hs[Maxsrc];
 	float *g;
 	ulong ga;
@@ -1965,7 +1985,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		mip[i] = p->more[i-1].mip;
 	}
 	for(i = 0; i < nim; i++)
-		if(im[i]->data == dst->data || im[i]->flags & Fbuf)
+		if(im[i]->data == dst->data || im[i]->flags & Fbuf && code == nil)
 			return gpuleft("src");
 	if(!rectclip(&r, p->r))
 		return 1;
@@ -2117,6 +2137,15 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	for(i = 0; i < c.ns; i++){
 		if((hs[i] = gethw(tex[i]->data)) == nil)
 			return 0;
+		if(c.s[i].tiled){
+			if((sz = getz(tex[i])) == nil)
+				return gpuleft("src");
+			if((c.s[i].ga = zuse(tex[i], sz)) == ~0)
+				return 0;
+			c.gm[2+i] = sz->m;
+			c.s[i].pitch = sz->pitch;
+			continue;
+		}
 		ga = gaddr(&hs[i]->tex, byteaddr(tex[i], tex[i]->r.min),
 			(ulong)(Dy(tex[i]->r)-1)*tex[i]->width*sizeof(ulong) + (Dx(tex[i]->r)*tex[i]->depth+7)/8);
 		if(ga == ~0)
@@ -2127,16 +2156,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.s[i].ga = ga;
 	}
 	if(z != nil){
-		c.zga = gaddr(&z->m, z->t, z->size);
-		if(c.zga == ~0)
+		if((c.zga = zuse(zb, z)) == ~0)
 			return 0;
 		c.gm[1] = z->m;
-		if(z->state == Zcpu){
-			if(hwwait(zb->data->hw) < 0)
-				return 0;
-			zupload(zb, z);
-			z->state = Zsame;
-		}
 	}
 
 	/* the vertices, clipped where they leave the guard band */

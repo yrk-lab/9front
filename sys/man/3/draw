@@ -1145,7 +1145,11 @@ except reads, writes and
 which copies one to another of the same channel
 under
 .B S
-with an opaque mask.
+with an opaque mask, and
+.BR G ,
+where a program with a pixel part can have one other than
+.I zid
+as a source, neither smooth nor with mipmaps.
 .HP
 .B U
 .IR progid [4]

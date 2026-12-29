@@ -286,6 +286,8 @@ setstate(Call *c)
 		t = &c->s[i];
 		s[1+i] = Ssrc + i*Srcsz;
 		surface(gpage(State + Ssrc + i*Srcsz), t->fmt, t->ga, t->w, t->h, t->pitch, t->lod);
+		if(t->tiled)
+			*(u32int*)gpage(State + Ssrc + i*Srcsz) |= 3<<12;	/* Y major */
 		sampler(gpage(State + Ssamp + i*0x10), t->how, t->wrapu, t->wrapv, t->lod);
 	}
 	s = gpage(State + Sccvp);

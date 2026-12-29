@@ -107,3 +107,13 @@ _progunit(u32int *d, u32int *a, int n)
 	for(; n>0; n--)
 		*d++ = _fldiv(_flflt(*a++, 0), one);
 }
+
+void
+_progdepth(u32int *d, u32int *a, int bits, int n)
+{
+	u32int one;
+
+	one = _flflt((1LL<<bits) - 1, 0);
+	for(; n>0; n--)
+		*d++ = _fldiv(_flflt(*a++, 0), one);
+}

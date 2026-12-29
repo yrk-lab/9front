@@ -1997,10 +1997,16 @@ checkdepth(Memimage *dst, Memimage *zb, Rectangle area)
 		error(Ebaddepth);
 }
 
+static int
+iszbuf(Memimage *i)
+{
+	return isbuf(i) && (i->chan == Z16 || i->chan == Z24X8 || i->chan == ZAUTO);
+}
+
 static void
 checkzbuf(Memimage *zb)
 {
-	if(zb != nil && (!isbuf(zb) || zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != ZAUTO))
+	if(zb != nil && !iszbuf(zb))
 		error(Ebaddepth);
 }
 
@@ -3969,10 +3975,17 @@ drawtrismesg(Client *client, uchar *a, int n)
 	for(i=0; i<ns; i++)
 		if((src[i].how&~Ghowmask) != 0 || par.prog == Pyuv && (src[i].how&Gmip) != 0)
 			error("bad source mode");
-	for(i=0; i<ns; i++)
-		nobuf(par.dst, src[i].i);
-	if(ns == 0)
-		nobuf(par.dst, par.dst);
+	nobuf(par.dst, par.dst);
+	for(i=0; i<ns; i++){
+		if(!isbuf(src[i].i))
+			continue;
+		/* a pixel part may read a depth buffer that it does not draw with */
+		if(code == nil || code->npix == 0 || !iszbuf(src[i].i)
+		|| par.zbuf != nil && par.zbuf->data == src[i].i->data)
+			error(Emisbuf);
+		if((src[i].how&(Gsmooth|Gmip)) != 0)
+			error("bad source mode");
+	}
 	par.mode = mode;
 	if(ns > 0){
 		par.src = src[0].i;

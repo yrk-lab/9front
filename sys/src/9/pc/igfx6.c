@@ -217,14 +217,16 @@ rtwrite(u32int *k, int esize, int mlen, int kil)
 		| (esize == 3 ? 4 : 0)<<8);
 }
 
-/* RENDER_SURFACE_STATE of a linear texture of one level */
+/* RENDER_SURFACE_STATE of a texture */
 static void
-texsurf(u32int *s, int fmt, ulong ga, int w, int h, int pitch, int lod)
+texsurf(u32int *s, Csrc *t)
 {
-	s[0] = 1<<29 | fmt<<18;		/* SURFTYPE_2D */
-	s[1] = ga;
-	s[2] = (h-1)<<19 | (w-1)<<6 | lod<<2;	/* the levels lie as mip.c puts them */
-	s[3] = (pitch-1)<<3;
+	s[0] = 1<<29 | t->fmt<<18;		/* SURFTYPE_2D */
+	s[1] = t->ga;
+	s[2] = (t->h-1)<<19 | (t->w-1)<<6 | t->lod<<2;	/* the levels lie as mip.c puts them */
+	s[3] = (t->pitch-1)<<3;
+	if(t->tiled)
+		s[3] |= 1<<1 | 1<<0;	/* tiled, Y major */
 }
 
 /* SAMPLER_STATE, lod levels past the first: wrap, or §5.3's 0 outside, or the edge */
@@ -269,7 +271,7 @@ setstate(Call *c)
 	for(i = 0; i < c->ns; i++){	/* the others: the sources */
 		t = &c->s[i];
 		s[1+i] = Ssrc + i*Srcsz;
-		texsurf(gpage(State + Ssrc + i*Srcsz), t->fmt, t->ga, t->w, t->h, t->pitch, t->lod);
+		texsurf(gpage(State + Ssrc + i*Srcsz), t);
 		sampler(gpage(State + Ssamp + i*0x10), t->how, t->wrapu, t->wrapv, t->lod);
 	}
 	s = gpage(State + Sccvp);

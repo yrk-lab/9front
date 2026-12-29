@@ -166,3 +166,16 @@ _progunit(u32int *dw, u32int *a, int n)
 	for(; n>0; n--)
 		*d++ = (int)*a++ / one;
 }
+
+/* a depth of so many bits as 0 to 1 */
+void
+_progdepth(u32int *dw, u32int *a, int bits, int n)
+{
+	float *d;
+	double one;
+
+	d = (float*)dw;
+	one = (1LL<<bits) - 1;
+	for(; n>0; n--)
+		*d++ = (vlong)*a++ / one;
+}
