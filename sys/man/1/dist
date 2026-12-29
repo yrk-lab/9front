@@ -152,9 +152,11 @@ A face is the image
 .B face
 (see
 .IR image (6)),
-48 pixels square, beside
+square, beside
 .BR source ,
 or else the program's first letter.
+It is scaled to the monitor's dpi, 48 pixels at 112 and
+twice that in place of a picture; 192 is enough for all.
 In a dark theme an image
 .B face.dark
 takes its place if there is one, and in a light theme

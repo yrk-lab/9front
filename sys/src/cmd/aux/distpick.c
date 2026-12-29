@@ -25,12 +25,8 @@ enum
 {
 	Nsearch	= 64,
 	Ncolour	= 8,
-	Pad	= 4,
-	Facesize	= 48,
 	Scrollwid	= 12,
 	Detaillines	= 11,
-	Ringrad	= 8,		/* the outline of the current program: its corners */
-	Ringwid	= 2,
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
 	Stack	= 32*1024,
@@ -52,7 +48,8 @@ struct Prog
 	char	*state;		/* as dist/ls says; "" when not installed */
 	char	*doing;		/* what waits or runs for it, or nil */
 	char	*said;		/* by the last command */
-	Image	*face;
+	Image	*face;		/* as it came, of any size */
+	Image	*icon;		/* that in the size of the wall's */
 	Rectangle	r;	/* on the wall, when shown */
 	int	shown;
 };
@@ -131,7 +128,8 @@ Channel	*jobs;			/* Job*, to the runner */
 Channel	*done;			/* Job*, from it */
 
 Image	*facecol[Ncolour];
-Font	*bigfont;
+Font	*bigfont;		/* for the letter of one without a face */
+Font	*hugefont;		/* and twice as big */
 Rectangle	barr;
 Rectangle	scrollr;
 Rectangle	wallr;
@@ -140,7 +138,10 @@ Rectangle	picturer;		/* in detailr; empty if there is no room */
 Image	*picture;		/* what is there */
 Prog	*pictured;		/* the program it is of */
 Image	*ring;			/* the outline of the current program, a mask */
+int	pad;			/* these follow the dpi */
 int	facesize;
+int	ringrad;		/* the corners of the ring */
+int	ringwid;
 int	cellw;
 int	cellh;
 int	ncol;
@@ -300,6 +301,18 @@ isdark(void)
 	return c[0]+c[1]+c[2] < 3*128;
 }
 
+/* they are made again as they are drawn */
+void
+freeicons(void)
+{
+	int i;
+
+	for(i = 0; i < nprog; i++){
+		freeimage(progs[i]->icon);
+		progs[i]->icon = nil;
+	}
+}
+
 /* the faces for the theme, or the one for both */
 void
 readfaces(void)
@@ -316,6 +329,7 @@ readfaces(void)
 		if(p->face == nil)
 			p->face = readpicture(p->name, "face");
 	}
+	freeicons();
 }
 
 void
@@ -738,7 +752,7 @@ showframe(void)
 	r = detailr;
 	r.min.x = picturer.max.x;
 	draw(screen, r, colour(DBack), nil, ZP);
-	r = insetrect(detailr, Pad);
+	r = insetrect(detailr, pad);
 	r.min.x = picturer.max.x + Scrollwid;
 	frinit(&frame, r, font, screen, nil);
 	n = ndetail - origin;
@@ -888,13 +902,13 @@ makering(void)
 	double a;
 	int x, y, dx, dy;
 
-	dx = cellw - Pad;
-	dy = cellh - Pad;
+	dx = cellw - pad;
+	dy = cellh - pad;
 	buf = emalloc(dx*dy);
 	for(y = 0; y < dy; y++)
 		for(x = 0; x < dx; x++){
-			a = inside(x, y, dx, dy, Ringrad);
-			a -= inside(x-Ringwid, y-Ringwid, dx-2*Ringwid, dy-2*Ringwid, Ringrad-Ringwid);
+			a = inside(x, y, dx, dy, ringrad);
+			a -= inside(x-ringwid, y-ringwid, dx-2*ringwid, dy-2*ringwid, ringrad-ringwid);
 			buf[y*dx + x] = 255*a;
 		}
 	r = Rect(0, 0, dx, dy);
@@ -910,34 +924,51 @@ makering(void)
  * drawing
  */
 
+Font*
+letterfont(char *name, char *other)
+{
+	Font *f;
+
+	f = openfont(display, name);
+	if(f == nil)
+		f = openfont(display, other);
+	if(f == nil)
+		f = font;
+	return f;
+}
+
 void
 layout(void)
 {
 	Rectangle r;
 	int i, w, lineht;
 
-	facesize = scalesize(display, Facesize);
-	if(bigfont == nil){
-		bigfont = openfont(display, "/mnt/font/Go-Bold/24a/font");
-		if(bigfont == nil)
-			bigfont = openfont(display, "/lib/font/bit/lucidasans/boldunicode.13.font");
-		if(bigfont == nil)
-			bigfont = font;
+	pad = scalesize(display, 4);
+	ringrad = scalesize(display, 8);
+	ringwid = scalesize(display, 2);
+	i = scalesize(display, 48);
+	if(i != facesize){
+		facesize = i;
+		freeicons();
 	}
+	if(bigfont == nil)
+		bigfont = letterfont("/mnt/font/Go-Bold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+	if(hugefont == nil)
+		hugefont = letterfont("/mnt/font/Go-Bold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	for(i = 0; i < Ncolour; i++)
 		if(facecol[i] == nil)
 			facecol[i] = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, colours[i]);
 
 	r = screen->r;
-	lineht = font->height + 2*Pad;
+	lineht = font->height + 2*pad;
 	barr = r;
 	barr.max.y = barr.min.y + lineht;
 	detailr = r;
-	detailr.min.y = r.max.y - Detaillines*font->height - 2*Pad;
+	detailr.min.y = r.max.y - Detaillines*font->height - 2*pad;
 	if(detailr.min.y < r.min.y + Dy(r)/2)
 		detailr.min.y = r.min.y + Dy(r)/2;
 	/* 16 by 10, and no more than half of the width */
-	picturer = insetrect(detailr, Pad);
+	picturer = insetrect(detailr, pad);
 	picturer.min.y++;
 	w = Dy(picturer)*16/10;
 	if(w > Dx(detailr)/2)
@@ -958,9 +989,9 @@ layout(void)
 	wallr.max.x = r.max.x;
 
 	cellw = 12*stringwidth(font, "0");
-	if(cellw < facesize + 2*Pad)
-		cellw = facesize + 2*Pad;
-	cellh = facesize + 2*font->height + 5*Pad;
+	if(cellw < facesize + 2*pad)
+		cellw = facesize + 2*pad;
+	cellh = facesize + 2*font->height + 5*pad;
 	ncol = Dx(wallr)/cellw;
 	if(ncol < 1)
 		ncol = 1;
@@ -991,32 +1022,8 @@ centre(Image *dst, Rectangle r, int y, Font *f, Image *col, char *s)
 	replclipr(dst, 0, dst->r);
 }
 
-void
-drawface(Image *dst, Prog *p, Rectangle r)
-{
-	Rectangle inner;
-	char letter[UTFmax+1], *s;
-	Rune c;
-	ulong hash;
-
-	if(p->face != nil){
-		inner = rectaddpt(p->face->r, subpt(r.min, p->face->r.min));
-		inner = rectaddpt(inner, Pt((Dx(r)-Dx(inner))/2, (Dy(r)-Dy(inner))/2));
-		rectclip(&inner, r);
-		draw(dst, inner, p->face, nil, p->face->r.min);
-		return;
-	}
-	hash = 0;
-	for(s = p->name; *s != 0; s++)
-		hash = hash*31 + (uchar)*s;
-	draw(dst, r, facecol[hash%Ncolour], nil, ZP);
-	chartorune(&c, p->name);
-	letter[runetochar(letter, &c)] = 0;
-	centre(dst, r, r.min.y + (Dy(r)-bigfont->height)/2, bigfont, display->white, letter);
-}
-
 /*
- * pictures
+ * icons and pictures
  */
 
 /*
@@ -1073,10 +1080,9 @@ scaled(Image *i, int dx, int dy, double blur)
 	if(w < 1 || h < 1 || dx < 1 || dy < 1)
 		return nil;
 	r = Rect(0, 0, w, h);
-	t = allocimage(display, r, XRGB32, 0, DBlack);
+	t = allocimage(display, r, RGBA32, 0, DTransparent);
 	if(t == nil)
 		return nil;
-	draw(t, r, colour(DBack), nil, ZP);
 	draw(t, r, i, nil, i->r.min);
 	src = emalloc(4*w*h);
 	unloadimage(t, r, src, 4*w*h);
@@ -1090,7 +1096,7 @@ scaled(Image *i, int dx, int dy, double blur)
 	free(half);
 
 	r = Rect(0, 0, dx, dy);
-	t = allocimage(display, r, XRGB32, 0, DNofill);
+	t = allocimage(display, r, RGBA32, 0, DNofill);
 	if(t != nil)
 		loadimage(t, r, dst, 4*dx*dy);
 	free(dst);
@@ -1112,7 +1118,59 @@ fitted(Image *i, int dx, int dy)
 	return scaled(i, dx, dy, 1);
 }
 
-/* in place of a picture: the icon on a blurred part of itself */
+/* what stands for a program without a face: its first letter */
+void
+drawletter(Image *dst, Prog *p, Rectangle r)
+{
+	char letter[UTFmax+1], *s;
+	Rune c;
+	Font *f;
+	ulong hash;
+
+	hash = 0;
+	for(s = p->name; *s != 0; s++)
+		hash = hash*31 + (uchar)*s;
+	draw(dst, r, facecol[hash%Ncolour], nil, ZP);
+	chartorune(&c, p->name);
+	letter[runetochar(letter, &c)] = 0;
+	f = Dx(r) > facesize? hugefont: bigfont;
+	centre(dst, r, r.min.y + (Dy(r)-f->height)/2, f, display->white, letter);
+}
+
+/* i in the middle of r */
+void
+drawmiddle(Image *dst, Rectangle r, Image *i)
+{
+	Point p;
+
+	if(i == nil)
+		return;
+	p = Pt((Dx(r)-Dx(i->r))/2, (Dy(r)-Dy(i->r))/2);
+	draw(dst, rectaddpt(i->r, addpt(r.min, p)), i, nil, ZP);
+}
+
+/* p's face as large as r, which is most often a place on the wall */
+void
+drawface(Image *dst, Prog *p, Rectangle r)
+{
+	Image *i;
+
+	if(p->face == nil){
+		drawletter(dst, p, r);
+		return;
+	}
+	if(Dx(r) == facesize){
+		if(p->icon == nil)
+			p->icon = fitted(p->face, facesize, facesize);
+		drawmiddle(dst, r, p->icon);
+		return;
+	}
+	i = fitted(p->face, Dx(r), Dy(r));
+	drawmiddle(dst, r, i);
+	freeimage(i);
+}
+
+/* in place of a picture: the icon, twice as big, on a blurred part of itself */
 Image*
 iconpicture(Prog *p, int dx, int dy)
 {
@@ -1146,7 +1204,11 @@ iconpicture(Prog *p, int dx, int dy)
 	if(tint != nil)
 		draw(back, back->r, colour(DBack), tint, ZP);
 	freeimage(tint);
-	r = rectaddpt(r, Pt((dx-facesize)/2, (dy-facesize)/2));
+	w = 2*facesize;
+	if(w > dy*3/4)
+		w = dy*3/4;
+	r.min = Pt((dx-w)/2, (dy-w)/2);
+	r.max = addpt(r.min, Pt(w, w));
 	drawface(back, p, r);
 	return back;
 }
@@ -1190,12 +1252,12 @@ drawprog(Prog *p)
 
 	draw(screen, p->r, colour(DBack), nil, ZP);
 	if(p == current)
-		draw(screen, insetrect(p->r, Pad/2), colour(DFocus), ring, ZP);
+		draw(screen, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
 	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
-	r.min.y = p->r.min.y + 2*Pad;
+	r.min.y = p->r.min.y + 2*pad;
 	r.max = addpt(r.min, Pt(facesize, facesize));
 	drawface(screen, p, r);
-	y = r.max.y + Pad;
+	y = r.max.y + pad;
 	centre(screen, p->r, y, font, colour(DText), p->name);
 
 	word = p->state;
@@ -1266,7 +1328,7 @@ drawquery(Rectangle r)
 	frinsert(&query, s, s+runestrlen(s), 0);
 	free(s);
 	if(search[0] == 0)
-		string(screen, addpt(query.r.min, Pt(Pad, 0)), colour(DTextdim), ZP, font, "type to search");
+		string(screen, addpt(query.r.min, Pt(pad, 0)), colour(DTextdim), ZP, font, "type to search");
 	frtick(&query, frptofchar(&query, query.p0), 0);
 	query.p0 = query.nchars;
 	query.p1 = query.p0;
@@ -1287,12 +1349,12 @@ drawbar(void)
 		snprint(buf, sizeof buf, "%d programs", nprog);
 	else
 		snprint(buf, sizeof buf, "%d of %d", nshown, nprog);
-	p.x = barr.max.x - Pad - stringwidth(font, buf);
-	p.y = barr.min.y + Pad;
+	p.x = barr.max.x - pad - stringwidth(font, buf);
+	p.y = barr.min.y + pad;
 	string(screen, p, colour(DTextdim), ZP, font, buf);
 
 	r.min = Pt(wallr.min.x, p.y);
-	r.max = Pt(p.x - Pad, p.y + font->height);
+	r.max = Pt(p.x - pad, p.y + font->height);
 	drawquery(r);
 	draw(screen, Rect(barr.min.x, barr.max.y-1, barr.max.x, barr.max.y), colour(DBorder), nil, ZP);
 }
