@@ -1669,19 +1669,23 @@ tcpincoming(Conv *s, Tcp *seg, uchar *src, uchar *dst, int version)
 	l = limboent(tpriv, src, seg->source, dst, seg->dest, version);
 	if((lp = *l) == nil)
 		return nil;
-	if(seg->seq != lp->irs+1 || seg->ack != lp->iss+1){
+
+	/* what came before may have been lost, or not taken */
+	if(!seq_in(seg->seq, lp->irs+1, lp->irs+1+QMAX) || seg->ack != lp->iss+1){
 		netlog(s->p->f, Logtcp, "tcpincoming s %lux/%lux a %lux %lux\n",
 			seg->seq, lp->irs+1, seg->ack, lp->iss+1);
 		return nil;
 	}
+
+	/*
+	 *  if too many calls wait to be accepted, leave this one in limbo:
+	 *  the other side sends again, or answers our next SYN ACK
+	 */
+	new = Fsnewcall(s, src, seg->source, dst, seg->dest, version);
+	if(new == nil)
+		return s;
 	tpriv->nlimbo--;
 	*l = lp->next;
-
-	new = Fsnewcall(s, src, seg->source, dst, seg->dest, version);
-	if(new == nil){
-		free(lp);
-		return nil;
-	}
 
 	memmove(new->ptcl, s->ptcl, sizeof(Tcpctl));
 	tcb = (Tcpctl*)new->ptcl;
@@ -1692,7 +1696,7 @@ tcpincoming(Conv *s, Tcp *seg, uchar *src, uchar *dst, int version)
 	tcb->katimer.arg = new;
 	tcb->katimer.state = TcptimerOFF;
 
-	tcb->rcv.nxt = tcb->rcv.ackptr = seg->seq;
+	tcb->rcv.nxt = tcb->rcv.ackptr = lp->irs+1;
 	tcb->rcv.wptr = tcb->rcv.wsnt = tcb->rcv.nxt;
 	tcb->rcv.wnd = 0;
 
@@ -1944,7 +1948,7 @@ tcpiput(Proto *tcp, Ipifc *ifc, Block *bp)
 	ushort length;
 	uchar source[IPaddrlen], dest[IPaddrlen];
 	Iphash *iph;
-	Conv *s;
+	Conv *s, *new;
 	Fs *f;
 	Tcppriv *tpriv;
 	char *reason;
@@ -2094,11 +2098,18 @@ reset:
 
 		/*
 		 *  if there's a matching call in limbo, tcpincoming will
-		 *  return it in state Established
+		 *  return it in state Established, or the listener
+		 *  when the call has to wait
 		 */
-		s = tcpincoming(s, &seg, source, dest, version);
-		if(s == nil)
+		new = tcpincoming(s, &seg, source, dest, version);
+		if(new == nil)
 			goto reset;
+		if(new == s){
+			qunlock(tcp);
+			freeblist(bp);
+			return;
+		}
+		s = new;
 	}
 
 	/* The rest of the input state machine is run with the control block
