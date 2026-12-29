@@ -1,3 +1,6 @@
-The first Quake, drawn with OpenGL: coloured lights, smooth
-textures and see-through water.  The levels come from the original
-game's files, which are not included.
+The first Quake, drawn with OpenGL through draw3d's triangles,
+with smooth textures and dynamic lights.  Play alone or over the
+network with other Quake games that speak protocol 15.  The levels
+come from the original game's files, which are not included: put
+pak0.pak from the shareware episode, or the full game's paks, in
+$home/lib/quake/id1.  Needs a kernel and libdraw with draw3d.
