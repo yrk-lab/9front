@@ -6,6 +6,8 @@
 
 extern Pool* imagmem;
 
+void	_fillnum(Memimage*, ulong);	/* num.c */
+
 /* perfect approximation to NTSC = .299r+.587g+.114b when 0 ≤ r,g,b < 256 */
 #define RGB2K(r,g,b)	((156763*(r)+307758*(g)+59769*(b))>>19)
 
@@ -2454,6 +2456,10 @@ memfillcolor(Memimage *i, ulong val)
 		return;
 	memsync(i, i->r, Mover);
 
+	if(isfloatchan(i->chan)){
+		_fillnum(i, val);
+		return;
+	}
 	if(i->flags&Fbuf){
 		/* stored raw: the low depth bits, replicated */
 		bits = val;

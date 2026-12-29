@@ -1837,7 +1837,7 @@ drawimage(Client *client, int id)
 	return d->image;
 }
 
-/* a buffer (depth) image, which draw refuses as a colour */
+/* a buffer (depth) image or one of floats, which draw refuses as a colour */
 static int
 isbuf(Memimage *i)
 {
@@ -3947,7 +3947,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 	Gverts g;
 	Stencil stencil;
 	ulong mode, ni;
-	int dstid, i, ns, w, len;
+	int dstid, i, ns, w, len, pixels;
 
 	if(n < Hdr)
 		error(Eshortdraw);
@@ -4003,15 +4003,19 @@ drawtrismesg(Client *client, uchar *a, int n)
 	for(i=0; i<ns; i++)
 		if((src[i].how&~Ghowmask) != 0 || par.prog == Pyuv && (src[i].how&Gmip) != 0)
 			error("bad source mode");
-	nobuf(par.dst, par.dst);
+	pixels = code != nil && code->npix > 0;
+	/* half floats need a pixel part to say what they are */
+	if(isbuf(par.dst) && (par.dst->chan != ABGR64 || !pixels))
+		error(Emisbuf);
 	for(i=0; i<ns; i++){
 		if(!isbuf(src[i].i))
 			continue;
-		/* a pixel part may read a depth buffer that it does not draw with */
-		if(code == nil || code->npix == 0 || !iszbuf(src[i].i)
-		|| par.zbuf != nil && par.zbuf->data == src[i].i->data)
+		if(!pixels || !iszbuf(src[i].i) && !isfloatchan(src[i].i->chan))
 			error(Emisbuf);
-		if((src[i].how&(Gsmooth|Gmip)) != 0)
+		/* it may read a depth buffer that it does not draw with */
+		if(par.zbuf != nil && par.zbuf->data == src[i].i->data)
+			error(Emisbuf);
+		if(src[i].i->chan != ABGR64 && (src[i].how&(Gsmooth|Gmip)) != 0)
 			error("bad source mode");
 	}
 	par.mode = mode;
@@ -4021,7 +4025,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 		par.more = src+1;
 		par.nmore = ns-1;
 	}
-	if(code != nil && code->npix > 0)
+	if(pixels)
 		par.code = code;
 	if(par.prog == Pyuv){
 		if(!memyuvok(src[0].i, src[1].i, src[2].i))

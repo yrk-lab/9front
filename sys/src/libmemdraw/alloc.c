@@ -127,7 +127,8 @@ allocmemimage(Rectangle r, ulong chan)
 		werrstr("bad channel descriptor %.8lux", chan);
 		return nil;
 	}
-	if(badrect(r)){
+	/* badrect's limits are for 32 bits a pixel */
+	if(badrect(r) || d > 32 && badrect(Rect(r.min.x*(d/32), r.min.y, r.max.x*(d/32), r.max.y))){
 		werrstr("bad rectangle %R", r);
 		return nil;
 	}
@@ -136,10 +137,10 @@ allocmemimage(Rectangle r, ulong chan)
 	 * images are not worth its time, nor the memory.
 	 */
 	w = wordsperline(r, d);
-	if(d == 32 && w > Padwidth)
+	if(d >= 32 && w > Padwidth)
 		w = (w+3) & ~3;
 	nw = w*Dy(r);
-	apart = d == 32 && w > Padwidth;
+	apart = d >= 32 && w > Padwidth;
 	if(apart)
 		nw = (nw + Align/sizeof(ulong)-1) & ~(ulong)(Align/sizeof(ulong)-1);
 	if(nw >= ((1UL<<31)-Hdr)/sizeof(ulong)){

@@ -171,6 +171,10 @@ enum {
 	ABGR32	= CHAN4(CAlpha, 8, CBlue, 8, CGreen, 8, CRed, 8),
 	XBGR32	= CHAN4(CIgnore, 8, CBlue, 8, CGreen, 8, CRed, 8),
 
+	/* floats, for 'G' with a program: half floats, and float32s, only a source */
+	ABGR64	= CHAN4(CAlpha, __WC(2), CBlue, __WC(2), CGreen, __WC(2), CRed, __WC(2)),
+	ABGR128	= CHAN4(CAlpha, __WC(4), CBlue, __WC(4), CGreen, __WC(4), CRed, __WC(4)),
+
 	/* depth buffers */
 	Z16	= CHAN1(CDepth, __WC(2)),
 	Z24X8	= CHAN2(CDepth, __WC(3), CIgnore, 8),
@@ -195,6 +199,7 @@ extern	int	chanbits(ulong);
 extern	int	chantodepth(ulong);
 extern	int	buftodepth(ulong);
 extern	int	isbufchan(ulong);
+extern	int	isfloatchan(ulong);
 
 /*
  * Colour roles of the theme, served by the window system as

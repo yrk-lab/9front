@@ -156,6 +156,24 @@ are images of channel
 as a string, whose pixels are plain bytes.
 They can be loaded, read, freed and named, but not drawn.
 .PP
+Images of channel
+.B ABGR64
+have a half float for each of red, green, blue and alpha, in that order,
+and those of
+.B ABGR128
+a float32.
+Colors can be above 1 there.
+Only
+.I drawtris
+uses them, with a program that has a pixel part:
+as sources, and to draw on an
+.BR ABGR64 .
+Otherwise they are like depth buffers;
+.I col
+fills them with its bytes made 0 to 1.
+.I Isfloatchan
+tells whether a channel is one of the two.
+.PP
 Colors are specified by 32-bit numbers comprising,
 from most to least significant byte,
 8-bit values for red, green, blue, and alpha.

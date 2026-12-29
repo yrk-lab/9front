@@ -17,3 +17,5 @@ int	_flless(u32int, u32int);
 int	_flfinite(u32int);
 vlong	_flfix(u32int, int);
 u32int	_flflt(vlong, int);
+ushort	_fltohalf(u32int);
+u32int	_flofhalf(ushort);

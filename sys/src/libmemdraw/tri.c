@@ -86,6 +86,8 @@ enum
 	Fargb,
 	Fplane,	/* a video plane, sampled to 8.16 */
 	Fdepth,	/* a depth buffer, for a pixel part */
+	Fnum16,	/* half floats, ABGR64, and */
+	Fnum32,	/* float32s, ABGR128 (num.c): pixels of other sizes than 4 bytes */
 
 	Ntex	= 3,	/* sources of a built-in program */
 
@@ -145,6 +147,7 @@ struct Tri
 	int	wsh;	/* their weights are stepped times 2^wsh */
 	int	block;	/* it runs on blocks of 2×2 pixels, for mipmaps, ddx and ddy */
 	uchar	run[W];	/* the pixels it runs on that are drawn */
+	Numbuf	*num;	/* if dst or a source has floats */
 
 	Vertex	*t[3];	/* clockwise on screen (y down) */
 	vlong	e[3];	/* edge functions at (x0, y0), e[i] opposite t[i] */
@@ -370,6 +373,10 @@ pixfmt(Memimage *i)
 	case ZAUTO:
 	case Z24S8:
 		return Fdepth;
+	case ABGR64:
+		return Fnum16;
+	case ABGR128:
+		return Fnum32;
 	}
 	return Fgen;
 }
@@ -559,6 +566,36 @@ texel(Tex *t, vlong x, vlong y)
 	return getrgba(s, t->sfmt, Pt(x, y));
 }
 
+/* where the texel of an image of floats is, by the same rules, or nil where it is 0 */
+static uchar*
+numaddr(Tex *t, vlong x, vlong y)
+{
+	Rectangle *r;
+	Point p;
+
+	x += t->sx;
+	y += t->sy;
+	if(t->how&Gclampu)
+		x = clamp(x, 0, t->sw);
+	if(t->how&Gclampv)
+		y = clamp(y, 0, t->sh);
+	if(!t->sall){
+		r = &t->src->clipr;
+		p = t->src->r.min;
+		if(x+p.x < r->min.x || x+p.x >= r->max.x || y+p.y < r->min.y || y+p.y >= r->max.y)
+			return nil;
+	}
+	if(t->smask){
+		x &= t->sw-1;
+		y &= t->sh-1;
+	}else if(t->swrap){
+		x = wrap(x, t->sw);
+		y = wrap(y, t->sh);
+	}else if((uvlong)x >= t->sw || (uvlong)y >= t->sh)
+		return nil;
+	return t->sbase + y*t->sstride + x*(t->src->depth/8);
+}
+
 /* bytes 0 and 2 of s, 32 bits apart */
 static uvlong
 lanes(u32int s)
@@ -621,6 +658,15 @@ scaled(vlong n, int k, int full, int part)
 	return fdiv(n*part, full);
 }
 
+/* u or v, 16.16 from the corner of an image with levels, in its current one */
+static vlong
+inlevel(Tex *t, vlong n, int full, int part)
+{
+	if(t->level == 0)
+		return n;
+	return scaled(n, t->level, full, part);
+}
+
 /*
  * The level for pixel (x, y), counted from (x0, y0): 0 while u, v
  * change by at most √2 to the next pixel, and one more for each
@@ -665,12 +711,8 @@ sample(Tex *t, vlong u, vlong v, u32int *wide)
 	if(t->sfmt == Fplane)
 		return planesample(t, u, v);
 	if(t->mip != nil){
-		u += t->mu;
-		v += t->mv;
-		if(t->level > 0){
-			u = scaled(u, t->level, Dx(t->mip->r), t->sw);
-			v = scaled(v, t->level, Dy(t->mip->r), t->sh);
-		}
+		u = inlevel(t, u + t->mu, Dx(t->mip->r), t->sw);
+		v = inlevel(t, v + t->mv, Dy(t->mip->r), t->sh);
 	}
 	if(!(t->how&Gsmooth)){
 		s0 = texel(t, u>>16, v>>16);
@@ -1364,18 +1406,59 @@ zlevel(u32int z, int n)
 	return k;
 }
 
+/*
+ * The texels that pixel l reads at (u, v) of an image of floats, to the
+ * num's x; how far it is between them goes to fx, fy.
+ */
+static void
+numtexels(Tri *t, Tex *tx, vlong u, vlong v, int l, vlong *fx, vlong *fy)
+{
+	Numbuf *b;
+	uchar *a;
+	vlong x, y;
+	int i, k, n;
+
+	b = t->num;
+	if(tx->mip != nil){
+		u = inlevel(tx, u + tx->mu, Dx(tx->mip->r), tx->sw);
+		v = inlevel(tx, v + tx->mv, Dy(tx->mip->r), tx->sh);
+	}
+	n = 1;
+	if(tx->how&Gsmooth){
+		u -= Frac/2;
+		v -= Frac/2;
+		fx[l] = u & (Frac-1);
+		fy[l] = v & (Frac-1);
+		n = 4;
+	}
+	for(i=0; i<n; i++){
+		/* one that weighs nothing may be infinite */
+		x = (u>>16) + (i&1 && fx[l] != 0);
+		y = (v>>16) + (i&2 && fy[l] != 0);
+		a = numaddr(tx, x, y);
+		if(a != nil)
+			_getnum(b->x[i], l, a, tx->src->depth);
+		else
+			for(k=0; k<4; k++)
+				b->x[i][k][l] = 0;
+	}
+}
+
 /* what tex and txl read of source i (Progtex) */
 void
 _progtex(void *a, int i, u32int *u, u32int *v, u32int *z, u32int (*d)[W], int n)
 {
 	Tri *t;
 	Tex *tx;
-	vlong *fu, *fv;
+	vlong *fu, *fv, *fx, *fy;
 	u32int s[4];
-	int k, l;
+	int k, l, num;
 
 	t = a;
 	tx = &t->tex[i];
+	num = tx->sfmt == Fnum16 || tx->sfmt == Fnum32;
+	fx = t->buf->val[0];
+	fy = t->buf->val[1];
 	fu = t->buf->fu;
 	fv = t->buf->fv;
 	progcoord(fu, u, n);
@@ -1384,12 +1467,17 @@ _progtex(void *a, int i, u32int *u, u32int *v, u32int *z, u32int (*d)[W], int n)
 		/* pixels not drawn can matter to their neighbours */
 		if(!t->run[l] && !t->block){
 			d[0][l] = d[1][l] = d[2][l] = d[3][l] = 0;
+			fx[l] = fy[l] = 0;
 			continue;
 		}
 		if(tx->mip != nil){
 			k = z != nil ? zlevel(z[l], tx->mip->n) : blocklevel(tx, fu, fv, l, n);
 			if(k != tx->level)
 				setlevel(tx, k);
+		}
+		if(num){
+			numtexels(t, tx, fu[l], fv[l], l, fx, fy);
+			continue;
 		}
 		if(tx->sfmt == Fdepth){
 			d[0][l] = texel(tx, fu[l]>>16, fv[l]>>16);
@@ -1402,6 +1490,14 @@ _progtex(void *a, int i, u32int *u, u32int *v, u32int *z, u32int (*d)[W], int n)
 		d[1][l] = s[1];
 		d[2][l] = s[2];
 		d[3][l] = s[3];
+	}
+	if(num){
+		if(tx->how&Gsmooth)
+			_lerpnum(t->num, d, fx, fy, n);
+		else
+			for(k=0; k<4; k++)
+				memmove(d[k], t->num->x[0][k], n*sizeof(u32int));
+		return;
 	}
 	for(k=0; k<4; k++)
 		if(k == 0 && tx->sfmt == Fdepth)
@@ -1491,6 +1587,12 @@ progpixels(Tri *t, vlong x, uchar *ok, u32int *frag, int n)
 			}
 		_progpixels(r, t->run, k);
 		for(j=0; j<4; j++){
+			if(t->dfmt == Fnum16){
+				for(i=0; i<m; i++)
+					if(t->run[i])
+						t->num->c[j][a+i] = r->pass[0][j][i];
+				continue;
+			}
 			_progop(Omul, s, r->pass[0][j], full, nil, m);
 			_progfix(f, s, 0, m);
 			for(i=0; i<m; i++)
@@ -1737,6 +1839,9 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 		if(t->regs != nil)
 			progpixels(t, x, ok, frag, n);
 
+		if(dfmt == Fnum16 && npass > 0)
+			_blendnum(t->num, op, dp, n);
+
 		/* the writes, colour and depth, in one loop: spans are often short */
 		if(npass > 0)
 		for(i=0; i<n; i++){
@@ -1752,7 +1857,9 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 				if(!t->buf->pass[i])
 					continue;
 			}
-			if(dp != nil){
+			if(dfmt == Fnum16)
+				memmove(dp+8*i, t->num->h+4*i, 8);
+			else if(dp != nil){
 				if(op == SoverD){
 					if((f&0xFF) != 0xFF)
 						f = over(f, fromfmt(dfmt, getle(dp+4*i)));
@@ -1775,7 +1882,7 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 			}
 		}
 		if(dp != nil)
-			dp += 4*n;
+			dp += (dfmt == Fnum16 ? 8 : 4)*n;
 		if(zp != nil)
 			zp += (z16 ? 2 : 4)*n;
 	}
@@ -2268,7 +2375,7 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt, int far)
 		t->mu = clamp(x, -(1<<17), (1<<17) + Dx(s->r)) << 16;
 		t->mv = clamp(y, -(1<<17), (1<<17) + Dy(s->r)) << 16;
 		t->sfmt = pixfmt(mip->i);
-		t->sfast = 1;
+		t->sfast = t->sall = 1;
 		t->sstride = mip->i->width*sizeof(u32int);
 		setlevel(t, 0);
 		return;
@@ -2276,6 +2383,17 @@ settex(Tex *t, Memimage *s, Memmips *mip, Point sp, ulong how, int fmt, int far)
 	/* every texel u, v can reach from sp */
 	reach = Rect(sp.x-far-1, sp.y-far-1, sp.x+far+1, sp.y+far+1);
 	t->sall = rectinrect(reach, s->clipr);
+	if(fmt == Fnum16 || fmt == Fnum32){	/* numaddr's */
+		t->sbase = byteaddr(s, s->r.min);
+		t->sstride = s->width*sizeof(u32int);
+		t->sw = Dx(s->r);
+		t->sh = Dy(s->r);
+		t->sx = sp.x - s->r.min.x;
+		t->sy = sp.y - s->r.min.y;
+		t->smask = (s->flags&Frepl) && pow2(t->sw) && pow2(t->sh);
+		t->swrap = (s->flags&Frepl) && !t->smask;
+		return;
+	}
 	t->smask = t->sall && (s->flags&Frepl) && t->sfmt != Fgen && t->sfmt != Fdepth && pow2(Dx(s->r)) && pow2(Dy(s->r));
 	t->sfast = t->sfmt != Fgen && t->sfmt != Fdepth && (t->smask || !(s->flags&Frepl));
 	/* an edge that goes on is src->r's: k below must be all of it */
@@ -2355,6 +2473,7 @@ freetri(Tri *t)
 	free(t->buf);
 	free(t->regs);
 	free(t->lerp);
+	free(t->num);
 	free(t);
 }
 
@@ -2362,7 +2481,7 @@ static Tri*
 alloctri(Memtriparam *par)
 {
 	Tri *t;
-	int n;
+	int i, n, num;
 
 	t = mallocz(sizeof *t, 1);
 	if(t == nil)
@@ -2370,7 +2489,12 @@ alloctri(Memtriparam *par)
 	t->buf = malloc(sizeof *t->buf);
 	n = 1+par->nmore;
 	t->tex = mallocz((n < Ntex ? Ntex : n)*sizeof(Tex), 1);
-	if(t->buf == nil || t->tex == nil){
+	num = par->dst->chan == ABGR64 || par->src != nil && isfloatchan(par->src->chan);
+	for(i=0; i<par->nmore; i++)
+		num |= isfloatchan(par->more[i].i->chan);
+	if(num)
+		t->num = malloc(sizeof *t->num);
+	if(t->buf == nil || t->tex == nil || num && t->num == nil){
 		freetri(t);
 		return nil;
 	}
@@ -2412,7 +2536,8 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	ulong fcr;
 	int i;
 
-	if(par->src != nil && par->src->flags&Fbuf && par->code == nil || par->dst->flags&Fbuf)
+	if(par->src != nil && par->src->flags&Fbuf && par->code == nil
+	|| par->dst->flags&Fbuf && (par->dst->chan != ABGR64 || par->code == nil))
 		return;
 	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
 		return;

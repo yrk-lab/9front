@@ -1174,6 +1174,16 @@ with an opaque mask, and
 where a program with a pixel part can have one other than
 .I zid
 as a source, neither smooth nor with mipmaps.
+The same holds for images of the channels
+.B ABGR64
+and
+.BR ABGR128 ,
+half floats and float32s, but that
+.BR G ,
+with such a program, can also draw on an
+.B ABGR64
+and read it smooth and with mipmaps.
+There colors are not held to 0 to 1.
 .HP
 .B U
 .IR progid [4]

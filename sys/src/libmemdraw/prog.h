@@ -128,6 +128,29 @@ extern void*	_progsources(Memtriparam*);
 extern void	_progsourcesfree(void*);
 extern Progtex	_progtex;
 
+/* num.c: images of floats, n of their pixels at a time */
+enum
+{
+	Nnum	= 64,
+};
+
+typedef struct Numbuf Numbuf;
+struct Numbuf
+{
+	u32int	c[4][Nnum];	/* the colours to draw, red first */
+	ushort	h[4*Nnum];	/* what dst's pixels become */
+	u32int	d[4][Nnum];
+	u32int	x[4][4][Nnum];	/* texels to read between */
+	u32int	fs[Nnum], fd[Nnum];
+	u32int	one[Nnum], neg[Nnum];
+	u32int	t[4][Nnum];
+};
+
+extern void	_getnum(u32int(*)[Nnum], int, uchar*, int);
+extern void	_blendnum(Numbuf*, int, uchar*, int);
+extern void	_lerpnum(Numbuf*, u32int(*)[W], vlong*, vlong*, int);
+extern int	_halvenum(Memimage*, Rectangle, Rectangle);
+
 /* progscalar.c: a part, one number a pixel or vertex at a time */
 typedef struct Sarg Sarg;
 typedef struct Sop Sop;

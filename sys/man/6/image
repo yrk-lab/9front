@@ -107,6 +107,11 @@ is 16 bits,
 24 and
 .B C
 32.
+A color of
+.B A
+or
+.B C
+is a floating-point number, a half float or a float32.
 The sum of the channel bits per pixel is the
 depth of the image, which must be either 
 a divisor or a multiple of eight.
@@ -118,6 +123,10 @@ or red, green, and blue channels.
 The exceptions are
 .BR u8 ,
 a buffer of plain bytes, which has no other channel,
+images of floats, which only programs draw,
+.B aAbAgArA
+and
+.BR aCbCgCrC ,
 and depth buffers:
 .BR zA ,
 .BR zBx8 ,

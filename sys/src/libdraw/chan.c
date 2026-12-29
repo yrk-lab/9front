@@ -17,16 +17,24 @@ chanbits(ulong c)
 	return n >= __WC(2) && n <= __WC(4) ? 8*(n&7) : 0;
 }
 
+/* colours of floats, which only programs draw */
+int
+isfloatchan(ulong c)
+{
+	return c == ABGR64 || c == ABGR128;
+}
+
 /* the types a descriptor uses, as a bit mask; 0 if it is malformed */
 static int
 chantypes(ulong c)
 {
-	int t;
+	int t, isfloat;
 
+	isfloat = isfloatchan(c);
 	for(t=0; c; c>>=8){
 		if(TYPE(c) >= NChan || chanbits(c) == 0)
 			return 0;
-		if(chanbits(c) > 8 && TYPE(c) != CDepth)
+		if(chanbits(c) > 8 && TYPE(c) != CDepth && !isfloat)
 			return 0;
 		t |= 1<<TYPE(c);
 	}
@@ -58,10 +66,11 @@ chandepth(ulong c)
 	return n;
 }
 
+/* what draw refuses, as it is no colour or one of floats */
 int
 isbufchan(ulong c)
 {
-	return (chantypes(c) >> CDepth) != 0;
+	return isfloatchan(c) || (chantypes(c) >> CDepth) != 0;
 }
 
 char*

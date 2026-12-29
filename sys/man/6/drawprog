@@ -209,6 +209,11 @@ message says,
 and gives four numbers from 0 to 1, premultiplied by alpha.
 A depth buffer gives its depth, 0 the nearest and 1 the farthest,
 then 0, 0 and 1.
+An image of floats
+.RB ( ABGR64
+or
+.BR ABGR128 )
+gives its numbers as they are.
 With mipmaps the level follows from where the neighbors
 in a block of 2\(mu2 pixels read.
 .B Txl
@@ -223,7 +228,9 @@ and
 .B ddy
 are the right pixel of the block less the left one,
 and the lower less the upper.
-The color, premultiplied as well, is held to 0 to 1.
+The color, premultiplied as well, is held to 0 to 1,
+except on an
+.BR ABGR64 .
 Only
 .B kil
 drops a pixel:

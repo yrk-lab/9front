@@ -333,3 +333,52 @@ _flflt(vlong m, int e)
 		return pack(Fsign, -m, e);
 	return pack(0, m, e);
 }
+
+/*
+ * the nearest half float to a, of two the even one: 11 bits, the last
+ * no less than 2^-24, and infinite from 65520 up
+ */
+ushort
+_fltohalf(u32int a)
+{
+	u32int s, m, r;
+	int e, n;
+
+	s = a>>16 & 0x8000;
+	a &= ~Fsign;
+	if(a > Finf)
+		return 0x7E00;
+	if(a >= 0x477FF000)
+		return s | 0x7C00;
+	e = EXP(a);
+	if(e < 102)
+		return s;
+	n = 13;		/* bits that go */
+	m = MANT(a);
+	if(e < 113)
+		n = 126 - e;
+	else
+		m += (u32int)(e-113)<<23;	/* a carry goes on into the exponent */
+	r = m & (1<<n)-1;
+	m >>= n;
+	if(r > 1<<(n-1) || r == 1<<(n-1) && (m&1))
+		m++;
+	return s | m;
+}
+
+/* the half float h */
+u32int
+_flofhalf(ushort h)
+{
+	u32int s, m;
+	int e;
+
+	s = (u32int)(h & 0x8000)<<16;
+	e = h>>10 & 31;
+	m = h & 0x3FF;
+	if(e == 31)
+		return m != 0 ? Fnan : s | Finf;
+	if(e == 0)
+		return s | _flflt(m, -24);
+	return s | (e+112)<<23 | m<<13;
+}

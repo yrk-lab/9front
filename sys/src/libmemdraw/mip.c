@@ -2,6 +2,7 @@
 #include <libc.h>
 #include <draw.h>
 #include <memdraw.h>
+#include "prog.h"
 
 /*
  * Mipmaps of an image that 'G' reads with Gmip (draw3d protocol.md
@@ -39,12 +40,15 @@ mean(u32int a, u32int b, u32int c, u32int d)
 	return lo>>2 & 0xFF00FF | (hi>>2 & 0xFF00FF) << 8;
 }
 
-/* level d from the one before it, s */
-static void
+/* level d from the one before it, s; -1 if there is no memory */
+static int
 halve(Memimage *m, Rectangle d, Rectangle s)
 {
 	u32int *p, *q, *o;
 	int x, y, w, dx, dy;
+
+	if(m->chan == ABGR64)
+		return _halvenum(m, d, s);
 
 	w = Dx(d);
 	dx = Dx(s) > 1;
@@ -59,6 +63,7 @@ halve(Memimage *m, Rectangle d, Rectangle s)
 			q += 2;
 		}
 	}
+	return 0;
 }
 
 /* where the levels of an image of r's size go; returns the whole */
@@ -112,7 +117,7 @@ mips(Memimage *i)
 	ulong chan;
 	int k;
 
-	chan = i->flags & Falpha ? RGBA32 : XRGB32;
+	chan = i->chan == ABGR64 ? ABGR64 : i->flags & Falpha ? RGBA32 : XRGB32;
 	m = i->data->mips;
 	if(m != nil && (!eqrect(m->r, i->r) || m->i->chan != chan || m->rows != memmiprows)){
 		_memfreemips(i->data);
@@ -136,10 +141,14 @@ mips(Memimage *i)
 		memfillcolor(m->i, DWhite);
 		i->data->mips = m;
 	}
-	memimagedraw(m->i, m->level[0], i, i->r.min, nil, ZP, S);
+	if(chan == ABGR64)
+		membufcopy(m->i, m->level[0], i, i->r.min);
+	else
+		memimagedraw(m->i, m->level[0], i, i->r.min, nil, ZP, S);
 	memsync(m->i, m->i->r, Mwrite);
 	for(k=1; k<=m->n; k++)
-		halve(m->i, m->level[k], m->level[k-1]);
+		if(halve(m->i, m->level[k], m->level[k-1]) < 0)
+			return nil;
 	m->old = 0;
 	return m;
 }
@@ -153,7 +162,7 @@ levels(Memimage *s, Point sp, ulong how)
 {
 	Rectangle r;
 
-	if((how & Gmip) == 0 || s == nil || s->flags & Fbuf)
+	if((how & Gmip) == 0 || s == nil || s->flags & Fbuf && s->chan != ABGR64)
 		return nil;
 	if(Dx(s->r) == 1 && Dy(s->r) == 1)
 		return nil;

@@ -4,8 +4,8 @@
 #include <memdraw.h>
 
 /*
- * The raw copy of a buffer (depth) image, the one draw a buffer
- * allows: same descriptor, op S, opaque mask. A replicated 1×1
+ * The raw copy of a buffer (depth) image, or one of floats, the one draw
+ * these allow: same descriptor, op S, opaque mask. A replicated 1×1
  * source clears.
  */
 
@@ -60,7 +60,7 @@ membufcopy(Memimage *dst, Rectangle r, Memimage *src, Point sp)
 	if(!rectclip(&r, src->clipr))
 		return 0;
 	r = rectsubpt(r, d);
-	if((src->flags&(Frepl|Fsimple)) == (Frepl|Fsimple)){
+	if((src->flags&(Frepl|Fsimple)) == (Frepl|Fsimple) && src->depth <= 32){
 		/* a clear: the hardware may keep the buffer (gpudraw) */
 		memset(&par, 0, sizeof par);
 		par.dst = dst;
