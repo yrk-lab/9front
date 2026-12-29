@@ -31,6 +31,8 @@ enum
 	Npicture	= 4,		/* of one program, its video included */
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
+	Pause	= 150,		/* ms without a key before the picture is read */
+	Slide	= 60,		/* ms in which what scrolls goes most of the way */
 	Stack	= 32*1024,
 };
 
@@ -168,6 +170,12 @@ ulong	search0;		/* what is selected of it, or the tick */
 ulong	search1;
 char	*message;		/* what ls had to complain of */
 int	loading;
+int	hurried;		/* keys are being typed: the picture can wait */
+ulong	lastkey;		/* when the last one was, in ms */
+int	ticking;		/* a tick is on its way */
+ulong	lasttick;		/* when the last one was, or was asked for */
+Channel	*wake;			/* asks for a tick */
+Channel	*ticks;
 ulong	seen;			/* stamp when the states were read */
 
 Mousectl	*mctl;
@@ -207,12 +215,15 @@ int	cellh;
 int	ncol;
 int	nshown;
 int	off;			/* first row shown */
+int	wallat;			/* pixels of the wall above it, on the way to off; -1: be there */
+Image	*wall;			/* where it is drawn first */
 
 Frame	query;			/* for search */
 Part	parts[Nparts];
 Part	*selected;		/* has the selection */
 char	*said;			/* the text of the last part */
-char	*origin;		/* the first line of it shown */
+int	textline;		/* the first of its lines shown */
+int	textat;			/* pixels of it above, on the way to textline */
 Font	*titlefont;
 Font	*namefont;		/* on the wall */
 
@@ -555,6 +566,34 @@ readdescriptions(void)
 		free(d);
 }
 
+/* which are installed, until dist/ls says more about them */
+void
+readinstalled(void)
+{
+	Dir *d;
+	Prog *p;
+	char *file;
+	int fd, i, n;
+
+	fd = open(Rec, OREAD);
+	if(fd < 0)
+		return;
+	n = dirreadall(fd, &d);
+	close(fd);
+	for(i = 0; i < n; i++){
+		file = smprint(Rec "/%s/db", d[i].name);
+		if(access(file, AEXIST) == 0){
+			p = addprog(d[i].name);
+			if(!p->indexed)
+				readsource(p, Rec);
+			setstr(&p->state, "here");
+		}
+		free(file);
+	}
+	if(n > 0)
+		free(d);
+}
+
 int
 installed(Prog *p)
 {
@@ -573,7 +612,7 @@ newer(Prog *p)
 	return strcmp(p->state, "newer") == 0;
 }
 
-/* installed ones first, of those the ones with a newer release, then by name; those to come last */
+/* the ones that can be run first, then by name; those to come last */
 int
 progcmp(void *a, void *b)
 {
@@ -583,16 +622,14 @@ progcmp(void *a, void *b)
 	q = *(Prog**)b;
 	if(available(p) != available(q))
 		return available(q) - available(p);
-	if(newer(p) != newer(q))
-		return newer(q) - newer(p);
 	if(p->soon != q->soon)
 		return p->soon - q->soon;
 	return cistrcmp(called(p), called(q));
 }
 
-/* the ones that can be run first */
+/* which have a command of their name in /bin from elsewhere? */
 void
-sortprogs(void)
+lookinbin(void)
 {
 	char *file;
 	int i;
@@ -602,7 +639,6 @@ sortprogs(void)
 		progs[i]->inbin = !installed(progs[i]) && access(file, AEXEC) == 0;
 		free(file);
 	}
-	qsort(progs, nprog, sizeof progs[0], progcmp);
 }
 
 /* does it have every word of the search in its names or in what it is? */
@@ -703,7 +739,7 @@ takestates(char *text)
 			*s = 0;
 		setstr(&p->here, f[2]);
 	}
-	sortprogs();
+	lookinbin();
 }
 
 /*
@@ -1129,9 +1165,52 @@ nlines(char *s)
 	return n;
 }
 
+ulong
+now(void)
+{
+	return nsec()/1000000;
+}
+
+/* each message to wake is answered by one to ticks, at the monitor's next picture */
+void
+ticker(void*)
+{
+	Vblank v;
+
+	for(;;){
+		recvul(wake);
+		if(waitvblank(display, &v) < 0)
+			sleep(15);
+		sendul(ticks, 0);
+	}
+}
+
+/* have tick called soon */
+void
+asktick(void)
+{
+	if(ticking)
+		return;
+	ticking = 1;
+	lasttick = now();
+	sendul(wake, 0);
+}
+
+/* at, moved towards goal by what is due after ms: fast at first */
+int
+nearer(int at, int goal, int ms)
+{
+	int d;
+
+	d = (goal-at)*(1 - exp(-(double)ms/Slide));
+	if(d == 0)
+		d = goal > at? 1: -1;
+	return at + d;
+}
+
 /* put text in a part at r and say where it ends */
 int
-showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
+showpart(Image *dst, Part *a, Rectangle r, Font *f, Image *col, char *text)
 {
 	Image *cols[NCOL];
 
@@ -1145,7 +1224,7 @@ showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
 	if(Dy(r) < f->height)
 		r.max.y = r.min.y;
 	frclear(&a->f, 0);
-	frinit(&a->f, r, f, screen, cols);
+	frinit(&a->f, r, f, dst, cols);
 	free(a->text);
 	a->text = runesmprint("%s", text);
 	if(a->text == nil)
@@ -1159,15 +1238,51 @@ showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
 }
 
 /* the text again, from another line */
+/* line n of said, from 0, or its end */
+char*
+lineat(int n)
+{
+	char *s;
+
+	for(s = said; n > 0 && *s != 0; s++)
+		if(*s == '\n')
+			n--;
+	return s;
+}
+
+/* the text on its way to textline: the first of its lines can be cut */
+void
+slidetext(void)
+{
+	static Part a;
+	Rectangle r;
+	Image *i;
+	int h;
+
+	h = font->height;
+	r = parts[Text].f.r;
+	i = allocimage(display, r, screen->chan, 0, DNofill);
+	if(i == nil)
+		sysfatal("allocimage: %r");
+	draw(i, r, backdrop, nil, r.min);
+	r.min.x = detailx();
+	r.min.y -= textat%h;
+	r.max.y += h;
+	showpart(i, &a, r, font, colour(DText), lineat(textat/h));
+	draw(screen, i->r, i, nil, i->r.min);
+	freeimage(i);
+}
+
 void
 showtext(void)
 {
 	Rectangle r;
 
+	textat = textline*font->height;
 	r = parts[Text].f.entire;
 	clear(r);
 	r.min.x = detailx();
-	showpart(&parts[Text], r, font, colour(DText), origin);
+	showpart(screen, &parts[Text], r, font, colour(DText), lineat(textline));
 }
 
 /* only the machine a program comes from: files shows the whole address */
@@ -1268,7 +1383,7 @@ showfacts(Prog *p, int y)
 	values = fmtstrflush(&f);
 	if(values == nil)
 		sysfatal("fmtstrflush: %r");
-	showpart(&parts[Facts], Rect(x, y, detailr.max.x, detailr.max.y - pad), font, colour(DText), values);
+	showpart(screen, &parts[Facts], Rect(x, y, detailr.max.x, detailr.max.y - pad), font, colour(DText), values);
 	free(values);
 	return y;
 }
@@ -1299,7 +1414,8 @@ setsaid(void)
 	free(said);
 	said = wrapped(s, detailr.max.x - detailx() - 2*pad, font);
 	free(s);
-	origin = said;
+	textline = 0;
+	textat = 0;
 }
 
 void
@@ -1319,47 +1435,44 @@ showdetail(void)
 	p = current;
 	if(p == nil){
 		for(i = 0; i < Nparts; i++)
-			showpart(&parts[i], r, font, colour(DText), "");
+			showpart(screen, &parts[i], r, font, colour(DText), "");
 	}else{
 		ir.min = Pt(r.max.x - facesize - 2*pad, r.min.y);
 		ir.max = addpt(ir.min, Pt(facesize, facesize));
 		drawface(screen, p, ir, nil);
 		r.max.x = ir.min.x - pad;
 		s = wrapped(called(p), Dx(r) - pad, titlefont);
-		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), s);
+		r.min.y = showpart(screen, &parts[Title], r, titlefont, colour(DText), s);
 		free(s);
 		s = wrapped(p->about, Dx(r) - pad, font);
-		r.min.y = showpart(&parts[About], r, font, dimtext, s) + 2*pad;
+		r.min.y = showpart(screen, &parts[About], r, font, dimtext, s) + 2*pad;
 		free(s);
 		if(r.min.y < ir.max.y + pad)
 			r.min.y = ir.max.y + pad;
 		r.max.x = detailr.max.x;
 		r.max.y = showfacts(p, r.min.y) - 2*pad;
 	}
-	showpart(&parts[Text], r, font, colour(DText), origin);
+	showpart(screen, &parts[Text], r, font, colour(DText), lineat(textline));
 	selected = &parts[Text];
 }
 
 void
 scrolldetail(int lines)
 {
-	Part *a;
 	char *s;
+	int n;
 
-	a = &parts[Text];
-	s = origin;
-	for(; lines > 0 && a->f.nchars < runestrlen(a->text) && strchr(s, '\n') != nil; lines--)
-		s = strchr(s, '\n') + 1;
-	for(; lines < 0 && s > said; lines++){
-		s--;
-		while(s > said && s[-1] != '\n')
-			s--;
-	}
-	if(s == origin)
-		return;
-	origin = s;
-	showtext();
-	flushimage(display, 1);
+	n = 0;
+	for(s = said; *s != 0; s = lineat(n))
+		n++;
+	n -= parts[Text].f.maxlines;
+	textline += lines;
+	if(textline > n)
+		textline = n;
+	if(textline < 0)
+		textline = 0;
+	if(textat != textline*font->height)
+		asktick();
 }
 
 /* the text selected in the details, as a string */
@@ -1581,6 +1694,9 @@ layout(void)
 	wallr.min.x = scrollr.max.x;
 	wallr.max.x = r.max.x;
 	makeback();
+	freeimage(wall);
+	wall = nil;
+	wallat = -1;
 
 	/* the columns share the width */
 	cellw = facesize + 26*stringwidth(font, "0") + 8*pad;
@@ -1616,16 +1732,16 @@ centre(Image *dst, Rectangle r, int y, Font *f, Image *col, char *s)
 	string(dst, Pt(r.min.x + (Dx(r)-w)/2, y), col, ZP, f, s);
 }
 
-/* s on the screen from p up to maxx */
+/* s on dst from p up to maxx */
 void
-clipped(Point p, int maxx, Font *f, Image *col, char *s)
+clipped(Image *dst, Point p, int maxx, Font *f, Image *col, char *s)
 {
 	int n;
 
 	n = utflen(s);
 	while(n > 0 && stringnwidth(f, s, n) > maxx - p.x)
 		n--;
-	stringn(screen, p, col, ZP, f, s, n);
+	stringn(dst, p, col, ZP, f, s, n);
 }
 
 /*
@@ -1642,34 +1758,56 @@ clipped(Point p, int maxx, Font *f, Image *col, char *s)
 void
 scalerows(uchar *dst, int dw, uchar *src, int sw, int sh, double blur)
 {
-	double at, near, weight, sum, v[4];
-	int x, y, i, j, c;
-	uchar *p;
+	double at, near, sum;
+	int x, y, i, n, first, left, *weight, *from;
+	ulong v0, v1, v2, v3;
+	uchar *p, *row;
 
 	near = blur;
 	if(sw > dw)
 		near = blur*sw/dw;
+	n = 2*near + 2;
+	weight = emalloc(n*sizeof *weight);
+	from = emalloc(n*sizeof *from);
 	for(x = 0; x < dw; x++){
 		at = (x+0.5)*sw/dw - 0.5;
+		first = ceil(at-near);
+		sum = 0;
+		for(n = 0; first+n <= at+near; n++)
+			sum += near - fabs(first+n-at);
+		/* as parts of 65536 */
+		left = 65536;
+		for(i = 0; i < n; i++){
+			weight[i] = (near - fabs(first+i-at))/sum*65536;
+			left -= weight[i];
+			from[i] = first+i;
+			if(from[i] < 0)
+				from[i] = 0;
+			if(from[i] >= sw)
+				from[i] = sw-1;
+			from[i] *= 4;
+		}
+		weight[n/2] += left;
+		row = src;
 		for(y = 0; y < sh; y++){
-			memset(v, 0, sizeof v);
-			sum = 0;
-			for(i = ceil(at-near); i <= at+near; i++){
-				weight = near - fabs(i-at);
-				j = i;
-				if(j < 0)
-					j = 0;
-				if(j >= sw)
-					j = sw-1;
-				p = src + 4*(y*sw + j);
-				for(c = 0; c < 4; c++)
-					v[c] += weight*p[c];
-				sum += weight;
+			v0 = v1 = v2 = v3 = 32768;
+			for(i = 0; i < n; i++){
+				p = row + from[i];
+				v0 += weight[i]*p[0];
+				v1 += weight[i]*p[1];
+				v2 += weight[i]*p[2];
+				v3 += weight[i]*p[3];
 			}
-			for(c = 0; c < 4; c++)
-				*dst++ = v[c]/sum + 0.5;
+			dst[0] = v0>>16;
+			dst[1] = v1>>16;
+			dst[2] = v2>>16;
+			dst[3] = v3>>16;
+			dst += 4;
+			row += 4*sw;
 		}
 	}
+	free(weight);
+	free(from);
 }
 
 /* a copy of i in another size */
@@ -1961,8 +2099,6 @@ readpictures(void)
 	int n, dx, dy;
 
 	if(pictured != current){
-		stopvideo();
-		freepictures();
 		pictured = current;
 		large = 0;
 	}
@@ -2032,6 +2168,14 @@ drawpicture(void)
 	clear(r);
 	if(current == nil || Dx(picturer) == 0)
 		return;
+	if(pictured != current){
+		stopvideo();
+		freepictures();
+		pictured = nil;
+		if(hurried)
+			return;
+		flushimage(display, 1);
+	}
 	readpictures();
 	if(nsmall > 1){
 		for(i = 0; i < nsmall; i++)
@@ -2051,7 +2195,7 @@ drawpicture(void)
 }
 
 void
-drawprog(Prog *p)
+drawprog(Image *dst, Prog *p)
 {
 	Rectangle r;
 	char *word;
@@ -2059,12 +2203,11 @@ drawprog(Prog *p)
 	Point pt;
 	int maxx, w;
 
-	clear(p->r);
 	if(p == current)
-		draw(screen, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
+		draw(dst, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
 	r.min = addpt(p->r.min, Pt(3*pad, (Dy(p->r)-facesize)/2));
 	r.max = addpt(r.min, Pt(facesize, facesize));
-	drawface(screen, p, r, p->soon && !available(p)? faded: nil);
+	drawface(dst, p, r, p->soon && !available(p)? faded: nil);
 
 	word = p->state;
 	col = dimtext;
@@ -2083,18 +2226,18 @@ drawprog(Prog *p)
 	pt.x = r.max.x + 3*pad;
 	pt.y = p->r.min.y + (Dy(p->r) - namefont->height - font->height)/2;
 	w = stringwidth(font, word);
-	string(screen, Pt(maxx-w, pt.y + namefont->ascent - font->ascent), col, ZP, font, word);
-	clipped(pt, maxx - w - pad, namefont, colour(DText), called(p));
+	string(dst, Pt(maxx-w, pt.y + namefont->ascent - font->ascent), col, ZP, font, word);
+	clipped(dst, pt, maxx - w - pad, namefont, colour(DText), called(p));
 	pt.y += namefont->height;
-	clipped(pt, maxx, font, dimtext, p->about);
+	clipped(dst, pt, maxx, font, dimtext, p->about);
 }
 
 void
 drawwall(void)
 {
-	Rectangle t;
+	Rectangle r, t;
 	Prog *p;
-	int i, n, row, nrow, vis;
+	int i, n, nrow, vis;
 
 	vis = wallrows();
 	nrow = (nshown+ncol-1)/ncol;
@@ -2102,27 +2245,43 @@ drawwall(void)
 		off = nrow-vis;
 	if(off < 0)
 		off = 0;
+	if(wallat < 0)
+		wallat = off*cellh;
+	if(wallat != off*cellh)
+		asktick();
 
-	clear(wallr);
+	if(wall == nil){
+		r = wallr;
+		r.max.y = r.min.y + vis*cellh;
+		if(!rectclip(&r, wallr))
+			return;
+		wall = allocimage(display, r, screen->chan, 0, DNofill);
+		if(wall == nil)
+			sysfatal("allocimage: %r");
+	}
+	draw(wall, wall->r, backdrop, nil, wall->r.min);
 	n = 0;
 	for(i = 0; i < nprog; i++){
 		p = progs[i];
 		p->r = Rect(0, 0, 0, 0);
 		if(!p->shown)
 			continue;
-		row = n/ncol - off;
-		if(row >= 0 && row < vis){
-			p->r.min = addpt(wallr.min, Pt(n%ncol*cellw, row*cellh));
-			p->r.max = addpt(p->r.min, Pt(cellw, cellh));
-			drawprog(p);
+		r.min = addpt(wallr.min, Pt(n%ncol*cellw, n/ncol*cellh - wallat));
+		r.max = addpt(r.min, Pt(cellw, cellh));
+		if(rectXrect(r, wall->r)){
+			p->r = r;
+			drawprog(wall, p);
 		}
 		n++;
 	}
 
+	draw(screen, wall->r, wall, nil, wall->r.min);
+	clear(Rect(wallr.min.x, wall->r.max.y, wallr.max.x, wallr.max.y));
+
 	t = scrollr;
 	if(nrow > vis){
-		t.min.y = scrollr.min.y + Dy(scrollr)*off/nrow;
-		t.max.y = scrollr.min.y + Dy(scrollr)*(off+vis)/nrow;
+		t.min.y = scrollr.min.y + Dy(scrollr)*wallat/(nrow*cellh);
+		t.max.y = t.min.y + Dy(scrollr)*vis/nrow;
 	}
 	drawscroll(screen, scrollr, t, scrollback, Lit);
 }
@@ -2175,10 +2334,11 @@ redraw(void)
 {
 	drawbar();
 	drawwall();
-	drawpicture();
 	showdetail();
 	draw(screen, Rect(detailr.min.x, detailr.min.y, detailr.max.x, detailr.min.y+1),
 		colour(DBorder), nil, ZP);
+	/* last, since it can take a while */
+	drawpicture();
 	flushimage(display, 1);
 }
 
@@ -2191,6 +2351,8 @@ progat(Point p)
 {
 	int i;
 
+	if(!ptinrect(p, wallr))
+		return nil;
 	for(i = 0; i < nprog; i++)
 		if(progs[i]->shown && ptinrect(p, progs[i]->r))
 			return progs[i];
@@ -2503,6 +2665,8 @@ domouse(void)
 			flushimage(display, 1);
 		}
 	}else if(b != 0 && was == 0){
+		if(textat != textline*font->height)
+			showtext();
 		if(b == 1 && ptinrect(mctl->xy, barr))
 			clicksearch();
 		else if(b == 2 && ptinrect(mctl->xy, barr))
@@ -2617,10 +2781,52 @@ edit(Rune k)
 	return 1;
 }
 
+/* the picture comes when no key was typed for Pause ms */
+void
+hurry(void)
+{
+	lastkey = now();
+	hurried = 1;
+	asktick();
+}
+
+/* go on with what scrolls, and see whether it is time for the picture */
+void
+tick(void)
+{
+	int ms, goal;
+
+	ticking = 0;
+	ms = now() - lasttick;
+	goal = textline*font->height;
+	if(textat != goal){
+		textat = nearer(textat, goal, ms);
+		if(textat == goal)
+			showtext();
+		else{
+			slidetext();
+			asktick();
+		}
+	}
+	goal = off*cellh;
+	if(wallat != goal){
+		wallat = nearer(wallat, goal, ms);
+		drawwall();
+	}else if(hurried && now() - lastkey >= Pause){
+		hurried = 0;
+		drawpicture();
+	}
+	if(hurried)
+		asktick();
+	flushimage(display, 1);
+}
+
 void
 type(Rune k)
 {
+	hurry();
 	if(edit(k)){
+		wallat = -1;
 		research();
 		return;
 	}
@@ -2699,6 +2905,7 @@ threadmain(int argc, char *argv[])
 		{nil, nil, CHANRCV},
 		{nil, &k, CHANRCV},
 		{nil, &j, CHANRCV},
+		{nil, nil, CHANRCV},
 		{nil, nil, CHANEND},
 	};
 
@@ -2722,11 +2929,17 @@ threadmain(int argc, char *argv[])
 	done = chancreate(sizeof(Job*), 0);
 	threadnotify(onnote, 1);
 	proccreate(runner, nil, Stack);
+	wake = chancreate(sizeof(ulong), 1);
+	ticks = chancreate(sizeof(ulong), 0);
+	proccreate(ticker, nil, Stack);
 
 	readdescriptions();
+	readinstalled();
+	lookinbin();
+	/* only now, so that none changes its place later */
+	qsort(progs, nprog, sizeof progs[0], progcmp);
 	dark = isdark();
 	readfaces();
-	sortprogs();
 	if(argc == 1){
 		current = findprog(argv[0]);
 		picked = current != nil;
@@ -2740,6 +2953,7 @@ threadmain(int argc, char *argv[])
 	a[1].c = mctl->resizec;
 	a[2].c = kctl->c;
 	a[3].c = done;
+	a[4].c = ticks;
 	for(;;){
 		switch(alt(a)){
 		case 0:
@@ -2763,6 +2977,9 @@ threadmain(int argc, char *argv[])
 			break;
 		case 3:
 			finish(j);
+			break;
+		case 4:
+			tick();
 			break;
 		}
 	}

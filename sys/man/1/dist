@@ -158,7 +158,7 @@ a film of the program, for the window: an MP4 file's name or web address
 .SS "The window"
 .I Pick
 shows the programs of the index and the installed ones on a wall,
-the installed ones first:
+the ones that were installed when it started first:
 each has its face, its title, what it is about and at the right its state as
 .I ls
 gives it, or
@@ -315,4 +315,4 @@ descriptions
 File names with spaces or quotes are refused.
 .PP
 .I Pick
-does not notice what other windows install or remove until its next command.
+does not notice what other windows install or remove until the pointer moves in it.
