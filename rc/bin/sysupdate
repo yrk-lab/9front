@@ -1,6 +1,7 @@
 #!/bin/rc -b
 # bring the system's source and scripts up to date, and
-# print what is left to build and install
+# print what is left to build and install;
+# all but that list goes to standard error
 
 rfork en
 url=https://github.com/yrk-lab/9front
@@ -17,7 +18,7 @@ if(! test -d .git)
 	case $url $url^.git
 		;
 	case *9front.org/plan9front/9front
-		echo sysupdate: origin was $origin, now $url
+		echo sysupdate: origin was $origin, now $url >[1=2]
 		sed 's,'$origin','$url',' .git/config >/tmp/sysupdate.$pid || exit config
 		cp /tmp/sysupdate.$pid .git/config || exit config
 		rm -f /tmp/sysupdate.$pid
@@ -31,18 +32,18 @@ if(! test -d .git)
 	case heads/$branch
 		;
 	case heads/front
-		git/pull -f || exit $status
-		git/branch -m $branch || exit $status
+		git/pull -f >[1=2] || exit $status
+		git/branch -m $branch >[1=2] || exit $status
 	case *
 		>[1=2] echo sysupdate: must be on $branch or front to sysupdate
 		exit wrongbranch
 	}
-	git/pull || exit $status
+	git/pull >[1=2] || exit $status
 	new=`{git/query HEAD}
 
 	if(test -d /sys/lib/news){
 		bind /sys/lib/news /lib/news
-		news -t /dist/9front/.git/newstime
+		news -t /dist/9front/.git/newstime >[1=2]
 	}
 	if(! ~ $old $new)
 		sysrebuild $old $new

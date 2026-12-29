@@ -62,6 +62,11 @@ When something new came,
 ends by running
 .I sysrebuild
 on the commits before and after.
+Its list goes to standard output and all else to standard error.
+.IR Webfs (4)
+has to be running, as for any
+.I git/pull
+over HTTPS.
 .PP
 .I Sysrebuild
 prints the commands that build and install what differs between the commits
@@ -69,6 +74,10 @@ prints the commands that build and install what differs between the commits
 and
 .IR to .
 It runs none of them.
+Making the list takes less than a minute.
+Run with
+.IR rc (1),
+the list ends at the first command that fails.
 Without
 .IR to ,
 it is
@@ -91,7 +100,15 @@ under the name of the function, so as to let one skip those that don't matter.
 .PP
 A program that is running is moved to
 .BI _ name
-before the new one is installed, since the system still reads from its file.
+before the new one is installed, since the system still reads from its file,
+or to
+.BI _\|_ name
+if
+.BI _ name
+is running too.
+Building ends with
+.BR "mk clean" :
+objects left in the source directories by others are removed.
 .PP
 For the kernel, the build is followed by instructions, as comments:
 to look into its boot files, to restart with

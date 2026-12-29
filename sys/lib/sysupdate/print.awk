@@ -123,10 +123,13 @@ function moves(dir, goals,	d, n, i, a, p, old, new, s)
 		n = split(progs[d], a, " ")
 		for(i = 1; i <= n; i++){
 			p = a[i]
-			if(!(base(p) in running) || !among(p, dir, goals))
+			if(!(p in running) || !among(p, dir, goals))
 				continue
+			# past an old one that runs too
 			old = p
-			sub(/[^\/]*$/, "_&", old)
+			do
+				sub(/[^\/]*$/, "_&", old)
+			while(old in running)
 			new = O "." (many[d] ? base(p) : "out")
 			if(d != dir)
 				new = substr(d, length(dir)+2) "/" new
@@ -179,7 +182,15 @@ function build(list, dir,	forced, goals, mv, s, end)
 		s = s " && mk " (dir == "/sys/src/cmd" ? "cleancmds" : "clean")
 	if(forced || mv != "")
 		s = s " && mk" targets(goals, 0) mv
-	print s " && mk" targets(goals, 1) end
+	if(dir in dirty)
+		print "# removes the objects that are there now"
+	command(s " && mk" targets(goals, 1) end)
+}
+
+# the list ends where something fails
+function command(s)
+{
+	print s " || exit"
 }
 
 function section(title)
@@ -240,6 +251,7 @@ $1=="object"{
 	dirty[top(d)] = 1
 	next
 }
+$1=="part"{ parts[++nparts] = $2; next }
 $1=="running"{ running[$2] = 1; next }
 $1=="kdir"{ kdirs[$2] = 1; next }
 $1=="kword"{ kword[$2] = 1; next }
@@ -377,7 +389,7 @@ END{
 	for(i = 1; i <= nlibs; i++){
 		split(liborder[i], a, " ")
 		dir = "/sys/src/" (a[1] == "ape" ? "ape/lib/" : "") a[2]
-		print "cd " dir " && mk install && mk clean"
+		command("cd " dir " && mk install && mk clean")
 	}
 	for(i = 1; i <= n; i++){
 		d = order["changed", i]
@@ -408,8 +420,10 @@ END{
 		for(j = 1; j <= count[o]; j++)
 			build(o, order[o, j])
 	}
-	if(usedcc)
-		print "\n# what the compilers share\ncd /sys/src/cmd/cc && mk clean"
+	if(usedcc){
+		section("what the compilers share")
+		command("cd /sys/src/cmd/cc && mk clean")
+	}
 	if(elsewhere != ""){
 		section("the same, for programs not found in /sys/src")
 		print "#" elsewhere
@@ -419,20 +433,22 @@ END{
 		print "#" headers
 	}
 	for(i in loader){
-		section("boot loader; this does not copy it to the boot partition")
-		print "cd /sys/src/boot/" i " && mk install && mk clean"
+		section("boot loader for " (i == "efi" ? "EFI" : i) " machines; this does not copy it to the boot partition")
+		command("cd /sys/src/boot/" i " && mk install && mk clean")
 	}
 	if(nwhy > 0 && kdir != ""){
 		if(nwhy > 6)
 			because = because " and " nwhy-6 " more"
 		section("kernel, for " because)
-		print "cd " kdir " && mk 'CONF=" conf "'"
+		# its boot files get the mode of this system's /tmp, which has to
+		# be open to all: a ramfs is
+		command("cd " kdir " && rm -f " conf ".bootfs.paq && @{rfork n; ramfs && mk 'CONF=" conf "'}")
 		kernel()
 	}
 }
 
 # how to try a kernel before it is installed
-function kernel(	raw, part, files)
+function kernel(	raw, part, files, i)
 {
 	raw = kern
 	sub(/^s/, "", raw)
@@ -440,18 +456,25 @@ function kernel(	raw, part, files)
 	files = raw == kern ? kern : raw " " kern
 	print "#"
 	print "# Now by hand. Look into its boot files: every directory must end in r-x,"
-	print "# or the kernel stops with \"boot process died\"."
+	print "# or the kernel stops with \"boot process died\". One that doesn't has"
+	print "# that mode in / too: chmod it there and build again."
 	print "#	paqfs -q -m /n/paq " kdir "/" conf ".bootfs.paq"
 	print "#	ls -ld /n/paq /n/paq/^(* */* */*/*) | grep '^d'"
 	print "#	unmount /n/paq"
 	print "# Restart with it. Nothing is installed yet, so if it fails,"
 	print "# switching the machine off and on brings the old one back."
 	print "#	fshalt -r " kdir "/" kern
-	print "# Once it runs well, install that same file, keeping one old kernel:"
+	print "# Once it runs well, install that same file, and keep the one it replaces:"
 	print "#	cd " kdir
 	print "#	cp " files " /" objtype "/"
-	print "#	9fs " part
-	print "#	test -e /n/" part "/_" raw " || cp /n/" part "/" raw " /n/" part "/_" raw
+	if(part == "9fat" && nparts > 0){
+		if(nparts > 1)
+			print "# (of these, only the partition this machine starts from)"
+		for(i = 1; i <= nparts; i++)
+			print "#	9fs 9fat " parts[i]
+	} else
+		print "#	9fs " part
+	print "#	cp /n/" part "/" raw " /n/" part "/_" raw
 	print "#	cp " raw " /n/" part "/" raw
 	print "#	mk 'CONF=" conf "' clean"
 }

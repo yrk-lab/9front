@@ -30,6 +30,19 @@ if(~ $#conf 1){
 		kern=s9$conf
 }
 
+# The programs that are running, by their files: one installed after
+# the start differs from the one that runs, which may be _name by now
+fn running{
+	ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {sub(/^_+/, "", $NF); print $2, $NF}' | while(p=`{read}){
+		for(i in $bin/^('' _ __)^$p(2) $bin/*/^('' _ __)^$p(2))
+			if(test -f $i && cmp -s /proc/$p(1)^/text $i >[2]/dev/null)
+				echo $i
+	}
+}
+
+# before this script starts some itself
+running=`$nl{running}
+
 # The commit this machine was last rebuilt at, by the times of its files.
 # The newest library tells when that was: a program may have been installed
 # by itself since. A pull writes the files it changes, so the last commit
@@ -65,7 +78,6 @@ if(~ $#from 0){
 }
 if(~ $#to 0)
 	to=HEAD
-running=`{ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {print $NF}' }
 changed=`$nl{cd / && git/query -c $from $to | sed 's/^..//'}
 if(~ $#changed 0)
 	exit ''
@@ -234,6 +246,7 @@ fn facts{
 	ls -d $bin/* $bin/*/* /acme/bin/$objtype/* >[2]/dev/null | tag bin
 	for(i in $running)
 		echo running $i
+	ls /dev/fs/9fat /dev/sd*/^(9fat esp dos) >[2]/dev/null | tag part
 	if(~ $#kdir 1){
 		sed -n 's,.*\.\./([a-z0-9]+)/.*,kdir \1,p' $kdir/mkfile
 		cat $kdir/$conf $kdir/mkfile | tr -cs 'a-zA-Z0-9_' '\012' | tag kword
