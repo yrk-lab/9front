@@ -1366,6 +1366,46 @@ drawface(Image *dst, Prog *p, Rectangle r)
 		freeimage(i);
 }
 
+/*
+ * A soft shadow on dst of p's face at r, a little below it.  There is
+ * none under the face itself, which may be faded and let it through,
+ * nor in the letters of a generated one, to keep them clear.
+ */
+void
+dropshadow(Image *dst, Prog *p, Rectangle r)
+{
+	Image *face, *under, *shape, *soft, *half, *clear;
+	Rectangle fr;
+	int blur;
+
+	blur = Dx(r)/8;
+	face = sizedface(p, Dx(r));
+	under = allocimage(display, r, dst->chan, 0, DNofill);
+	/* the face in black, with room round it for the blur */
+	shape = allocimage(display, insetrect(r, -2*blur), RGBA32, 0, DTransparent);
+	half = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x808080FF);
+	if(face == nil || under == nil || shape == nil || half == nil)
+		sysfatal("allocimage: %r");
+	fr = rectaddpt(face->r, addpt(r.min, Pt((Dx(r)-Dx(face->r))/2, (Dy(r)-Dy(face->r))/2)));
+	draw(under, r, dst, nil, r.min);
+	draw(shape, fr, display->black, face, ZP);
+	soft = scaled(shape, Dx(shape->r), Dy(shape->r), blur);
+	if(soft == nil)
+		sysfatal("allocimage: %r");
+	draw(dst, rectaddpt(shape->r, Pt(0, blur/2)), soft, half, ZP);
+	clear = face;
+	if(p->face == nil)
+		clear = roundmask(Dx(r), Dy(r), Dx(r)/6);
+	gendraw(dst, fr, under, fr.min, clear, ZP);
+	if(clear != face)
+		freeimage(clear);
+	freeimage(soft);
+	freeimage(half);
+	freeimage(shape);
+	freeimage(under);
+	freeimage(face);
+}
+
 /* in place of a picture: the icon, twice as big, on a blurred part of itself */
 Image*
 iconpicture(Prog *p, int dx, int dy)
@@ -1405,6 +1445,7 @@ iconpicture(Prog *p, int dx, int dy)
 		w = dy*3/4;
 	r.min = Pt((dx-w)/2, (dy-w)/2);
 	r.max = addpt(r.min, Pt(w, w));
+	dropshadow(back, p, r);
 	drawface(back, p, r);
 	return back;
 }
