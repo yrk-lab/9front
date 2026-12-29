@@ -2,7 +2,7 @@
 # this machine has, the commands to print
 
 # read the names of a mkfile's programs, and where it installs them
-function readmk(file,	dir, line, more, n, i, a, name, bindir, kind)
+function readmk(file,	dir, line, more, n, i, a, name, bindir, kind, inc)
 {
 	dir = file
 	sub(/\/mkfile$/, "", dir)
@@ -11,8 +11,18 @@ function readmk(file,	dir, line, more, n, i, a, name, bindir, kind)
 			bindir = substr(line, 5)
 			sub(/\$objtype/, objtype, bindir)
 		}
-		if(line ~ /^<.*mkmany/)
+		if(line ~ /^<.*mkmany/ || line ~ /\$O\.\$TARGET/)
 			kind = "many"
+		else if(line ~ /^<[ \t]*\.\.?\//){
+			inc = line
+			sub(/^<[ \t]*/, "", inc)
+			inc = dir "/" inc
+			while((getline line <inc) > 0)
+				if(line ~ /^<.*mkmany/)
+					kind = "many"
+			close(inc)
+			continue
+		}
 		if(line ~ /^TARG(ET)?[ \t]*=/){
 			sub(/^TARG(ET)?[ \t]*=/, "", line)
 			more = 1
@@ -129,7 +139,8 @@ function among(p, dir, goals,	i, n, a)
 
 # Installing copies over the old file, from which the system still reads
 # a program that is running: move that away first. What mk needs may be
-# among these, so they are copied by hand
+# among these, so they are copied by hand. ls stops the list before the
+# move if the new file is not there
 function moves(dir, goals,	d, n, i, a, p, old, new, s)
 {
 	for(d in progs){
@@ -145,7 +156,7 @@ function moves(dir, goals,	d, n, i, a, p, old, new, s)
 			new = O "." (many[d] ? base(p) : "out")
 			if(d != dir)
 				new = substr(d, length(dir)+2) "/" new
-			s = s " && mv " p " " old " && cp " new " " p
+			s = s " && ls -l " new " && mv " p " " old " && cp " new " " p
 		}
 	}
 	return s
@@ -212,9 +223,9 @@ function buildtree(dir,	d, n, i, a)
 	command("cd " dir " && mk all")
 	delete whole
 	whole[dir] = 1
-	n = split(moves(dir, "."), a, " && mv ")
+	n = split(moves(dir, "."), a, " && ls -l ")
 	for(i = 2; i <= n; i++)
-		command("mv " a[i])
+		command("ls -l " a[i])
 	command("mk install && mk clean")
 }
 
