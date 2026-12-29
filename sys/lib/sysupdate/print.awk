@@ -462,7 +462,7 @@ function kernel(	raw, part, files, i)
 	print "# Restart with it. Nothing is installed yet, so if it fails,"
 	print "# switching the machine off and on brings the old one back."
 	print "#	fshalt -r " kdir "/" kern
-	print "# Once it runs well, install that same file, and keep the one it replaces:"
+	print "# Once it runs well, install that same file, keeping one old kernel:"
 	print "#	cd " kdir
 	print "#	cp " files " /" objtype "/"
 	if(part == "9fat" && nparts > 0){
@@ -472,7 +472,7 @@ function kernel(	raw, part, files, i)
 			print "#	9fs 9fat " parts[i]
 	} else
 		print "#	9fs " part
-	print "#	cp /n/" part "/" raw " /n/" part "/_" raw
+	print "#	test -e /n/" part "/_" raw " || cp /n/" part "/" raw " /n/" part "/_" raw
 	print "#	cp " raw " /n/" part "/" raw
 	print "#	mk 'CONF=" conf "' clean"
 }
