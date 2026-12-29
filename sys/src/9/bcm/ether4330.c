@@ -27,7 +27,15 @@ enum{
 	Corescansz = 512,
 	Uploadsz = 2048,
 	Sdpcmsz = 12,	/* sizeof(Sdpcmsz) */
+	Hwextsz = 8,	/* extra header when sending superframes */
 	Cmdsz = 16,	/* sizeof(Cmd) */
+
+	Fn1blk = 64,
+	Fn2blk = 512,
+	Framesz = 2048,		/* longest frame, but for superframes */
+	Superrxsz = 64*1024,	/* longest superframe read */
+	Supertxsz = 32*1024,	/* longest superframe sent */
+	Supertxmax = 32,	/* frames in it: as many as Linux sends */
 
 	SDfreq = 25*Mhz,	/* standard SD frequency */
 	SDfreqhs = 50*Mhz,	/* high speed frequency */
@@ -74,6 +82,9 @@ enum{
 	Framectl= 0x1000d,
 		Rfhalt		=	0x01,
 		Wfhalt		=	0x02,
+	Watermark	= 0x10008,
+	Devctl		= 0x10009,
+		F2wm		= 0x10,		/* use Watermark on function 2 */
 	Clkcsr	= 0x1000e,
 		ForceALP	=	0x01,	/* active low-power clock */
 		ForceHT		= 	0x02,	/* high throughput clock */
@@ -86,6 +97,8 @@ enum{
 	Pullups	= 0x1000f,
 	Wfrmcnt	= 0x10019,
 	Rfrmcnt	= 0x1001b,
+	Mesbusy	= 0x1001d,
+		Mesbusyenab	= 0x80,
 		
 	/* core control regs */
 	Ioctrl		= 0x408,
@@ -159,10 +172,17 @@ struct Ctlr {
 	QLock	sdiolock;
 	QLock	cmdlock;
 	QLock	pktlock;
-	QLock	tlock;
 	QLock	alock;
-	Lock	txwinlock;
+	Rendez	txr;
 	Rendez	cmdr;
+	Rendez	cmdw;
+	int	fcoff;
+	ulong	fcoffs;
+	int	wmax;	/* most room there was */
+	ulong	kicks;
+	Rendez	poker;
+	int	poke;	/* sent since the last one */
+	ulong	pokes;
 	Rendez	joinr;
 	int	joinstatus;
 	int	cryptotype;
@@ -199,6 +219,20 @@ struct Ctlr {
 	uchar	txwindow;
 	uchar	txseq;
 	uchar	rxseq;
+	ulong	sbwin;		/* backplane window now set */
+	int	txglom;		/* send superframes, with the longer header */
+	uchar	*txbuf;
+	uchar	*rxbuf;
+	Block	*rxq;		/* frames of the last superframe */
+	int	nextlen;	/* length of next frame to read, if known */
+	ulong	rxframes;	/* frames in superframes */
+	ulong	rxsupers;
+	ulong	txframes;
+	ulong	txwrites;
+	ulong	intrs;
+	ulong	stale;		/* interrupts with nothing pending */
+	ulong	pauses;
+	ulong	missed;		/* pending without an interrupt */
 };
 
 enum{
@@ -402,7 +436,7 @@ sdiorwext(Ctlr *ctl, int fn, int write, void *a, int len, int addr, int incr)
 	u32int resp[4];
 	SDio *io;
 
-	bsize = fn == Fn2? 512 : 64;
+	bsize = fn == Fn2? Fn2blk : Fn1blk;
 	while(len > 0){
 		if(len >= 511*bsize){
 			blk = 1;
@@ -570,9 +604,13 @@ static void
 sbwindow(Ctlr *ctl, ulong addr)
 {
 	addr &= ~(Sbwsize-1);
+	if(addr == ctl->sbwin)
+		return;
+	ctl->sbwin = 0;
 	cfgw(ctl, Sbaddr, addr>>8);
 	cfgw(ctl, Sbaddr+1, addr>>16);
 	cfgw(ctl, Sbaddr+2, addr>>24);
+	ctl->sbwin = addr;
 }
 
 static void
@@ -639,27 +677,30 @@ sbmem(Ctlr *ctl, int write, uchar *buf, int len, ulong off)
 	}
 }
 
+/*
+ * The dongle fills up or throws away what is transferred past
+ * the end of a frame, so a transfer of whole blocks, which takes
+ * a single command, is quicker than one of the exact length.
+ */
+static int
+xferlen(int len)
+{
+	return len > Fn2blk? ROUND(len, Fn2blk) : ROUND(len, 4);
+}
+
 static void
 packetrw(Ctlr *ctl, int write, uchar *buf, int len)
 {
-	int n;
 	int retry;
 
-	n = 2048;
-	while(len > 0){
-		if(n > len)
-			n = ROUND(len, 4);
-		retry = 0;
-		while(waserror()){
-			sdioabort(ctl, Fn2);
-			if(++retry == 3)
-				nexterror();
-		}
-		sdiorwext(ctl, Fn2, write, buf, n, Enumbase, 0);
-		poperror();
-		buf += n;
-		len -= n;
+	retry = 0;
+	while(waserror()){
+		sdioabort(ctl, Fn2);
+		if(++retry == 3)
+			nexterror();
 	}
+	sdiorwext(ctl, Fn2, write, buf, ROUND(len, 4), Enumbase, 0);
+	poperror();
 }
 
 /*
@@ -921,6 +962,11 @@ sbenable(Ctlr *ctl)
 		}
 		tsleep(&up->sleep, return0, nil, 100);
 	}
+	if(ctl->chipid == 0x4345){
+		cfgw(ctl, Watermark, 0x60);
+		cfgw(ctl, Devctl, cfgr(ctl, Devctl) | F2wm);
+		cfgw(ctl, Mesbusy, 0x50 | Mesbusyenab);
+	}
 	sdiowr(ctl, Fn0, Intenable, (1<<Fn1) | (1<<Fn2) | 1);
 }
 
@@ -1178,19 +1224,32 @@ static void
 intwait(Ctlr *ctl, int wait)
 {
 	ulong ints, mbox;
-	int i;
+	int i, idle, seen;
 
 	if(waserror())
 		return;
+	idle = 0;
 	for(;;){
+		seen = 1;
 		if(ctl->sdio->cardintr != nil)
-			(*ctl->sdio->cardintr)(ctl->sdio, wait);
-		sbwindow(ctl, ctl->sdregs);
+			seen = (*ctl->sdio->cardintr)(ctl->sdio, wait);
 		i = sdiord(ctl, Fn0, Intpend);
 		if(i == 0){
-			tsleep(&up->sleep, return0, 0, 10);
+			if(!seen)
+				continue;
+			/* a stale interrupt; pause only if they keep coming */
+			ctl->stale++;
+			if(++idle > 3){
+				ctl->pauses++;
+				tsleep(&up->sleep, return0, 0, 10);
+			}
 			continue;
 		}
+		idle = 0;
+		ctl->intrs++;
+		if(!seen)
+			ctl->missed++;
+		sbwindow(ctl, ctl->sdregs);
 		ints = cfgreadl(ctl, Fn1, ctl->sdregs + Intstatus);
 		cfgwritel(ctl, Fn1, ctl->sdregs + Intstatus, ints);
 		if(0) print("INTS: (%x) %lux -> %lux\n", i, ints, cfgreadl(ctl, Fn1, ctl->sdregs + Intstatus));
@@ -1200,10 +1259,105 @@ intwait(Ctlr *ctl, int wait)
 			if(mbox & 0x8)
 				print("ether4330: firmware ready\n");
 		}
+		if(ints & Fcchange){
+			/* read again: it may have changed since */
+			i = cfgreadl(ctl, Fn1, ctl->sdregs + Intstatus);
+			ctl->fcoff = (i & (Fcstate|Fcchange)) != 0;
+			if(ctl->fcoff)
+				ctl->fcoffs++;
+			wakeup(&ctl->txr);
+		}
 		if(ints & FrameInt)
 			break;
 	}
 	poperror();
+}
+
+static void
+halt(Ctlr *ctl, int bit, int cnt)
+{
+	int i;
+
+	cfgw(ctl, Framectl, bit);
+	for(i = 0; i < 1000; i++)
+		if(cfgr(ctl, cnt+1) == 0 && cfgr(ctl, cnt) == 0)
+			return;
+	print("ether4330: frame won't halt\n");
+}
+
+/*
+ * Drop the rest of the frame being read.
+ */
+static void
+rxhalt(Ctlr *ctl)
+{
+	halt(ctl, Rfhalt, Rfrmcnt);
+	ctl->nextlen = 0;
+}
+
+static int
+badhdr(Sdpcm *p, int max)
+{
+	int len;
+
+	len = get2(p->len);
+	return get2(p->lenck) != (len ^ 0xFFFF) || len < Sdpcmsz || len > max;
+}
+
+/*
+ * Read a superframe and queue its frames on rxq.  A descriptor,
+ * the lengths of the pieces, comes before it as a frame of its own.
+ * The first piece starts with a header for the whole.
+ */
+static void
+rxsuper(Ctlr *ctl, uchar *desc, int ndesc)
+{
+	Sdpcm *h, *p;
+	Block *b, **l;
+	uchar *buf;
+	int i, n, off, len, tot;
+
+	tot = 0;
+	for(i = 0; i+1 < ndesc; i += 2)
+		tot += get2(desc+i);
+	tot = ROUND(tot, Fn2blk);
+	if(tot == 0 || tot > Superrxsz){
+		print("ether4330: bad superframe length %d\n", tot);
+		rxhalt(ctl);
+		return;
+	}
+	buf = ctl->rxbuf;
+	packetrw(ctl, 0, buf, tot);
+	h = (Sdpcm*)buf;
+	if(badhdr(h, tot) || (h->chanflg & 0xF) != 3){
+		print("ether4330: bad superframe\n");
+		rxhalt(ctl);
+		return;
+	}
+	ctl->nextlen = h->nextlen<<4;
+	ctl->rxsupers++;
+	l = &ctl->rxq;
+	off = h->doffset;
+	for(i = 0; i+1 < ndesc; i += 2){
+		n = get2(desc+i) - off;
+		p = (Sdpcm*)(buf + off);
+		if(n < Sdpcmsz || badhdr(p, n)){
+			print("ether4330: bad frame in superframe\n");
+			break;
+		}
+		/* only the header for the whole has these */
+		p->fcmask = h->fcmask;
+		p->window = h->window;
+		len = get2(p->len);
+		b = allocb(len);
+		memmove(b->wp, p, len);
+		b->wp += len;
+		*l = b;
+		l = &b->next;
+		ctl->rxframes++;
+		buf += off + n;
+		off = 0;
+	}
 }
 
 static Block*
@@ -1211,102 +1365,259 @@ wlreadpkt(Ctlr *ctl)
 {
 	Block *b;
 	Sdpcm *p;
-	int len, lenck;
+	int len, got, ahead, try;
 
-	b = allocb(2048);
+	if((b = ctl->rxq) != nil){
+		ctl->rxq = b->next;
+		b->next = nil;
+		return b;
+	}
+	/* the rest of a frame is read in whole blocks */
+	b = allocb(Framesz + Fn2blk + CACHELINESZ);
 	p = (Sdpcm*)b->wp;
 	qlock(&ctl->pktlock);
+	try = 0;
+	while(waserror()){
+		if(!waserror()){
+			rxhalt(ctl);
+			poperror();
+		}
+		freeblist(ctl->rxq);
+		ctl->rxq = nil;
+		if(++try == 3){
+			qunlock(&ctl->pktlock);
+			freeb(b);
+			return nil;
+		}
+	}
 	for(;;){
-		packetrw(ctl, 0, b->wp, Sdpcmsz);
-		len = p->len[0] | p->len[1]<<8;
+		ahead = ctl->nextlen;
+		ctl->nextlen = 0;
+		got = Sdpcmsz;
+		if(ahead > Sdpcmsz && ahead <= Framesz)
+			got = xferlen(ahead);
+		packetrw(ctl, 0, b->wp, got);
+		len = get2(p->len);
 		if(len == 0){
+			if(got > Sdpcmsz)
+				continue;
 			freeb(b);
 			b = nil;
 			break;
 		}
-		lenck = p->lenck[0] | p->lenck[1]<<8;
-		if(lenck != (len ^ 0xFFFF) ||
-		   len < Sdpcmsz || len > 2048){
-			print("ether4330: wlreadpkt error len %.4x lenck %.4x\n", len, lenck);
-			cfgw(ctl, Framectl, Rfhalt);
-			while(cfgr(ctl, Rfrmcnt+1))
-				;
-			while(cfgr(ctl, Rfrmcnt))
-				;
+		if(badhdr(p, Framesz)){
+			print("ether4330: wlreadpkt error len %.4x lenck %.4x\n",
+				len, get2(p->lenck));
+			rxhalt(ctl);
 			continue;
 		}
-		if(len > Sdpcmsz)
-			packetrw(ctl, 0, b->wp + Sdpcmsz, len - Sdpcmsz);
+		if(len > got)
+			packetrw(ctl, 0, b->wp + got, xferlen(len - got));
+		ctl->nextlen = p->nextlen<<4;
+		if((p->chanflg & 0x8F) == 0x83){
+			rxsuper(ctl, b->wp + Sdpcmsz, len - Sdpcmsz);
+			if(ctl->rxq == nil)
+				continue;
+			freeb(b);
+			b = ctl->rxq;
+			ctl->rxq = b->next;
+			b->next = nil;
+			break;
+		}
 		b->wp += len;
 		break;
 	}
+	poperror();
 	qunlock(&ctl->pktlock);
 	return b;
 }
 
+/*
+ * Fill in the header of a frame of len bytes, header included,
+ * and pad bytes after it; last if no other follows in the superframe.
+ */
 static void
-txstart(Ether *edev)
+puthdr(Ctlr *ctl, uchar *h, int chan, int len, int pad, int last)
+{
+	int hlen;
+
+	hlen = ctl->txglom? Sdpcmsz + Hwextsz : Sdpcmsz;
+	memset(h, 0, hlen);
+	put2(h, len);
+	put2(h+2, ~len);
+	if(ctl->txglom){
+		put2(h+4, len - 4);
+		h[7] = last;
+		put2(h+10, pad);
+		h += Hwextsz;
+	}
+	h[4] = ctl->txseq++;
+	h[5] = chan;
+	h[7] = hlen;
+}
+
+/*
+ * How many frames the firmware has room for.
+ */
+static int
+window(Ctlr *ctl)
+{
+	int n;
+
+	n = (uchar)(ctl->txwindow - ctl->txseq);
+	return n < 128? n : 0;
+}
+
+/*
+ * How many of them data may use.  At times the firmware overlooks
+ * what it was sent until something more comes after a pause, and
+ * with all room used up nothing more could.  So some is left, for
+ * that (see tproc) and for commands.
+ */
+static int
+txroom(Ctlr *ctl)
+{
+	int n;
+
+	if(ctl->fcoff || ctl->fcmask & 1<<2)
+		return 0;
+	n = window(ctl) - MIN(4, ctl->wmax/4);
+	return n > 0? n : 0;
+}
+
+static int
+txready(void *a)
+{
+	Ether *edev;
+
+	edev = a;
+	return qlen(edev->oq) > 0 && txroom(edev->ctlr) > 0;
+}
+
+static int
+txlate(void *a)
+{
+	Ether *edev;
+	Ctlr *ctl;
+
+	edev = a;
+	ctl = edev->ctlr;
+	return qlen(edev->oq) > 0 && window(ctl) > 0
+		&& !ctl->fcoff && (ctl->fcmask & 1<<2) == 0;
+}
+
+/*
+ * Send what is waiting, as many frames as fit in one superframe,
+ * or a single one if the firmware can't take these.
+ */
+static void
+txsome(Ether *edev, int late)
 {
 	Ctlr *ctl;
-	Sdpcm *p;
 	Block *b;
-	int len, off;
+	uchar *p, *h;
+	int i, n, hlen, len, seq;
 
 	ctl = edev->ctlr;
-	if(!canqlock(&ctl->tlock))
-		return;
+	qlock(&ctl->pktlock);
+	seq = ctl->txseq;
 	if(waserror()){
-		qunlock(&ctl->tlock);
-		return;
+		ctl->txseq = seq;
+		qunlock(&ctl->pktlock);
+		nexterror();
 	}
-	for(;;){
-		lock(&ctl->txwinlock);
-		if(ctl->txseq == ctl->txwindow){
-			//print("f");
-			unlock(&ctl->txwinlock);
-			break;
-		}
-		if(ctl->fcmask & 1<<2){
-			//print("x");
-			unlock(&ctl->txwinlock);
-			break;
-		}
-		unlock(&ctl->txwinlock);
+	n = txroom(ctl);
+	if(n == 0 && late && txlate(edev)){
+		ctl->kicks++;
+		n = 1;
+	}
+	hlen = Sdpcmsz;
+	if(ctl->txglom)
+		hlen += Hwextsz;
+	else if(n > 1)
+		n = 1;
+	if(n > Supertxmax)
+		n = Supertxmax;
+	h = nil;
+	len = 0;
+	p = ctl->txbuf;
+	for(i = 0; i < n && p + Framesz <= ctl->txbuf + Supertxsz; i++){
 		b = qget(edev->oq);
 		if(b == nil)
 			break;
-		off = ((uintptr)b->rp & 3) + Sdpcmsz;
-		b = padblock(b, off + 4);
-		len = BLEN(b);
-		p = (Sdpcm*)b->rp;
-		memset(p, 0, off);	/* TODO: refactor dup code */
-		put2(p->len, len);
-		put2(p->lenck, ~len);
-		p->chanflg = 2;
-		p->seq = ctl->txseq;
-		p->doffset = off;
-		put4(b->rp + off, 0x20);	/* BDC header */
-		if(ctl->iodebug) dump("send", b->rp, len);
-		qlock(&ctl->pktlock);
+		h = p;
+		len = hlen + 4 + BLEN(b);
+		puthdr(ctl, h, 2, len, ROUND(len, 4) - len, 0);
+		p += hlen;
+		put4(p, 0x20);		/* BDC header */
+		p += 4;
+		memmove(p, b->rp, BLEN(b));
+		p += BLEN(b);
+		freeb(b);
+		while((p - ctl->txbuf) & 3)
+			*p++ = 0;
+	}
+	if(i > 0){
+		n = p - ctl->txbuf;
+		if(i > 1)
+			n = ROUND(n, Fn2blk);
+		else
+			n = xferlen(n);
+		memset(p, 0, ctl->txbuf + n - p);
+		if(ctl->txglom){
+			ctl->txseq--;
+			puthdr(ctl, h, 2, len, ctl->txbuf + n - (h + len), 1);
+			/* the first length is that of the whole */
+			put2(ctl->txbuf, n);
+			put2(ctl->txbuf+2, ~n);
+		}
+		if(ctl->iodebug) dump("send", ctl->txbuf, n);
 		if(waserror()){
 			if(ctl->iodebug) print("halt frame %x %x\n",
 				cfgr(ctl, Wfrmcnt+1), cfgr(ctl, Wfrmcnt+1));
-			cfgw(ctl, Framectl, Wfhalt);
-			while(cfgr(ctl, Wfrmcnt+1))
-				;
-			while(cfgr(ctl, Wfrmcnt))
-				;
-			qunlock(&ctl->pktlock);
+			halt(ctl, Wfhalt, Wfrmcnt);
 			nexterror();
 		}
-		packetrw(ctl, 1, b->rp, len);
-		ctl->txseq++;
+		packetrw(ctl, 1, ctl->txbuf, n);
 		poperror();
-		qunlock(&ctl->pktlock);
-		freeb(b);
+		ctl->txframes += i;
+		ctl->txwrites++;
+		ctl->poke = 1;
+		wakeup(&ctl->poker);
 	}
 	poperror();
-	qunlock(&ctl->tlock);
+	qunlock(&ctl->pktlock);
+}
+
+/*
+ * Wait until f(a), but no longer than ms.  Unlike with tsleep, being
+ * woken for something else, as by each packet queued, doesn't end it.
+ */
+static void
+waitfor(Rendez *r, int (*f)(void*), void *a, int ms)
+{
+	ulong start, t;
+
+	start = µs();
+	while(!f(a) && (t = µs() - start) < ms*1000)
+		tsleep(r, f, a, ms - t/1000);
+}
+
+static void
+tproc(void *a)
+{
+	Ether *edev;
+	Ctlr *ctl;
+
+	edev = a;
+	ctl = edev->ctlr;
+	while(waserror())
+		;
+	for(;;){
+		sleep(&ctl->txr, txlate, edev);
+		waitfor(&ctl->txr, txready, edev, 3);
+		txsome(edev, 1);
+	}
 }
 
 static void
@@ -1317,18 +1628,11 @@ rproc(void *a)
 	Block *b;
 	Sdpcm *p;
 	Cmd *q;
-	int flowstart;
 	int bdc;
 
 	edev = a;
 	ctl = edev->ctlr;
-	flowstart = 0;
 	for(;;){
-		if(flowstart){
-			//print("F");
-			flowstart = 0;
-			txstart(edev);
-		}
 		b = wlreadpkt(ctl);
 		if(b == nil){
 			intwait(ctl, 1);
@@ -1336,18 +1640,12 @@ rproc(void *a)
 		}
 		p = (Sdpcm*)b->rp;
 		if(p->window != ctl->txwindow || p->fcmask != ctl->fcmask){
-			lock(&ctl->txwinlock);
-			if(p->window != ctl->txwindow){
-				if(ctl->txseq == ctl->txwindow)
-					flowstart = 1;
-				ctl->txwindow = p->window;
-			}
-			if(p->fcmask != ctl->fcmask){
-				if((p->fcmask & 1<<2) == 0)
-					flowstart = 1;
-				ctl->fcmask = p->fcmask;
-			}
-			unlock(&ctl->txwinlock);
+			ctl->txwindow = p->window;
+			ctl->fcmask = p->fcmask;
+			if(window(ctl) > ctl->wmax)
+				ctl->wmax = window(ctl);
+			wakeup(&ctl->txr);
+			wakeup(&ctl->cmdw);
 		}
 		switch(p->chanflg & 0xF){
 		case 0:
@@ -1632,40 +1930,52 @@ cmddone(void *a)
 	return ((Ctlr*)a)->rsp != nil;
 }
 
+static int
+cmdroom(void *a)
+{
+	return window(a) > 0;
+}
+
 static void
 wlcmd(Ctlr *ctl, int write, int op, void *data, int dlen, void *res, int rlen)
 {
-	Block *b;
+	Block *b, *r;
 	Sdpcm *p;
 	Cmd *q;
-	int len, tlen;
+	int len, tlen, hlen;
 
 	if(write)
 		tlen = dlen + rlen;
 	else
 		tlen = MAX(dlen, rlen);
-	len = Sdpcmsz + Cmdsz + tlen;
-	b = allocb(len);
+	b = allocb(Sdpcmsz + Hwextsz + Cmdsz + tlen + 3);
 	qlock(&ctl->cmdlock);
 	if(waserror()){
-		freeb(b);
 		qunlock(&ctl->cmdlock);
+		freeb(b);
 		nexterror();
 	}
-	memset(b->wp, 0, len);
+	/* past its window, as a last resort, wakes the firmware up */
+	waitfor(&ctl->cmdw, cmdroom, ctl, 200);
 	qlock(&ctl->pktlock);
-	p = (Sdpcm*)b->wp;
-	put2(p->len, len);
-	put2(p->lenck, ~len);
-	p->seq = ctl->txseq;
-	p->doffset = Sdpcmsz;
-	b->wp += Sdpcmsz;
-	
+	hlen = ctl->txglom? Sdpcmsz + Hwextsz : Sdpcmsz;
+	len = hlen + Cmdsz + tlen;
+	memset(b->wp, 0, ROUND(len, 4));
+	puthdr(ctl, b->wp, 0, len, ROUND(len, 4) - len, 1);
+	if(ctl->txglom){
+		/* the first length is that of the whole, here too */
+		put2(b->wp, ROUND(len, 4));
+		put2(b->wp+2, ~ROUND(len, 4));
+	}
+	b->wp += hlen;
+
 	q = (Cmd*)b->wp;
 	put4(q->cmd, op);
 	put4(q->len, tlen);
 	put2(q->flags, write? 2 : 0);
 	put2(q->id, ++ctl->reqid);
+	freeb(ctl->rsp);		/* too late for an earlier command */
+	ctl->rsp = nil;
 	put4(q->status, 0);
 	b->wp += Cmdsz;
 
@@ -1676,28 +1986,32 @@ wlcmd(Ctlr *ctl, int write, int op, void *data, int dlen, void *res, int rlen)
 	b->wp += tlen;
 
 	if(ctl->iodebug) dump("cmd", b->rp, len);
+	if(waserror()){
+		qunlock(&ctl->pktlock);
+		nexterror();
+	}
 	packetrw(ctl, 1, b->rp, len);
-	ctl->txseq++;
+	poperror();
 	qunlock(&ctl->pktlock);
-	freeb(b);
-	b = nil;
-	USED(b);
-	sleep(&ctl->cmdr, cmddone, ctl);
-	b = ctl->rsp;
+	tsleep(&ctl->cmdr, cmddone, ctl, 5000);
+	r = ctl->rsp;
 	ctl->rsp = nil;
-	assert(b != nil);
-	p = (Sdpcm*)b->rp;
-	q = (Cmd*)(b->rp + p->doffset);
+	if(r == nil)
+		error("no answer from wifi firmware");
+	p = (Sdpcm*)r->rp;
+	q = (Cmd*)(r->rp + p->doffset);
 	if(q->status[0] | q->status[1] | q->status[2] | q->status[3]){
 		print("ether4330: cmd %d error status %ld\n", op, get4(q->status));
-		dump("ether4330: cmd error", b->rp, BLEN(b));
+		dump("ether4330: cmd error", r->rp, BLEN(r));
+		freeb(r);
 		error("wlcmd error");
 	}
 	if(!write)
 		memmove(res, q + 1, rlen);
-	freeb(b);
-	qunlock(&ctl->cmdlock);
+	freeb(r);
 	poperror();
+	qunlock(&ctl->cmdlock);
+	freeb(b);
 }
 
 static void
@@ -1992,6 +2306,50 @@ wlscanresult(Ether *edev, uchar *p, int len)
 	ctlr->scanb = nil;
 }
 
+static int
+unseen(void *a)
+{
+	Ctlr *ctl;
+
+	ctl = a;
+	return ctl->poke && window(ctl) < ctl->wmax;
+}
+
+/*
+ * What the firmware overlooks after the last frame of a burst, it
+ * would find only when something else is sent.  It tells what it
+ * has seen only along with a frame of its own, so this can't be told
+ * from a burst without an answer.  Either way one command settles it.
+ */
+static void
+pokeproc(void *a)
+{
+	Ether *edev;
+	Ctlr *ctl;
+	uchar rate[4];
+	int seq, win;
+
+	edev = a;
+	ctl = edev->ctlr;
+	while(waserror())
+		;
+	for(;;){
+		sleep(&ctl->poker, unseen, ctl);
+		ctl->poke = 0;
+		seq = ctl->txseq;
+		win = ctl->txwindow;
+		tsleep(&up->sleep, return0, 0, 30);
+		if(seq != ctl->txseq || win != ctl->txwindow){
+			ctl->poke = 1;
+			continue;
+		}
+		if(qlen(edev->oq) > 0)
+			ctl->poke = 1;
+		ctl->pokes++;
+		wlcmd(ctl, 0, 12, nil, 0, rate, sizeof rate);	/* GET_RATE */
+	}
+}
+
 static void
 lproc(void *a)
 {
@@ -2041,6 +2399,7 @@ wlinit(Ether *edev, Ctlr *ctlr)
 	uchar eventmask[16];
 	char version[128];
 	char *p;
+	static uchar joinpref[8] = {4, 2, 8, 1, 1, 2, 0, 0};
 	static uchar keepalive[12] = {1, 0, 11, 0, 0xd8, 0xd6, 0, 0, 0, 0, 0, 0};
 
 	wlgetvar(ctlr, "cur_etheraddr", ea, Eaddrlen);
@@ -2052,7 +2411,20 @@ wlinit(Ether *edev, Ctlr *ctlr)
 		wlcmdint(ctlr, 0x56, 0);	/* powersave off */
 	else
 		wlcmdint(ctlr, 0x56, 2);	/* powersave FAST */
-	wlsetint(ctlr, "bus:txglom", 0);
+	/*
+	 * Superframes, many frames in one transfer.  The firmware's
+	 * "tx" is what we read, its "rx" what we send.
+	 */
+	if(ctlr->sdiorev < 12)
+		wlsetint(ctlr, "bus:txglom", 0);
+	else{
+		wlsetint(ctlr, "bus:txglomalign", 4);
+		if(!waserror()){
+			wlsetint(ctlr, "bus:rxglom", 1);
+			ctlr->txglom = 1;
+			poperror();
+		}
+	}
 	wlsetint(ctlr, "bcn_timeout", 10);
 	wlsetint(ctlr, "assoc_retry_max", 3);
 	if(ctlr->chipid == 0x4330){
@@ -2080,6 +2452,8 @@ wlinit(Ether *edev, Ctlr *ctlr)
 		*p = '\0';
 	if(0) print("ether4330: %s\n", version);
 	wlsetint(ctlr, "roam_off", 1);
+	if(ctlr->chipid == 0x4345)	/* an access point's 5GHz radio, unless 8dB weaker */
+		wlsetvar(ctlr, "join_pref", joinpref, sizeof joinpref);
 	wlcmdint(ctlr, 0x14, 1);	/* SET_INFRA 1 */
 
 	rxmode(edev, edev->prom);
@@ -2094,6 +2468,24 @@ wlinit(Ether *edev, Ctlr *ctlr)
 /*
  * Plan 9 driver interface
  */
+
+static char*
+linkstat(Ctlr *ctl, char *p, char *e)
+{
+	uchar spec[4], rate[4], rssi[4];
+
+	memset(rssi, 0, sizeof rssi);
+	if(waserror())
+		return p;
+	wlgetvar(ctl, "chanspec", spec, sizeof spec);
+	wlcmd(ctl, 0, 12, nil, 0, rate, sizeof rate);	/* GET_RATE */
+	wlcmd(ctl, 0, 127, rssi, sizeof rssi, rssi, sizeof rssi);	/* GET_RSSI */
+	poperror();
+	p = seprint(p, e, "chanspec: %.4lux\n", get4(spec));
+	p = seprint(p, e, "rate: %lud kbit/s\n", get4(rate)*500);
+	p = seprint(p, e, "signal: %d\n", (int)get4(rssi));
+	return p;
+}
 
 static char*
 etherbcmifstat(void *arg, char *p, char *e)
@@ -2130,6 +2522,12 @@ etherbcmifstat(void *arg, char *p, char *e)
 	p = seprint(p, e, "oq: %d\n", qlen(edev->oq));
 	p = seprint(p, e, "txwin: %d\n", ctl->txwindow);
 	p = seprint(p, e, "txseq: %d\n", ctl->txseq);
+	p = seprint(p, e, "rxsuper: %lud frames in %lud\n", ctl->rxframes, ctl->rxsupers);
+	p = seprint(p, e, "txsuper: %lud frames in %lud\n", ctl->txframes, ctl->txwrites);
+	p = seprint(p, e, "intr: %lud stale: %lud pauses: %lud missed: %lud off: %lud kicks: %lud pokes: %lud\n",
+		ctl->intrs, ctl->stale, ctl->pauses, ctl->missed, ctl->fcoffs, ctl->kicks, ctl->pokes);
+	if(ctl->status == Connected)
+		p = linkstat(ctl, p, e);
 	/*
 	 * hack: prevent aux/wpa from trying to connect while bypassed
 	 * as wljoin() generates spurious traffic which poisons the
@@ -2143,9 +2541,11 @@ etherbcmifstat(void *arg, char *p, char *e)
 static void
 etherbcmtransmit(Ether *edev)
 {
-	if(edev->ctlr == nil)
-		return;
-	txstart(edev);
+	Ctlr *ctl;
+
+	ctl = edev->ctlr;
+	if(ctl != nil)
+		wakeup(&ctl->txr);
 }
 
 static int
@@ -2369,8 +2769,14 @@ etherbcmattach(Ether* edev)
 		fwload(ctl);
 		sbenable(ctl);
 		ctl->edev = edev;
+		ctl->rxbuf = sdmalloc(Superrxsz);
+		ctl->txbuf = sdmalloc(Supertxsz);
+		if(ctl->rxbuf == nil || ctl->txbuf == nil)
+			error(Enomem);
 		kproc("wifireader", rproc, edev);
+		kproc("wifiwriter", tproc, edev);
 		kproc("wifitimer", lproc, edev);
+		kproc("wifipoke", pokeproc, edev);
 		if(ctl->regufile)
 			reguload(ctl, ctl->regufile);
 		wlinit(edev, ctl);
@@ -2384,8 +2790,10 @@ etherbcmshutdown(Ether *edev)
 {
 	Ctlr *ctl = edev->ctlr;
 
-	if(ctl->sdio != nil)
-		sdioreset(ctl);
+	if(ctl->sdio == nil || waserror())
+		return;
+	sdioreset(ctl);
+	poperror();
 }
 
 static void
@@ -2412,6 +2820,7 @@ etherbcmpnp(Ether* edev)
 
 	ctlr = malloc(sizeof(Ctlr));
 	ctlr->chanid = Wifichan;
+	ctlr->txwindow = 4;	/* until the firmware says */
 	edev->dmat = malloc(sizeof(DMAT));
 	edev->ctlr = ctlr;
 	edev->attach = etherbcmattach;

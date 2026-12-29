@@ -129,6 +129,7 @@ enum {
 
 typedef struct Ctlr Ctlr;
 struct Ctlr {
+	Lock;			/* Irpten */
 	Rendez	cardr;
 	Rendez	r;
 	int	fastclock;
@@ -148,6 +149,20 @@ WR(int reg, u32int val)
 	microdelay(emmc.fastclock ? 2: 20);
 	coherence();
 	r[reg] = val;
+}
+
+/*
+ * Card interrupts and transfers are waited for by different
+ * processes.
+ */
+static void
+irpten(u32int on)
+{
+	u32int *r = (u32int*)EMMCREGS;
+
+	ilock(&emmc);
+	WR(Irpten, r[Irpten] | on);
+	iunlock(&emmc);
 }
 
 static uint
@@ -273,12 +288,21 @@ emmccardintr(SDio*, int wait)
 	u32int *r = (u32int*)EMMCREGS;
 	int i;
 
+	/*
+	 * The card interrupt is a level: what was seen of it stays,
+	 * whatever is written to Interrupt, until its enable bit is
+	 * turned off.
+	 */
+	WR(Irptmask, ~Cardintr);
 	WR(Interrupt, Cardintr);
+	WR(Irptmask, ~0);
 	while(((i = r[Interrupt]) & Cardintr) == 0){
 		if(!wait)
 			return 0;
-		WR(Irpten, r[Irpten] | Cardintr);
-		sleep(&emmc.cardr, cardintready, 0);
+		irpten(Cardintr);
+		tsleep(&emmc.cardr, cardintready, 0, 100);
+		if((r[Interrupt] & Cardintr) == 0)
+			return 0;	/* let the caller look for itself */
 	}
 	WR(Interrupt, Cardintr);
 	return i;
@@ -356,7 +380,7 @@ emmccmd(SDio*, SDiocmd *cmd, u32int arg, u32int *resp)
 		if((i&~(Err|Cardintr)) != Ctoerr)
 			print("emmc: %s cmd %ux arg %ux error intr %ux stat %ux\n",
 				cmd->name, c, arg, i, r[Status]);
-		WR(Interrupt, i);
+		WR(Interrupt, i & ~Cardintr);
 		if(r[Status]&Cmdinhibit){
 			WR(Control1, r[Control1]|Srstcmd);
 			while(r[Control1]&Srstcmd)
@@ -364,7 +388,7 @@ emmccmd(SDio*, SDiocmd *cmd, u32int arg, u32int *resp)
 		}
 		error(Eio);
 	}
-	WR(Interrupt, i & ~(Datadone|Readrdy|Writerdy));
+	WR(Interrupt, i & ~(Datadone|Readrdy|Writerdy|Cardintr));
 	switch(c & Respmask){
 	case Resp136:
 		resp[0] = r[Resp0]<<8;
@@ -381,7 +405,7 @@ emmccmd(SDio*, SDiocmd *cmd, u32int arg, u32int *resp)
 		break;
 	}
 	if((c & Respmask) == Resp48busy){
-		WR(Irpten, r[Irpten]|Datadone|Err);
+		irpten(Datadone|Err);
 		tsleep(&emmc.r, datadone, 0, 3000);
 		i = r[Interrupt];
 		if((i & Datadone) == 0)
@@ -389,7 +413,7 @@ emmccmd(SDio*, SDiocmd *cmd, u32int arg, u32int *resp)
 		if(i & Err)
 			print("emmcio: %s error interrupt %ux\n",
 				cmd->name, r[Interrupt]);
-		WR(Interrupt, i);
+		WR(Interrupt, i & ~Cardintr);
 	}
 	return 0;
 }
@@ -417,7 +441,7 @@ emmcio(SDio*, int write, uchar *buf, int len)
 			&r[Data], buf, len);
 	if(dmawait(DmaChanEmmc) < 0)
 		error(Eio);
-	WR(Irpten, r[Irpten]|Datadone|Err);
+	irpten(Datadone|Err);
 	tsleep(&emmc.r, datadone, 0, 3000);
 	i = r[Interrupt]&~Cardintr;
 	if((i & Datadone) == 0){
@@ -442,12 +466,19 @@ emmcinterrupt(Ureg*, void*)
 	u32int *r = (u32int*)EMMCREGS;
 	int i;
 
-	i = r[Interrupt];
+	/*
+	 * Only what is enabled now is ours: a process may just be about
+	 * to wait for something else that shows in Interrupt, and
+	 * turning that off would leave it asleep.
+	 */
+	ilock(&emmc);
+	i = r[Interrupt] & r[Irpten];
+	WR(Irpten, r[Irpten] & ~i);
+	iunlock(&emmc);
 	if(i&(Datadone|Err))
 		wakeup(&emmc.r);
 	if(i&Cardintr)
 		wakeup(&emmc.cardr);
-	WR(Irpten, r[Irpten] & ~i);
 }
 
 static void
