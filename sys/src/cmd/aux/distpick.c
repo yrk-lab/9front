@@ -122,6 +122,8 @@ int palette[Ncolour][2] = {
 	{ DGood, DFocus },
 };
 
+int	mainstacksize = Stack;	/* the default is little for opening fonts */
+
 Prog	**progs;
 int	nprog;
 Prog	*current;
@@ -996,9 +998,9 @@ layout(void)
 		freeicons();
 	}
 	if(bigfont == nil)
-		bigfont = letterfont("/mnt/font/Go-Bold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+		bigfont = letterfont("/mnt/font/GoBold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(hugefont == nil)
-		hugefont = letterfont("/mnt/font/Go-Bold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+		hugefont = letterfont("/mnt/font/GoBold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(faded == nil)
 		faded = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x707070FF);
 	makepalette();
