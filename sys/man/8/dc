@@ -56,6 +56,27 @@ vertex(void)
 }
 .EE
 .PP
+A function
+.B pixel
+runs once for each pixel, if there is one.
+Without it a pixel is a texture times a color:
+.IP
+.EX
+source wall, dirt;
+
+void
+pixel(void)
+{
+	vec c;
+
+	c = tex(in0, wall);
+	if(c.w < 0.5)
+		kil(-1);
+	out = c*tex(8*in0, dirt)*in1;
+}
+.EE
+.PP
+Both parts may call the same functions.
 What is not said here is as in C.
 .SS Declarations
 .TP
@@ -80,6 +101,12 @@ Args, which the client sets with
 They are numbered in the order of their declarations, from 0,
 four to each vec.
 .TP
+.BI source " name\fR[\fIn\fR]"
+Images for the pixel part, in the order in which the
+.B G
+message names them.
+Args and sources can't be set.
+.TP
 .B const
 A
 .BR float ,
@@ -93,14 +120,19 @@ that does not change:
 .B enum
 Names for ints.
 .TP
+.B vec\fR, \fPfloat
+Variables that all functions of a part share;
+.B pixel
+does not see what
+.B vertex
+left in them.
+.TP
 Functions
 They may be called before they are declared,
 but not by themselves.
-.B Return
-can only be a function's last statement.
 A parameter
-.BI vec " name" []
-takes an array of args.
+.IB "type name" []
+takes an array, and sets the caller's.
 .SS Types
 A
 .B vec
@@ -148,10 +180,15 @@ is a number known to
 it counts loops and picks array elements,
 and does not exist when the program runs.
 .PP
-Only args can be picked by a number computed from the vertex,
+A function's own arrays are of floats or vecs.
+An index may be computed when the program runs,
 .L bone[3*which.x+1]
 for example; it is rounded down.
-What is picked beyond the program's args is 0.
+The vertex part picks args so with one instruction,
+and what is beyond the program's args is 0.
+Everything else is picked by comparing the index
+with each number there is, and beyond the ends is the last or the first.
+Sources can't be picked so.
 .SS Statements
 .B If
 runs both sides and keeps the results of one, as does
@@ -162,14 +199,21 @@ Where the condition is made of ints, one side alone is used.
 .PP
 .B For
 is written out as many times as it goes round,
-which ints must decide.
+which ints, or floats known beforehand, must decide.
+It may also be left when the program runs, by its condition or by
+.BR break ,
+but every turn is computed all the same.
+So is what follows a
+.B return
+or
+.B continue
+under a condition.
 .PP
 There is no
 .BR while ,
 .BR switch ,
-.BR break ,
 .BR goto ,
-pointer, array of one's own or preprocessor.
+pointer or preprocessor.
 Comparisons and
 .BR && ,
 .B ||
@@ -186,7 +230,17 @@ u and v, in texels, in
 .B out0
 and the color, 0 to 1 and premultiplied by its alpha, in
 .BR out1 .
-They can't be read.
+If there is a function
+.BR pixel ,
+they are what it likes,
+and it has them, interpolated, as
+.BR in0 ,
+.B in1
+and so on.
+It must set all four numbers of
+.BR out ,
+the color.
+Results can't be read.
 .SS Functions that are there
 The instructions of
 .IR da (8)
@@ -203,10 +257,27 @@ give a float;
 .BR max ,
 .BR cmp ,
 .BR mad ,
-.B flr
+.BR flr ,
+.BR frc ,
+.B ddx
 and
-.B frc
+.B ddy
 a vec if given one.
+.BI Tex( v , source )
+is a vec, the source at x and y of
+.IR v ,
+and
+.BI kil( v );
+drops the pixel if any number of
+.I v
+is below 0;
+.B ddx
+and
+.B ddy
+are how much a number changes to the next pixel, right and down.
+Only
+.B pixel
+can use these four.
 Others are easily made:
 .IP
 .EX
@@ -239,6 +310,3 @@ to go before those in
 .IR da (8)
 .SH DIAGNOSTICS
 Errors are reported with the line, and only the first.
-.SH BUGS
-Programs with a pixel part can't be written, only in the text of
-.IR da (8).

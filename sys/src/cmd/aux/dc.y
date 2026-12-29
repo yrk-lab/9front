@@ -7,12 +7,13 @@
  * takes.
  *	dc [file] | da > out
  *
- * The text is read into a tree, and the tree is walked as it would run:
- * calls are entered, loops of a known count gone round, and both sides
- * of an if. What is walked over becomes instructions, each writing a
- * register nothing else writes, so a value is only where it is found:
- * four numbers, each a Ref. Then the instructions are joined, dropped
- * where nothing reads them, and given as few registers as will do.
+ * The text is read into a tree, and the tree is walked as it would run,
+ * once for each part: calls are entered, loops of a known count gone
+ * round, and both sides of an if. What is walked over becomes
+ * instructions, each writing a register nothing else writes, so a value
+ * is only where it is found: four numbers, each a Ref. Then the
+ * instructions are joined, dropped where nothing reads them, and given
+ * as few registers as will do.
  */
 
 enum
@@ -24,6 +25,8 @@ enum
 	Nif,
 	Nfor,
 	Nreturn,
+	Nbreak,
+	Ncontinue,
 	Ncall,
 	Nindex,
 	Npart,
@@ -34,7 +37,8 @@ enum
 	Int,
 	Float,
 	Vec,
-	Array,	/* args */
+	Source,
+	Array,
 
 	/* and a field's */
 	Ffloat	= 0,
@@ -55,6 +59,8 @@ enum
 	Maxsrc	= 3,
 	Maxreg	= 1<<16,
 	Maxturn	= 10000,	/* times round a loop */
+	Maxguess	= 256,	/* and round one that the running program may leave */
+	Maxarray	= 4096,	/* a local one */
 	Maxdeep	= 100,	/* calls in calls */
 	Maxins	= 1<<16,
 };
@@ -70,6 +76,7 @@ struct Node
 	double	f;
 	int	i;
 	int	type;
+	int	of;	/* an array's */
 };
 
 /* one number: a register's c'th, negated or not, or a constant */
@@ -88,8 +95,9 @@ typedef struct Val Val;
 struct Val
 {
 	int	type;
-	int	i;	/* an Int; an Array's first register */
+	int	i;	/* an Int; a Source's number; an Array's first */
 	int	n;	/* how many an Array has */
+	int	of;	/* an Array's: a type, its things in syms[i..i+n); 0: args */
 	Ref	r[4];
 };
 
@@ -99,6 +107,7 @@ struct Sym
 	char	*s;
 	int	writeonly;
 	int	readonly;
+	int	part;	/* of the program: 0 both, or 1 + the only one that has it */
 	Val	v;
 };
 
@@ -129,6 +138,7 @@ struct Ins
 {
 	int	op;
 	int	file, reg, mask;
+	int	source;	/* Itex's */
 	Src	s[Maxsrc];
 	int	gone;
 };
@@ -136,7 +146,7 @@ struct Ins
 enum
 {
 	Imov, Iadd, Imul, Imad, Idp3, Idp4, Imin, Imax, Icmp, Iflr, Ifrc,
-	Ircp, Irsq, Ilg2, Iex2, Nop,
+	Ircp, Irsq, Ilg2, Iex2, Itex, Ikil, Iddx, Iddy, Nop,
 };
 
 /* reads: a mask of what is read, or 0 for what the result's mask has */
@@ -162,6 +172,10 @@ static struct
 [Irsq]	"rsq", 1, 1,
 [Ilg2]	"lg2", 1, 1,
 [Iex2]	"ex2", 1, 1,
+[Itex]	"tex", 1, 3,	/* and a source */
+[Ikil]	"kil", 1, 15,
+[Iddx]	"ddx", 1, 0,
+[Iddy]	"ddy", 1, 0,
 };
 
 /* a condition: known, or true where r is below 0 (where it isn't, if not) */
@@ -191,6 +205,8 @@ static int dtype;	/* of the names being declared */
 
 static Decl *fields, *args;
 static int nfield, narg, argreg, row;
+static char **sources;
+static int nsource;
 static Func *funcs;
 
 static Sym *syms;	/* the globals, then the locals of each call */
@@ -198,22 +214,33 @@ static int nsym, nglobal, frame;
 static int npass;
 static int deep;	/* calls being walked */
 
+/* where the walk is, as conditions */
+static Cond path;	/* that it comes here, below the ifs around it */
+static Cond returned, broken, continued;	/* that it left, since the last if */
+
+/* the part being made: 0 vertex, 1 pixel */
+static int part;
+static char *partname[] = { "vertex", "pixel" };
 static Ins *code;
 static int ncode;
 static int ntemp;
 static Ref *indexes;
 static int nindex;
+static struct { Ref r[4]; int mask, reg; } *seen;	/* operands made */
+static int nseen;
 static double (*konst)[4];
 static int (*kset);
 static int nkonst;
 
-static char *types[] = { "void", "int", "float", "vec", "array" };
+static char *types[] = { "void", "int", "float", "vec", "source", "array" };
 static char *swiz = "xyzw";
 
 static Node*	node(int, Node*, Node*);
 static Node*	append(Node*, Node*);
 static Node*	setnode(Node*, int, Node*);
 static Node*	local(char*, Node*);
+static Node*	localarray(char*, Node*);
+static void	globals(int, Node*);
 static int	count(Node*, int);
 static void	field(char*, int);
 static void	arg(char*, int);
@@ -221,6 +248,7 @@ static void	constant(char*, Node*);
 static void	enumname(char*, Node*);
 static void	function(int, char*, Node*, Node*);
 static Node*	param(int, char*);
+static Node*	arrayparam(int, char*, Node*);
 static void	fatal(char*, ...);
 int	yylex(void);
 int	yyparse(void);
@@ -239,7 +267,7 @@ void	yyerror(char*);
 %token	<i>	Tint Ttype
 %token	<f>	Tfloat
 %token		Tstruct Tenum Targ Tconst Tfix Trgba
-%token		Tif Telse Tfor Treturn
+%token		Tif Telse Tfor Treturn Tbreak Tcontinue
 %token		Taddeq Tsubeq Tmuleq Tdiveq Tinc Tdec
 
 %right	'?' ':'
@@ -252,7 +280,7 @@ void	yyerror(char*);
 %nonassoc	Tthen
 %nonassoc	Telse
 
-%type	<n>	params plist param stmts stmt locals dlist dname init
+%type	<n>	gnames gname params plist param stmts stmt locals dlist dname init
 %type	<n>	simple osimple expr oexpr unary primary args elist
 %%
 
@@ -270,6 +298,7 @@ decl:
 		if($2 != Vec)
 			fatal("an arg is a vec");
 	}
+|	Ttype gnames ';'	{ globals($1, $2); }
 |	Tconst Ttype { dtype = $2; } knames ';'
 |	Tenum '{' enames ocomma '}' ';'
 |	Ttype Tname '(' params ')' '{' stmts '}'
@@ -310,6 +339,18 @@ aname:
 	Tname	{ arg($1, 0); }
 |	Tname '[' expr ']'	{ arg($1, count($3, Maxreg)); }
 
+gnames:
+	gname
+|	gnames ',' gname	{ $$ = append($1, $3); }
+
+gname:
+	Tname	{ $$ = param(Float, $1); }
+|	Tname '[' expr ']'
+	{
+		$$ = param(Float, $1);
+		$$->i = count($3, Maxarray);
+	}
+
 knames:
 	kname
 |	knames ',' kname
@@ -347,19 +388,8 @@ plist:
 
 param:
 	Ttype Tname	{ $$ = param($1, $2); }
-|	Ttype Tname '[' ']'
-	{
-		if($1 != Vec)
-			fatal("%s: only args are arrays", $2);
-		$$ = param(Array, $2);
-	}
-|	Ttype Tname '[' expr ']'
-	{
-		if($1 != Vec)
-			fatal("%s: only args are arrays", $2);
-		$$ = param(Array, $2);
-		$$->i = count($4, Maxreg);
-	}
+|	Ttype Tname '[' ']'	{ $$ = arrayparam($1, $2, nil); }
+|	Ttype Tname '[' expr ']'	{ $$ = arrayparam($1, $2, $4); }
 
 stmts:
 	{ $$ = nil; }
@@ -386,6 +416,8 @@ stmt:
 		$$->y = $8;
 	}
 |	Treturn oexpr ';'	{ $$ = node(Nreturn, $2, nil); }
+|	Tbreak ';'	{ $$ = node(Nbreak, nil, nil); }
+|	Tcontinue ';'	{ $$ = node(Ncontinue, nil, nil); }
 
 init:
 	osimple ';'
@@ -405,6 +437,7 @@ dlist:
 dname:
 	Tname	{ $$ = local($1, nil); }
 |	Tname '=' expr	{ $$ = local($1, $3); }
+|	Tname '[' expr ']'	{ $$ = localarray($1, $3); }
 
 osimple:
 	{ $$ = nil; }
@@ -500,7 +533,10 @@ elist:
 %%
 
 static Val	eval(Node*);
+static Cond	less(Val, Val);
+static Val	choose(Cond, Val, Val);
 static void	walk(Node*);
+static void	walklist(Node*);
 
 static void
 fatal(char *fmt, ...)
@@ -551,6 +587,7 @@ static struct
 	"int", Ttype, Int,
 	"float", Ttype, Float,
 	"vec", Ttype, Vec,
+	"source", Ttype, Source,
 	"fix", Tfix, 0,
 	"rgba", Trgba, 0,
 	"struct", Tstruct, 0,
@@ -561,6 +598,8 @@ static struct
 	"else", Telse, 0,
 	"for", Tfor, 0,
 	"return", Treturn, 0,
+	"break", Tbreak, 0,
+	"continue", Tcontinue, 0,
 	"==", Teq, 0,
 	"!=", Tne, 0,
 	"<=", Tle, 0,
@@ -819,8 +858,6 @@ movs(int file, int reg, int mask, Ref *r)
 static void
 operand(Src *s, Ref *r, int mask)
 {
-	static struct { Ref r[4]; int mask, reg; } *seen;
-	static int nseen;
 	Ref t[4];
 	int i, k, first, one;
 
@@ -881,6 +918,8 @@ fold(int op, double (*a)[4], int k, double *d)
 	case Imin:	x = y < x ? y : x; break;
 	case Imax:	x = x < y ? y : x; break;
 	case Icmp:	x = x < 0 ? y : z; break;
+	case Iddx:
+	case Iddy:	x = 0; break;
 	case Iflr:	x = floor(x); break;
 	case Ifrc:	x = x - floor(x); break;
 	case Ircp:
@@ -918,7 +957,7 @@ allk(Ref *r, int mask, double v)
 	return 1;
 }
 
-/* the value of op over a, b and c */
+/* the value of op over a, b and c; of tex, from source b->i */
 static Val
 emit(int op, int type, Val *a, Val *b, Val *c)
 {
@@ -976,12 +1015,14 @@ Run:
 	in.op = op;
 	in.file = Ftemp;
 	in.mask = mask;
+	if(op == Itex)
+		in.source = b->i;
 	for(i = 0; i < n; i++)
 		operand(&in.s[i], x[i]->r, m);
 	/* made before? */
 	for(j = ncode-1; j >= 0; j--){
 		o = &code[j];
-		if(o->op != op || o->file != Ftemp || o->mask != mask)
+		if(o->op != op || o->file != Ftemp || o->mask != mask || o->source != in.source)
 			continue;
 		for(i = 0; i < n; i++)
 			if(!samesrc(&in.s[i], &o->s[i], m))
@@ -1048,7 +1089,7 @@ conv(Val v, int type)
 {
 	if(v.type == type)
 		return v;
-	if(type == Int || type == Void || type == Array || v.type == Void || v.type == Array || v.type == Vec)
+	if(type != Float && type != Vec || v.type != Float && v.type != Int)
 		fatal("%s where %s belongs", types[v.type], types[type]);
 	if(v.type == Int)
 		v = kval(v.i);
@@ -1153,13 +1194,26 @@ order(char *s, int *o)
 	return n;
 }
 
+/* v as an int, if it is one or a constant equal to one: 0 if not */
+static int
+isint(Val *v)
+{
+	if(v->type == Int)
+		return 1;
+	if(v->type != Float || v->r[0].file != Fconst || v->r[0].k != floor(v->r[0].k)
+	|| v->r[0].k > 1<<30 || v->r[0].k < -(1<<30))
+		return 0;
+	*v = ival(v->r[0].k);
+	return 1;
+}
+
 static int
 evalint(Node *n)
 {
 	Val v;
 
 	v = eval(n);
-	if(v.type != Int)
+	if(!isint(&v))
 		fatal("%s where a number known beforehand belongs", types[v.type]);
 	return v.i;
 }
@@ -1187,7 +1241,7 @@ splitindex(Node *n, Val *run)
 	}
 	a = eval(n);
 	run->type = Void;
-	if(a.type == Int)
+	if(isint(&a))
 		return a.i;
 	if(a.type != Float)
 		fatal("%s as an index", types[a.type]);
@@ -1195,43 +1249,84 @@ splitindex(Node *n, Val *run)
 	return 0;
 }
 
+/* the i'th thing of array a */
+static Val
+element(Val *a, int i)
+{
+	if(a->of)
+		return syms[a->i+i].v;
+	return regval(Farg, a->i+i, Vec);
+}
+
+/* the arg i after the one that run picks */
+static Val
+pickarg(Val *a, int i, Val run)
+{
+	Val v;
+	int k;
+
+	if(run.r[0].rel)	/* picked by a number itself */
+		run = emit(Imov, Float, &run, nil, nil);
+	for(k = 0; k < nindex; k++)
+		if(sameref(&indexes[k], &run.r[0]))
+			break;
+	if(k == nindex){
+		indexes = more(indexes, nindex, sizeof *indexes);
+		indexes[nindex++] = run.r[0];
+	}
+	v = regval(Farg, a->i+i, Vec);
+	for(i = 0; i < 4; i++)
+		v.r[i].rel = k+1;
+	return v;
+}
+
+/* the i'th number of vec v */
+static Val
+number(Val v, int i)
+{
+	int k;
+
+	v.type = Float;
+	for(k = 0; k < 4; k++)
+		v.r[k] = v.r[i];
+	return v;
+}
+
 static Val
 evalindex(Node *n)
 {
 	Val a, v, run;
-	int i, k;
+	Cond c;
+	int i, k, size;
 
 	a = eval(n->l);
-	if(a.type == Vec){
-		i = evalint(n->r);
-		if(i < 0 || i > 3)
-			fatal("[%d]: a vec has 0 to 3", i);
-		v = a;
-		v.type = Float;
-		for(k = 0; k < 4; k++)
-			v.r[k] = a.r[i];
+	if(a.type != Vec && a.type != Array)
+		fatal("%s has no [index]", types[a.type]);
+	size = a.type == Vec ? 4 : a.n;
+	i = splitindex(n->r, &run);
+	line = n->line;
+	if(run.type == Void){
+		if(i < 0 || i >= size)
+			fatal("[%d]: there are 0 to %d", i, size-1);
+		if(a.type == Vec)
+			v = number(a, i < 0 ? 0 : i & 3);
+		else
+			v = element(&a, i);
 		return v;
 	}
-	if(a.type != Array)
-		fatal("%s has no [index]", types[a.type]);
-	i = splitindex(n->r, &run);
-	if(i < 0 || i >= a.n)
-		fatal("[%d]: there are 0 to %d", i, a.n-1);
-	v = regval(Farg, a.i+i, Vec);
-	if(run.type != Void){
-		if(run.r[0].file == Fconst)
-			fatal("an index that isn't an int");
-		if(run.r[0].rel)	/* picked by a number itself */
-			run = emit(Imov, Float, &run, nil, nil);
-		for(k = 0; k < nindex; k++)
-			if(sameref(&indexes[k], &run.r[0]))
-				break;
-		if(k == nindex){
-			indexes = more(indexes, nindex, sizeof *indexes);
-			indexes[nindex++] = run.r[0];
-		}
-		for(i = 0; i < 4; i++)
-			v.r[i].rel = k+1;
+	if(a.type == Array && a.of == 0 && part == 0){
+		if(i < 0 || i >= size)
+			fatal("[%d]: there are 0 to %d", i, size-1);
+		return pickarg(&a, i, run);
+	}
+	/* one after the other, until the index is less */
+	if(a.type == Array && a.of == Source)
+		fatal("a source is picked by a number known beforehand");
+	run = arith(Iadd, run, ival(i), run);
+	v = a.type == Vec ? number(a, 0) : element(&a, 0);
+	for(k = 1; k < size; k++){
+		c = less(run, ival(k));
+		v = choose(c, v, a.type == Vec ? number(a, k) : element(&a, k));
 	}
 	return v;
 }
@@ -1281,26 +1376,32 @@ join(int both, Cond a, Cond b)
 }
 
 static Cond
-less(Val a, Val b)
+known(int yes)
 {
 	Cond c;
 
 	memset(&c, 0, sizeof c);
-	if(a.type == Int && b.type == Int){
-		c.known = 1;
-		c.yes = a.i < b.i;
-		return c;
-	}
+	c.known = 1;
+	c.yes = yes;
+	return c;
+}
+
+static Cond
+less(Val a, Val b)
+{
+	Cond c;
+
+	if(a.type == Int && b.type == Int)
+		return known(a.i < b.i);
+	memset(&c, 0, sizeof c);
 	if(a.type == Vec || b.type == Vec)
 		fatal("a vec in a comparison");
 	a = arith(Iadd, a, conv(negate(conv(b, Float)), Float), a);
 	c.r = a.r[0];
 	if(c.r.file == Fnone)
 		fatal("read before it is set");
-	if(c.r.file == Fconst){
-		c.known = 1;
-		c.yes = c.r.k < 0;
-	}
+	if(c.r.file == Fconst)
+		return known(c.r.k < 0);
 	return c;
 }
 
@@ -1367,6 +1468,8 @@ choose(Cond c, Val a, Val b)
 	Val v, *t;
 	int k, type;
 
+	if(c.known)
+		return c.yes ? a : b;
 	type = a.type == Vec || b.type == Vec ? Vec : Float;
 	a = conv(a, type);
 	b = conv(b, type);
@@ -1380,13 +1483,61 @@ choose(Cond c, Val a, Val b)
 	return emit(Icmp, type, &v, t, t == &a ? &b : &a);
 }
 
+/* tex(at, source) */
+static Val
+calltex(Node *n)
+{
+	Val at, s;
+
+	if(part == 0)
+		fatal("tex: only the pixel part has it");
+	if(n->l == nil || n->l->next == nil || n->l->next->next != nil)
+		fatal("tex takes 2 operands");
+	at = eval(n->l);
+	s = eval(n->l->next);
+	line = n->line;
+	if(at.type != Vec || s.type != Source)
+		fatal("tex(%s, %s): takes a vec and a source", types[at.type], types[s.type]);
+	return emit(Itex, Vec, &at, &s, nil);
+}
+
+/* kil(v), where the walk is under a condition only if that is true */
+static void
+callkil(Node *n)
+{
+	Val v;
+	Ins in;
+
+	if(part == 0)
+		fatal("kil: only the pixel part has it");
+	if(n->l == nil || n->l->next != nil)
+		fatal("kil takes 1 operand");
+	v = eval(n->l);
+	line = n->line;
+	if(v.type != Vec)
+		v = conv(v, Float);
+	if(!path.known){
+		if(allk(v.r, 0xF, v.r[0].k) && v.r[0].k < 0){
+			v.type = Float;
+			v.r[0] = below(path);
+			v = number(v, 0);
+		}else
+			v = choose(path, v, kval(0));
+	}
+	memset(&in, 0, sizeof in);
+	in.op = Ikil;
+	operand(&in.s[0], v.r, 0xF);
+	addins(&in);
+}
+
 static Val
 call(Node *n)
 {
 	Val v[4], r;
-	Node *a, *p, *s;
+	Node *a, *p;
 	Func *f;
-	int i, k, op, oframe, osym, base;
+	Cond oret, obrk, ocont;
+	int i, k, op, oframe, osym, base, ret;
 
 	if(strcmp(n->s, "vec") == 0){
 		memset(&r, 0, sizeof r);
@@ -1403,6 +1554,10 @@ call(Node *n)
 			fatal("vec takes four numbers");
 		return r;
 	}
+	if(strcmp(n->s, "tex") == 0)
+		return calltex(n);
+	if(strcmp(n->s, "kil") == 0)
+		fatal("kil gives nothing");
 	for(op = 0; op < Nop; op++)
 		if(strcmp(n->s, ops[op].name) == 0){
 			k = 0;
@@ -1415,6 +1570,8 @@ call(Node *n)
 			line = n->line;
 			if(a != nil || k != ops[op].nsrc)
 				fatal("%s takes %d operands", n->s, ops[op].nsrc);
+			if(part == 0 && (op == Iddx || op == Iddy))
+				fatal("%s: only the pixel part has it", n->s);
 			if(ops[op].reads == 0)
 				return arith(op, v[0], v[1], v[2]);
 			for(i = 0; i < k; i++)
@@ -1435,7 +1592,12 @@ call(Node *n)
 		line = n->line;
 		if(p->type == Array){
 			if(r.type != Array || p->i != 0 && p->i > r.n)
-				fatal("%s: not an array of args, or too short", p->s);
+				fatal("%s: not an array, or too short", p->s);
+			if((r.of ? r.of : Vec) != p->of)
+				fatal("%s: an array of another type", p->s);
+		}else if(p->type == Source){
+			if(r.type != Source)
+				fatal("%s: not a source", p->s);
 		}else
 			r = conv(r, p->type);
 		if(p->type == Int)
@@ -1451,28 +1613,23 @@ call(Node *n)
 	i = base;
 	for(p = f->param; p != nil; p = p->next){
 		syms[i].s = p->s;
-		syms[i].readonly = p->type == Array;
+		syms[i].readonly = p->type == Array || p->type == Source;
 		i++;
 	}
-	memset(&r, 0, sizeof r);
-	r.type = Void;
-	for(s = f->body; s != nil; s = s->next){
-		if(s->op != Nreturn){
-			walk(s);
-			continue;
-		}
-		if(s->next != nil)
-			fatal("code after return");
-		if(s->l != nil){
-			r = eval(s->l);
-			line = s->line;
-			if(f->type == Void)
-				fatal("%s: is void and returns something", f->s);
-			r = conv(r, f->type);
-		}
-	}
-	if(r.type != f->type)
+	/* what it returns is set like a variable */
+	ret = nsym;
+	addsym("return", nsym)->v.type = f->type;
+	oret = returned;
+	obrk = broken;
+	ocont = continued;
+	returned = broken = continued = known(0);
+	walklist(f->body);
+	r = syms[ret].v;
+	if(r.type == Float && r.r[0].file == Fnone || r.type == Int && r.n == 0)
 		fatal("%s: returns nothing", f->s);
+	returned = oret;
+	broken = obrk;
+	continued = ocont;
 	line = n->line;
 	frame = oframe;
 	nsym = osym;
@@ -1539,6 +1696,8 @@ eval(Node *n)
 			fatal("%s: not declared", n->s);
 		if(s->writeonly)
 			fatal("%s: a result, which can't be read", n->s);
+		if(s->part && s->part != 1+part)
+			fatal("%s: only the %s part has it", n->s, partname[s->part-1]);
 		if(s->v.type == Int && s->v.n < 0)
 			fatal("%s: an int that was set under a condition only the running program knows", n->s);
 		if(s->v.type == Int && s->v.n == 0)
@@ -1607,52 +1766,147 @@ eval(Node *n)
 	return ival(0);
 }
 
+/* set the numbers in mask of s's vec, or all of what it is */
+static void
+set(Sym *s, int mask, Val v)
+{
+	int k;
+
+	if(s->v.type != Vec){
+		s->v = conv(v, s->v.type);
+		s->v.n = 1;	/* an int is set */
+		return;
+	}
+	v = conv(v, (mask & (mask-1)) == 0 ? Float : Vec);
+	for(k = 0; k < 4; k++)
+		if(mask & 1<<k)
+			s->v.r[k] = v.r[k];
+}
+
+/* what is set of a vec: those named after a dot, or in brackets; 0 and *run if that runs */
+static int
+partsof(Node *l, Val *run)
+{
+	int k, n, m, o[4];
+
+	if(l->op == Npart){
+		n = order(l->s, o);
+		m = 1<<o[0];
+		for(k = 1; k < n; k++){
+			if(o[k] <= o[k-1])
+				fatal(".%s: what is set is in the order x, y, z and w", l->s);
+			m |= 1<<o[k];
+		}
+		return m;
+	}
+	n = splitindex(l->r, run);
+	if(run->type != Void){
+		*run = arith(Iadd, *run, ival(n), *run);
+		return 0;
+	}
+	if(n < 0 || n > 3)
+		fatal("[%d]: a vec has 0 to 3", n);
+	return 1<<n;
+}
+
+/* v to s, or to the numbers of it that l says */
+static void
+setparts(Sym *s, Node *l, Val v)
+{
+	Val run, was;
+	Cond c;
+	int m, k;
+
+	if(l == nil){
+		set(s, 0xF, v);
+		return;
+	}
+	if(s->v.type != Vec)
+		fatal("%s has no parts", types[s->v.type]);
+	m = partsof(l, &run);
+	if(m != 0){
+		set(s, m, v);
+		return;
+	}
+	for(k = 0; k < 4; k++){
+		was = number(s->v, k);
+		if(was.r[0].file == Fnone)
+			continue;
+		c = join(1, not(less(run, ival(k))), less(run, ival(k+1)));
+		set(s, 1<<k, choose(c, v, was));
+	}
+}
+
 static void
 assign(Node *l, Val v)
 {
-	Node *n;
-	Sym *s;
-	Val w;
-	int k, i, m, o[4];
+	Node *n, *in, *sub;	/* n[in], or n; sub is the vec's numbers */
+	Sym *s, *e;
+	Val a, run, was, one;
+	Cond c;
+	int i, k;
 
-	m = 0xF;
+	sub = nil;
+	in = nil;
 	n = l;
-	if(l->op == Npart || l->op == Nindex)
-		n = l->l;
+	if(n->op == Npart){
+		sub = n;
+		n = n->l;
+	}
+	if(n->op == Nindex){
+		in = n;
+		n = n->l;
+		if(n->op == Nindex && sub == nil){
+			sub = in;
+			in = n;
+			n = n->l;
+		}
+	}
 	if(n->op != Tname)
 		fatal("this can't be set");
 	if((s = look(n->s)) == nil)
 		fatal("%s: not declared", n->s);
-	if(s->readonly)
-		fatal("%s: can't be set", n->s);
-	if(l->op != Tname){
-		if(s->v.type != Vec)
-			fatal("%s has no parts", types[s->v.type]);
-		if(l->op == Npart){
-			i = order(l->s, o);
-			m = 1<<o[0];
-			for(k = 1; k < i; k++){
-				if(o[k] <= o[k-1])
-					fatal(".%s: what is set is in the order x, y, z and w", l->s);
-				m |= 1<<o[k];
-			}
-		}else{
-			i = evalint(l->r);
-			if(i < 0 || i > 3)
-				fatal("[%d]: a vec has 0 to 3", i);
-			m = 1<<i;
-		}
-		s = look(n->s);
-	}
-	w = conv(v, s->v.type == Vec && (m & (m-1)) == 0 ? Float : s->v.type);
-	if(s->v.type != Vec){
-		s->v = w;
-		s->v.n = 1;	/* an int is set */
+	if(s->part && s->part != 1+part)
+		fatal("%s: only the %s part has it", n->s, partname[s->part-1]);
+	a = s->v;
+	if(a.type != Array){
+		if(s->readonly)
+			fatal("%s: can't be set", n->s);
+		if(in != nil && sub != nil)
+			fatal("this can't be set");
+		if(in != nil)
+			sub = in;
+		setparts(s, sub, v);
 		return;
 	}
-	for(k = 0; k < 4; k++)
-		if(m & 1<<k)
-			s->v.r[k] = w.r[k];
+	if(a.of == 0 || a.of == Source || in == nil)
+		fatal("%s: can't be set", n->s);
+	i = splitindex(in->r, &run);
+	if(run.type == Void){
+		if(i < 0 || i >= a.n)
+			fatal("[%d]: there are 0 to %d", i, a.n-1);
+		setparts(&syms[a.i+i], sub, v);
+		return;
+	}
+	/* any of them may be the one */
+	run = arith(Iadd, run, ival(i), run);
+	for(i = 0; i < a.n; i++){
+		e = &syms[a.i+i];
+		was = e->v;
+		setparts(e, sub, v);
+		c = join(1, not(less(run, ival(i))), less(run, ival(i+1)));
+		if(was.type == Float){
+			if(was.r[0].file != Fnone)
+				e->v = choose(c, e->v, was);
+			continue;
+		}
+		for(k = 0; k < 4; k++){
+			if(was.r[k].file == Fnone || sameref(&was.r[k], &e->v.r[k]))
+				continue;
+			one = choose(c, number(e->v, k), number(was, k));
+			e->v.r[k] = one.r[0];
+		}
+	}
 }
 
 /* both sides ran: c chooses where they left something different */
@@ -1664,7 +1918,7 @@ merge(Cond c, Val *yes, Val *no, int n)
 
 	for(i = 0; i < n; i++){
 		syms[i].v = yes[i];
-		if(yes[i].type == Array || yes[i].type == Void)
+		if(yes[i].type != Int && yes[i].type != Float && yes[i].type != Vec)
 			continue;
 		if(yes[i].type == Int){
 			if(yes[i].n != no[i].n || yes[i].i != no[i].i)
@@ -1697,15 +1951,142 @@ merge(Cond c, Val *yes, Val *no, int n)
 	}
 }
 
+static int from;	/* where the block's names begin */
+static int inloop;
+
+static Cond
+left(void)
+{
+	return join(0, returned, join(0, broken, continued));
+}
+
+/* was, or what it was after a branch that c chose */
+static Cond
+after(Cond was, Cond c, Cond yes, Cond no)
+{
+	return join(0, was, join(0, join(1, c, yes), join(1, not(c), no)));
+}
+
+/* both, and what each leaves where c or not c is true */
+static void
+branch(Cond c, Node *yesside, Node *noside)
+{
+	Val *yes, *no;
+	Cond opath, r, b, t, yr, yb, yt;
+	int i, n, ofrom;
+
+	n = nsym;
+	yes = grow(nil, 2*(n+1)*sizeof(Val));
+	no = yes + n+1;
+	for(i = 0; i < n; i++)
+		no[i] = syms[i].v;
+	ofrom = from;
+	from = n;
+	opath = path;
+	r = returned;
+	b = broken;
+	t = continued;
+
+	path = join(1, opath, c);
+	returned = broken = continued = known(0);
+	walklist(yesside);
+	nsym = n;
+	for(i = 0; i < n; i++){
+		yes[i] = syms[i].v;
+		syms[i].v = no[i];
+	}
+	yr = returned;
+	yb = broken;
+	yt = continued;
+
+	path = join(1, opath, not(c));
+	returned = broken = continued = known(0);
+	walklist(noside);
+	nsym = n;
+	for(i = 0; i < n; i++)
+		no[i] = syms[i].v;
+
+	path = opath;
+	from = ofrom;
+	merge(c, yes, no, n);
+	free(yes);
+	returned = after(r, c, yr, returned);
+	broken = after(b, c, yb, broken);
+	continued = after(t, c, yt, continued);
+}
+
+/* one after the other, as far as it isn't left */
+static void
+walklist(Node *s)
+{
+	Cond c;
+
+	for(; s != nil; s = s->next){
+		c = left();
+		if(c.known && c.yes)
+			break;
+		if(!c.known){
+			branch(not(c), s, nil);
+			break;
+		}
+		walk(s);
+	}
+}
+
+static void
+walkfor(Node *n)
+{
+	Cond c, obrk, ocont;
+	int i, guess, nsave, ofrom;
+
+	nsave = nsym;
+	ofrom = from;
+	from = nsym;
+	obrk = broken;
+	ocont = continued;
+	broken = continued = known(0);
+	inloop++;
+	if(n->l != nil)
+		walk(n->l);
+	guess = 0;
+	for(i = 0;; i++){
+		if(i > Maxturn)
+			fatal("a loop of more than %d turns", Maxturn);
+		if(n->r != nil){
+			c = cond(n->r);
+			line = n->line;
+			if(!c.known && guess++ > Maxguess)
+				fatal("a loop whose count isn't known beforehand");
+			broken = join(0, broken, not(c));
+		}
+		c = left();
+		if(c.known && c.yes)
+			break;
+		if(c.known)
+			walk(n->y);
+		else
+			branch(not(c), n->y, nil);
+		continued = known(0);
+		if(broken.known && broken.yes || returned.known && returned.yes)
+			break;
+		if(n->x != nil)
+			walk(n->x);
+	}
+	inloop--;
+	broken = obrk;
+	continued = ocont;
+	from = ofrom;
+	nsym = nsave;
+}
+
 static void
 walk(Node *n)
 {
 	Node *s;
 	Cond c;
-	Val v, *yes, *no;
+	Val v;
 	Sym *y;
-	static int from;	/* where this block's names begin */
-	int i, k, nsave, ofrom;
+	int i, nsave, ofrom;
 
 	line = n->line;
 	switch(n->op){
@@ -1718,14 +2099,18 @@ walk(Node *n)
 		nsave = nsym;
 		ofrom = from;
 		from = nsym;
-		for(s = n->l; s != nil; s = s->next)
-			walk(s);
+		walklist(n->l);
 		from = ofrom;
 		nsym = nsave;
 		break;
 	case Ndecl:
 		memset(&v, 0, sizeof v);
 		v.type = n->type;
+		if(n->type == Array){
+			v.of = n->of;
+			v.n = n->i;
+			v.i = nsym+1;
+		}
 		if(n->l != nil){
 			v = conv(eval(n->l), n->type);
 			v.n = 1;
@@ -1733,6 +2118,9 @@ walk(Node *n)
 		line = n->line;
 		y = addsym(n->s, from > frame ? from : frame);
 		y->v = v;
+		if(n->type == Array)
+			for(i = 0; i < n->i; i++)
+				addsym("", nsym)->v.type = n->of;
 		break;
 	case Nset:
 		v = eval(n->r);
@@ -1740,10 +2128,32 @@ walk(Node *n)
 		assign(n->l, v);
 		break;
 	case Ncall:
-		call(n);
+		if(strcmp(n->s, "kil") == 0)
+			callkil(n);
+		else
+			call(n);
 		break;
 	case Nreturn:
-		fatal("return is only for a function's last line");
+		for(i = nsym-1; strcmp(syms[i].s, "return") != 0; i--)
+			;
+		if((n->l == nil) != (syms[i].v.type == Void))
+			fatal("return: with a value in a void function, or without");
+		if(n->l != nil){
+			v = conv(eval(n->l), syms[i].v.type);
+			v.n = 1;
+			syms[i].v = v;
+		}
+		returned = known(1);
+		break;
+	case Nbreak:
+	case Ncontinue:
+		if(!inloop)
+			fatal("break or continue outside a loop");
+		if(n->op == Nbreak)
+			broken = known(1);
+		else
+			continued = known(1);
+		break;
 	case Nif:
 		c = cond(n->l);
 		if(c.known){
@@ -1753,54 +2163,10 @@ walk(Node *n)
 				walk(n->x);
 			break;
 		}
-		nsave = nsym;
-		yes = grow(nil, 2*(nsym+1)*sizeof(Val));
-		no = yes + nsym+1;
-		for(i = 0; i < nsym; i++)
-			no[i] = syms[i].v;
-		k = from;
-		from = nsym;
-		walk(n->r);
-		nsym = nsave;
-		for(i = 0; i < nsym; i++){
-			yes[i] = syms[i].v;
-			syms[i].v = no[i];
-		}
-		if(n->x != nil)
-			walk(n->x);
-		nsym = nsave;
-		from = k;
-		for(i = 0; i < nsym; i++)
-			no[i] = syms[i].v;
-		line = n->line;
-		merge(c, yes, no, nsym);
-		free(yes);
+		branch(c, n->r, n->x);
 		break;
 	case Nfor:
-		nsave = nsym;
-		ofrom = from;
-		from = nsym;
-		if(n->l != nil)
-			walk(n->l);
-		for(i = 0;; i++){
-			if(i > Maxturn)
-				fatal("a loop of more than %d turns", Maxturn);
-			if(n->r != nil){
-				c = cond(n->r);
-				line = n->line;
-				if(!c.known)
-					fatal("a loop whose count isn't known beforehand");
-				if(!c.yes)
-					break;
-			}
-			k = nsym;
-			walk(n->y);
-			nsym = k;
-			if(n->x != nil)
-				walk(n->x);
-		}
-		from = ofrom;
-		nsym = nsave;
+		walkfor(n);
 		break;
 	}
 }
@@ -1829,6 +2195,18 @@ tempsof(Src *s, int reads, int *reg, int *mask)
 		mask[n++] = 1<<indexes[s->rel-1].c;
 	}
 	return n;
+}
+
+/* a mov that puts each number where it was */
+static int
+straight(Ins *in)
+{
+	int k;
+
+	for(k = 0; k < 4; k++)
+		if((in->mask & 1<<k) && in->s[0].o[k] != k)
+			return 0;
+	return 1;
 }
 
 /*
@@ -1866,7 +2244,7 @@ joinmovs(void)
 		if(in->op != Imov || in->s[0].file != Ftemp || in->s[0].neg)
 			continue;
 		t = in->s[0].reg;
-		if(nread[t] != 1)
+		if(nread[t] != 1 || code[def[t]].op == Itex && !straight(in))
 			continue;
 		for(j = def[t]; j >= 0; j = k){
 			k = link[j];
@@ -2118,7 +2496,10 @@ printsrc(Src *s, int reads)
 		print("_t%d", s->reg);
 		break;
 	case Fin:
-		print("%s", fields[s->reg].s);
+		if(part == 0)
+			print("%s", fields[s->reg].s);
+		else
+			print("in%d", s->reg);
 		break;
 	case Farg:
 		for(i = 0; i < narg; i++){
@@ -2142,10 +2523,9 @@ printsrc(Src *s, int reads)
 }
 
 static void
-printall(void)
+printdecls(void)
 {
 	static char *ftypes[] = { "f32", "fix", "rgba" };
-	Ins *in;
 	char num[64];
 	double x;
 	int i, j, k;
@@ -2180,16 +2560,33 @@ printall(void)
 		}
 		print("\n");
 	}
-	print("\nvertex\n");
-	for(i = 0; i < ncode; i++){
-		in = &code[i];
+	for(i = 0; i < nsource; i++)
+		print("source %s\n", sources[i]);
+}
+
+static void
+printpart(int p, Ins *in, int n)
+{
+	int i, j, k;
+
+	part = p;
+	print("\n%s\n", partname[part]);
+	for(i = 0; i < n; i++, in++){
 		print("\t%s ", ops[in->op].name);
+		if(in->op == Ikil){
+			printsrc(&in->s[0], reads(in));
+			print("\n");
+			continue;
+		}
 		switch(in->file){
 		case Fpos:
 			print("position");
 			break;
 		case Fout:
-			print("out%d", in->reg);
+			if(part == 0)
+				print("out%d", in->reg);
+			else
+				print("out");
 			break;
 		case Faddr:
 			print("addr");
@@ -2208,6 +2605,8 @@ printall(void)
 			print(", ");
 			printsrc(&in->s[j], reads(in));
 		}
+		if(in->op == Itex)
+			print(", %s", sources[in->source]);
 		print("\n");
 	}
 }
@@ -2216,19 +2615,20 @@ printall(void)
  * The declarations.
  */
 
-/* the N of outN, or -1 */
+/* the N of a name like outN, or -1 */
 static int
-outnum(char *s)
+numbered(char *s, char *name)
 {
 	int n;
 
-	if(strncmp(s, "out", 3) != 0 || !digit(s[3]))
+	n = strlen(name);
+	if(strncmp(s, name, n) != 0 || !digit(s[n]))
 		return -1;
-	n = 0;
-	for(s += 3; digit(*s); s++)
+	s += n;
+	for(n = 0; digit(*s); s++)
 		if((n = 10*n + *s-'0') >= Maxreg)
 			return -1;
-	return *s == 0 ? n : -1;
+	return alpha(*s) ? -1 : n;
 }
 
 /* s, if a program may use it */
@@ -2241,7 +2641,8 @@ newname(char *s)
 		if(strcmp(s, ops[i].name) == 0)
 			fatal("%s: a function that is there already", s);
 	if(s[0] == '_' || strcmp(s, "position") == 0 || strcmp(s, "addr") == 0
-	|| strcmp(s, "out") == 0 || outnum(s) >= 0)
+	|| strcmp(s, "out") == 0 || strcmp(s, "return") == 0
+	|| numbered(s, "out") >= 0 || numbered(s, "in") >= 0)
 		fatal("%s: a name with a meaning of its own", s);
 	return s;
 }
@@ -2311,6 +2712,74 @@ arg(char *s, int n)
 		fatal("more than %d vecs of args", Maxreg);
 }
 
+static char*
+newsource(char *s)
+{
+	sources = more(sources, nsource, sizeof *sources);
+	sources[nsource++] = s;
+	return s;
+}
+
+/* source s, or s[n] */
+static void
+source(char *s, int n)
+{
+	Val v, a;
+	char *b;
+	int i;
+
+	memset(&v, 0, sizeof v);
+	v.type = Source;
+	v.i = nsource;
+	if(n == 0){
+		global(newsource(s), v);
+		return;
+	}
+	memset(&a, 0, sizeof a);
+	a.type = Array;
+	a.of = Source;
+	a.n = n;
+	a.i = nsym+1;
+	global(s, a);
+	for(i = 0; i < n; i++){
+		b = grow(nil, strlen(s)+16);
+		sprint(b, "%s_%d", s, i);
+		v.i = nsource;
+		addsym("", nsym)->v = v;
+		newsource(b);
+	}
+}
+
+/* sources, or variables that a part's functions share */
+static void
+globals(int type, Node *n)
+{
+	Val v;
+	Sym *y;
+
+	for(; n != nil; n = n->next){
+		line = n->line;
+		if(type == Source){
+			source(n->s, n->i);
+			continue;
+		}
+		if(type != Float && type != Vec)
+			fatal("%s: %s outside a function", n->s, types[type]);
+		y = addsym(n->s, 0);
+		y->v.type = type;
+		if(n->i == 0)
+			continue;
+		memset(&v, 0, sizeof v);
+		v.type = Array;
+		v.of = type;
+		v.n = n->i;
+		v.i = nsym;
+		y->v = v;
+		for(v.i = 0; v.i < v.n; v.i++)
+			addsym("", nsym)->v.type = type;
+	}
+}
+
 static void
 constant(char *s, Node *n)
 {
@@ -2343,19 +2812,56 @@ local(char *s, Node *v)
 {
 	Node *n;
 
-	if(dtype == Void)
-		fatal("%s: a void variable", s);
+	if(dtype == Void || dtype == Source)
+		fatal("%s: a %s variable", s, types[dtype]);
 	n = node(Ndecl, v, nil);
 	n->type = dtype;
 	n->s = newname(s);
 	return n;
 }
 
+/* s[n], in a function */
+static Node*
+localarray(char *s, Node *n)
+{
+	Node *d;
+
+	if(dtype != Float && dtype != Vec)
+		fatal("%s: an array of %s", s, types[dtype]);
+	d = local(s, nil);
+	d->of = dtype;
+	d->type = Array;
+	d->i = count(n, Maxarray);
+	return d;
+}
+
 static Node*
 param(int type, char *s)
 {
-	dtype = type;
-	return local(s, nil);
+	Node *n;
+
+	if(type == Void)
+		fatal("%s: a void variable", s);
+	n = node(Ndecl, nil, nil);
+	n->type = type;
+	n->s = newname(s);
+	return n;
+}
+
+/* s[], or s[n] if n isn't nil */
+static Node*
+arrayparam(int type, char *s, Node *n)
+{
+	Node *d;
+
+	if(type == Int)
+		fatal("%s: an array of int", s);
+	d = param(type, s);
+	d->of = type;
+	d->type = Array;
+	if(n != nil)
+		d->i = count(n, Maxreg);
+	return d;
 }
 
 static void
@@ -2398,41 +2904,125 @@ readall(int fd)
 	return s;
 }
 
-/* the results, which every function can set */
+/* what the parts give and take */
+static Sym*
+reserved(char *s, Val v, int part, int writeonly)
+{
+	Sym *y;
+
+	y = addsym(s, 0);
+	y->v = v;
+	y->part = 1+part;
+	y->writeonly = writeonly;
+	y->readonly = !writeonly;
+	return y;
+}
+
+static char*
+withnum(char *s, int i)
+{
+	char *b;
+
+	b = grow(nil, strlen(s)+16);
+	sprint(b, "%s%d", s, i);
+	return b;
+}
+
+/*
+ * The results and what is passed on, which every function sees:
+ * position, the outN, the pixel part's out, the inN
+ */
 static void
 results(char *text)
 {
-	Sym *s;
-	char *p, *b;
+	Val none;
+	char *p;
 	int i, n;
 
-	s = addsym("position", 0);
-	s->writeonly = 1;
-	s->v.type = Vec;
-	/* as many outN as are named */
+	/* as many as are named */
 	npass = 0;
-	for(p = text; (p = strstr(p, "out")) != nil; p += 3){
-		n = 0;
-		for(i = 3; digit(p[i]) && n < Maxreg; i++)
-			n = 10*n + p[i]-'0';
-		if(i > 3 && n < 1000 && n >= npass)
+	for(p = text; *p != 0; p++){
+		if(p > text && (alpha(p[-1]) || digit(p[-1])))
+			continue;
+		n = numbered(p, "out");
+		if(n < 0)
+			n = numbered(p, "in");
+		if(n < 1000 && n >= npass)
 			npass = n+1;
 	}
-	for(i = 0; i < npass; i++){
-		b = grow(nil, 16);
-		sprint(b, "out%d", i);
-		s = addsym(b, 0);
-		s->writeonly = 1;
-		s->v.type = Vec;
-	}
+	memset(&none, 0, sizeof none);
+	none.type = Vec;
+	reserved("position", none, 0, 1);
+	for(i = 0; i < npass; i++)
+		reserved(withnum("out", i), none, 0, 1);
+	reserved("out", none, 1, 1);
+	for(i = 0; i < npass; i++)
+		reserved(withnum("in", i), regval(Fin, i, Vec), 1, 0);
+}
+
+/* the numbers of the i'th result, put where it belongs; all have to be if whole */
+static void
+result(int i, int file, int reg, int whole)
+{
+	Ref *r;
+	int k, m;
+
+	r = syms[i].v.r;
+	m = 0;
+	for(k = 0; k < 4; k++)
+		if(r[k].file != Fnone)
+			m |= 1<<k;
+	if(whole && m != 0xF)
+		fatal("%s isn't set whole", syms[i].s);
+	movs(file, reg, m, r);
+}
+
+/* make part p of the program, by calling its function */
+static void
+makepart(int p)
+{
+	Node *n;
+	int i, j;
+
+	part = p;
+	/* a part's variables begin unset */
+	for(i = 0; i < nglobal; i++)
+		if(!syms[i].readonly && syms[i].v.type != Array)
+			for(j = 0; j < 4; j++)
+				syms[i].v.r[j].file = Fnone;
+	code = nil;
+	ncode = ntemp = nindex = nseen = 0;
+	path = known(1);
+	returned = broken = continued = known(0);
+	n = node(Ncall, nil, nil);
+	n->s = partname[p];
+	call(n);
+	line = 0;
+	if(p == 0){
+		result(0, Fpos, 0, 1);
+		for(i = 0; i < npass; i++)
+			result(1+i, Fout, i, 0);
+	}else
+		result(1+npass, Fout, 0, 1);
+	dropunread();
+	joinmovs();
+	dropunread();
+	loadaddr();
+	packtemps();
+	for(i = 0; i < ncode; i++)
+		for(j = 0; j < ops[code[i].op].nsrc; j++){
+			if(code[i].s[j].file == Fconst)
+				placeconst(&code[i].s[j], reads(&code[i]));
+			if(p == 0 && code[i].s[j].file == Fin)
+				fields[code[i].s[j].reg].used = 1;
+		}
 }
 
 void
 main(int argc, char **argv)
 {
-	Node *n;
-	Ref *r;
-	int fd, i, j, k, m;
+	Ins *vert;
+	int fd, nvert, both;
 
 	fd = 0;
 	if(argc > 2 || argc == 2 && argv[1][0] == '-'){
@@ -2455,34 +3045,18 @@ main(int argc, char **argv)
 		fatal("no struct vertex");
 	if(lookfunc("vertex") == nil)
 		fatal("no function vertex");
-	n = node(Ncall, nil, nil);
-	n->s = "vertex";
-	call(n);
-	line = 0;
+	makepart(0);
+	vert = code;
+	nvert = ncode;
+	both = lookfunc("pixel") != nil;
+	if(both)
+		makepart(1);
+	else if(nsource > 0)
+		fatal("sources without a function pixel");
 
-	/* the results, from where they are */
-	for(i = 0; i <= npass; i++){
-		r = syms[i].v.r;
-		m = 0;
-		for(k = 0; k < 4; k++)
-			if(r[k].file != Fnone)
-				m |= 1<<k;
-		if(i == 0 && m != 0xF)
-			fatal("position isn't set whole");
-		movs(i == 0 ? Fpos : Fout, i == 0 ? 0 : i-1, m, r);
-	}
-	dropunread();
-	joinmovs();
-	dropunread();
-	loadaddr();
-	packtemps();
-	for(i = 0; i < ncode; i++)
-		for(j = 0; j < ops[code[i].op].nsrc; j++){
-			if(code[i].s[j].file == Fconst)
-				placeconst(&code[i].s[j], reads(&code[i]));
-			if(code[i].s[j].file == Fin)
-				fields[code[i].s[j].reg].used = 1;
-		}
-	printall();
+	printdecls();
+	printpart(0, vert, nvert);
+	if(both)
+		printpart(1, code, ncode);
 	exits(nil);
 }
