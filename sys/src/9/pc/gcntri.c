@@ -97,6 +97,7 @@ struct Img
 	int	zero, width;	/* of the Memimage it was made for */
 	int	left;		/* pixels before r.min.x, to line depth up with colour */
 	int	h;		/* rows of depth, a multiple of 8 */
+	ulong	stencil;	/* where from a a Z24S8's stencil is, in tiles too; or 0 */
 	Memmips	*mips;
 	Rectangle	cpu;	/* memdraw's copy is newer here */
 	Rectangle	gpu;	/* the card's is newer here; the two don't meet */
@@ -315,22 +316,23 @@ levelplace(Memmips *m, int k, int *pitch)
 	}
 }
 
-/* pixel x, y of depth, from its corner on the card */
+/* pixel x, y of depth, in pixels from its corner on the card */
 static ulong
 ztile(Img *v, int x, int y)
 {
 	ulong t;
 
 	t = (y>>3)*(v->pitch/v->bpp>>3) + (x>>3);
-	return (t<<6 | x&1 | (y&1)<<1 | (x&2)<<1 | (y&2)<<2 | (x&4)<<2 | (y&4)<<3)*v->bpp;
+	return t<<6 | x&1 | (y&1)<<1 | (x&2)<<1 | (y&2)<<2 | (x&4)<<2 | (y&4)<<3;
 }
 
-/* all of v's depth, to the card or back; its Z24 is the top of memdraw's */
+/* all of v's depth, to the card or back; its Z24 is the top of memdraw's, and a stencil below */
 static int
 zxfer(Img *v, int up)
 {
 	uchar *t, *p, *q;
 	int x, y, r;
+	ulong o;
 
 	t = malloc(v->size);
 	if(t == nil)
@@ -347,7 +349,8 @@ zxfer(Img *v, int up)
 	for(y = 0; r == 0 && y < Dy(v->r); y++){
 		p = v->md->bdata + v->zero + (v->r.min.y+y)*(vlong)v->width*sizeof(ulong) + v->r.min.x*v->bpp;
 		for(x = 0; x < Dx(v->r); x++, p += v->bpp){
-			q = t + ztile(v, v->left+x, y);
+			o = ztile(v, v->left+x, y);
+			q = t + o*v->bpp;
 			if(v->bpp == 2){
 				if(up)
 					*(u16int*)q = *(u16int*)p;
@@ -357,6 +360,12 @@ zxfer(Img *v, int up)
 				*(u32int*)q = *(u32int*)p>>8;
 			else
 				*(u32int*)p = *(u32int*)q<<8;
+			if(v->stencil != 0){
+				if(up)
+					t[v->stencil+o] = p[0];
+				else
+					p[0] = t[v->stencil+o];
+			}
 		}
 	}
 	if(up){
@@ -515,6 +524,10 @@ getimg(Memimage *m, int kind, int left, Memmips *mm)
 		v->h = Dy(m->r)+7 & ~7;
 		v->pitch = w*v->bpp;
 		v->size = v->pitch*v->h;
+		if(m->chan == Z24S8){
+			v->stencil = v->size;
+			v->size += w*v->h;
+		}
 		break;
 	case Kbytes:
 		v->pitch = Dx(m->r)*v->bpp;
@@ -1005,11 +1018,12 @@ struct Call
 	int	cpitch;		/* in pixels */
 	ulong	cchan;
 	Img	*z;
+	Stencil	*stencil;	/* the test of z's, or nil */
 	int	shader;
 	int	op;
 	ulong	mode;
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
-	int	zonly;
+	int	zonly;		/* no colour (Drawop D) */
 	Rectangle	dr;	/* what may be drawn on, in the target's frame */
 	int	nt;		/* textures */
 	struct {
@@ -1158,6 +1172,7 @@ texture(u32int *p, Call *c, int i)
 	switch(c->t[i].chan){
 	case Z16:			/* depth: that, 0, 0 and 1 */
 	case Z24X8:
+	case Z24S8:
 	case ZAUTO:
 		fmt = c->t[i].chan == Z16 ? 2 : 20;	/* 16 bits, 24 below 8 */
 		tiles = 4;
@@ -1223,6 +1238,37 @@ blend(int op, int alpha)
 	if(s == One && d == Zero)
 		return 0;
 	return 1<<30 | d<<8 | s;
+}
+
+/* what comes of a side's test: draw's actions, as the chip numbers them */
+static u32int
+stencilops(Stencilside *t)
+{
+	static uchar f[Nstencilop] = {
+		[Stkeep]	0,
+		[Stzero]	1,
+		[Streplace]	3,	/* by what it is tested against */
+		[Stinc]		5,
+		[Stdec]		6,
+		[Stinvert]	7,
+		[Stincwrap]	8,
+		[Stdecwrap]	9,
+	};
+
+	return f[t->zfail]<<8 | f[t->pass]<<4 | f[t->fail];
+}
+
+/* DB_STENCIL_CONTROL and the values for the front and the back; returns its part of DB_DEPTH_CONTROL */
+static u32int
+stencil(Stencil *st)
+{
+	u32int v;
+
+	v = 1<<24 | st->wmask<<16 | st->rmask<<8 | st->ref;	/* 1 is what is added */
+	ctx(0x2842c, stencilops(&st->back)<<12 | stencilops(&st->front));
+	ctx(0x28430, v);
+	ctx(0x28434, v);
+	return st->back.func<<20 | st->front.func<<8 | 1<<7 | 1<<0;
 }
 
 /* where kn is, a card address */
@@ -1324,7 +1370,7 @@ drawv(Call *c, float *g, int n)
 {
 	static u32int tab[(Ptabsz+Vtabsz)/4];
 	uvlong a, v;
-	int i, o[4], kill, tabsz, vsize, rest, np;
+	int i, o[4], kill, face, tabsz, vsize, rest, np;
 	Kern *kn, *vk;
 
 	kn = c->kern;
@@ -1380,7 +1426,7 @@ drawv(Call *c, float *g, int n)
 		ctx(0x28780, c->op == SoverD && c->opaque ? 0 : blend(c->op, o[3] >= 0));
 	}
 	/* the discard rule (§4): only depth can tell; a program says itself what it drops */
-	kill = c->op == SoverD && !c->opaque && c->z != nil && (c->mode & Zwrite) != 0;
+	kill = c->op == SoverD && !c->opaque && c->z != nil && (c->mode & Zwrite || c->stencil != nil);
 	if(kn != nil)
 		kill = kn->kil;
 	if(c->z != nil){
@@ -1388,25 +1434,32 @@ drawv(Call *c, float *g, int n)
 		ctx(0x2803c, 1);		/* DB_DEPTH_INFO */
 		ctx(0x28040, 1U<<31 | 4<<20 | (c->z->bpp == 2 ? 1 : 2));	/* DB_Z_INFO: 16 or 24 bits, 1D tiles */
 		v = gc.base + c->z->a;
-		ctx(0x28048, v>>8);		/* where it is read, and written; so stencil's */
-		ctx(0x2804c, v>>8);
+		ctx(0x28048, v>>8);		/* where it is read, and written; and its stencil */
 		ctx(0x28050, v>>8);
+		v += c->z->stencil;
+		ctx(0x2804c, v>>8);
 		ctx(0x28054, v>>8);
+		ctx(0x28044, c->z->stencil != 0 ? 4<<20 | 1 : 0);	/* DB_STENCIL_INFO: 8 bits, tiles alike */
 		ctx(0x28058, (c->z->h/8-1)<<11 | i/8-1);
 		ctx(0x2805c, i*c->z->h/64-1);
 		/* DB_DEPTH_CONTROL: Zless 1, Zequal 2, Zgreater 4 are the chip's too */
-		ctx(0x28800, (c->mode & Zfuncmask)<<4 | ((c->mode & Zwrite) != 0)<<2 | 1<<1);
+		i = (c->mode & Zfuncmask)<<4 | ((c->mode & Zwrite) != 0)<<2 | 1<<1;
+		if(c->stencil != nil)
+			i |= stencil(c->stencil);
+		ctx(0x28800, i);
 	}else{
 		ctx(0x28040, 0);
+		ctx(0x28044, 0);
 		ctx(0x28800, 0);
 	}
 	ctx(0x2880c, kill<<6 | 1<<4);	/* DB_SHADER_CONTROL: test before the shader, and write after a kill */
 
 	/* PA_CL_CLIP_CNTL, PA_SU_SC_MODE_CNTL, PA_CL_VTE_CNTL */
+	face = 2<<8 | 2<<5 | ((c->mode & Gcw) != 0)<<2;		/* which side is the front */
 	if(vk != nil){
 		ctx(0x28810, 1<<24 | 1<<19);	/* clipped, z from 0 */
 		i = c->mode & Cullmask;
-		ctx(0x28814, 2<<8 | 2<<5 | ((c->mode & Gcw) != 0)<<2 | (i == Noback)<<1 | (i == Nofront)<<0);
+		ctx(0x28814, face | (i == Noback)<<1 | (i == Nofront)<<0);
 		ctx(0x28818, 1<<10 | 0x3f);	/* divided by w, and moved: */
 		ctx(0x2843c, fu(Vscale));	/* PA_CL_VPORT_XSCALE, _XOFFSET, _YSCALE... */
 		ctx(0x28440, fu(Vmid));
@@ -1416,7 +1469,7 @@ drawv(Call *c, float *g, int n)
 		ctx(0x28450, fu(c->m.zb));
 	}else{
 		ctx(0x28810, 1<<24 | 1<<16);	/* not clipped, */
-		ctx(0x28814, 2<<8 | 2<<5);
+		ctx(0x28814, face);
 		ctx(0x28818, 3<<8);		/* x y z as they are, w is 1/w */
 	}
 
@@ -1696,6 +1749,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 	memset(&c, 0, sizeof c);
 	c.op = p->op;
 	c.mode = p->mode;
+	c.zonly = p->op == D;
 	c.cchan = dst->chan;
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
@@ -1771,7 +1825,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 		goto no;
 	c.m.o = v[0]->r.min;
 	if(zb != nil){
-		if(zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != ZAUTO
+		if(zb->chan != Z16 && zb->chan != Z24X8 && zb->chan != Z24S8 && zb->chan != ZAUTO
 		|| Dx(zb->r) > Maxside-64 || Dy(zb->r) > Maxside){
 			gpuleft("depth");
 			goto no;
@@ -1786,6 +1840,8 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 		if((v[1] = getimg(zb, Kdepth, left, nil)) == nil)
 			goto no;
 		c.z = v[1];
+		if(c.z->stencil != 0)
+			c.stencil = p->stencil;
 		b = rectsubpt(zb->r, zoff);
 		if(!rectclip(&r, b)){
 			unuse();
@@ -1859,7 +1915,7 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 		goto no;
 	if(n > 0){
 		gpudrew(v[0], r);
-		if(v[1] != nil && (p->mode & Zwrite))
+		if(v[1] != nil && (p->mode & Zwrite || c.stencil != nil))
 			gpudrew(v[1], v[1]->r);
 	}
 	unuse();
@@ -1932,6 +1988,8 @@ gcndraw(Memdrawparam *par)
 		if(gt.synced != gt.op)
 			sync();
 		gcfill(gc.base + d->a, v, d->pitch*d->h);
+		if(d->stencil != 0)
+			gcfill(gc.base + d->a + d->stencil, (par->sval & 0xFF)*0x01010101, d->pitch/d->bpp*d->h);
 		gt.copied = 1;
 		use(d);
 		gckick();
