@@ -220,6 +220,8 @@ function buildtree(dir,	d, n, i, a)
 			command("cd " dir " && mk clean")
 			break
 		}
+	if(dir == "/sys/src/cmd")
+		print "# the objects take some 250 MB until mk clean"
 	command("cd " dir " && mk all")
 	delete whole
 	whole[dir] = 1

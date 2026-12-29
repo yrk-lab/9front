@@ -14,8 +14,8 @@ if(! test `{date -n} -gt 1000000000){
 	exit clock
 }
 
-if(! test -d .git)
-	bind -ac /dist/9front /
+for(i in /dist/9front /dist/plan9front) if(! test -d /.git && test -d $i/.git)
+	bind -ac $i /
 
 # in braces, to be read whole: the pull may replace this file
 {
@@ -23,7 +23,7 @@ if(! test -d .git)
 	switch($origin){
 	case $url $url^.git
 		;
-	case *9front.org/plan9front/9front
+	case *9front.org/plan9front/9front *9front.org/plan9front/plan9front
 		echo sysupdate: origin was $origin, now $url >[1=2]
 		sed 's,'$origin','$url',' .git/config >/tmp/sysupdate.$pid || exit config
 		cp /tmp/sysupdate.$pid .git/config || exit config
@@ -49,7 +49,7 @@ if(! test -d .git)
 
 	if(test -d /sys/lib/news){
 		bind /sys/lib/news /lib/news
-		news -t /dist/9front/.git/newstime >[1=2]
+		news -t /.git/newstime >[1=2]
 	}
 	if(! ~ $old $new)
 		sysrebuild $old $new
