@@ -154,16 +154,21 @@ _fldiv(u32int a, u32int b)
 	return pack(s, q, EXP(a) - EXP(b) - 38);
 }
 
-/* ⌊√n⌋ */
+/*
+ * ⌊√n⌋, for n from 2⁶¹ to 2⁶³: Newton's steps, from above, each of
+ * which doubles the bits that are right
+ */
 static uvlong
 root(uvlong n)
 {
-	uvlong r, b;
+	uvlong r;
 
-	r = 0;
-	for(b = (uvlong)1<<31; b != 0; b >>= 1)
-		if((r+b)*(r+b) <= n)
-			r += b;
+	r = (n>>32) + (1<<30);
+	r = (r + n/r)>>1;
+	r = (r + n/r)>>1;
+	r = (r + n/r)>>1;
+	if(r*r > n)
+		r--;
 	return r;
 }
 
@@ -224,11 +229,23 @@ _fllg2(u32int a)
 	return pack(0, r, -31);
 }
 
+/* 2^½, 2^¼, 2^⅛, ... as 1.31, each the root of the one before, rounded down */
+static u32int halves[32] = {
+	0xB504F333, 0x9837F051, 0x8B95C1E3, 0x85AAC367,
+	0x82CD8698, 0x8164D1F3, 0x80B1ED4F, 0x8058D7D2,
+	0x802C6436, 0x8016302E, 0x800B179B, 0x80058BAE,
+	0x8002C5CF, 0x800162E5, 0x8000B172, 0x800058B8,
+	0x80002C5B, 0x8000162D, 0x80000B16, 0x8000058A,
+	0x800002C4, 0x80000161, 0x800000B0, 0x80000057,
+	0x8000002B, 0x80000015, 0x8000000A, 0x80000004,
+	0x80000001, 0x80000000, 0x80000000, 0x80000000,
+};
+
 /* 2^a: the whole part is the exponent, each bit of the rest a factor */
 u32int
 _flex2(u32int a)
 {
-	uvlong y, f;
+	uvlong y;
 	vlong x;
 	int i, e;
 
@@ -239,12 +256,9 @@ _flex2(u32int a)
 	x = _flfix(a, 32);
 	e = x>>32;	/* rounds down */
 	y = 1U<<31;	/* 1.31 */
-	f = (uvlong)1<<32;	/* 2 */
-	for(i = 31; i >= 0; i--){
-		f = root(f<<31);	/* 2^½, 2^¼, ... */
-		if(x>>i & 1)
-			y = (y*f)>>31;
-	}
+	for(i = 0; i < 32; i++)
+		if(x>>(31-i) & 1)
+			y = (y*halves[i])>>31;
 	return pack(0, y, e-31);
 }
 
