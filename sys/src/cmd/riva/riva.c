@@ -2337,15 +2337,15 @@ freearea(Window *w, Point p)
 
 enum { Maxgap = 64 };	/* a space wider is not a spacing kept */
 
-/* the gap most often seen, the narrower of a tie; 0 if none */
+/* the gap most often seen, the narrower of a tie; -1 if none */
 static int
 commongap(int *n)
 {
 	int g, best;
 
-	best = 0;
-	for(g=1; g<=Maxgap; g++)
-		if(n[g] > n[best] || best == 0 && n[g] > 0)
+	best = -1;
+	for(g=0; g<=Maxgap; g++)
+		if(n[g] > (best < 0? 0 : n[best]))
 			best = g;
 	return best;
 }
@@ -2353,7 +2353,8 @@ commongap(int *n)
 /*
  * r, free, kept as far from the windows round it and from the
  * desktop's edges as the windows of the desktop keep from each other
- * and from those edges, most often; r as it is if they touch or
+ * and from those edges, most often, 0 if they touch; where only one
+ * of the two is seen it does for both.  r as it is if neither is or
  * there is too little room
  */
 static Rectangle
@@ -2372,10 +2373,10 @@ spaced(Rectangle r, Window *w)
 			continue;
 		a = u->screenr;
 		/* from the desktop's edges */
-		g = a.min.x - deskr.min.x; if(g > 0 && g <= Maxgap) edge[g]++;
-		g = deskr.max.x - a.max.x; if(g > 0 && g <= Maxgap) edge[g]++;
-		g = a.min.y - deskr.min.y; if(g > 0 && g <= Maxgap) edge[g]++;
-		g = deskr.max.y - a.max.y; if(g > 0 && g <= Maxgap) edge[g]++;
+		g = a.min.x - deskr.min.x; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = deskr.max.x - a.max.x; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = a.min.y - deskr.min.y; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = deskr.max.y - a.max.y; if(g >= 0 && g <= Maxgap) edge[g]++;
 		/* from the window facing it, beside or below */
 		for(j=0; j<nwindow; j++){
 			v = window[j];
@@ -2384,19 +2385,23 @@ spaced(Rectangle r, Window *w)
 			b = v->screenr;
 			if(a.min.y < b.max.y && b.min.y < a.max.y){
 				g = b.min.x - a.max.x;
-				if(g > 0 && g <= Maxgap)
+				if(g >= 0 && g <= Maxgap)
 					between[g]++;
 			}
 			if(a.min.x < b.max.x && b.min.x < a.max.x){
 				g = b.min.y - a.max.y;
-				if(g > 0 && g <= Maxgap)
+				if(g >= 0 && g <= Maxgap)
 					between[g]++;
 			}
 		}
 	}
 	g = commongap(between);
 	e = commongap(edge);
-	if(g == 0 && e == 0)
+	if(g < 0)
+		g = e;
+	if(e < 0)
+		e = g;
+	if(g < 0)
 		return r;
 	s = r;
 	s.min.x += r.min.x == deskr.min.x? e : g;
