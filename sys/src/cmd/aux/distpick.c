@@ -28,7 +28,7 @@ enum
 	Ncolour	= 8,
 	Scrollwid	= 12,
 	Detaillines	= 14,
-	Npicture	= 4,		/* of one program */
+	Npicture	= 4,		/* of one program, its video included */
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
 	Stack	= 32*1024,
@@ -45,6 +45,7 @@ struct Prog
 	char	*release;	/* in the index */
 	char	*from;		/* where its source is */
 	char	*home;		/* its home page */
+	char	*video;		/* a film of it, a URL or a file */
 	char	*bugs;		/* where to report them, a page or a mail address */
 	int	build;		/* source only */
 	int	soon;		/* cannot be had yet */
@@ -65,6 +66,9 @@ struct Job
 	Prog	*p;		/* nil for ls */
 	char	*verb;
 	char	*text;
+	char	*box;		/* where its video plays, if it is that */
+	int	pid;		/* and the process, once there is one */
+	int	stopped;
 };
 
 /* the details are parts one below the other, each in its own type */
@@ -89,7 +93,8 @@ struct Exec
 	Channel	*pid;
 	int	in;		/* ends of the pipe it writes to */
 	int	out;
-	char	*argv[3];
+	int	group;		/* it gets a note group of its own */
+	char	**argv;
 };
 
 /* the words of the menu, always in this order */
@@ -172,6 +177,8 @@ Rectangle	smallr;		/* the first of the small pictures below it */
 Image	*small[Npicture];	/* all of the program's, if there are several */
 int	nsmall;
 int	large;			/* which of them is the picture */
+int	still;			/* which stands for the video, or -1 */
+Job	*playing;		/* the video, from the click until it is stopped */
 Image	*smallring;		/* the outline of that one, a mask */
 Image	*ring;			/* the outline of the current program, a mask */
 int	pad;			/* these follow the dpi */
@@ -261,6 +268,7 @@ addprog(char *name)
 	p->release = estrdup("");
 	p->from = estrdup("");
 	p->home = estrdup("");
+	p->video = estrdup("");
 	p->bugs = estrdup("");
 	p->here = estrdup("");
 	p->state = estrdup("");
@@ -344,6 +352,8 @@ readsource(Prog *p, char *dir)
 				setstr(&p->release, f[1]);
 			else if(strcmp(f[0], "home") == 0)
 				setstr(&p->home, f[1]);
+			else if(strcmp(f[0], "video") == 0)
+				setstr(&p->video, f[1]);
 			else if(strcmp(f[0], "bugs") == 0)
 				setstr(&p->bugs, f[1]);
 			else if(strcmp(f[0], "tgz") == 0 || strcmp(f[0], "git") == 0){
@@ -595,7 +605,7 @@ execproc(void *v)
 	Exec *e;
 
 	e = v;
-	rfork(RFFDG);
+	rfork(e->group? RFFDG|RFNOTEG: RFFDG);
 	close(0);
 	open("/dev/null", OREAD);
 	dup(e->out, 1);
@@ -606,25 +616,25 @@ execproc(void *v)
 	threadexits("exec");
 }
 
-/* what dist/cmd prints */
+/* what a command prints; if pid is not nil its note group's goes there */
 char*
-capture(char *cmd, char *name)
+capture(char **argv, int *pid)
 {
-	char *s, *path;
+	char *s;
 	Exec e;
 	int p[2], n, len;
 
 	if(pipe(p) < 0)
 		return smprint("pipe: %r\n");
-	path = smprint("/bin/dist/%s", cmd);
 	e.in = p[0];
 	e.out = p[1];
-	e.argv[0] = path;
-	e.argv[1] = name;
-	e.argv[2] = nil;
+	e.group = pid != nil;
+	e.argv = argv;
 	e.pid = chancreate(sizeof(ulong), 0);
 	proccreate(execproc, &e, Stack);
-	recvul(e.pid);
+	n = recvul(e.pid);
+	if(pid != nil)
+		*pid = n;
 	chanfree(e.pid);
 	close(p[1]);
 
@@ -640,24 +650,76 @@ capture(char *cmd, char *name)
 	}while(n > 0);
 	s[len] = 0;
 	close(p[0]);
-	free(path);
 	return s;
 }
 
 void
 runner(void*)
 {
+	char *argv[3];
 	Job *j;
 
 	threadsetname("runner");
 	for(;;){
 		j = recvp(jobs);
-		if(j->p == nil)
-			j->text = capture("ls", nil);
-		else
-			j->text = capture(j->verb, j->p->name);
+		argv[0] = smprint("/bin/dist/%s", j->verb);
+		argv[1] = nil;
+		if(j->p != nil)
+			argv[1] = j->p->name;
+		argv[2] = nil;
+		j->text = capture(argv, nil);
+		free(argv[0]);
 		sendp(done, j);
 	}
+}
+
+void
+videoproc(void *v)
+{
+	char *argv[4];
+	Job *j;
+
+	j = v;
+	argv[0] = "/bin/dist/video";
+	argv[1] = j->p->video;
+	argv[2] = j->box;
+	argv[3] = nil;
+	j->text = capture(argv, &j->pid);
+	sendp(done, j);
+}
+
+/* fetch the current program's video and play it in r */
+void
+playvideo(Rectangle r)
+{
+	Job *j;
+
+	j = emalloc(sizeof *j);
+	j->p = current;
+	j->box = smprint("%d %d %d %d", r.min.x, r.min.y, r.max.x, r.max.y);
+	setstr(&current->said, "");
+	playing = j;
+	proccreate(videoproc, j, Stack);
+}
+
+void
+stopvideo(void)
+{
+	if(playing == nil)
+		return;
+	playing->stopped = 1;
+	if(playing->pid > 0)
+		postnote(PNGROUP, playing->pid, "interrupt");
+	playing = nil;
+}
+
+/* the video is not in the window's note group */
+int
+onnote(void*, char*)
+{
+	if(playing != nil && playing->pid > 0)
+		postnote(PNGROUP, playing->pid, "interrupt");
+	return 0;
 }
 
 void
@@ -667,6 +729,7 @@ ask(Prog *p, int verb)
 
 	j = emalloc(sizeof *j);
 	j->p = p;
+	j->verb = "ls";
 	if(p != nil)
 		j->verb = verbs[verb].cmd;
 	if(nbsendp(jobs, j) == 0){
@@ -842,7 +905,7 @@ detailx(void)
 
 /* text with line breaks between words, so that no line is wider than wid */
 char*
-wrapped(char *text, int wid)
+wrapped(char *text, int wid, Font *f)
 {
 	char *s, *line, *space;
 
@@ -856,13 +919,13 @@ wrapped(char *text, int wid)
 		}
 		if(*s != ' ')
 			continue;
-		if(space != nil && stringnwidth(font, line, utfnlen(line, s-line)) > wid){
+		if(space != nil && stringnwidth(f, line, utfnlen(line, s-line)) > wid){
 			*space = '\n';
 			line = space+1;
 		}
 		space = s;
 	}
-	if(space != nil && stringwidth(font, line) > wid)
+	if(space != nil && stringwidth(f, line) > wid)
 		*space = '\n';
 	return text;
 }
@@ -982,7 +1045,7 @@ showfacts(Prog *p, int y)
 	best = commands(p, all, sizeof all);
 	cmds = nil;
 	if(best != nil && strcmp(all+1, p->name) != 0)
-		cmds = wrapped(all+1, detailr.max.x - x - pad);
+		cmds = wrapped(all+1, detailr.max.x - x - pad, font);
 	free(best);
 	n = 3;
 	if(p->from[0] != 0)
@@ -1045,7 +1108,7 @@ setsaid(void)
 	if(s == nil)
 		sysfatal("fmtstrflush: %r");
 	free(said);
-	said = wrapped(s, detailr.max.x - detailx() - 2*pad);
+	said = wrapped(s, detailr.max.x - detailx() - 2*pad, font);
 	free(s);
 	origin = said;
 }
@@ -1056,6 +1119,7 @@ showdetail(void)
 	Rectangle r;
 	Prog *p;
 	Rectangle ir;
+	char *s;
 	int i;
 
 	r = detailr;
@@ -1075,8 +1139,12 @@ showdetail(void)
 			drawface(screen, p, ir, nil);
 			r.max.x = ir.min.x - pad;
 		}
-		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), called(p));
-		r.min.y = showpart(&parts[About], r, font, colour(DTextdim), p->about) + 2*pad;
+		s = wrapped(called(p), Dx(r) - pad, titlefont);
+		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), s);
+		free(s);
+		s = wrapped(p->about, Dx(r) - pad, font);
+		r.min.y = showpart(&parts[About], r, font, colour(DTextdim), s) + 2*pad;
+		free(s);
 		if(r.max.x < detailr.max.x && r.min.y < ir.max.y + pad)
 			r.min.y = ir.max.y + pad;
 		r.max.x = detailr.max.x;
@@ -1250,6 +1318,21 @@ boldfont(char *name, char *other)
 	return f;
 }
 
+/* the width that the details' text needs: any title beside the face */
+int
+textwidth(void)
+{
+	int i, w, max;
+
+	max = 30*stringwidth(font, "0");
+	for(i = 0; i < nprog; i++){
+		w = stringwidth(titlefont, called(progs[i]));
+		if(w > max)
+			max = w;
+	}
+	return max + facesize + 8*pad;
+}
+
 void
 layout(void)
 {
@@ -1269,7 +1352,7 @@ layout(void)
 	if(titlefont == nil)
 		titlefont = boldfont("/mnt/font/GoBold/18a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(namefont == nil)
-		namefont = boldfont("/mnt/font/GoMedium/14a/font", "/lib/font/bit/lucidasans/boldunicode.8.font");
+		namefont = boldfont("/mnt/font/GoBold/14a/font", "/lib/font/bit/lucidasans/boldunicode.8.font");
 	if(hugefont == nil)
 		hugefont = boldfont("/mnt/font/GoBold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(faded == nil)
@@ -1285,8 +1368,8 @@ layout(void)
 	if(detailr.min.y < r.min.y + Dy(r)/2)
 		detailr.min.y = r.min.y + Dy(r)/2;
 	/*
-	 * The large picture is 16 by 10 and no more than half of the
-	 * width.  A row of small ones fits below it.
+	 * The large picture is 16 by 10, and smaller where the text
+	 * needs the width.  A row of small ones fits below it.
 	 */
 	picturer = insetrect(detailr, pad);
 	picturer.min.y++;
@@ -1294,6 +1377,8 @@ layout(void)
 	w = (h-pad)*4/5*16/10;
 	if(w > Dx(detailr)/2)
 		w = Dx(detailr)/2;
+	if(w > Dx(picturer) - textwidth())
+		w = Dx(picturer) - textwidth();
 	if(w < 2*facesize)
 		w = 0;
 	picturer.max.x = picturer.min.x + w;
@@ -1352,9 +1437,12 @@ centre(Image *dst, Rectangle r, int y, Font *f, Image *col, char *s)
 void
 clipped(Point p, int maxx, Font *f, Image *col, char *s)
 {
-	replclipr(screen, 0, Rect(p.x, p.y, maxx, p.y + f->height));
-	string(screen, p, col, ZP, f, s);
-	replclipr(screen, 0, screen->r);
+	int n;
+
+	n = utflen(s);
+	while(n > 0 && stringnwidth(f, s, n) > maxx - p.x)
+		n--;
+	stringn(screen, p, col, ZP, f, s, n);
 }
 
 /*
@@ -1629,38 +1717,99 @@ smallat(int i)
 	return rectaddpt(smallr, Pt(i*(Dx(smallr)+pad), 0));
 }
 
+/* a mark for a video on i, which it can start: a triangle on a dark disc */
+void
+playmark(Image *i)
+{
+	Image *big, *mark, *dark;
+	Point c, t[3];
+	int n;
+
+	if(i == nil)
+		return;
+	/* drawn four times as large, to be smooth */
+	n = Dy(i->r)/3;
+	big = allocimage(display, Rect(0, 0, 4*n, 4*n), RGBA32, 0, DTransparent);
+	dark = allocimage(display, Rect(0, 0, 1, 1), RGBA32, 1, setalpha(DBlack, 0xA0));
+	if(big == nil || dark == nil)
+		sysfatal("allocimage: %r");
+	c = Pt(2*n, 2*n);
+	fillellipse(big, c, 2*n-4, 2*n-4, dark, ZP);
+	t[0] = addpt(c, Pt(-n/2-n/8, -n+n/8));
+	t[1] = addpt(c, Pt(-n/2-n/8, n-n/8));
+	t[2] = addpt(c, Pt(n, 0));
+	fillpoly(big, t, 3, ~0, display->white, ZP);
+	mark = scaled(big, n, n, 1);
+	if(mark != nil){
+		c = Pt((Dx(i->r)-n)/2, (Dy(i->r)-n)/2);
+		draw(i, rectaddpt(mark->r, addpt(i->r.min, c)), mark, nil, ZP);
+	}
+	freeimage(mark);
+	freeimage(dark);
+	freeimage(big);
+}
+
+/* the program's picture number i to fit in dx by dy, or nil */
+Image*
+sizedpicture(Prog *p, int i, int dx, int dy)
+{
+	Image *whole, *pic;
+
+	if(i == still){
+		whole = readpicture(p->name, "still");
+		if(whole == nil)
+			whole = numbered(p, 0);
+		if(whole == nil)
+			return iconpicture(p, dx, dy);
+	}else
+		whole = numbered(p, i);
+	if(whole == nil)
+		return nil;
+	pic = fitted(whole, dx, dy);
+	freeimage(whole);
+	return pic;
+}
+
 /* read what is shown of the current program, now that it or large has changed */
 void
 readpictures(void)
 {
-	Image *i, *first;
+	Image *i;
+	int n, dx, dy;
 
 	if(pictured != current){
+		stopvideo();
 		freepictures();
 		pictured = current;
 		large = 0;
 	}
 	if(picture != nil)
 		return;
-	i = numbered(current, large);
-	if(i == nil){
-		picture = iconpicture(current, Dx(picturer), Dy(picturer));
-		return;
-	}
+
 	if(nsmall == 0){
-		first = i;
-		do{
-			small[nsmall++] = fitted(i, Dx(smallr)-3*ringwid, Dy(smallr)-3*ringwid);
-			if(i != first)
-				freeimage(i);
-		}while(nsmall < Npicture && (i = numbered(current, nsmall)) != nil);
-		i = first;
+		dx = Dx(smallr) - 3*ringwid;
+		dy = Dy(smallr) - 3*ringwid;
+		n = Npicture;
+		if(current->video[0] != 0)
+			n--;
+		still = -1;
+		while(nsmall < n && (i = sizedpicture(current, nsmall, dx, dy)) != nil)
+			small[nsmall++] = i;
+		if(current->video[0] != 0){
+			still = nsmall;
+			small[nsmall] = sizedpicture(current, still, dx, dy);
+			playmark(small[nsmall++]);
+		}
 	}
+	dy = Dy(picturer);
 	if(nsmall > 1)
-		picture = fitted(i, Dx(picturer), smallr.min.y - pad - picturer.min.y);
+		dy = smallr.min.y - pad - picturer.min.y;
+	if(nsmall > 0)
+		picture = sizedpicture(current, large, Dx(picturer), dy);
 	else
-		picture = fitted(i, Dx(picturer), Dy(picturer));
-	freeimage(i);
+		picture = iconpicture(current, Dx(picturer), dy);
+	if(large == still)
+		playmark(picture);
 }
 
 /* i in the middle of r */
@@ -1675,10 +1824,23 @@ drawmiddle(Image *i, Rectangle r)
 	draw(screen, rectaddpt(i->r, addpt(r.min, p)), i, nil, ZP);
 }
 
+/* where the large picture goes */
+Rectangle
+largeat(void)
+{
+	Rectangle r;
+
+	r = picturer;
+	if(nsmall > 1)
+		r.max.y = smallr.min.y - pad;
+	return r;
+}
+
 void
 drawpicture(void)
 {
 	Rectangle r;
+	Point p;
 	int i;
 
 	r = detailr;
@@ -1688,14 +1850,21 @@ drawpicture(void)
 	if(current == nil || Dx(picturer) == 0)
 		return;
 	readpictures();
-	r = picturer;
 	if(nsmall > 1){
-		r.max.y = smallr.min.y - pad;
 		for(i = 0; i < nsmall; i++)
 			drawmiddle(small[i], smallat(i));
 		draw(screen, smallat(large), colour(DFocus), smallring, ZP);
 	}
+	r = largeat();
 	drawmiddle(picture, r);
+	if(playing != nil){
+		/* until its first frame */
+		p = Pt(stringwidth(font, "loading"), font->height);
+		r.min = addpt(r.min, Pt((Dx(r)-p.x)/2, Dy(r) - 2*p.y));
+		r.max = addpt(r.min, p);
+		draw(screen, insetrect(r, -pad), display->black, nil, ZP);
+		string(screen, r.min, display->white, ZP, font, "loading");
+	}
 }
 
 void
@@ -1948,23 +2117,35 @@ clickdetail(void)
 	flushimage(display, 1);
 }
 
-/* make the small picture under the mouse the large one; on the large one, the next */
+/*
+ * Make the small picture under the mouse the large one; on the
+ * large one, the next.  The video starts at a click on either, and
+ * stops at the next.
+ */
 void
 clickpicture(void)
 {
-	int i;
+	int i, was;
 
-	if(nsmall < 2)
+	if(nsmall == 0)
 		return;
-	i = (large+1)%nsmall;
-	if(mctl->xy.y >= smallr.min.y)
+	was = playing != nil;
+	stopvideo();
+	i = large;
+	if(nsmall > 1 && mctl->xy.y >= smallr.min.y){
 		for(i = 0; i < nsmall && !ptinrect(mctl->xy, smallat(i)); i++)
 			;
-	if(i == nsmall || i == large)
-		return;
-	large = i;
-	freeimage(picture);
-	picture = nil;
+		if(i == nsmall)
+			i = large;
+	}else if(large != still)
+		i = (large+1)%nsmall;
+	if(i != large){
+		large = i;
+		freeimage(picture);
+		picture = nil;
+	}
+	if(i == still && !was)
+		playvideo(largeat());
 	drawpicture();
 	flushimage(display, 1);
 }
@@ -2079,6 +2260,7 @@ type(Rune k)
 	n = strlen(search);
 	switch(k){
 	case Kdel:
+		stopvideo();
 		threadexitsall(nil);
 	case '\n':
 		if(current != nil && can(current, Run))
@@ -2125,7 +2307,13 @@ type(Rune k)
 void
 finish(Job *j)
 {
-	if(j->p == nil){
+	if(j->box != nil){
+		if(playing == j)
+			playing = nil;
+		if(!j->stopped)
+			setstr(&j->p->said, j->text);
+		free(j->box);
+	}else if(j->p == nil){
 		loading--;
 		takestates(j->text);
 		choose();
@@ -2179,6 +2367,7 @@ threadmain(int argc, char *argv[])
 		sysfatal("initkeyboard: %r");
 	jobs = chancreate(sizeof(Job*), 64);
 	done = chancreate(sizeof(Job*), 0);
+	threadnotify(onnote, 1);
 	proccreate(runner, nil, Stack);
 
 	readdescriptions();
@@ -2211,6 +2400,7 @@ threadmain(int argc, char *argv[])
 				dark = !dark;
 				readfaces();
 			}
+			stopvideo();
 			layout();
 			redraw();
 			break;

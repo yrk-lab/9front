@@ -40,7 +40,7 @@ fn closed {
 	# the build may need what is in the libraries, so they are kept
 	for(i in $objtype/bin rc/bin sys/man/^(1 2 3 4 5 6 7 8))
 		bind -c $w/root/$i /$i
-	for(i in lib sys/lib)
+	for(i in lib sys/lib sys/games/lib)
 		bind -bc $w/root/$i /$i
 	for(i in usr srv proc net mnt root dist mail cron cfg adm)
 		if(test -d /$i)

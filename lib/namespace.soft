@@ -29,5 +29,7 @@ bind -qc /lib/image /lib/image
 bind -qa /n/soft/lib/image /lib/image
 bind -qc /sys/lib /sys/lib
 bind -qa /n/soft/sys/lib /sys/lib
+bind -qc /sys/games/lib /sys/games/lib
+bind -qa /n/soft/sys/games/lib /sys/games/lib
 bind -qc /lib /lib
 bind -qa /n/soft/lib /lib

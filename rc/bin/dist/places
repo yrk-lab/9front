@@ -14,6 +14,7 @@ sys/man/6 any
 sys/man/7 any
 sys/man/8 any
 sys/lib own
+sys/games/lib own
 lib own
 lib/font/bit any
 lib/font/ttf any

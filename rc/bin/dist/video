@@ -1,0 +1,18 @@
+#!/bin/rc
+# play a program's video in a part of the window, for dist/pick
+# usage: dist/video address box, the box as in video -b
+rfork e
+if(! test -x /bin/video){
+	echo there is no video command here to play it >[1=2]
+	exit video
+}
+f=/tmp/distvideo.$pid
+fn sigexit { rm -f $f }
+fn sigint { exit interrupt }
+switch($1){
+case http://* https://*
+	hget -o $f $1 || exit hget
+	video -1 -b $2 $f
+case *
+	video -1 -b $2 $1
+}

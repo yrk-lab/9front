@@ -147,6 +147,9 @@ the program's home page
 .TP
 .BI bugs " address"
 where to report them: a web page or a mail address
+.TP
+.BI video " file"
+a film of the program, for the window: an MP4 file's name or web address
 .PD
 .SS "The window"
 .I Pick
@@ -187,6 +190,18 @@ There may be up to three more,
 to
 .BR picture.4 :
 all are then in a row below it, and button 1 on one makes it the large one.
+A
+.B video
+is the last of the row and takes the place of the fourth picture.
+Button 1 plays it once where the large picture is, with the command
+.IR video ;
+another click, or going to another program, ends it.
+Until it plays, the image
+.B still
+beside
+.B source
+is shown, or else the first picture.
+In a narrow window the pictures become smaller to leave room for the text.
 Next to pictures of its own the details have the face as well.
 A file
 .B description
