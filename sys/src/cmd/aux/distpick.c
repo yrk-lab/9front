@@ -805,7 +805,7 @@ void
 layout(void)
 {
 	Rectangle r;
-	int i, lineht;
+	int i, w, lineht;
 
 	facesize = scalesize(display, Facesize);
 	if(bigfont == nil){
@@ -827,12 +827,16 @@ layout(void)
 	detailr.min.y = r.max.y - Detaillines*font->height - 2*Pad;
 	if(detailr.min.y < r.min.y + Dy(r)/2)
 		detailr.min.y = r.min.y + Dy(r)/2;
-	/* 16 by 10, where that leaves more than half for the text */
+	/* 16 by 10, and no more than half of the width */
 	picturer = insetrect(detailr, Pad);
 	picturer.min.y++;
-	picturer.max.x = picturer.min.x + Dy(picturer)*16/10;
-	if(Dx(picturer) > Dx(detailr)/2)
-		picturer.max.x = picturer.min.x;
+	w = Dy(picturer)*16/10;
+	if(w > Dx(detailr)/2)
+		w = Dx(detailr)/2;
+	if(w < 2*facesize)
+		w = 0;
+	picturer.max.x = picturer.min.x + w;
+	picturer.max.y = picturer.min.y + w*10/16;
 	freeimage(picture);
 	picture = nil;
 
