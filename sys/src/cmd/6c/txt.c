@@ -1184,6 +1184,32 @@ gins(int a, Node *f, Node *t)
 		print("%P\n", p);
 }
 
+/*
+ * branch on floating == or !=.
+ * for a NaN operand UCOMIS sets both ZF, as if equal, and PF.
+ * the last instruction is the branch for the caller to patch.
+ */
+static void
+gfbranch(int o)
+{
+	Prog *p1, *p2;
+
+	if(o == OEQ) {
+		gins(AJPS, Z, Z);
+		p1 = p;
+		gins(AJEQ, Z, Z);
+		patch(p1, pc);
+		return;
+	}
+	gins(AJNE, Z, Z);
+	p1 = p;
+	gins(AJPC, Z, Z);
+	p2 = p;
+	patch(p1, pc);
+	gbranch(OGOTO);
+	patch(p2, pc);
+}
+
 void
 gopcode(int o, Type *ty, Node *f, Node *t)
 {
@@ -1402,6 +1428,10 @@ gopcode(int o, Type *ty, Node *f, Node *t)
 		if(et == TDOUBLE)
 			a = AUCOMISD;
 		gins(a, f, t);
+		if(typefd[et] && (o == OEQ || o == ONE)) {
+			gfbranch(o);
+			return;
+		}
 		switch(o) {
 		case OEQ:	a = AJEQ; break;
 		case ONE:	a = AJNE; break;

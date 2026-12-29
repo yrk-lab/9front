@@ -1349,8 +1349,20 @@ boolgen(Node *n, int true, Node *nn)
 				gopcode(o, l->type, r, l);
 			goto com;
 		}
-		if(typefd[l->type->etype])
+		if(typefd[l->type->etype]) {
+			/*
+			 * UCOMIS reports a NaN operand as below and equal.
+			 * the branches for < and <= come out right then,
+			 * and so do their opposites; compare > and >=
+			 * the other way round to get those.
+			 */
+			if(n->op == OGT || n->op == OGE) {
+				l = n->right;
+				r = n->left;
+				o = invrel[relindex(o)];
+			}
 			o = invrel[relindex(logrel[relindex(o)])];
+		}
 		if(l->complex >= r->complex) {
 			regalloc(&nod, l, nn);
 			cgen(l, &nod);
