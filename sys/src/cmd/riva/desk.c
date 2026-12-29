@@ -1188,7 +1188,7 @@ themeto(int th)
 	Image *im;
 	Timer *tm;
 	Rectangle r;
-	int i, n, t;
+	int i, n, t, new;
 
 	/*
 	 * what the screen shows held while the windows repaint, each
@@ -1209,6 +1209,7 @@ themeto(int th)
 			hiddenanew(window[i]);
 		}
 	qsort(v, n, sizeof v[0], wtopcmp);
+	new = 0;
 	for(i=0; i<n; i++){
 		r = v[i]->screenr;
 		/* the bar may have grown */
@@ -1218,11 +1219,15 @@ themeto(int th)
 		if(v[i]->cctl->n >= v[i]->cctl->s)
 			continue;
 		incref(v[i]);
-		if(eqrect(r, v[i]->screenr) && v[i]->i != nil && eqrect(r, v[i]->i->r))
-			/* its size kept: its image too */
+		if(eqrect(r, v[i]->screenr) && v[i]->i != nil && eqrect(r, v[i]->i->r)){
+			/* its size kept: its image too, above the new ones of those below it */
+			if(new)
+				topwindow(v[i]->i);
 			wsendctlmesg(v[i], Rethemed, r, nil);
-		else if((im = allocwindow(wscreen, r, Refbackup, DNofill)) != nil)
+		}else if((im = allocwindow(wscreen, r, Refbackup, DNofill)) != nil){
+			new = 1;
 			wsendctlmesg(v[i], Reshaped, r, im);
+		}
 		wclose(v[i]);
 	}
 	/* until each window has taken its message, and a little more */
