@@ -1648,6 +1648,7 @@ drawfreedimage(DImage *dimage)
 	}else
 		freememimage(dimage->image);
     Return:
+	free(dimage->name);
 	free(dimage->fchar);
 	freememprog(dimage->code);
 	free(dimage->arg);
