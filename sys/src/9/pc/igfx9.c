@@ -345,7 +345,7 @@ setstate(Call *c)
 			| sf<<13 | df<<8;	/* alpha */
 		s[2] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
-	if(c->zonly)
+	if(c->op == D)
 		s[1] |= 0xF;			/* write disable: alpha, red, green, blue */
 	if(c->vert != nil){
 		vertstate(c);
@@ -415,6 +415,14 @@ static u32int regs[][2] = {
 	{ 0xe4f0, (1<<15|1<<8)<<16 | 1<<15|1<<8 },
 };
 
+/* one side's test and what comes of it, each at its bit */
+static u32int
+side(Stencilside *t, int fail, int zfail, int pass, int func)
+{
+	return t->fail<<fail | t->zfail<<zfail | t->pass<<pass
+		| "\1\2\3\4\5\6\7\0"[t->func]<<func;
+}
+
 /* the batch drawing the n vertices at Vbuf; returns its length */
 static int
 mkbatch(Call *c, int n)
@@ -423,6 +431,7 @@ mkbatch(Call *c, int n)
 	Vkern *v;
 	u32int *b, w;
 	int i, j, attrs, setup, blend, sf, df;
+	Stencil *st;
 
 	sf = df = 0;
 	blend = blendfactors(c, &sf, &df);
@@ -545,6 +554,7 @@ mkbatch(Call *c, int n)
 	if(c->z != nil){
 		b[i++] = 1<<29			/* SURFTYPE_2D, Y-tiled: there is no other */
 			| ((c->mode & Zwrite) != 0)<<28
+			| (c->stencil != nil)<<27
 			| (c->z->bpp == 2 ? D16 : D24X8)<<18
 			| (c->z->pitch-1);
 		b[i++] = c->zga;
@@ -558,6 +568,11 @@ mkbatch(Call *c, int n)
 	}
 	i += off(b+i, 0x78070000, 5);	/* 3DSTATE_HIER_DEPTH_BUFFER */
 	i += off(b+i, 0x78060000, 5);	/* 3DSTATE_STENCIL_BUFFER */
+	st = c->stencil;
+	if(st != nil){
+		b[i-4] = 1<<31 | Mcached<<22 | (c->z->spitch-1);
+		b[i-3] = c->zga + (c->z->s - c->z->t);
+	}
 	i += off(b+i, 0x78040000, 3);	/* 3DSTATE_CLEAR_PARAMS */
 	b[i++] = 0x784e0002;		/* 3DSTATE_WM_DEPTH_STENCIL */
 	w = 0;
@@ -567,6 +582,13 @@ mkbatch(Call *c, int n)
 			| 1<<1 | ((c->mode & Zwrite) != 0);
 	b[i++] = w;
 	b[i++] = 0; b[i++] = 0;
+	if(st != nil){
+		b[i-3] |= side(&st->front, 29, 26, 23, 8)
+			| side(&st->back, 17, 14, 11, 20)
+			| 1<<4 | 1<<3 | 1<<2;	/* the back has its own; test, and write */
+		b[i-2] = (st->rmask<<8 | st->wmask)*0x10001;
+		b[i-1] = st->ref<<8 | st->ref;
+	}
 
 	b[i++] = 0x79000002;		/* 3DSTATE_DRAWING_RECTANGLE, inclusive */
 	b[i++] = c->dr.min.y<<16 | c->dr.min.x;
@@ -585,11 +607,12 @@ mkbatch(Call *c, int n)
 	b[i++] = 0;
 	b[i++] = 1<<12;			/* 4 subpixel bits; provoking vertex 0 */
 	b[i++] = 0x78500003;		/* 3DSTATE_RASTER */
-	b[i++] = 1<<16;			/* cull none: culled before (Noback, Nofront) */
+	b[i++] = ((c->mode & Gcw) == 0)<<21;	/* the front counterclockwise */
 	if(v != nil)
-		b[i-1] = cullmode(c)<<16
-			| ((c->mode & Gcw) == 0)<<21	/* the front counterclockwise */
+		b[i-1] |= cullmode(c)<<16
 			| 1<<26 | 1<<0;		/* clipped at the far and the near plane */
+	else
+		b[i-1] |= 1<<16;	/* cull none: culled before (Noback, Nofront) */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* depth offset */
 	i += off(b+i, 0x78520000, 5);	/* 3DSTATE_WM_HZ_OP, after the two it depends on */
 	b[i++] = 0x781f0004;		/* 3DSTATE_SBE */
@@ -622,7 +645,7 @@ mkbatch(Call *c, int n)
 		| c->zdiscard<<24	/* from the source depth */
 		| 1<<8;			/* and has attributes */
 	b[i++] = 0x784d0000;		/* 3DSTATE_PS_BLEND: BLEND_STATE's once more */
-	b[i++] = !c->zonly<<30
+	b[i++] = (c->op != D)<<30
 		| (blend ? 1<<29 | sf<<24 | df<<19 | sf<<14 | df<<9 : 0);
 	b[i++] = 0x782f0000;		/* 3DSTATE_SAMPLER_STATE_POINTERS_PS */
 	b[i++] = c->ns > 0 ? Ssamp : 0;

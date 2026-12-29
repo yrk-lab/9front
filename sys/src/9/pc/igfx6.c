@@ -51,7 +51,7 @@ enum {
 
 	Sfdata	= 4,	/* the data port, through the sampler's cache */
 
-	D24S8	= 2,	/* D24_UNORM_S8_UINT, its stencil unused: D24_UNORM_X8 drops computed depth's conversion */
+	D24S8	= 2,	/* D24_UNORM_S8_UINT, a Z24S8's stencil in it: D24_UNORM_X8 drops computed depth's conversion */
 	D16	= 5,
 };
 
@@ -282,6 +282,25 @@ sampler(u32int *s, int how, int wrapu, int wrapv, int lod)
 		s[3] = 0x3F<<13;	/* address rounding, as Mesa for linear */
 }
 
+/* one side's test and what comes of it, as Gen6 has them from bit 3 */
+static u32int
+side(Stencilside *t)
+{
+	return "\1\2\3\4\5\6\7\0"[t->func]<<9 | t->fail<<6 | t->zfail<<3 | t->pass;
+}
+
+static void
+stencil(Stencil *st)
+{
+	u32int *s;
+
+	s = gpage(State + Sdepth);
+	s[0] = 1<<31 | side(&st->front)<<19 | 1<<18	/* test, and write */
+		| 1<<15 | side(&st->back)<<3;		/* the back has its own */
+	s[1] = (st->rmask<<8 | st->wmask)*0x10001;
+	*(u32int*)gpage(State + Scc) = st->ref<<24 | st->ref<<16;
+}
+
 /* the state of a call, and its kernel */
 static void
 setstate(Call *c)
@@ -318,13 +337,15 @@ setstate(Call *c)
 			| sf<<5 | df;		/* colour, premultiplied */
 		s[1] = 1<<1 | 1<<0;		/* clamp to unorm before and after: saturate */
 	}
-	if(c->zonly)
+	if(c->op == D)
 		s[1] |= 0xF<<24;		/* write disable: alpha, red, green, blue */
 	if(c->z != nil){
 		s = gpage(State + Sdepth);	/* DEPTH_STENCIL_STATE */
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
+		if(c->stencil != nil)
+			stencil(c->stencil);
 	}
 	if(c->vert != nil){
 		vertstate(c);
@@ -499,10 +520,11 @@ mkbatch(Call *c, int n)
 	b[i++] = attrs<<22		/* output attributes */
 		| (attrs+1)/2<<11	/* URB read length, two in each */
 		| 1<<4;			/* read offset 1: past the header and position */
-	b[i++] = 1<<10;			/* statistics; no viewport transform */
+	b[i++] = 1<<10			/* statistics; no viewport transform */
+		| ((c->mode & Gcw) == 0)<<0;	/* the front counterclockwise */
 	b[i++] = 1<<29;			/* cull none: culled before (Noback, Nofront) */
 	if(v != nil){
-		b[i-2] |= 1<<1 | ((c->mode & Gcw) == 0)<<0;	/* a viewport; the front counterclockwise */
+		b[i-2] |= 1<<1;		/* a viewport */
 		b[i-1] = cullmode(c)<<29;
 	}
 	b[i++] = 1<<12;			/* 4 subpixel bits; provoking vertex 0 */

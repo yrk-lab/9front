@@ -126,7 +126,10 @@ struct Zcopy
 	uchar	*t;	/* Y-tiled */
 	ulong	size;
 	int	pitch;	/* bytes, a multiple of 128 */
-	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 or ZAUTO */
+	int	bpp;	/* bytes a pixel: 2 Z16, 4 the others */
+	int	stencil;	/* a Z24S8: the stencil is each word's top byte, or */
+	uchar	*s;	/* in a part of its own at the end of t, W-tiled (Gen9), */
+	int	spitch;	/* bytes, two rows interleaved: 128 a tile */
 	Gmap	*m;	/* t's pages in the GTT */
 	Rectangle	r;	/* the Memimage's */
 	int	zero, width;
@@ -292,9 +295,10 @@ struct Call
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
+	Stencil	*stencil;	/* the test of z's, or nil */
 	Gmap	*gm[4+Maxsrc];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
-	int	zonly;	/* depth alone: no colour target (igfxzclear) */
+	int	zonly;	/* depth and stencil alone: no shader and no colour (Drawop D) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
 	int	ns;
 	Csrc	s[Maxsrc];

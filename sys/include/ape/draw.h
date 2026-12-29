@@ -29,6 +29,7 @@ typedef struct	Vblank Vblank;
 typedef struct	Vertex Vertex;
 typedef struct	Drawsrc Drawsrc;
 typedef struct	Stencil Stencil;
+typedef struct	Stencilside Stencilside;
 
 #pragma varargck	type	"R"	Rectangle
 #pragma varargck	type	"P"	Point
@@ -283,17 +284,21 @@ struct Drawsrc
  * the others say what the stencil becomes, in the bits of wmask, if that
  * fails, if the depth test does, and if both pass.
  */
+struct Stencilside
+{
+	uchar	func;
+	uchar	fail;
+	uchar	zfail;
+	uchar	pass;
+};
+
 struct Stencil
 {
 	uchar	ref;
 	uchar	rmask;
 	uchar	wmask;
-	struct {
-		uchar	func;
-		uchar	fail;
-		uchar	zfail;
-		uchar	pass;
-	} front, back;
+	Stencilside	front;
+	Stencilside	back;
 };
 
 enum

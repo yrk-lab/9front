@@ -739,7 +739,23 @@ ztile(Zcopy *z, int x, int y)
 	return o;
 }
 
-/* memdraw's depth (Z24X8: the top 24 bits) to the GPU's, and back */
+/*
+ * Where a stencil of its own has x, y: a tile is 64 by 64 bytes, in
+ * squares of 8, 4 and 2, columns of eight squares of 8 first.
+ */
+static ulong
+stile(Zcopy *z, int x, int y)
+{
+	ulong o;
+
+	o = (y/64)*z->spitch*32 + (x/64)*4096 + (x%64/8)*512 + (y%64/8)*64;
+	return o | (y & 4)<<3 | (x & 4)<<2 | (y & 2)<<2 | (x & 2)<<1 | (y & 1)<<1 | x & 1;
+}
+
+/*
+ * memdraw's depth to the GPU's, and back: the 24 bits at the top go to
+ * the bottom, and a stencil the other way.
+ */
 static void
 zupload(Memimage *i, Zcopy *z)
 {
@@ -755,7 +771,9 @@ zupload(Memimage *i, Zcopy *z)
 				p += 2;
 			}else{
 				v = p[0] | p[1]<<8 | p[2]<<16 | p[3]<<24;
-				*(u32int*)(z->t + ztile(z, x, y)) = v>>8;
+				if(z->s != nil)
+					z->s[stile(z, x, y)] = v;
+				*(u32int*)(z->t + ztile(z, x, y)) = v>>8 | (z->stencil ? v<<24 : 0);
 				p += 4;
 			}
 		}
@@ -778,7 +796,10 @@ zdownload(Memimage *i, Zcopy *z)
 				p[1] = v>>8;
 				p += 2;
 			}else{
-				v = *(u32int*)(z->t + ztile(z, x, y)) << 8;
+				v = *(u32int*)(z->t + ztile(z, x, y));
+				v = v<<8 | (z->stencil ? v>>24 : 0);
+				if(z->s != nil)
+					v = v & ~0xFF | z->s[stile(z, x, y)];
 				p[0] = v;
 				p[1] = v>>8;
 				p[2] = v>>16;
@@ -810,6 +831,7 @@ getz(Memimage *zb)
 		bpp = 2;
 		break;
 	case Z24X8:
+	case Z24S8:
 	case ZAUTO:	/* the best the GPU has: D24, as Z24X8 */
 		bpp = 4;
 		break;
@@ -828,10 +850,17 @@ getz(Memimage *zb)
 	z->pitch = (Dx(zb->r)*bpp + 127) & ~127;
 	rows = (Dy(zb->r) + 31) & ~31;
 	z->size = z->pitch*rows;
+	z->stencil = zb->chan == Z24S8;
+	if(z->stencil && ig.gen->gen == 9){
+		z->spitch = (Dx(zb->r)+63)/64*128;
+		z->size += z->spitch*32*((Dy(zb->r)+63)/64);
+	}
 	if(z->size > ig.ghi - ig.glo || (z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
 		free(z);
 		return nil;
 	}
+	if(z->spitch != 0)
+		z->s = z->t + z->pitch*rows;
 	z->state = Zcpu;
 	h->z = z;
 	return z;
@@ -1128,7 +1157,7 @@ igfxdraw(Memdrawparam *par)
 	Memimage *dst;
 	Zcopy *z;
 	u32int v;
-	ulong i;
+	ulong i, n;
 
 	if(dq.replay)
 		return 0;
@@ -1138,7 +1167,6 @@ igfxdraw(Memdrawparam *par)
 	&& par->op == S && (par->state & (Simplesrc|Fullmask)) == (Simplesrc|Fullmask)
 	&& par->src->chan == dst->chan){
 		v = par->sval;
-		v = z->bpp == 2 ? v & 0xFFFF : v >> 8;
 		/* on the ring, after the batches using it */
 		if(igfxzclear(z, v)){
 			((Hw*)dst->data->hw)->seq = ig.seq;
@@ -1149,8 +1177,15 @@ igfxdraw(Memdrawparam *par)
 			return 0;
 		if(z->bpp == 2)
 			v |= v<<16;
-		for(i = 0; i < z->size; i += 4)
+		else if(z->stencil && z->s == nil)
+			v = v>>8 | v<<24;
+		else
+			v >>= 8;
+		n = z->s != nil ? z->s - z->t : z->size;
+		for(i = 0; i < n; i += 4)
 			*(u32int*)(z->t + i) = v;
+		if(z->s != nil)
+			memset(z->s, par->sval, z->size - n);
 		z->state = Zgpu;
 		return 1;
 	}
@@ -2018,6 +2053,14 @@ blendfactors(Call *c, int *src, int *dst)
 	return 0;
 }
 
+/* st changes a stencil where a test fails, as for a fragment that is discarded it must not */
+static int
+failwrites(Stencil *st)
+{
+	return st->front.fail != Stkeep || st->front.zfail != Stkeep
+		|| st->back.fail != Stkeep || st->back.zfail != Stkeep;
+}
+
 /*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
@@ -2034,7 +2077,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	Hw *hd, *hs[Maxsrc], *hv, *hi;
 	float *g;
 	ulong ga;
-	int i, n, k, plain, nim;
+	int i, n, k, plain, nim, prog;
 
 	dst = p->dst;
 	zb = p->zbuf;
@@ -2048,6 +2091,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	switch(p->op){
 	case S:
 	case SoverD:
+		break;
+	case D:			/* for its depth and stencil alone */
+		if(zb == nil)
+			return 1;
 		break;
 	case DinS:
 	case DoutS:
@@ -2064,7 +2111,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return gpuleft("dst");
 	im[0] = src;
 	mip[0] = p->mip;
-	nim = code != nil ? code->nsrc : 1+p->nmore;
+	prog = p->op == D ? 0 : p->prog;
+	nim = code != nil ? code->nsrc : p->op == D ? 1 : 1+p->nmore;
 	if(nim > Maxsrc || code != nil && code->npass > Maxpass)
 		return gpuleft("program");
 	for(i = 1; i < nim; i++){
@@ -2080,7 +2128,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.disjoint = ig.disjoint;
 	c.op = p->op;
 	c.mode = p->mode;
-	c.prog = p->prog;
+	c.prog = prog;
 	c.ns = nim;
 	for(i = 0; i < nim; i++){
 		tex[i] = im[i];
@@ -2092,10 +2140,13 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
-	plain = code == nil && p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
+	plain = code == nil && (p->op == D || prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple));
 	if(code != nil){
 		if(!setcode(&c, p, im, tex))
 			return 0;
+	}else if(p->op == D){
+		c.ns = 0;
+		c.m.srgba = ~0;
 	}else if(!settex(&c.m.t[0], src, p->sp, c.s[0].how, reach(p, 0, p->sp)))
 		return gpuleft("src");
 	else if(plain){
@@ -2111,7 +2162,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			return gpuleft("src");
 		c.m.tex = 1;
 	}
-	switch(p->prog){
+	switch(prog){
 	case Pmul:
 		c.m.tex = 2;
 		if(!settex(&c.m.t[1], im[1], p->more[0].sp, c.s[1].how, reach(p, 1, p->more[0].sp)))
@@ -2139,13 +2190,13 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	}
 	/* past an edge, a surface without alpha answers alpha 1, not 0 */
-	if(code == nil && !plain && p->prog != Pyuv && (p->op != S || dst->chan != XRGB32))
+	if(code == nil && !plain && prog != Pyuv && (p->op != S || dst->chan != XRGB32))
 		for(i = 0; i < nim; i++)
 			if(!(im[i]->flags&Falpha) && _memtripast(p, i))
 				return gpuleft("src");
 	for(i = 1; i < nim && code == nil; i++)
-		if((im[i]->flags & Frepl) != 0 && p->prog == Pyuv
-		|| !rectinrect(im[i]->r, im[i]->clipr) && p->prog == Pyuv
+		if((im[i]->flags & Frepl) != 0 && prog == Pyuv
+		|| !rectinrect(im[i]->r, im[i]->clipr) && prog == Pyuv
 		|| (c.s[i].fmt = texfmt(tex[i]->chan, c.sw2)) < 0)
 			return gpuleft("src");
 	for(i = 0; i < c.ns; i++){
@@ -2184,6 +2235,9 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		return 1;
 	c.m.clip = insetrect(c.dr, -Margin);
 	c.z = z;
+	if(z != nil && z->stencil)
+		c.stencil = p->stencil;
+	c.zonly = p->op == D && (code == nil || !c.kern->kil);
 
 	/*
 	 * The discard rule (§4) under SoverD: the shader sends a far
@@ -2191,15 +2245,15 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	 * Zless|Zequal reject, and which costs about four times the fill
 	 * rate, so only where something is discarded.
 	 */
-	if(code == nil && p->op == SoverD && z != nil && (p->mode & Zwrite)){
-		if(p->prog == Pyuv)
+	if(code == nil && p->op == SoverD && z != nil && (p->mode & Zwrite || c.stencil != nil)){
+		if(prog == Pyuv)
 			n = discards(src, p->v, p->n, 1, 0xFF);	/* opaque but for c */
 		else
 			n = discards(tex[0], p->v, p->n, plain, c.m.srgba);
-		if(p->prog == Pmul && (k = discards(tex[1], p->v, 0, 0, 0)) > n)
+		if(prog == Pmul && (k = discards(tex[1], p->v, 0, 0, 0)) > n)
 			n = k;
-		if(n == Kclear && !plain && p->prog != Pyuv
-		&& (_memtripast(p, 0) || p->prog == Pmul && _memtripast(p, 1)))
+		if(n == Kclear && !plain && prog != Pyuv
+		&& (_memtripast(p, 0) || prog == Pmul && _memtripast(p, 1)))
 			n = Kkill;
 		switch(n){
 		case Kadd:
@@ -2207,6 +2261,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		case Kkill:
 			if((p->mode & Zalways) != Zless && (p->mode & Zalways) != (Zless|Zequal))
 				return gpuleft("depth");
+			if(c.stencil != nil && failwrites(c.stencil))
+				return gpuleft("stencil");
 			c.zdiscard = 1;
 			break;
 		}
@@ -2271,7 +2327,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 	c.m.flat = !c.gouraud;
 	/* an opaque source and opaque c: no blending, no read of dst */
-	c.opaque = code == nil && plain && (c.m.srgba & 0xFF) == 0xFF || p->prog == Pyuv;
+	c.opaque = code == nil && plain && (c.m.srgba & 0xFF) == 0xFF || prog == Pyuv;
 	for(i = 0; c.opaque && i < p->n; i++)
 		if((p->v[i].c & 0xFF) != 0xFF)
 			c.opaque = 0;
@@ -2324,7 +2380,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if(i < n)
 		return i == 0 ? 0 : 1;
-	if(z != nil && (p->mode & Zwrite) && n > 0)
+	if(z != nil && (p->mode & Zwrite || c.stencil != nil) && n > 0)
 		z->state = Zgpu;
 	return 1;
 }
@@ -2469,8 +2525,8 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 }
 
 /*
- * igfxdraw: depth copy z filled with v, a Z16 or Z24 value, by a
- * rectangle that passes the depth test always and writes depth alone.
+ * igfxdraw: depth copy z filled with v, a pixel as memdraw has it, by a
+ * rectangle that passes the tests always and writes depth, and stencil.
  * Its depth is exact: constant over the rectangle, at the middle of
  * v's unit of the biased mapping. For Z24 only 0 and 2²⁴ − 1, as a
  * float carries no more exactly. 0 leaves it to the CPU.
@@ -2482,17 +2538,27 @@ igfxzclear(Zcopy *z, u32int v)
 	float *g;
 	double col[4], x, y, zz, zero[2];
 	int i, k;
+	Stencil st;
 
-	if(z->bpp == 4 && v != 0 && v != 0xFFFFFF)
+	if(z->bpp == 4 && v>>8 != 0 && v>>8 != 0xFFFFFF)
 		return 0;
 	memset(&c, 0, sizeof c);
 	c.zonly = 1;
-	c.op = S;
+	c.op = D;
 	c.mode = Zalways|Zwrite;
 	c.m.flat = 1;
 	c.m.srgba = ~0;
 	c.opaque = 1;
 	c.z = z;
+	if(z->stencil){
+		memset(&st, 0, sizeof st);
+		st.ref = v;
+		st.wmask = 0xFF;
+		st.front.func = Zalways;
+		st.front.pass = Streplace;
+		st.back = st.front;
+		c.stencil = &st;
+	}
 	c.rtw = Dx(z->r);
 	c.rth = Dy(z->r);
 	if(c.rtw > Maxrt || c.rth > Maxrt || c.rtw <= 0 || c.rth <= 0)
@@ -2505,12 +2571,12 @@ igfxzclear(Zcopy *z, u32int v)
 		c.m.zbits = 16;
 		c.m.zs = 1.0/65536/65535;
 		c.m.zb = -0.5/65535;
-		zz = (double)v*65536 + 32768;
+		zz = (double)(v & 0xFFFF)*65536 + 32768;
 	}else{
 		c.m.zbits = 24;
 		c.m.zs = 1.0/256/16777215;
 		c.m.zb = -0.5/16777215;
-		zz = (double)v*256 + 128;
+		zz = (double)(v & ~0xFF) + 128;
 	}
 	for(i = 0; i < 4; i++)
 		col[i] = 255;

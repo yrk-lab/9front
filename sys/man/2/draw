@@ -132,16 +132,18 @@ int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
 		Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n,
 		Drawsrc *src, int nsrc, Drawop op)
 .PB
+typedef struct Stencilside {
+	uchar	func;	/* Zless|Zequal|Zgreater */
+	uchar	fail;	/* Stkeep, Stzero, Streplace, ... */
+	uchar	zfail;
+	uchar	pass;
+} Stencilside;
+.PB
 typedef struct Stencil {
 	uchar	ref;
 	uchar	rmask;
 	uchar	wmask;
-	struct {
-		uchar	func;	/* Zless|Zequal|Zgreater */
-		uchar	fail;	/* Stkeep, Stzero, Streplace, ... */
-		uchar	zfail;
-		uchar	pass;
-	} front, back;
+	Stencilside	front, back;
 } Stencil;
 .PB
 int	stenciltris(Image *dst, Image *zbuf, Image *prog, ulong mode,
