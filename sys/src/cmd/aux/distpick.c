@@ -1352,20 +1352,15 @@ drawquery(Rectangle r)
 void
 drawbar(void)
 {
-	char buf[64];
 	Rectangle r;
 	Point p;
 
 	draw(screen, barr, colour(DBackalt), nil, ZP);
-	if(loading)
-		snprint(buf, sizeof buf, "looking");
-	else if(nshown == nprog)
-		snprint(buf, sizeof buf, "%d", nprog);
-	else
-		snprint(buf, sizeof buf, "%d/%d", nshown, nprog);
-	p.x = barr.max.x - pad - stringwidth(font, buf);
-	p.y = barr.min.y + pad;
-	string(screen, p, colour(DTextdim), ZP, font, buf);
+	p = Pt(barr.max.x - pad, barr.min.y + pad);
+	if(loading){
+		p.x -= stringwidth(font, "looking");
+		string(screen, p, colour(DTextdim), ZP, font, "looking");
+	}
 
 	r.min = Pt(wallr.min.x, p.y);
 	r.max = Pt(p.x - pad, p.y + font->height);
