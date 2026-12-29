@@ -7,7 +7,7 @@
 /*
  * Programs clients bring for 'G' (drawprog(6)): their checks. What
  * passes needs no check when it runs, but for an arg picked by a
- * computed number and where tex reads.
+ * computed number and where tex and txl read.
  */
 
 struct Opinfo _opinfo[Nopcode] = {
@@ -30,6 +30,7 @@ struct Opinfo _opinfo[Nopcode] = {
 	[Okil]	{ "kil", 1, 15 },
 	[Oddx]	{ "ddx", 1, 0 },
 	[Oddy]	{ "ddy", 1, 0 },
+	[Otxl]	{ "txl", 1, 7 },
 };
 
 /* which parts of each register were written; [Raddr] is one register */
@@ -103,8 +104,12 @@ instr(Memprog *p, int part, u32int *w, Seen *seen)
 		return "no such instruction";
 	if(w[0] & 7<<9)
 		return "reserved bits set";
-	if(part == 0 && op >= Otex)
+	if(part == 0 && op >= Otex && op != Otxl)
 		return "only a pixel part has tex, kil, ddx and ddy";
+	if(op == Otxl && p->n[Hpix] == 0)
+		return "txl without a pixel part";
+	if(op == Otxl && part == 0)
+		p->vtex = 1;
 	if(op == Oddx || op == Oddy)
 		p->block = 1;
 	for(k = 0; k < 3; k++){
@@ -112,7 +117,7 @@ instr(Memprog *p, int part, u32int *w, Seen *seen)
 			e = operand(p, part, w[1+k], _opinfo[op].reads ? _opinfo[op].reads : mask, seen);
 			if(e != nil)
 				return e;
-		}else if(op == Otex && k == 1){
+		}else if((op == Otex || op == Otxl) && k == 1){
 			if(w[1+k] >= p->n[Hsrc])
 				return "no such source";
 		}else if(w[1+k] != 0)

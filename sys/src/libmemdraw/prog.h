@@ -60,6 +60,7 @@ enum
 	Okil,	/* no result */
 	Oddx,	/* to the next pixel in the block */
 	Oddy,
+	Otxl,	/* as tex, from the level its first operand's z gives */
 	Nopcode,
 
 	Oin	= Nopcode,	/* progscalar.c's: passed-on value n/4's part n%4 */
@@ -96,6 +97,12 @@ enum
 
 typedef u32int	Reg[4][W];
 
+/*
+ * Reads source i for n pixels or vertices, at the first two; the third
+ * is txl's level, or nil for tex.
+ */
+typedef void	Progtex(void*, int, u32int*, u32int*, u32int*, u32int(*)[W], int);
+
 typedef struct Regs Regs;
 struct Regs
 {
@@ -108,13 +115,17 @@ struct Regs
 	Reg	*work;	/* an instruction's three operands and its result */
 	int	addr[4][W];
 	int	odd;	/* the pixels of a block that come first are its lower ones */
+	Progtex	*tex;	/* for those who have sources, and its first argument */
+	void	*aux;
 };
 
-/* reads source i for n pixels, at u and v */
-typedef void	Progtex(void*, int, u32int*, u32int*, u32int(*)[W], int);
-
 extern Regs*	_progregs(Memprog*, int, u32int*);
-extern void	_progpixels(Regs*, Progtex*, void*, uchar*, int);
+extern void	_progpixels(Regs*, uchar*, int);
+
+/* tri.c: a program's sources, as _progtex wants them */
+extern void*	_progsources(Memtriparam*);
+extern void	_progsourcesfree(void*);
+extern Progtex	_progtex;
 
 /* progscalar.c: the pixel part, one number a pixel at a time */
 typedef struct Sarg Sarg;
@@ -138,9 +149,9 @@ struct Sarg
 struct Sop
 {
 	uchar	op;
-	uchar	nd;	/* results, from register d on: 0 of Okil, 4 of Otex, or 1 */
+	uchar	nd;	/* results, from register d on: 0 of Okil, 4 of Otex and Otxl, or 1 */
 	ushort	d;
-	ushort	n;	/* Otex's source, Oin's number */
+	ushort	n;	/* Otex's and Otxl's source, Oin's number */
 	Sarg	s[3];
 };
 

@@ -146,6 +146,7 @@ instr(Comp *c, u32int *w)
 		}
 		return;
 	case Otex:
+	case Otxl:
 		for(k=0; k<2; k++){
 			a[0] = operand(c, w[1], k);
 			a[1] = uniform(c, 4*w[2] + k);
@@ -155,7 +156,10 @@ instr(Comp *c, u32int *w)
 		}
 		a[0] = d[0];
 		a[1] = d[1];
-		d[0] = op(c, Otex, 4, a, 2, w[2]);
+		j = 2;
+		if(code == Otxl)
+			a[j++] = operand(c, w[1], 2);
+		d[0] = op(c, code, 4, a, j, w[2]);
 		j = w[2] < 32 && c->swap>>w[2] & 1 ? 3 : 0;
 		for(k=3; k>=0; k--){
 			d[k] = d[0];
@@ -304,7 +308,7 @@ _progscalar(Memprog *p, ulong swap, int maxuni)
 	max = 4*p->npass;	/* Oin's; and what the others make */
 	w = p->ins[1];
 	for(i=0; i<p->npix; i++, w+=Pins)
-		max += OP(w[0]) == Otex ? 5 : 4;
+		max += OP(w[0]) == Otex || OP(w[0]) == Otxl ? 5 : 4;
 	memset(&c, 0, sizeof c);
 	c.p = p;
 	c.swap = swap;

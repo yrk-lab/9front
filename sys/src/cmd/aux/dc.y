@@ -138,7 +138,7 @@ struct Ins
 {
 	int	op;
 	int	file, reg, mask;
-	int	source;	/* Itex's */
+	int	source;	/* Itex's and Itxl's */
 	Src	s[Maxsrc];
 	int	gone;
 };
@@ -146,7 +146,7 @@ struct Ins
 enum
 {
 	Imov, Iadd, Imul, Imad, Idp3, Idp4, Imin, Imax, Icmp, Iflr, Ifrc,
-	Ircp, Irsq, Ilg2, Iex2, Itex, Ikil, Iddx, Iddy, Nop,
+	Ircp, Irsq, Ilg2, Iex2, Itex, Ikil, Iddx, Iddy, Itxl, Nop,
 };
 
 /* reads: a mask of what is read, or 0 for what the result's mask has */
@@ -176,6 +176,7 @@ static struct
 [Ikil]	"kil", 1, 15,
 [Iddx]	"ddx", 1, 0,
 [Iddy]	"ddy", 1, 0,
+[Itxl]	"txl", 1, 7,	/* and a source */
 };
 
 /* a condition: known, or true where r is below 0 (where it isn't, if not) */
@@ -957,7 +958,7 @@ allk(Ref *r, int mask, double v)
 	return 1;
 }
 
-/* the value of op over a, b and c; of tex, from source b->i */
+/* the value of op over a, b and c; of tex and txl, from source b->i */
 static Val
 emit(int op, int type, Val *a, Val *b, Val *c)
 {
@@ -1015,7 +1016,7 @@ Run:
 	in.op = op;
 	in.file = Ftemp;
 	in.mask = mask;
-	if(op == Itex)
+	if(op == Itex || op == Itxl)
 		in.source = b->i;
 	for(i = 0; i < n; i++)
 		operand(&in.s[i], x[i]->r, m);
@@ -1483,22 +1484,22 @@ choose(Cond c, Val a, Val b)
 	return emit(Icmp, type, &v, t, t == &a ? &b : &a);
 }
 
-/* tex(at, source) */
+/* tex(at, source), or txl */
 static Val
-calltex(Node *n)
+calltex(Node *n, int op)
 {
 	Val at, s;
 
-	if(part == 0)
+	if(part == 0 && op == Itex)
 		fatal("tex: only the pixel part has it");
 	if(n->l == nil || n->l->next == nil || n->l->next->next != nil)
-		fatal("tex takes 2 operands");
+		fatal("%s takes 2 operands", n->s);
 	at = eval(n->l);
 	s = eval(n->l->next);
 	line = n->line;
 	if(at.type != Vec || s.type != Source)
-		fatal("tex(%s, %s): takes a vec and a source", types[at.type], types[s.type]);
-	return emit(Itex, Vec, &at, &s, nil);
+		fatal("%s(%s, %s): takes a vec and a source", n->s, types[at.type], types[s.type]);
+	return emit(op, Vec, &at, &s, nil);
 }
 
 /* kil(v), where the walk is under a condition only if that is true */
@@ -1555,7 +1556,9 @@ call(Node *n)
 		return r;
 	}
 	if(strcmp(n->s, "tex") == 0)
-		return calltex(n);
+		return calltex(n, Itex);
+	if(strcmp(n->s, "txl") == 0)
+		return calltex(n, Itxl);
 	if(strcmp(n->s, "kil") == 0)
 		fatal("kil gives nothing");
 	for(op = 0; op < Nop; op++)
@@ -2244,7 +2247,10 @@ joinmovs(void)
 		if(in->op != Imov || in->s[0].file != Ftemp || in->s[0].neg)
 			continue;
 		t = in->s[0].reg;
-		if(nread[t] != 1 || code[def[t]].op == Itex && !straight(in))
+		if(nread[t] != 1)
+			continue;
+		k = code[def[t]].op;
+		if((k == Itex || k == Itxl) && !straight(in))
 			continue;
 		for(j = def[t]; j >= 0; j = k){
 			k = link[j];
@@ -2605,7 +2611,7 @@ printpart(int p, Ins *in, int n)
 			print(", ");
 			printsrc(&in->s[j], reads(in));
 		}
-		if(in->op == Itex)
+		if(in->op == Itex || in->op == Itxl)
 			print(", %s", sources[in->source]);
 		print("\n");
 	}

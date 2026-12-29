@@ -147,6 +147,7 @@ The operations are
 \fL17\fP	\fLkil\fP	drop the pixel if any number of \fIa\fP is below 0
 \fL18\fP	\fLddx\fP	how \fIa\fP changes to the next pixel in x
 \fL19\fP	\fLddy\fP	how \fIa\fP changes to the next pixel in y
+\fL20\fP	\fLtxl\fP	a source at x and y of \fIa\fP, from level z
 .fi
 .RE
 .PP
@@ -161,10 +162,14 @@ written to all that the result names;
 12 to 15 take it from the operand's x.
 The second operand's word of
 .B tex
+and
+.B txl
 is the number of the source.
 .B Kil
 has no result: the first word has only the operation.
-Only the pixel part has these two and 18 and 19.
+Only the pixel part has
+.B kil
+and 16, 18 and 19.
 .B Min
 and
 .B max
@@ -206,6 +211,13 @@ A depth buffer gives its depth, 0 the nearest and 1 the farthest,
 then 0, 0 and 1.
 With mipmaps the level follows from where the neighbors
 in a block of 2\(mu2 pixels read.
+.B Txl
+is given the level instead:
+0 is the source itself, each one after it has half the size,
+the number is rounded, a half down,
+and one past either end is the first or the last.
+Without mipmaps it is
+.BR tex .
 .B Ddx
 and
 .B ddy

@@ -1351,9 +1351,22 @@ blocklevel(Tex *tx, vlong *u, vlong *v, int l, int n)
 	return k;
 }
 
-/* what tex reads of source i (Progtex) */
-static void
-progtex(void *a, int i, u32int *u, u32int *v, u32int (*d)[W], int n)
+/* the level a z of txl gives, of n and the full size: k while z ≤ k+½ (§10.4) */
+static int
+zlevel(u32int z, int n)
+{
+	int k;
+
+	if(NOTNUM(z))
+		return 0;
+	for(k=0; k<n && _flless(_flflt(2*k+1, -1), z); k++)
+		;
+	return k;
+}
+
+/* what tex and txl read of source i (Progtex) */
+void
+_progtex(void *a, int i, u32int *u, u32int *v, u32int *z, u32int (*d)[W], int n)
 {
 	Tri *t;
 	Tex *tx;
@@ -1374,7 +1387,7 @@ progtex(void *a, int i, u32int *u, u32int *v, u32int (*d)[W], int n)
 			continue;
 		}
 		if(tx->mip != nil){
-			k = blocklevel(tx, fu, fv, l, n);
+			k = z != nil ? zlevel(z[l], tx->mip->n) : blocklevel(tx, fu, fv, l, n);
 			if(k != tx->level)
 				setlevel(tx, k);
 		}
@@ -1476,7 +1489,7 @@ progpixels(Tri *t, vlong x, uchar *ok, u32int *frag, int n)
 				if(t->in[i] & 1<<j)
 					_proglerp(r->in[i][j], e, s, w, k);
 			}
-		_progpixels(r, progtex, t, t->run, k);
+		_progpixels(r, t->run, k);
 		for(j=0; j<4; j++){
 			_progop(Omul, s, r->pass[0][j], full, nil, m);
 			_progfix(f, s, 0, m);
@@ -2205,15 +2218,11 @@ _memtripast(Memtriparam *par, int i)
 	return 0;
 }
 
-/* bring the CPU's copies up to date before _memtridraw (memsync) */
-void
-memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
+static void
+syncsources(Memtriparam *par)
 {
 	int i;
 
-	memsync(par->dst, clipr, Mwrite);
-	if(par->zbuf != nil)
-		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
 	if(par->src != nil)
 		memsync(par->src, par->src->r, Mread);
 	if(par->mip != nil)
@@ -2223,6 +2232,16 @@ memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
 		if(par->more[i].mip != nil)
 			memsync(par->more[i].mip->i, par->more[i].mip->i->r, Mread);
 	}
+}
+
+/* bring the CPU's copies up to date before _memtridraw (memsync) */
+void
+memtrisync(Memtriparam *par, Rectangle clipr, Point zoff)
+{
+	memsync(par->dst, clipr, Mwrite);
+	if(par->zbuf != nil)
+		memsync(par->zbuf, rectaddpt(clipr, zoff), Mwrite);
+	syncsources(par);
 }
 
 /* how to read texels of s from sp on, as far as far */
@@ -2339,6 +2358,47 @@ freetri(Tri *t)
 	free(t);
 }
 
+static Tri*
+alloctri(Memtriparam *par)
+{
+	Tri *t;
+	int n;
+
+	t = mallocz(sizeof *t, 1);
+	if(t == nil)
+		return nil;
+	t->buf = malloc(sizeof *t->buf);
+	n = 1+par->nmore;
+	t->tex = mallocz((n < Ntex ? Ntex : n)*sizeof(Tex), 1);
+	if(t->buf == nil || t->tex == nil){
+		freetri(t);
+		return nil;
+	}
+	return t;
+}
+
+/* par's sources for the vertex part of its program, or nil */
+void*
+_progsources(Memtriparam *par)
+{
+	Tri *t;
+
+	t = alloctri(par);
+	if(t == nil)
+		return nil;
+	memtrimips(par);
+	syncsources(par);
+	setsources(t, par);
+	memset(t->run, 1, sizeof t->run);
+	return t;
+}
+
+void
+_progsourcesfree(void *t)
+{
+	freetri(t);
+}
+
 /*
  * Draw par's triangles into par->dst, clipped to clipr; the depth
  * of dst pixel p is at p+zoff in par->zbuf. memltriangles calls
@@ -2350,29 +2410,26 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 {
 	Tri *t;
 	ulong fcr;
-	int i, bad;
+	int i;
 
 	if(par->src != nil && par->src->flags&Fbuf && par->code == nil || par->dst->flags&Fbuf)
 		return;
 	if(par->zbuf != nil && !(par->zbuf->flags&Fbuf))
 		return;
-	t = mallocz(sizeof *t, 1);
+	t = alloctri(par);
 	if(t == nil)
 		return;
-	t->buf = malloc(sizeof *t->buf);
-	i = 1+par->nmore;
-	t->tex = mallocz((i < Ntex ? Ntex : i)*sizeof(Tex), 1);
-	bad = t->buf == nil || t->tex == nil;
 	if(par->code != nil){
 		t->regs = _progregs(par->code, 1, par->arg);
 		t->in = par->code->in;
 		t->npass = par->code->npass;
 		t->lerp = malloc((3*4*t->npass+1)*sizeof(u32int));
-		bad |= t->regs == nil || t->lerp == nil;
-	}
-	if(bad){
-		freetri(t);
-		return;
+		if(t->regs == nil || t->lerp == nil){
+			freetri(t);
+			return;
+		}
+		t->regs->tex = _progtex;
+		t->regs->aux = t;
 	}
 	t->dst = par->dst;
 	t->zb = par->zbuf;

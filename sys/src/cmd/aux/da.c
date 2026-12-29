@@ -254,7 +254,7 @@ operand(char *s)
 		if((n = look(s)) == nil)
 			fatal("%s: not declared or written before", s);
 		if(n->file >= Nread)
-			fatal("%s: only tex reads a source", s);
+			fatal("%s: only tex and txl read a source", s);
 		if(part == 1 && n->file == Rin)
 			fatal("%s: a field, which only the vertex part has", s);
 		file = n->file;
@@ -332,7 +332,7 @@ instr(char **t, int nt)
 		return;
 	}
 	ns = _opinfo[op].nsrc;
-	n = 1 + (op != Okil) + ns + (op == Otex);
+	n = 1 + (op != Okil) + ns + (op == Otex || op == Otxl);
 	if(nt != n)
 		fatal("%s takes %d operands", t[0], n-1);
 	memset(w, 0, sizeof w);
@@ -340,7 +340,7 @@ instr(char **t, int nt)
 	t += op == Okil ? 1 : 2;
 	for(k = 0; k < ns; k++)
 		w[1+k] = operand(t[k]);
-	if(op == Otex){
+	if(op == Otex || op == Otxl){
 		if((src = look(t[k])) == nil || src->file != Nread)
 			fatal("%s: not a source", t[k]);
 		w[1+k] = src->reg;
@@ -572,7 +572,7 @@ disassemble(uchar *b, long n)
 				print(k == 0 && op == Okil ? " " : ", ");
 				printoperand(part, w[1+k]);
 			}
-			if(op == Otex)
+			if(op == Otex || op == Otxl)
 				print(", s%d", w[1+k]);
 			print("\n");
 		}

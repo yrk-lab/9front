@@ -188,6 +188,26 @@ setaddr(int *addr, u32int *d, int n)
 	}
 }
 
+/* tex or txl */
+static void
+sampled(Regs *r, u32int *w, int n)
+{
+	u32int *a[3];
+	int k;
+
+	a[2] = nil;
+	for(k=0; k < (OP(w[0]) == Otxl ? 3 : 2); k++)
+		a[k] = operand(r, w[1], k, r->work[0][k], n);
+	r->tex(r->aux, w[2], a[0], a[1], a[2], r->work[1], n);
+	for(k=0; k<4; k++)
+		if(DMASK(w[0]) & 1<<k){
+			if(DFILE(w[0]) == Raddr)
+				setaddr(r->addr[k], r->work[1][k], n);
+			else
+				memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
+		}
+}
+
 static void
 instr(Regs *r, u32int *w, int n)
 {
@@ -195,6 +215,10 @@ instr(Regs *r, u32int *w, int n)
 	int op, nsrc, mask, reads, k, j, safe;
 
 	op = OP(w[0]);
+	if(op == Otex || op == Otxl){
+		sampled(r, w, n);
+		return;
+	}
 	mask = DMASK(w[0]);
 	nsrc = _opinfo[op].nsrc;
 	reads = _opinfo[op].reads;
@@ -360,7 +384,7 @@ _progregs(Memprog *p, int part, u32int *arg)
  * to r->pass[0]. Kil makes ok[] 0, and the others go on.
  */
 void
-_progpixels(Regs *r, Progtex *tex, void *aux, uchar *ok, int n)
+_progpixels(Regs *r, uchar *ok, int n)
 {
 	u32int *w, *a, *b;
 	int i, j, k;
@@ -368,14 +392,6 @@ _progpixels(Regs *r, Progtex *tex, void *aux, uchar *ok, int n)
 	w = r->p->ins[1];
 	for(i=0; i<r->p->n[Hpix]; i++, w += Pins)
 		switch(OP(w[0])){
-		case Otex:
-			a = operand(r, w[1], 0, r->work[0][0], n);
-			b = operand(r, w[1], 1, r->work[0][1], n);
-			tex(aux, w[2], a, b, r->work[1], n);
-			for(k=0; k<4; k++)
-				if(DMASK(w[0]) & 1<<k)
-					memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
-			break;
 		case Okil:
 			for(k=0; k<4; k++){
 				a = operand(r, w[1], k, r->work[0][k], n);
@@ -453,6 +469,7 @@ static int
 batch(Memprogtris *m, int n)
 {
 	Memprog *p;
+	Regs *r;
 	uchar *v[W], *b;
 	ulong nd;
 	uvlong k;
@@ -460,7 +477,8 @@ batch(Memprogtris *m, int n)
 
 	p = m->p;
 	if(m->regs == nil){
-		m->regs = _progregs(p, 0, m->arg);
+		r = _progregs(p, 0, m->arg);
+		m->regs = r;
 		nd = m->nv < m->n ? m->nv : m->n;
 		if(nd > memprogbatch(p))
 			nd = memprogbatch(p);
@@ -470,9 +488,11 @@ batch(Memprogtris *m, int n)
 		if(m->i != nil)
 			m->where = malloc(65536*sizeof(ushort));
 		m->cut = malloc(3*Maxpoly*nwords(p)*sizeof(u32int));
-		if(m->regs == nil || m->done == nil || m->at == nil || m->cut == nil
+		if(r == nil || m->done == nil || m->at == nil || m->cut == nil
 		|| m->i != nil && m->where == nil)
 			return -1;
+		r->tex = _progtex;
+		r->aux = m->src;
 	}
 	ndone = Maxpoly;
 	j = 0;
@@ -712,7 +732,9 @@ memprogdraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	nv = Memprogmin + (m.n < nv ? m.n : nv);
 	v = malloc(nv*sizeof(Vertex));
 	pass = malloc(nv*(m.p->npass*4*sizeof(u32int)+1));
-	if(v != nil && pass != nil)
+	if(m.p->vtex)
+		m.src = _progsources(par);
+	if(v != nil && pass != nil && (!m.p->vtex || m.src != nil))
 		while((n = memprogtris(&m, v, pass, nv)) > 0){
 			for(i=0; i<n; i++){
 				v[i].xy.x += 16*par->o.x;
@@ -728,6 +750,7 @@ memprogdraw(Memtriparam *par, Rectangle clipr, Point zoff)
 			memtridraw(&t, r, zoff);
 		}
 	memprogdone(&m);
+	_progsourcesfree(m.src);
 	free(v);
 	free(pass);
 }

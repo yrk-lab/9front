@@ -266,8 +266,14 @@ a vec if given one.
 .BI Tex( v , source )
 is a vec, the source at x and y of
 .IR v ,
-and
-.BI kil( v );
+read from the level that follows from how
+.I v
+changes to the next pixels, if the source has mipmaps;
+.BI txl( v , source )
+reads from level z of
+.IR v ,
+0 for the source itself.
+.BI Kil( v );
 drops the pixel if any number of
 .I v
 is below 0;
@@ -277,7 +283,8 @@ and
 are how much a number changes to the next pixel, right and down.
 Only
 .B pixel
-can use these four.
+can use these but for
+.BR txl .
 Others are easily made:
 .IP
 .EX

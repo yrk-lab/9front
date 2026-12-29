@@ -251,6 +251,13 @@ only in the pixel part
 .BI ddy " a"
 how it changes to the next one in y;
 only in the pixel part
+.TP
+.BI txl " a source"
+the source at x and y of
+.IR a ,
+from the mipmap whose level is the z of
+.IR a ;
+in both parts
 .PD
 .PP
 .BR Dp3 ,

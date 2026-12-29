@@ -249,6 +249,7 @@ struct Memprog
 	int	nvert;	/* instructions in the vertex part */
 	int	npix;	/* and in the pixel part */
 	int	block;	/* which looks at the neighbours in a block of 2×2 pixels */
+	int	vtex;	/* the vertex part reads sources */
 	int	n[9];	/* the header; the rest is prog.c's */
 	int	ntemp[2];
 	u32int	*w;	/* all of it; the parts below are in it */
@@ -280,6 +281,7 @@ struct Memprogtris
 	ushort	*where;	/* and that of each vertex an index can name */
 	u32int	*cut;	/* a triangle being clipped */
 	void	*regs;
+	void	*src;	/* the sources, for a vertex part that reads them */
 };
 
 enum
