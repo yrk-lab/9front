@@ -148,6 +148,11 @@ an opaque mask and the same channel;
 fills them with its low bits, so
 .B 0xFFFFFFFF
 clears a depth buffer to farthest.
+.BR Z24S8 's
+farthest depth with a stencil of 0 is
+.BR DNofill ,
+though, so that must be loaded with
+.IR loadimage .
 Buffers for
 .I drawtris
 are images of channel
