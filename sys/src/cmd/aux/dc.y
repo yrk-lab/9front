@@ -146,6 +146,11 @@ struct Ins
 
 enum
 {
+	Near	= 512,	/* instructions back that a result is taken from again */
+};
+
+enum
+{
 	Imov, Iadd, Imul, Imad, Idp3, Idp4, Imin, Imax, Icmp, Iflr, Ifrc,
 	Ircp, Irsq, Ilg2, Iex2, Itex, Ikil, Iddx, Iddy, Itxl, Nop,
 };
@@ -1041,8 +1046,12 @@ Run:
 		in.source = b->i;
 	for(i = 0; i < n; i++)
 		operand(&in.s[i], x[i]->r, m);
-	/* made before? */
+	/* made before? If long ago, it would hold a register all the while */
 	for(j = *hash(&in)-1; j >= 0; j = code[j].next-1){
+		if(j < ncode-Near){
+			j = -1;
+			break;
+		}
 		o = &code[j];
 		if(o->op != op || o->file != Ftemp || o->mask != mask || o->source != in.source)
 			continue;
