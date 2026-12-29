@@ -3165,6 +3165,13 @@ tcpgc(Proto *tcp)
 				n++;
 			}
 			break;
+		case Time_wait:
+			/* late segments mostly come within the first second */
+			if((tcb->timer.start - tcb->timer.count)*MSPTICK > 1000){
+				localclose(c, nil);
+				n++;
+			}
+			break;
 		}
 		qunlock(c);
 	}

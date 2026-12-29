@@ -1449,9 +1449,9 @@ retry:
 	}
 	if(pp >= ep) {
 		if(p->gc != nil){
-			print("Fsprotoclone: garbage collecting %s Convs\n", p->name);
 			if((*p->gc)(p))
 				goto retry;
+			print("Fsprotoclone: no free %s Convs\n", p->name);
 		}
 		return nil;
 	}
