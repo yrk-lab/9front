@@ -1508,6 +1508,19 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		wresize(w, i);
 		wsetcursor(w, FALSE);
 		break;
+	case Rethemed:
+		/*
+		 * the same image, so what it shows stays till it is drawn
+		 * again, no garbage: under a new name, so its program,
+		 * told as of a resize, takes the theme's colours anew
+		 */
+		if(w->deleted || w->i == nil)
+			break;
+		if(w->name[0])
+			nameimage(w->i, w->name, 0);
+		wresize(w, w->i);
+		wsetcursor(w, FALSE);
+		break;
 	case Parked:
 		/*
 		 * the window moved off the screen, r empty, or back to r,

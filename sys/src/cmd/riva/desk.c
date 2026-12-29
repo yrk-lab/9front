@@ -1217,11 +1217,12 @@ themeto(int th)
 		/* busy with the mouse, as in a selection: what it has waiting will draw it */
 		if(v[i]->cctl->n >= v[i]->cctl->s)
 			continue;
-		im = allocwindow(wscreen, r, Refbackup, DNofill);
-		if(im == nil)
-			continue;
 		incref(v[i]);
-		wsendctlmesg(v[i], Reshaped, r, im);
+		if(eqrect(r, v[i]->screenr) && v[i]->i != nil && eqrect(r, v[i]->i->r))
+			/* its size kept: its image too */
+			wsendctlmesg(v[i], Rethemed, r, nil);
+		else if((im = allocwindow(wscreen, r, Refbackup, DNofill)) != nil)
+			wsendctlmesg(v[i], Reshaped, r, im);
 		wclose(v[i]);
 	}
 	/* until each window has taken its message, and a little more */
