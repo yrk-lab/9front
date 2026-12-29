@@ -3,5 +3,7 @@ research hundreds of technologies, and command an army in a
 campaign, in skirmishes or over the network.
 
 This is version 2.3.9.1, drawn in 3D by the draw device, with unit
-shadows, sound and music.  The game's data comes with it; the
-campaign's videos are a separate download.
+shadows, sound and music.  It needs a kernel and libdraw from 9front
+next of 2026-12-29 or later.  The game's data comes with it, in
+/sys/games/lib/warzone2100; the campaign's videos are a separate
+download, unpacked there as a directory named sequences.wz.

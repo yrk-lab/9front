@@ -1,4 +1,6 @@
-soon
+git git@github.com:yrk-lab/warzone9 0c9286bae35b4dbeb5fde35cb48e4c35b7aedf2a
+build .
+release 2.3.9.1
 licence GPL-2.0+
 title Warzone 2100
 about real-time strategy game
