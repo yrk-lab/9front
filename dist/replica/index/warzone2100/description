@@ -4,6 +4,9 @@ campaign, in skirmishes or over the network.
 
 This is version 2.3.9.1, drawn in 3D by the draw device, with unit
 shadows, sound and music.  It needs a kernel and libdraw from 9front
-next of 2026-12-29 or later.  The game's data comes with it, in
-/sys/games/lib/warzone2100; the campaign's videos are a separate
-download, unpacked there as a directory named sequences.wz.
+next of 2026-12-29 or later.
+
+The campaign's videos are apart: upstream's low-quality pack, 171 MB.
+To have them, in $home/lib/warzone2100 run
+hget https://downloads.sourceforge.net/project/warzone2100/warzone2100/Videos/low-quality-en/sequences.wz >/tmp/sequences.wz;
+mkdir sequences.wz; cd sequences.wz; unzip -f /tmp/sequences.wz
