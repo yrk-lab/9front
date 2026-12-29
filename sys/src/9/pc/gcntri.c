@@ -289,8 +289,9 @@ slotroom(ulong n)
 
 /*
  * Where the chip looks for level k of m, as addrlib lays a linear image
- * with levels out on SI: sides are powers of two, rows multiples of 64
- * bytes, a level a multiple of 64 pixels.
+ * with levels out on SI: the width is made a power of two and then
+ * halved, the height halved first; rows are multiples of 64 bytes, a
+ * level of 64 pixels.
  */
 static ulong
 levelplace(Memmips *m, int k, int *pitch)
@@ -304,10 +305,9 @@ levelplace(Memmips *m, int k, int *pitch)
 	for(i = 0;; i++){
 		for(w = 1; w < Dx(m->level[0]); w <<= 1)
 			;
-		for(h = 1; h < Dy(m->level[0]); h <<= 1)
+		for(h = 1; h < Dy(m->level[0])>>i; h <<= 1)
 			;
 		w = w>>i > 0 ? w>>i : 1;
-		h = h>>i > 0 ? h>>i : 1;
 		n = w+step-1 & ~(step-1);
 		while(n*h & 63)
 			n += step;
