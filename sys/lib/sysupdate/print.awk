@@ -64,6 +64,19 @@ function top(dir,	i)
 	return dir
 }
 
+# the tree that dir is in, if one mk can build all of it
+function tree(dir)
+{
+	if(dir ~ "^/sys/src/(cmd|games)(/|$)")
+		return dir ~ "^/sys/src/cmd" ? "/sys/src/cmd" : "/sys/src/games"
+	return ""
+}
+
+function iscompiler(dir)
+{
+	return dir ~ "^/sys/src/cmd/([0-9kqtv][acl]|cc)$"
+}
+
 # ask for a program of dir, or for . which is all of it
 function want(list, how, dir, name)
 {
@@ -81,6 +94,8 @@ function want(list, how, dir, name)
 	if(!((dir "/mkfile") in src))
 		return
 	if(dir == "/sys/src/cmd" && name == ".")
+		return
+	if((tree(dir) in full) && !(list == "changed" && iscompiler(dir)))
 		return
 	if((dir, name) in asked || (dir, ".") in asked)
 		return
@@ -184,6 +199,25 @@ function build(list, dir,	forced, goals, mv, s, end)
 	command(s " && mk" targets(goals, 1) end)
 }
 
+# Build all of a tree: mk all makes new objects even for programs whose
+# files did not change, and mk install then finds the installed ones older
+function buildtree(dir,	d, n, i, a)
+{
+	for(d in dirty)
+		if(tree(d) == dir){
+			print "# removes the objects that are there now"
+			command("cd " dir " && mk clean")
+			break
+		}
+	command("cd " dir " && mk all")
+	delete whole
+	whole[dir] = 1
+	n = split(moves(dir, "."), a, " && mv ")
+	for(i = 2; i <= n; i++)
+		command("mv " a[i])
+	command("mk install && mk clean")
+}
+
 # the list ends where something fails
 function command(s)
 {
@@ -248,7 +282,7 @@ $1=="object"{
 	dirty[top(d)] = 1
 	next
 }
-$1=="part"{ parts[++nparts] = $2; next }
+$1=="part"{ part = $2; next }
 $1=="running"{ running[$2] = 1; next }
 $1=="kdir"{ kdirs[$2] = 1; next }
 $1=="kword"{ kword[$2] = 1; next }
@@ -310,6 +344,25 @@ END{
 		if(base(bins[i]) !~ /^_/)
 			place(bins[i])
 
+	# what has a changed library function in it
+	for(i in uses){
+		split(i, a, SUBSEP)
+		users[a[2]]++
+	}
+	for(p in with)
+		if(base(p) !~ /^_/ && (o = rarest(p)) != ""){
+			cause[p] = o
+			if(p in home)
+				stale[tree(home[p])]++
+		}
+
+	# where that is most of a tree, build it all
+	for(p in home)
+		have[tree(home[p])]++
+	for(t in stale)
+		if(t != "" && 2*stale[t] > have[t])
+			full[t] = 1
+
 	# what changed itself
 	for(i = 1; i <= nasks; i++){
 		split(asks[i], a, " ")
@@ -319,22 +372,14 @@ END{
 		if(d ~ "^/sys/src/cmd/[0-9kqtv][acl]$" && substr(d, length(d)) in compiler)
 			want("changed", "force", d, ".")
 
-	# what has a changed library function in it
 	kfile = "/" objtype "/" kern
-	for(i in uses){
-		split(i, a, SUBSEP)
-		users[a[2]]++
-	}
-	for(p in with){
-		o = rarest(p)
-		if(o == "" || base(p) ~ /^_/)
-			continue
+	for(p in cause){
 		if(p == kfile){
-			split(o, a, "[ /]")
+			split(cause[p], a, "[ /]")
 			if(a[2] in kword)
 				why(a[2])
 		} else if(p in home)
-			want(o, "force", home[p], base(p))
+			want(cause[p], "force", home[p], base(p))
 		else
 			elsewhere = elsewhere " " p
 	}
@@ -367,7 +412,7 @@ END{
 		if(!(b in inboot) && b != "factotum" && b != "paqfs")
 			continue
 		d = top(home[p])
-		if((d, ".") in asked || (d, b) in asked)
+		if((tree(d) in full) || (d, ".") in asked || (d, b) in asked)
 			why(b)
 	}
 
@@ -375,7 +420,7 @@ END{
 	n = count["changed"]
 	for(i = 1; i <= n; i++){
 		d = order["changed", i]
-		if(d !~ "^/sys/src/cmd/([0-9kqtv][acl]|cc)$")
+		if(!iscompiler(d))
 			continue
 		if(!tools++)
 			section("compilers; what they built before keeps working")
@@ -390,11 +435,16 @@ END{
 	}
 	for(i = 1; i <= n; i++){
 		d = order["changed", i]
-		if(d ~ "^/sys/src/cmd/([0-9kqtv][acl]|cc)$")
+		if(iscompiler(d))
 			continue
 		if(!nprogs++)
 			section("programs")
 		build("changed", d)
+	}
+
+	for(d in full){
+		section("all of " d ", as most of it has something from a changed library")
+		buildtree(d)
 	}
 
 	# those with the fewest users first
@@ -443,34 +493,28 @@ END{
 }
 
 # how to try a kernel before it is installed
-function kernel(	raw, part, files, i)
+function kernel(	raw)
 {
-	raw = kern
-	sub(/^s/, "", raw)
-	part = raw == kern ? "9fat" : "pidos"
-	files = raw == kern ? kern : raw " " kern
 	print "#"
-	print "# Now by hand. Look into its boot files: every directory must end in r-x,"
-	print "# or the kernel stops with \"boot process died\". One that doesn't has"
-	print "# that mode in / too: chmod it there and build again."
-	print "#	paqfs -q -m /n/paq " kdir "/" conf ".bootfs.paq"
-	print "#	ls -ld /n/paq /n/paq/^(* */* */*/*) | grep '^d'"
-	print "#	unmount /n/paq"
-	print "# Restart with it. Nothing is installed yet, so if it fails,"
+	print "# Now by hand. Restart with it. Nothing is installed yet, so if it fails,"
 	print "# switching the machine off and on brings the old one back."
 	print "#	fshalt -r " kdir "/" kern
-	print "# Once it runs well, install that same file, keeping one old kernel:"
+	print "# Once it runs well, install it:"
 	print "#	cd " kdir
-	print "#	cp " files " /" objtype "/"
-	if(part == "9fat" && nparts > 0){
-		if(nparts > 1)
-			print "# (of these, only the partition this machine starts from)"
+	print "#	mk 'CONF=" conf "' install"
+	if(kern ~ /^s/){
+		# the boot loader takes the raw one
+		raw = substr(kern, 2)
+		print "#	9fs pidos"
+		print "#	test -e /n/pidos/_" raw " || cp /n/pidos/" raw " /n/pidos/_" raw
+		print "#	cp " raw " /n/pidos/" raw
+	} else {
+		if(part == ""){
+			print "# (no boot partition with " kern " was found: this is a guess)"
+			part = "9fat"
+		}
 		print "#	bind -a '#S' /dev"
-		for(i = 1; i <= nparts; i++)
-			print "#	9fs 9fat " parts[i]
-	} else
-		print "#	9fs " part
-	print "#	test -e /n/" part "/_" raw " || cp /n/" part "/" raw " /n/" part "/_" raw
-	print "#	cp " raw " /n/" part "/" raw
+		print "#	mk 'CONF=" conf "' install." part
+	}
 	print "#	mk 'CONF=" conf "' clean"
 }

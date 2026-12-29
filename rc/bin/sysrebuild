@@ -249,6 +249,17 @@ fn functions{
 	}
 }
 
+# where the boot loader finds the kernel: of the partitions that have
+# one, that with the newest. A session from another machine lacks the
+# disks in /dev
+fn bootpart{
+	rfork n
+	bind -a '#S' /dev
+	for(i in 9fat esp dos)
+		9fs $i
+	ls -t /n/^(9fat esp dos)^/$kern | sed 's,^/n/([^/]*)/.*,\1,;1q'
+}
+
 fn facts{
 	list
 	if(list | grep -s '^(lib|ape) ')
@@ -262,9 +273,7 @@ fn facts{
 	ls -d $bin/* $bin/*/* /acme/bin/$objtype/* >[2]/dev/null | tag bin
 	for(i in $running)
 		echo running $i
-	# a session from another machine lacks the disks in /dev
-	bind -a '#S' /dev >[2]/dev/null
-	ls /dev/fs/9fat /dev/sd*/^(9fat esp dos) >[2]/dev/null | sort -u | tag part
+	bootpart >[2]/dev/null | tag part
 	if(~ $#kdir 1){
 		sed -n 's,.*\.\./([a-z0-9]+)/.*,kdir \1,p' $kdir/mkfile
 		cat $kdir/$conf $kdir/mkfile | tr -cs 'a-zA-Z0-9_' '\012' | tag kword

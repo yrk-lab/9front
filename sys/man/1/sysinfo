@@ -97,6 +97,11 @@ After a change in a library, programs have to be linked again to get it,
 but work as before until then.
 Only the installed programs that contain a changed function are listed,
 under the name of the function, so as to let one skip those that don't matter.
+Where they are most of
+.B /sys/src/cmd
+or
+.BR /sys/src/games ,
+all of it is built instead.
 .PP
 A program that is running is moved to
 .BI _ name
@@ -109,7 +114,7 @@ Building ends with
 objects left in the source directories by others are removed.
 .PP
 For the kernel, the build is followed by instructions, as comments:
-to look into its boot files, to restart with
+to restart with
 .B "fshalt -r"
 into the new kernel while the old one is still the installed one,
 and to install it once it has been seen to work.
