@@ -289,6 +289,35 @@ readpicture(char *name, char *what)
 	return i;
 }
 
+/* is the theme's background a dark one? */
+int
+isdark(void)
+{
+	uchar c[3];
+
+	if(unloadimage(colour(DBack), Rect(0, 0, 1, 1), c, sizeof c) != sizeof c)
+		return 0;
+	return c[0]+c[1]+c[2] < 3*128;
+}
+
+/* the faces for the theme, or the one for both */
+void
+readfaces(void)
+{
+	Prog *p;
+	char *what;
+	int i;
+
+	what = isdark()? "face.dark": "face.light";
+	for(i = 0; i < nprog; i++){
+		p = progs[i];
+		freeimage(p->face);
+		p->face = readpicture(p->name, what);
+		if(p->face == nil)
+			p->face = readpicture(p->name, "face");
+	}
+}
+
 void
 readdescriptions(void)
 {
@@ -307,8 +336,6 @@ readdescriptions(void)
 		p = addprog(d[i].name);
 		p->indexed = 1;
 		readsource(p, Index);
-		if(p->face == nil)
-			p->face = readpicture(p->name, "face");
 	}
 	if(n > 0)
 		free(d);
@@ -1575,6 +1602,7 @@ threadmain(int argc, char *argv[])
 	Mouse m;
 	Rune k;
 	Job *j;
+	int dark;
 	Alt a[] = {
 		{nil, &m, CHANRCV},
 		{nil, nil, CHANRCV},
@@ -1604,6 +1632,8 @@ threadmain(int argc, char *argv[])
 	proccreate(runner, nil, Stack);
 
 	readdescriptions();
+	dark = isdark();
+	readfaces();
 	qsort(progs, nprog, sizeof progs[0], progcmp);
 	if(argc == 1){
 		current = findprog(argv[0]);
@@ -1627,6 +1657,10 @@ threadmain(int argc, char *argv[])
 		case 1:
 			if(getwindow(display, Refnone) < 0)
 				sysfatal("getwindow: %r");
+			if(isdark() != dark){
+				dark = !dark;
+				readfaces();
+			}
 			layout();
 			redraw();
 			break;

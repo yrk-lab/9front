@@ -155,6 +155,10 @@ A face is the image
 48 pixels square, beside
 .BR source ,
 or else the program's first letter.
+In a dark theme an image
+.B face.dark
+takes its place if there is one, and in a light theme
+.BR face.light .
 Below the wall are a picture and the details of the current program,
 .I name
 at the start, and what the last command said about it.
