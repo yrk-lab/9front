@@ -106,6 +106,7 @@ struct Zcopy
 	int	stride;	/* micro-tiles in a row of them */
 	Point	o;	/* the frame's origin, in the buffer's coordinates */
 	int	bits;	/* 16 or 24 */
+	u32int	x;	/* what is nothing below them, 0xFF; or 0: a stencil */
 	Rectangle	r;	/* the Memimage's */
 	int	zero, width;
 	int	state;
@@ -1218,7 +1219,7 @@ zupload(Memimage *i, Zcopy *z)
 				v = *(u16int*)p << 16;
 				p += 2;
 			}else{
-				v = *(u32int*)p & ~0xFF;
+				v = *(u32int*)p & ~z->x;
 				p += 4;
 			}
 			t[(x>>2)*16 + (x&3)] = v;
@@ -1247,7 +1248,7 @@ zdownload(Memimage *i, Zcopy *z)
 				p[1] = v>>24;
 				p += 2;
 			}else{
-				p[0] = 0;	/* ZAUTO: memdraw compares all 32 bits */
+				p[0] = v & ~z->x;	/* ZAUTO: memdraw compares all 32 bits */
 				p[1] = v>>8;
 				p[2] = v>>16;
 				p[3] = v>>24;
@@ -1274,7 +1275,7 @@ zclear(Memimage *i, Rectangle r, u32int v)
 	if(z->bits == 16)
 		v <<= 16;
 	else
-		v &= ~0xFF;
+		v &= ~z->x;
 	gpuidle();
 	e = z->t + z->size/sizeof *t;
 	for(t = z->t; t < e; t++)
@@ -1306,6 +1307,7 @@ getz(Memimage *zb, Point o, int fw, int fh)
 		bits = 16;
 		break;
 	case Z24X8:
+	case Z24S8:
 	case ZAUTO:	/* the device's best: V3D's 24 bits, as Z24X8 */
 		bits = 24;
 		break;
@@ -1330,6 +1332,7 @@ getz(Memimage *zb, Point o, int fw, int fh)
 	if(z == nil)
 		return nil;
 	z->bits = bits;
+	z->x = zb->chan == Z24S8 ? 0 : 0xFF;
 	z->r = zb->r;
 	z->zero = zb->zero;
 	z->width = zb->width;
@@ -2818,6 +2821,8 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 		return nogo("program");
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
+	if(p->mode & Gstencil)
+		return nogo("stencil");
 	if(dst->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return nogo("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32)

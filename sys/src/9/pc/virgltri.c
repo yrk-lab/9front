@@ -112,9 +112,11 @@ struct Vsrc
 static struct {
 	int	init;	/* 1 ready, -1 failed */
 	int	handle;
-	int	vs, fs, fskill, fsflat, fsyuv[2], curfs, ve, rs;
+	int	vs, fs, fskill, fsflat, fsyuv[2], curfs, ve;
+	int	rs[2];	/* the front counterclockwise, or clockwise (Gcw) */
 	int	blend[16][2];
 	int	dsa[2][8][2];
+	int	dsastencil;	/* the last with a stencil */
 	int	samp[4][4][2][2];
 	Vprog	prog[Nprog];
 	int	pvs[Maxpass+2], pve[Maxpass+2];	/* for programs' vertices, by the fours in one */
@@ -488,6 +490,18 @@ destroy(int obj, int h)
 	cmd(h);
 }
 
+/* h, a depth and stencil state, in place of the last with a stencil */
+static void
+stencil(int h, int ref)
+{
+	bind(VOdsa, h);
+	if(vg.dsastencil != 0)
+		destroy(VOdsa, vg.dsastencil);
+	vg.dsastencil = h;
+	cmd0(VCstencilref, 0, 1);
+	cmd(ref<<8 | ref);
+}
+
 static int
 mkvelems(void)
 {
@@ -508,7 +522,7 @@ mkvelems(void)
 }
 
 static int
-mkrasterizer(void)
+mkrasterizer(int ccw)
 {
 	int h;
 
@@ -516,7 +530,7 @@ mkrasterizer(void)
 	cmd0(VCcreate, VOrasterizer, 9);
 	cmd(h);
 	/* clip_halfz, scissor, half pixel centres; depth clamped; no cull (done here) */
-	cmd(1<<2 | 1<<14 | 1<<29);
+	cmd(1<<2 | 1<<14 | ccw<<15 | 1<<29);
 	cmd(fu(1.0));
 	cmd(0);
 	cmd(0);
@@ -574,8 +588,16 @@ mkblend(int op, int alpha)
 	return h;
 }
 
+/* one side's test and what comes of it: draw's actions are Gallium's */
+static u32int
+side(Stencil *st, Stencilside *t)
+{
+	return 1 | t->func<<1 | t->fail<<4 | t->pass<<7 | t->zfail<<10
+		| st->rmask<<13 | st->wmask<<21;
+}
+
 static int
-mkdsa(int on, int func, int write)
+mkdsa(int on, int func, int write, Stencil *st)
 {
 	int h;
 
@@ -583,8 +605,8 @@ mkdsa(int on, int func, int write)
 	cmd0(VCcreate, VOdsa, 5);
 	cmd(h);
 	cmd(on ? 1 | write<<1 | func<<2 : 0);
-	cmd(0);
-	cmd(0);
+	cmd(st != nil ? side(st, &st->front) : 0);
+	cmd(st != nil ? side(st, &st->back) : 0);
 	cmd(0);
 	return h;
 }
@@ -657,7 +679,8 @@ vginit(void)
 	vg.fsyuv[1] = mkshader(VSfragment, fsyuvsmoothtext, 1024);
 	vg.curfs = vg.fs;
 	vg.ve = mkvelems();
-	vg.rs = mkrasterizer();
+	vg.rs[0] = mkrasterizer(1);
+	vg.rs[1] = mkrasterizer(0);
 	cmd0(VCbindshader, 0, 2);
 	cmd(vg.vs);
 	cmd(VSvertex);
@@ -665,7 +688,7 @@ vginit(void)
 	cmd(vg.fs);
 	cmd(VSfragment);
 	bind(VOvelems, vg.ve);
-	bind(VOrasterizer, vg.rs);
+	bind(VOrasterizer, vg.rs[0]);
 	if(submit() < 0)
 		return -1;
 	return 1;
@@ -691,6 +714,7 @@ depthfmt(ulong chan, int *bpp)
 	switch(chan){
 	case Z16:	*bpp = 2; return VFz16;
 	case Z24X8:	*bpp = 4; return VFs8z24;
+	case Z24S8:	*bpp = 4; return VFs8z24;	/* its bytes are the same */
 	case ZAUTO:	*bpp = 4; return VFs8z24;	/* the hardware's 24 bits (§2.2) */
 	}
 	return 0;
@@ -1609,7 +1633,7 @@ pflush(void)
 	if(vg.blend[S][pb.alpha] == 0)
 		vg.blend[S][pb.alpha] = mkblend(S, pb.alpha);
 	if(vg.dsa[0][0][0] == 0)
-		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
+		vg.dsa[0][0][0] = mkdsa(0, 0, 0, nil);
 	usevs(0);
 	usefs(vg.fsflat);
 	cmd0(VCframebuffer, 0, 3);
@@ -2073,6 +2097,7 @@ int
 virgltri(Memtriparam *p, Rectangle r, Point zoff)
 {
 	Memimage *dst, *zb;
+	Stencil *st;
 	Memprog *code;
 	Vimg *ct, *zt;
 	Vsrc s[Maxsrc];
@@ -2218,13 +2243,18 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	if(vg.blend[p->op&15][alpha] == 0)
 		vg.blend[p->op&15][alpha] = mkblend(p->op, alpha);
 	if(vg.dsa[zt != nil][zfunc][zw] == 0)
-		vg.dsa[zt != nil][zfunc][zw] = mkdsa(zt != nil, zfunc, zw);
+		vg.dsa[zt != nil][zfunc][zw] = mkdsa(zt != nil, zfunc, zw, nil);
 
 	usevs(m.prog ? 1+m.npass : 0);
 	usefs(fs);
 	target(surf, zt != nil ? zt->surf : 0, &m, rectsubpt(r, org));
 	bind(VOblend, vg.blend[p->op&15][alpha]);
-	bind(VOdsa, vg.dsa[zt != nil][zfunc][zw]);
+	bind(VOrasterizer, vg.rs[(p->mode&Gcw) != 0]);
+	st = p->mode & Gstencil && zt != nil ? p->stencil : nil;
+	if(st != nil)
+		stencil(mkdsa(1, zfunc, zw, st), st->ref);
+	else
+		bind(VOdsa, vg.dsa[zt != nil][zfunc][zw]);
 	setsources(s, ns, code, p->arg);
 	vdraw(vg.gv, n, m.nf);
 	if(ns > 1){
@@ -2242,7 +2272,7 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	}
 	gpudrew(ct, r);
-	if(zw)
+	if(zw || st != nil)
 		gpudrew(zt, rectaddpt(r, zoff));
 	unuse();
 	return 1;
@@ -2375,7 +2405,7 @@ virglyuv(Memyuvparam *p, Rectangle r)
 	if(vg.blend[S][alpha] == 0)
 		vg.blend[S][alpha] = mkblend(S, alpha);
 	if(vg.dsa[0][0][0] == 0)
-		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
+		vg.dsa[0][0][0] = mkdsa(0, 0, 0, nil);
 	bind(VOblend, vg.blend[S][alpha]);
 	bind(VOdsa, vg.dsa[0][0][0]);
 	usevs(0);
