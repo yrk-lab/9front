@@ -66,6 +66,11 @@ ldexp(double d, int deltae)
 			x.hi &= ~((1<<SHIFT)-1);
 			x.hi |= (1<<(SHIFT-1)) | (z>>1);
 		}
+		if(deltae > 53){		/* every bit shifted out */
+			x.hi &= 0x80000000;
+			x.lo = 0;
+			return x.x;
+		}
 		while(deltae > 0){		/* shift bits down */
 			bits = deltae;
 			if(bits > SHIFT)
