@@ -109,7 +109,7 @@ int
 drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode, Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)
 {
 	Display *d;
-	uchar a[8*8], *p;
+	uchar a[255*8], *p;	/* as many as the message can count */
 	int i, rc;
 
 	if(nsrc < 0 || nsrc > sizeof a/8){

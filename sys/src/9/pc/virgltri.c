@@ -14,6 +14,7 @@
 #define	Image	IMAGE
 #include <draw.h>
 #include <memdraw.h>
+#include "../../libmemdraw/prog.h"
 #include "virgl.h"
 
 extern int (*gpudraw)(Memdrawparam*);
@@ -31,11 +32,20 @@ enum {
 	Maxgv = 4*Maxpoly,
 	Pmax = 3*4096,	/* vertices a batch of lines and polys */
 	Nring = 16,	/* draws of Maxv vertices the vertex buffer holds */
+
+	/* what of a program every host can take (OpenGL 3); the rest is memdraw's */
+	Maxsrc = 16,
+	Maxpass = 15,
+	Maxconst = 256,
+	Far = 1<<24,	/* where its u, v end */
+	Nprog = 32,	/* programs kept as shaders */
 };
 
 typedef struct Vimg Vimg;
 typedef struct Map Map;
 typedef struct Pt2 Pt2;
+typedef struct Vprog Vprog;
+typedef struct Vsrc Vsrc;
 
 /* an image kept on the host: texel (0, 0) is r.min */
 struct Vimg
@@ -50,6 +60,9 @@ struct Vimg
 	int	surf;
 	int	view;
 	int	viewna;	/* view's alpha is one */
+	int	mip;	/* of a Memmips' image: its levels as a texture, */
+	int	mipview;
+	int	mipold;	/* not yet copied there */
 	Rectangle	cpu;	/* the CPU's copy is newer here */
 	Rectangle	gpu;	/* the host's copy is newer here */
 	Rectangle	valid;	/* ... except here, read back */
@@ -66,11 +79,33 @@ struct Map
 	int	bx, by;	/* sp - src->r.min */
 	int	tw, th;
 	int	z16;	/* Z16: depth k/(2^16-1), k = z>>16 (arith/virtio §4) */
+	int	npass;	/* a program's passed-on values, in fours, or 0 */
+	int	nf;	/* floats in a vertex */
 };
 
 struct Pt2
 {
 	double	x, y;
+};
+
+/* the pixel part of a program as a shader: the same for all with the same words */
+struct Vprog
+{
+	u32int	*w;	/* those of the instructions */
+	int	n;
+	int	npass, nsrc, narg, nkonst;
+	ulong	mips;	/* the sources that have levels, by bits */
+	int	fs;
+	ulong	used;
+};
+
+/* a source as the host samples it */
+struct Vsrc
+{
+	Memimage	*i;
+	ulong	how;
+	Memmips	*mip;
+	Vimg	*v;
 };
 
 static struct {
@@ -79,7 +114,10 @@ static struct {
 	int	vs, fs, fskill, fsflat, fsyuv[2], curfs, ve, rs;
 	int	blend[16][2];
 	int	dsa[2][8][2];
-	int	samp[2][2];
+	int	samp[4][4][2][2];
+	Vprog	prog[Nprog];
+	int	pvs[Maxpass+1], pve[Maxpass+1];	/* for programs' vertices, by npass */
+	int	npass;	/* of those bound; 0: vs and ve */
 	int	vbuf;
 	int	ring;	/* the next draw's place in vbuf */
 	Vimg	img[Nimg];
@@ -91,7 +129,7 @@ static struct {
 	int	ncmd;
 	int	over;
 	float	*gv;
-	int	ngv;
+	int	ngv;	/* floats in gv */
 } vg;
 
 /*
@@ -362,27 +400,28 @@ room(int n)
 }
 
 /*
- * n vertices (whole triangles) drawn. Each draw's vertices go in a
+ * n vertices (whole triangles) of nf floats drawn. Each draw's vertices go in a
  * place of their own in the vertex buffer, never written while a
  * draw sent before may still read it: going round, it waits for the
  * host to finish what was sent (a fence).
  */
 static void
-vdraw(float *g, int n)
+vdraw(float *g, int n, int nf)
 {
-	int i, j, k, nb, off;
+	int i, j, k, nb, off, max;
 
+	max = Maxv*Vfloats/nf/3*3;
 	for(i=0; i<n; i+=k){
 		k = n-i;
-		if(k > Maxv)
-			k = Maxv;
+		if(k > max)
+			k = max;
 		if(vg.ring == Nring){
 			submit();
 			vgfence();
 			vg.ring = 0;
 		}
 		off = vg.ring++*Maxv*Vfloats*sizeof(float);
-		nb = k*Vfloats*sizeof(float);
+		nb = k*nf*sizeof(float);
 		room(12 + nb/4 + 4 + 13);
 		cmd0(VCinlinewrite, 0, 11 + nb/4);
 		cmd(vg.vbuf);
@@ -393,9 +432,9 @@ vdraw(float *g, int n)
 		cmd(off); cmd(0); cmd(0);	/* x, y, z */
 		cmd(nb); cmd(1); cmd(1);	/* w, h, d */
 		for(j=0; j<nb/4; j++)
-			cmd(fu(g[i*Vfloats+j]));
+			cmd(((u32int*)g)[i*nf+j]);
 		cmd0(VCvertexbuffers, 0, 3);
-		cmd(Vfloats*sizeof(float));
+		cmd(nf*sizeof(float));
 		cmd(off);
 		cmd(vg.vbuf);
 		cmd0(VCdraw, 0, 12);
@@ -412,7 +451,7 @@ vdraw(float *g, int n)
 }
 
 static int
-mkshader(int type, char *s)
+mkshader(int type, char *s, int tokens)
 {
 	int h, n, i, j;
 	u32int w;
@@ -423,7 +462,7 @@ mkshader(int type, char *s)
 	cmd(h);
 	cmd(type);
 	cmd(n);	/* the whole length; no continuation */
-	cmd(1024);	/* tokens */
+	cmd(tokens);
 	cmd(0);	/* no stream output */
 	for(i=0; i<n; i+=4){
 		w = 0;
@@ -549,41 +588,72 @@ mkdsa(int on, int func, int write)
 	return h;
 }
 
-static int
-mksampler(int repl, int smooth)
-{
-	int h, wrap, f;
+enum {
+	Repeat = 0,
+	Edge = 2,
+	Border = 3,	/* transparent */
+};
 
-	wrap = repl ? 0 : 3;	/* REPEAT, CLAMP_TO_BORDER */
+static int
+mksampler(int u, int v, int smooth, int mip)
+{
+	int h, f;
+
 	f = smooth ? 1 : 0;
 	h = ++vg.handle;
 	cmd0(VCcreate, VOsampler, 9);
 	cmd(h);
-	cmd(wrap | wrap<<3 | wrap<<6 | f<<9 | 2<<11 | f<<13);	/* no mipmaps */
+	cmd(u | v<<3 | v<<6 | f<<9 | (mip ? 0 : 2)<<11 | f<<13);	/* the nearest level, or none */
 	cmd(0);
 	cmd(0);
-	cmd(0);
-	cmd(0); cmd(0); cmd(0); cmd(0);	/* border: transparent */
+	cmd(fu(mip ? 32 : 0));	/* the last level */
+	cmd(0); cmd(0); cmd(0); cmd(0);	/* border */
 	return h;
+}
+
+static int
+sampler(int u, int v, int smooth, int mip)
+{
+	int *s;
+
+	s = &vg.samp[u][v][smooth != 0][mip != 0];
+	if(*s == 0)
+		*s = mksampler(u, v, smooth, mip);
+	return *s;
+}
+
+/* room for n floats in vg.gv, whose content goes */
+static int
+gvroom(int n)
+{
+	float *g;
+
+	if(vg.ngv >= n)
+		return 0;
+	g = malloc(n*sizeof(float));
+	if(g == nil)
+		return -1;
+	free(vg.gv);
+	vg.gv = g;
+	vg.ngv = n;
+	return 0;
 }
 
 static int
 vginit(void)
 {
 	vg.cmd = malloc(Maxcmd*sizeof(u32int));
-	vg.ngv = 1024;
-	vg.gv = malloc(vg.ngv*Vfloats*sizeof(float));
-	if(vg.cmd == nil || vg.gv == nil)
+	if(vg.cmd == nil || gvroom(1024*Vfloats) < 0)
 		return -1;
-	vg.vbuf = vgnewres(VTbuffer, VFr8, VBvertex, Nring*Maxv*Vfloats*sizeof(float), 1, 1);
+	vg.vbuf = vgnewres(VTbuffer, VFr8, VBvertex, Nring*Maxv*Vfloats*sizeof(float), 1, 1, 0);
 	if(vg.vbuf <= 0)
 		return -1;
-	vg.vs = mkshader(VSvertex, vstext);
-	vg.fs = mkshader(VSfragment, fstext);
-	vg.fskill = mkshader(VSfragment, fskilltext);
-	vg.fsflat = mkshader(VSfragment, fsflattext);
-	vg.fsyuv[0] = mkshader(VSfragment, fsyuvtext);
-	vg.fsyuv[1] = mkshader(VSfragment, fsyuvsmoothtext);
+	vg.vs = mkshader(VSvertex, vstext, 1024);
+	vg.fs = mkshader(VSfragment, fstext, 1024);
+	vg.fskill = mkshader(VSfragment, fskilltext, 1024);
+	vg.fsflat = mkshader(VSfragment, fsflattext, 1024);
+	vg.fsyuv[0] = mkshader(VSfragment, fsyuvtext, 1024);
+	vg.fsyuv[1] = mkshader(VSfragment, fsyuvsmoothtext, 1024);
 	vg.curfs = vg.fs;
 	vg.ve = mkvelems();
 	vg.rs = mkrasterizer();
@@ -700,7 +770,11 @@ dropimg(Vimg *v)
 		destroy(VOsurface, v->surf);
 	if(v->view)
 		destroy(VOsview, v->view);
+	if(v->mipview)
+		destroy(VOsview, v->mipview);
 	submit();
+	if(v->mip)
+		vgfreeres(v->mip);
 	if(!v->screen){
 		vgfreeres(v->res);
 		vg.bytes -= (vlong)Dx(v->r)*Dy(v->r)*v->bpp;
@@ -799,6 +873,7 @@ gpuuse(Vimg *v)
 		if(xfer(v, v->cpu, 1) < 0)
 			return -1;
 		v->cpu = ZR;
+		v->mipold = 1;
 	}
 	return 0;
 }
@@ -849,7 +924,7 @@ getimg(Memimage *m, int fmt, int bind, int bpp)
 		evict(old);
 	}
 	if(res <= 0){
-		res = vgnewres(VT2d, fmt, bind, Dx(m->r), Dy(m->r), bpp);
+		res = vgnewres(VT2d, fmt, bind, Dx(m->r), Dy(m->r), bpp, 0);
 		if(res <= 0)
 			return nil;
 		vg.bytes += n;
@@ -897,7 +972,7 @@ surface(Vimg *v)
 }
 
 static int
-mkview(int res, int fmt, int noalpha)
+mkview(int res, int fmt, int noalpha, int levels)
 {
 	int h;
 
@@ -907,7 +982,7 @@ mkview(int res, int fmt, int noalpha)
 	cmd(res);
 	cmd(fmt);
 	cmd(0);
-	cmd(0);
+	cmd(levels<<8);	/* from 0 to the last */
 	cmd(0 | 1<<3 | 2<<6 | (noalpha ? 5 : 3)<<9);
 	return h;
 }
@@ -920,10 +995,54 @@ view(Vimg *v, int noalpha)
 		v->view = 0;
 	}
 	if(v->view == 0){
-		v->view = mkview(v->res, v->fmt, noalpha);
+		v->view = mkview(v->res, v->fmt, noalpha, 0);
 		v->viewna = noalpha;
 	}
 	return v->view;
+}
+
+/* the vertices are now those without a program, or with npass values */
+static void
+usevs(int npass)
+{
+	char *s, *p, *e;
+	int i, h;
+
+	if(npass == vg.npass)
+		return;
+	if(npass > 0 && vg.pvs[npass] == 0){
+		s = malloc(2048);
+		if(s == nil)
+			return;
+		p = s;
+		e = s+2048;
+		p = seprint(p, e, "VERT\n");
+		for(i=0; i<=npass; i++)
+			p = seprint(p, e, "DCL IN[%d]\n", i);
+		p = seprint(p, e, "DCL OUT[0], POSITION\n");
+		for(i=0; i<npass; i++)
+			p = seprint(p, e, "DCL OUT[%d], GENERIC[%d]\n", i+1, i);
+		for(i=0; i<=npass; i++)
+			p = seprint(p, e, "MOV OUT[%d], IN[%d]\n", i, i);
+		seprint(p, e, "END\n");
+		vg.pvs[npass] = mkshader(VSvertex, s, 1024);
+		free(s);
+		h = ++vg.handle;
+		cmd0(VCcreate, VOvelems, 1+4*(npass+1));
+		cmd(h);
+		for(i=0; i<=npass; i++){
+			cmd(16*i);
+			cmd(0);
+			cmd(0);
+			cmd(VFr32g32b32a32);
+		}
+		vg.pve[npass] = h;
+	}
+	cmd0(VCbindshader, 0, 2);
+	cmd(npass ? vg.pvs[npass] : vg.vs);
+	cmd(VSvertex);
+	bind(VOvelems, npass ? vg.pve[npass] : vg.ve);
+	vg.npass = npass;
 }
 
 static void
@@ -959,14 +1078,12 @@ target(int surf, int zsurf, Map *m, Rectangle r)
 	cmd(r.max.x | r.max.y<<16);
 }
 
+/* x, y: 28.4 from the texture's origin; q in (0, 1] */
 static void
-emit(Map *m, float *g, double x, double y, double z, double c[4],
-	double q, double u, double v, int bu, int bv)
+place(Map *m, float *g, double x, double y, double z, double q)
 {
 	double w;
-	int i;
 
-	/* x, y: 28.4 from the texture's origin; q in (0, 1] */
 	w = 1/q;
 	g[0] = ((x/16 - m->vx)*2/m->v - 1)*w;
 	g[1] = ((y/16 - m->vy)*2/m->v - 1)*w;
@@ -975,6 +1092,15 @@ emit(Map *m, float *g, double x, double y, double z, double c[4],
 	else
 		g[2] = z/4294967296.0*w;
 	g[3] = w;
+}
+
+static void
+emit(Map *m, float *g, double x, double y, double z, double c[4],
+	double q, double u, double v, int bu, int bv)
+{
+	int i;
+
+	place(m, g, x, y, z, q);
 	for(i=0; i<4; i++)
 		g[4+i] = c[i];
 	g[8] = u;
@@ -1026,9 +1152,24 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 	return m;
 }
 
-/* one triangle into g; returns the number of vertices */
+/* n values between those of three vertices, k apart; -1 if one is not finite */
 static int
-tri(Map *m, Vertex *v, ulong mode, float *g)
+between(float *d, float *s, int k, double *w, int n)
+{
+	int i, j;
+
+	for(i=0; i<3; i++)
+		for(j=0; j<n; j++)
+			if((((u32int*)s)[i*k+j]>>23 & 0xFF) == 0xFF)
+				return -1;
+	for(j=0; j<n; j++)
+		d[j] = s[j]*w[0] + s[k+j]*w[1] + s[2*k+j]*w[2];
+	return 0;
+}
+
+/* one triangle, and what its vertices pass on, into g; returns the number of vertices */
+static int
+tri(Map *m, Vertex *v, u32int *pass, ulong mode, float *g)
 {
 	vlong x[3], y[3], o, cx, cy, lim;
 	double c[3][4], q[3], u[3], vv[3], dc[4];
@@ -1078,7 +1219,11 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 	}
 	if(inside){
 		for(i=0; i<3; i++)
-			emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], u[i], vv[i], eu, ev);
+			if(m->npass > 0){
+				place(m, g+i*m->nf, x[i], y[i], v[i].z, q[i]);
+				memmove(g+i*m->nf+4, pass+i*4*m->npass, 16*m->npass);
+			}else
+				emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], u[i], vv[i], eu, ev);
 		return 3;
 	}
 
@@ -1112,6 +1257,14 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 			for(k=0; k<4; k++)
 				lc[k] += lam[i]*c[i][k];
 		}
+		if(m->npass > 0){
+			for(i=0; i<3; i++)
+				lam[i] *= q[i]/lq;
+			place(m, g+(3*n+j)*m->nf, a[j].x, a[j].y, lz, lq);
+			if(between(g+(3*n+j)*m->nf+4, (float*)pass, 4*m->npass, lam, 4*m->npass) < 0)
+				return 0;	/* what it draws is not said (§10.4) */
+			continue;
+		}
 		for(k=0; k<4; k++)
 			dc[k] = lc[k];
 		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, dc, lq, lu/lq, lv/lq, eu, ev);
@@ -1119,9 +1272,9 @@ tri(Map *m, Vertex *v, ulong mode, float *g)
 	/* a fan; the polygon's vertices were put after the 3(n-2) used */
 	k = 0;
 	for(j=1; j+1<n; j++){
-		memmove(g+(k++)*Vfloats, g+(3*n)*Vfloats, Vfloats*sizeof(float));
-		memmove(g+(k++)*Vfloats, g+(3*n+j)*Vfloats, Vfloats*sizeof(float));
-		memmove(g+(k++)*Vfloats, g+(3*n+j+1)*Vfloats, Vfloats*sizeof(float));
+		memmove(g+(k++)*m->nf, g+(3*n)*m->nf, m->nf*sizeof(float));
+		memmove(g+(k++)*m->nf, g+(3*n+j)*m->nf, m->nf*sizeof(float));
+		memmove(g+(k++)*m->nf, g+(3*n+j+1)*m->nf, m->nf*sizeof(float));
 	}
 	return k;
 }
@@ -1147,11 +1300,11 @@ reach(Memtriparam *p)
 
 /* a copy on the host, of sr of sres to dp of dres */
 static void
-copyregion(int dres, Point dp, int sres, Rectangle sr)
+copyregion(int dres, int level, Point dp, int sres, Rectangle sr)
 {
 	cmd0(VCcopyregion, 0, 13);
 	cmd(dres);
-	cmd(0);
+	cmd(level);
 	cmd(dp.x);
 	cmd(dp.y);
 	cmd(0);
@@ -1177,7 +1330,7 @@ static void
 hostcopy(int dres, int dscreen, Point dp, int sres, int sscreen, Rectangle sr, int fmt)
 {
 	if(!dscreen && !sscreen){
-		copyregion(dres, dp, sres, sr);
+		copyregion(dres, 0, dp, sres, sr);
 		return;
 	}
 	cmd0(VCblit, 0, 21);
@@ -1325,7 +1478,7 @@ getscratch(int fmt, int w, int h)
 		scratch.res = 0;
 	}
 	if(scratch.res == 0){
-		scratch.res = vgnewres(VT2d, fmt, VBrender|VBsampler, w, h, 4);
+		scratch.res = vgnewres(VT2d, fmt, VBrender|VBsampler, w, h, 4, 0);
 		if(scratch.res <= 0){
 			scratch.res = 0;
 			return -1;
@@ -1428,14 +1581,8 @@ pflush(void)
 	n = pb.n;
 	if(empty(r) || gpuuse(v) < 0)
 		goto out;
-	if(vg.ngv < n){
-		g = malloc(n*Vfloats*sizeof(float));
-		if(g == nil)
-			goto out;	/* lost: should not happen */
-		free(vg.gv);
-		vg.gv = g;
-		vg.ngv = n;
-	}
+	if(gvroom(n*Vfloats) < 0)
+		goto out;	/* lost: should not happen */
 	vx = (r.min.x + r.max.x)/2 - v->r.min.x - Vmax/2;
 	vy = (r.min.y + r.max.y)/2 - v->r.min.y - Vmax/2;
 	g = vg.gv;
@@ -1449,6 +1596,7 @@ pflush(void)
 		vg.blend[S][pb.alpha] = mkblend(S, pb.alpha);
 	if(vg.dsa[0][0][0] == 0)
 		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
+	usevs(0);
 	usefs(vg.fsflat);
 	cmd0(VCframebuffer, 0, 3);
 	cmd(1);
@@ -1476,7 +1624,7 @@ pflush(void)
 	cmd(fu(((c>>16)&0xFF)/255.0));
 	cmd(fu(((c>>8)&0xFF)/255.0));
 	cmd(fu((c&0xFF)/255.0));
-	vdraw(vg.gv, n);
+	vdraw(vg.gv, n, Vfloats);
 	if(submit() == 0)
 		gpudrew(v, r);
 out:
@@ -1609,27 +1757,322 @@ vgready(void)
 }
 
 /*
+ * The pixel part of a program (drawprog(6)) as TGSI. Its inputs are
+ * those of usevs; CONST has two pairs for each source, what to add to
+ * u, v and one over the size, then the args and the constants. The
+ * level of a source that has them is worked out here, as hosts do it
+ * in ways of their own: half of log2 of the larger change's square.
+ */
+static char *opnames[Nopcode] = {
+	[Omov] "MOV", [Oadd] "ADD", [Omul] "MUL", [Omad] "MAD",
+	[Odp3] "DP3", [Odp4] "DP4", [Omin] "MIN", [Omax] "MAX",
+	[Ocmp] "CMP", [Oflr] "FLR", [Ofrc] "FRC", [Orcp] "RCP",
+	[Orsq] "RSQ", [Olg2] "LG2", [Oex2] "EX2", [Okil] "KILL_IF",
+	[Oddx] "DDX", [Oddy] "DDY",
+};
+
+/* operand w, its parts taken in this order */
+static char*
+operand(char *p, char *e, Memprog *g, u32int w, char *order)
+{
+	char o[5], *file;
+	int i, n;
+
+	n = REG(w);
+	file = "TEMP";
+	switch(SFILE(w)){
+	case Rin:
+		file = "IN";
+		break;
+	case Rconst:
+		n += g->n[Harg];
+	case Rarg:
+		n += g->nsrc;
+		file = "CONST";
+		break;
+	}
+	for(i=0; i<4; i++)
+		o[i] = "xyzw"[SORDER(w, order[i]-'0')];
+	o[4] = 0;
+	return seprint(p, e, "%s%s[%d].%s", w&Oneg ? "-" : "", file, n, o);
+}
+
+static char*
+texins(char *p, char *e, Memprog *g, u32int *w, char *dst, int mip)
+{
+	int t, i;
+
+	t = g->ntemp[1];	/* two temps of its own */
+	i = w[2];
+	p = operand(seprint(p, e, "ADD TEMP[%d].xy, ", t), e, g, w[1], "0111");
+	p = seprint(p, e, ", CONST[%d].xyyy\n", i);
+	p = seprint(p, e, "MUL TEMP[%d].xy, TEMP[%d].xyyy, CONST[%d].zwww\n", t, t, i);
+	if(mip){
+		t++;
+		p = operand(seprint(p, e, "DDX TEMP[%d].xy, ", t), e, g, w[1], "0111");
+		p = operand(seprint(p, e, "\nDDY TEMP[%d].zw, ", t), e, g, w[1], "0101");
+		p = seprint(p, e, "\nMUL TEMP[%d], TEMP[%d], TEMP[%d]\n", t, t, t);
+		p = seprint(p, e, "ADD TEMP[%d].xy, TEMP[%d].xzzz, TEMP[%d].ywww\n", t, t, t);
+		p = seprint(p, e, "MAX TEMP[%d].x, TEMP[%d].xxxx, TEMP[%d].yyyy\n", t, t, t);
+		p = seprint(p, e, "MAX TEMP[%d].x, TEMP[%d].xxxx, IMM[0].yyyy\n", t, t);
+		p = seprint(p, e, "LG2 TEMP[%d].x, TEMP[%d].xxxx\n", t, t);
+		p = seprint(p, e, "MUL TEMP[%d].w, TEMP[%d].xxxx, IMM[0].xxxx\n", t-1, t);
+		t--;
+	}
+	return seprint(p, e, "%s %s, TEMP[%d], SAMP[%d], 2D\n", mip ? "TXL" : "TEX", dst, t, i);
+}
+
+static char*
+progtext(char *p, char *e, Memprog *g, ulong mips)
+{
+	u32int *w;
+	char dst[32], *d;
+	int i, j, op, n;
+
+	p = seprint(p, e, "FRAG\n");
+	for(i=0; i<g->npass; i++)
+		p = seprint(p, e, "DCL IN[%d], GENERIC[%d], PERSPECTIVE\n", i, i);
+	p = seprint(p, e, "DCL OUT[0], COLOR\n");
+	for(i=0; i<g->nsrc; i++)
+		p = seprint(p, e, "DCL SAMP[%d]\n", i);
+	for(i=0; i<g->nsrc; i++)
+		p = seprint(p, e, "DCL SVIEW[%d], 2D, FLOAT\n", i);
+	n = g->nsrc + g->n[Harg] + g->n[Hconst];
+	if(n > 0)
+		p = seprint(p, e, "DCL CONST[0..%d]\n", n-1);
+	p = seprint(p, e, "DCL TEMP[0..%d]\n", g->ntemp[1]+1);
+	p = seprint(p, e, "IMM[0] FLT32 { 0.5, 1.0, 0.0, 0.0 }\n");
+	w = g->ins[1];
+	for(i=0; i<g->npix; i++, w += Pins){
+		op = OP(w[0]);
+		d = seprint(dst, dst+sizeof dst, "%s[%d].", DFILE(w[0]) == Rout ? "OUT" : "TEMP", REG(w[0]));
+		for(j=0; j<4; j++)
+			if(DMASK(w[0]) & 1<<j)
+				*d++ = "xyzw"[j];
+		*d = 0;
+		if(op == Otex){
+			p = texins(p, e, g, w, dst, mips>>w[2] & 1);
+			continue;
+		}
+		p = seprint(p, e, "%s ", opnames[op]);
+		if(op != Okil)
+			p = seprint(p, e, "%s, ", dst);
+		for(j=0; j<_opinfo[op].nsrc; j++){
+			if(j > 0)
+				p = seprint(p, e, ", ");
+			/* what takes x alone: virglrenderer takes the result's part */
+			p = operand(p, e, g, w[1+j], _opinfo[op].reads == 1 ? "0000" : "0123");
+		}
+		p = seprint(p, e, "\n");
+	}
+	return seprint(p, e, "END\n");
+}
+
+static void
+dropprog(Vprog *v)
+{
+	if(v->fs == vg.curfs)
+		usefs(vg.fs);
+	if(v->fs != 0)
+		destroy(VOshader, v->fs);
+	free(v->w);
+	memset(v, 0, sizeof *v);
+}
+
+/* the shader for g's pixel part, or 0 */
+static int
+progshader(Memprog *g, ulong mips)
+{
+	Vprog *v, *o;
+	u32int *w;
+	char *s, *e;
+	int i, n, ntex;
+
+	n = Pins*g->npix;
+	o = vg.prog;
+	for(v=vg.prog; v<vg.prog+Nprog; v++){
+		if(v->fs != 0 && v->n == n && v->mips == mips
+		&& v->npass == g->npass && v->nsrc == g->nsrc
+		&& v->narg == g->n[Harg] && v->nkonst == g->n[Hconst]
+		&& memcmp(v->w, g->ins[1], n*sizeof(u32int)) == 0){
+			v->used = ++vg.tick;
+			return v->fs;
+		}
+		if(v->used < o->used)
+			o = v;
+	}
+	ntex = 0;
+	for(i=0; i<n; i+=Pins)
+		ntex += OP(g->ins[1][i]) == Otex;
+	i = 4096 + 128*g->npix + 512*ntex;
+	s = malloc(i);
+	w = malloc(n*sizeof(u32int));
+	if(s == nil || w == nil)
+		goto no;
+	e = progtext(s, s+i, g, mips);
+	if(e-s > 4*(Maxcmd-1024))
+		goto no;
+	dropprog(o);
+	room((e-s)/4 + 16);
+	o->fs = mkshader(VSfragment, s, 2048 + 16*(g->npix + 8*ntex));
+	free(s);
+	memmove(w, g->ins[1], n*sizeof(u32int));
+	o->w = w;
+	o->n = n;
+	o->mips = mips;
+	o->npass = g->npass;
+	o->nsrc = g->nsrc;
+	o->narg = g->n[Harg];
+	o->nkonst = g->n[Hconst];
+	o->used = ++vg.tick;
+	return o->fs;
+no:
+	free(s);
+	free(w);
+	return 0;
+}
+
+/* the levels that v's image has side by side, as those of a texture */
+static int
+levels(Vimg *v, Memmips *m)
+{
+	Rectangle r;
+	int k;
+
+	if(v->mip == 0){
+		r = m->level[0];
+		k = vgnewres(VT2d, v->fmt, VBrender|VBsampler, Dx(r), Dy(r), v->bpp, m->n);
+		if(k <= 0)
+			return -1;
+		v->mip = k;
+		v->mipold = 1;
+	}
+	if(v->mipold)
+		for(k=0; k<=m->n; k++)
+			copyregion(v->mip, k, ZP, v->res, m->level[k]);
+	v->mipold = 0;
+	return 0;
+}
+
+/*
+ * Whether the host's sampler reads s as protocol §5.3 says, for u, v
+ * in r. Its border is transparent, which only texels with alpha can be.
+ */
+static int
+cansample(Vsrc *s, Rectangle r)
+{
+	Memimage *i;
+	int alpha, edges;
+
+	i = s->i;
+	if(i->flags&Fbuf || colorfmt(s->mip != nil ? s->mip->i->chan : i->chan, &alpha) == 0)
+		return 0;
+	edges = (s->how & (Gclampu|Gclampv)) == (Gclampu|Gclampv);
+	if(edges || (i->flags & Frepl) == 0)
+		r = i->r;
+	if(!edges && (i->flags & Frepl) == 0 && !alpha)
+		return 0;
+	return s->mip != nil || rectinrect(r, i->clipr);
+}
+
+static int
+wrapof(Vsrc *s, ulong clamp)
+{
+	if(s->how & clamp)
+		return Edge;
+	return s->i->flags & Frepl ? Repeat : Border;
+}
+
+/* views, samplers and constants for the ns sources, and code's own */
+static void
+setsources(Vsrc *s, int ns, Memprog *code, u32int *arg)
+{
+	Vsrc *t;
+	u32int h[Maxsrc];
+	Rectangle r;
+	int i, n, alpha;
+
+	if(ns > 0){
+		for(i=0; i<ns; i++){
+			t = &s[i];
+			colorfmt(t->mip != nil ? t->mip->i->chan : t->i->chan, &alpha);
+			if(t->mip == nil)
+				h[i] = view(t->v, !alpha);
+			else{
+				if(t->v->mipview == 0)
+					t->v->mipview = mkview(t->v->mip, t->v->fmt, !alpha, t->mip->n);
+				h[i] = t->v->mipview;
+			}
+		}
+		cmd0(VCsamplerviews, 0, 2+ns);
+		cmd(VSfragment);
+		cmd(0);
+		for(i=0; i<ns; i++)
+			cmd(h[i]);
+		for(i=0; i<ns; i++)
+			h[i] = sampler(wrapof(&s[i], Gclampu), wrapof(&s[i], Gclampv),
+				(s[i].how & Gsmooth) != 0, s[i].mip != nil);
+		cmd0(VCsamplerstates, 0, 2+ns);
+		cmd(VSfragment);
+		cmd(0);
+		for(i=0; i<ns; i++)
+			cmd(h[i]);
+	}
+	if(code == nil){
+		cmd0(VCconstbuf, 0, 2+4);
+		cmd(VSfragment);
+		cmd(0);
+		cmd(fu(1.0/Dx(s[0].i->r)));
+		cmd(fu(1.0/Dy(s[0].i->r)));
+		cmd(fu(-0.5));
+		cmd(0);
+		return;
+	}
+	n = 4*(ns + code->n[Harg] + code->n[Hconst]);
+	if(n == 0)
+		return;
+	cmd0(VCconstbuf, 0, 2+n);
+	cmd(VSfragment);
+	cmd(0);
+	for(i=0; i<ns; i++){
+		r = s[i].i->r;
+		cmd(fu(-r.min.x));
+		cmd(fu(-r.min.y));
+		cmd(fu(1.0/Dx(r)));
+		cmd(fu(1.0/Dy(r)));
+	}
+	for(i=0; i<4*code->n[Harg]; i++)
+		cmd(arg[i]);
+	for(i=0; i<4*code->n[Hconst]; i++)
+		cmd(code->konst[i]);
+}
+
+/*
  * par's triangles into par->dst, clipped to r; the depth of dst
  * pixel p is at p+zoff in par->zbuf. Returns 0 to leave it to memdraw.
+ * The blocks of a program's mipmaps, ddx and ddy are those of the
+ * colour target, whose first pixel is dst->r.min.
  */
 int
 virgltri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src;
-	Vimg *ct, *zt, *st;
+	Memimage *dst, *zb;
+	Memprog *code;
+	Vimg *ct, *zt;
+	Vsrc s[Maxsrc];
 	Map m;
 	Point org;
-	float *g;
-	int i, n, cf, sf, zf, alpha, salpha, zbpp, smooth, zfunc, zw, surf;
+	ulong mips;
+	int i, n, cf, zf, alpha, zbpp, zfunc, zw, surf, ns, fs;
 
 	dst = p->dst;
 	zb = p->zbuf;
-	src = p->src;
-	if(p->prog != 0 || p->code != nil)
+	code = p->code;
+	if(p->prog != 0)
 		return gpuleft("program");
-	if((src->flags|dst->flags)&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
+	if(dst->flags&Fbuf || (zb != nil && !(zb->flags&Fbuf)))
 		return gpuleft("dst");
-	if(p->mode & (Gclampu|Gclampv) || p->mip != nil)
+	if(code == nil && (p->mode & (Gclampu|Gclampv) || p->mip != nil))
 		return gpuleft("src");
 	if(p->op >= Ncomp)	/* SmulD, SscreenD */
 		return gpuleft("drawop");
@@ -1639,38 +2082,64 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	pflush();
 	if((cf = colorfmt(dst->chan, &alpha)) == 0)
 		return gpuleft("dst");
-	if((sf = colorfmt(src->chan, &salpha)) == 0)
-		return gpuleft("src");
-	if(src->data == dst->data)
-		return gpuleft("src");	/* read while drawn: memdraw's order */
 	zf = zbpp = 0;
 	if(zb != nil && (zf = depthfmt(zb->chan, &zbpp)) == 0)
 		return gpuleft("depth");
 	if(!rectclip(&r, p->r))
 		return 1;
-	if(Dx(dst->r) > Vmax || Dy(dst->r) > Vmax || Dx(src->r) > Vmax || Dy(src->r) > Vmax
+	if(Dx(dst->r) > Vmax || Dy(dst->r) > Vmax
 	|| zb != nil && (Dx(zb->r) > Vmax || Dy(zb->r) > Vmax))
 		return gpuleft("size");
-	/* the sampler's path alone (§5.3) */
-	m.repl = (src->flags&Frepl) != 0;
-	if(m.repl){
-		if(!rectinrect(reach(p), src->clipr))
+	ns = 1;
+	if(code != nil){
+		ns = code->nsrc;
+		if(ns > Maxsrc || code->npass > Maxpass
+		|| ns + code->n[Harg] + code->n[Hconst] > Maxconst)
+			return gpuleft("program");
+	}
+	mips = 0;
+	for(i=0; i<ns; i++){
+		if(i == 0){
+			s[i].i = p->src;
+			s[i].how = p->mode;
+			s[i].mip = p->mip;
+		}else{
+			s[i].i = p->more[i-1].i;
+			s[i].how = p->more[i-1].how;
+			s[i].mip = p->more[i-1].mip;
+		}
+		if(s[i].mip != nil)
+			mips |= 1UL<<i;
+		if(s[i].i->data == dst->data)
+			return gpuleft("src");	/* read while drawn: memdraw's order */
+		if(Dx(s[i].i->r) > Vmax || Dy(s[i].i->r) > Vmax)
+			return gpuleft("size");
+		if(!cansample(&s[i], code == nil ? reach(p) : Rect(-Far, -Far, Far, Far)))
 			return gpuleft("src");
-	}else if(!salpha || !rectinrect(src->r, src->clipr))
-		return gpuleft("src");
+	}
 
 	vg.busy = 1;
 	ct = getimg(dst, cf, VBrender|VBsampler, 4);
 	zt = nil;
 	if(zb != nil)
 		zt = getimg(zb, zf, VBdepth, zbpp);
-	st = nil;
-	if(vgscreen(src->data->bdata, &i) == 0)	/* not sampled: see hostcopy */
-		st = getimg(src, sf, VBrender|VBsampler, 4);
-	if(ct == nil || st == nil || (zb != nil && zt == nil)
-	|| gpuuse(ct) < 0 || (zt != nil && gpuuse(zt) < 0) || gpuuse(st) < 0){
-		unuse();
-		return 0;
+	if(ct == nil || gpuuse(ct) < 0 || (zb != nil && (zt == nil || gpuuse(zt) < 0)))
+		goto no;
+	for(i=0; i<ns; i++){
+		dst = s[i].mip != nil ? s[i].mip->i : s[i].i;
+		if(vgscreen(dst->data->bdata, &n) != 0)
+			goto no;	/* not sampled: see hostcopy */
+		s[i].v = getimg(dst, colorfmt(dst->chan, &n), VBrender|VBsampler, 4);
+		if(s[i].v == nil || gpuuse(s[i].v) < 0)
+			goto no;
+		if(s[i].mip != nil && levels(s[i].v, s[i].mip) < 0)
+			goto no;
+	}
+	if(code == nil)
+		fs = p->op == SoverD ? vg.fskill : vg.fs;
+	else if((fs = progshader(code, mips)) == 0){
+		gpuleft("program");
+		goto no;
 	}
 	/*
 	 * Where texel (0, 0) of the colour target is, in dst. The screen
@@ -1686,16 +2155,15 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 			org = subpt(zt->r.min, zoff);
 			surf = getscratch(cf, Dx(zt->r), Dy(zt->r));
 		}else{
-			org = r.min;
-			surf = getscratch(cf, Dx(r), Dy(r));
+			org = Pt(r.min.x & ~1, r.min.y & ~1);
+			surf = getscratch(cf, r.max.x-org.x, r.max.y-org.y);
 		}
-		if(surf < 0){
-			unuse();
-			return 0;
-		}
+		if(surf < 0)
+			goto no;
 		hostcopy(scratch.res, 0, subpt(r.min, org), ct->res, ct->screen, rectsubpt(r, ct->r.min), cf);
 	}
 
+	memset(&m, 0, sizeof m);
 	m.ox = 16*(vlong)org.x;
 	m.oy = 16*(vlong)org.y;
 	m.clip = rectsubpt(insetrect(r, -1), org);
@@ -1703,61 +2171,50 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 	m.vx = (m.clip.min.x + m.clip.max.x)/2 - m.v/2;
 	m.vy = (m.clip.min.y + m.clip.max.y)/2 - m.v/2;
 	m.z16 = zf == VFz16;
-	m.bx = p->sp.x - src->r.min.x;
-	m.by = p->sp.y - src->r.min.y;
-	m.tw = Dx(src->r);
-	m.th = Dy(src->r);
-	if(vg.ngv < (p->n/3)*Maxgv){
-		g = malloc((p->n/3)*Maxgv*Vfloats*sizeof(float));
-		if(g == nil){
-			unuse();
-			return 0;
-		}
-		free(vg.gv);
-		vg.gv = g;
-		vg.ngv = (p->n/3)*Maxgv;
+	m.nf = Vfloats;
+	if(code != nil){
+		m.npass = code->npass;
+		m.nf = 4 + 4*code->npass;
+	}else{
+		m.repl = (s[0].i->flags&Frepl) != 0;
+		m.bx = p->sp.x - s[0].i->r.min.x;
+		m.by = p->sp.y - s[0].i->r.min.y;
+		m.tw = Dx(s[0].i->r);
+		m.th = Dy(s[0].i->r);
 	}
+	if(gvroom((p->n/3)*Maxgv*m.nf) < 0)
+		goto no;
 	n = 0;
 	for(i=0; i+3<=p->n; i+=3)
-		n += tri(&m, &p->v[i], p->mode, vg.gv + n*Vfloats);
+		n += tri(&m, &p->v[i], code != nil ? p->pass + i*4*m.npass : nil, p->mode, vg.gv + n*m.nf);
 	if(n == 0){
 		submit();
 		unuse();
 		return 1;
 	}
 
-	smooth = (p->mode&Gsmooth) != 0;
 	zfunc = p->mode&Zfuncmask;
 	zw = (p->mode&Zwrite) != 0 && zt != nil;
 	if(vg.blend[p->op&15][alpha] == 0)
 		vg.blend[p->op&15][alpha] = mkblend(p->op, alpha);
 	if(vg.dsa[zt != nil][zfunc][zw] == 0)
 		vg.dsa[zt != nil][zfunc][zw] = mkdsa(zt != nil, zfunc, zw);
-	if(vg.samp[m.repl][smooth] == 0)
-		vg.samp[m.repl][smooth] = mksampler(m.repl, smooth);
-	view(st, !salpha);
 
-	usefs(p->op == SoverD ? vg.fskill : vg.fs);
+	usevs(m.npass);
+	usefs(fs);
 	target(surf, zt != nil ? zt->surf : 0, &m, rectsubpt(r, org));
 	bind(VOblend, vg.blend[p->op&15][alpha]);
 	bind(VOdsa, vg.dsa[zt != nil][zfunc][zw]);
-	cmd0(VCsamplerviews, 0, 3);
-	cmd(VSfragment);
-	cmd(0);
-	cmd(st->view);
-	cmd0(VCsamplerstates, 0, 3);
-	cmd(VSfragment);
-	cmd(0);
-	cmd(vg.samp[m.repl][smooth]);
-	cmd0(VCconstbuf, 0, 2+4);
-	cmd(VSfragment);
-	cmd(0);
-	cmd(fu(1.0/m.tw));
-	cmd(fu(1.0/m.th));
-	cmd(fu(-0.5));
-	cmd(0);
-
-	vdraw(vg.gv, n);
+	setsources(s, ns, code, p->arg);
+	vdraw(vg.gv, n, m.nf);
+	if(ns > 1){
+		/* they may go before the next draw binds others */
+		cmd0(VCsamplerviews, 0, 2+ns);
+		cmd(VSfragment);
+		cmd(0);
+		for(i=0; i<ns; i++)
+			cmd(0);
+	}
 	if(surf != ct->surf)
 		hostcopy(ct->res, ct->screen, subpt(r.min, ct->r.min), scratch.res, 0, rectsubpt(r, org), cf);
 	if(submit() < 0){
@@ -1769,6 +2226,10 @@ virgltri(Memtriparam *p, Rectangle r, Point zoff)
 		gpudrew(zt, rectaddpt(r, zoff));
 	unuse();
 	return 1;
+no:
+	submit();
+	unuse();
+	return 0;
 }
 
 /* the columns' and rows' samples of r, in vg.taps */
@@ -1787,11 +2248,11 @@ loadtaps(Memyuvparam *p, Rectangle r)
 			vgfreeres(vg.taps);
 			vg.tapw = 0;
 		}
-		vg.taps = vgnewres(VT2d, VFr32g32b32a32, VBsampler, w, 4, 4*sizeof(float));
+		vg.taps = vgnewres(VT2d, VFr32g32b32a32, VBsampler, w, 4, 4*sizeof(float), 0);
 		if(vg.taps <= 0)
 			return -1;
 		vg.tapw = w;
-		vg.tapview = mkview(vg.taps, VFr32g32b32a32, 0);
+		vg.tapview = mkview(vg.taps, VFr32g32b32a32, 0, 0);
 	}
 	t = malloc(2*w*sizeof t[0]);
 	if(t == nil)
@@ -1838,7 +2299,7 @@ virglyuv(Memyuvparam *p, Rectangle r)
 	Map m;
 	Point org, c;
 	double col[4];
-	int i, cf, alpha, smooth, s, surf;
+	int i, cf, alpha, smooth, s, surf, samp;
 
 	dst = p->dst;
 	if(!vgready())
@@ -1888,16 +2349,16 @@ virglyuv(Memyuvparam *p, Rectangle r)
 		emit(&m, vg.gv + i*Vfloats, 16*(c.x-org.x), 16*(c.y-org.y), 0, col, 1, 0, 0, 0, 0);
 	}
 
+	samp = sampler(Border, Border, 0, 0);
 	smooth = (p->flags&Ysmooth) != 0;
 	target(surf, 0, &m, rectsubpt(r, org));
 	if(vg.blend[S][alpha] == 0)
 		vg.blend[S][alpha] = mkblend(S, alpha);
 	if(vg.dsa[0][0][0] == 0)
 		vg.dsa[0][0][0] = mkdsa(0, 0, 0);
-	if(vg.samp[0][0] == 0)
-		vg.samp[0][0] = mksampler(0, 0);
 	bind(VOblend, vg.blend[S][alpha]);
 	bind(VOdsa, vg.dsa[0][0][0]);
+	usevs(0);
 	usefs(vg.fsyuv[smooth]);
 	cmd0(VCsamplerviews, 0, 2+4);
 	cmd(VSfragment);
@@ -1909,7 +2370,7 @@ virglyuv(Memyuvparam *p, Rectangle r)
 	cmd(VSfragment);
 	cmd(0);
 	for(i=0; i<4; i++)
-		cmd(vg.samp[0][0]);
+		cmd(samp);
 	mat = _memyuvmatrix(p->flags);
 	s = smooth ? 7 : 0;
 	cmd0(VCconstbuf, 0, 2+8);
@@ -1923,7 +2384,7 @@ virglyuv(Memyuvparam *p, Rectangle r)
 	cmd(mat->gu);
 	cmd(mat->gv);
 	cmd(mat->bu);
-	vdraw(vg.gv, 6);
+	vdraw(vg.gv, 6, Vfloats);
 	/* the planes may go before the next draw binds others */
 	cmd0(VCsamplerviews, 0, 2+4);
 	cmd(VSfragment);

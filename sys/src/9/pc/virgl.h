@@ -65,7 +65,7 @@ enum {
 };
 
 /* the transport: resources with a CPU copy, stride w*bpp */
-int	vgnewres(int target, int fmt, int bind, int w, int h, int bpp);
+int	vgnewres(int target, int fmt, int bind, int w, int h, int bpp, int levels);	/* levels: no CPU copy */
 void	vgfreeres(int);
 uchar*	vgmem(int);
 int	vgput(int, int, int, int, int);	/* res, x, y, w, h: CPU copy to the GPU */

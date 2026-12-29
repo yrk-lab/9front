@@ -540,7 +540,7 @@ typedef struct Vres Vres;
 struct Vres
 {
 	uchar	*mem;
-	int	w, h, bpp;
+	int	w, h, bpp;	/* w 0: free */
 };
 
 static Vres vres[Nres];	/* vres[Res2d] is the screen's */
@@ -576,7 +576,7 @@ mkctx(void)
 }
 
 int
-vgnewres(int target, int fmt, int bind, int w, int h, int bpp)
+vgnewres(int target, int fmt, int bind, int w, int h, int bpp, int levels)
 {
 	u32int c[Ghdr/4+12];
 	Vres *r;
@@ -586,16 +586,18 @@ vgnewres(int target, int fmt, int bind, int w, int h, int bpp)
 	if(mkctx() < 0)
 		return -1;
 	for(i = Res3d; i < Nres; i++)
-		if(vres[i].mem == nil)
+		if(vres[i].w == 0)
 			break;
 	if(i == Nres)
 		return -1;
 	r = &vres[i];
 	n = (ulong)w*h*bpp;
-	r->mem = mallocalign(PGROUND(n), BY2PG, 0, 0);
-	if(r->mem == nil)
-		return -1;
-	memset(r->mem, 0, n);
+	if(levels == 0){
+		r->mem = mallocalign(PGROUND(n), BY2PG, 0, 0);
+		if(r->mem == nil)
+			return -1;
+		memset(r->mem, 0, n);
+	}
 	r->w = w;
 	r->h = h;
 	r->bpp = bpp;
@@ -608,16 +610,16 @@ vgnewres(int target, int fmt, int bind, int w, int h, int bpp)
 	c[Ghdr/4+5] = h;
 	c[Ghdr/4+6] = 1;	/* depth */
 	c[Ghdr/4+7] = 1;	/* array size */
-	c[Ghdr/4+8] = 0;	/* last level */
+	c[Ghdr/4+8] = levels;	/* the last */
 	c[Ghdr/4+9] = 0;	/* samples */
 	c[Ghdr/4+10] = 0;
 	c[Ghdr/4+11] = 0;
 	if(simple(c, sizeof c) < 0){
 		free(r->mem);
-		r->mem = nil;
+		memset(r, 0, sizeof *r);
 		return -1;
 	}
-	if(virtiogpubacking(i, r->mem, n) < 0){
+	if(r->mem != nil && virtiogpubacking(i, r->mem, n) < 0){
 		vgfreeres(i);
 		return -1;
 	}
@@ -634,11 +636,11 @@ vgnewres(int target, int fmt, int bind, int w, int h, int bpp)
 void
 vgfreeres(int i)
 {
-	if(i < Res3d || i >= Nres || vres[i].mem == nil)
+	if(i < Res3d || i >= Nres || vres[i].w == 0)
 		return;
 	unref(i);
 	free(vres[i].mem);
-	vres[i].mem = nil;
+	memset(&vres[i], 0, sizeof vres[i]);
 }
 
 /* 3D's view of the screen's resource, attached to the context */
