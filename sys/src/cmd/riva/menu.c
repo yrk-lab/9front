@@ -35,7 +35,6 @@ enum
 	Menuscrollwid = 12,	/* width of scroll bar */
 	Sep = 9,		/* the rule between the groups and round it */
 	Sepin = 10,		/* the rule from the frame */
-	Ttap = 400,		/* ms a tap of button 2 or 3 may last */
 };
 
 static int	group;	/* the second group's first item, 0 for none */
@@ -240,13 +239,11 @@ rmenuhit(int but, Mousectl *mc, Menu *menu, Screen *scr, int grp)
 {
 	int i, nitem, nitemdrawn, maxwid, lasti, off, noff, wid, sw, screenitem;
 	int scrolling, lit, tapped, here;
-	ulong t0;
 	Rectangle r, menur, sc, textr, scrollr, mr;
 	Image *b, *save;
 	Point pt, p0, p1;
 	char *item;
 
-	t0 = mc->msec;
 	sc = screen->clipr;
 	replclipr(screen, 0, screen->r);
 	/* the menu stays on the monitor the pointer is on */
@@ -360,18 +357,14 @@ Again:
 	if(mc->buttons != 0)
 		lasti = -1;
 	/*
-	 * let go where it went down: a tap, which picks nothing.  A
-	 * menu of button 1 stays for a tap of button 1 on an item, a tap
-	 * elsewhere or another button putting it away; one of button 2
-	 * or 3 goes at once, so a quick click neither sticks nor picks
-	 * the item it came up on again.  Held longer than a tap, they
-	 * pick that item.  A touch screen lets go where the finger is
-	 * (p1), not where moveto() put it
+	 * button 1 let go where it went down: a tap, which picks
+	 * nothing; the menu stays for a tap of button 1 on an item, a
+	 * tap elsewhere or another button putting it away.  Buttons 2
+	 * and 3 so let go pick the item the menu came up on, the last
+	 * one chosen, as in rio.  A touch screen lets go where the
+	 * finger is (p1), not where moveto() put it
 	 */
-	if(!tapped && but != 1 && mc->buttons == 0 && near(mc->xy, p0, p1)
-	&& mc->msec-t0 < Ttap)
-		lasti = -1;
-	else if(!tapped && mc->buttons == 0 && near(mc->xy, p0, p1) && but == 1){
+	if(!tapped && mc->buttons == 0 && near(mc->xy, p0, p1) && but == 1){
 		tapped = 1;
 		here = tapwait(mc) && mc->buttons == 1 && ptinrect(mc->xy, menur);
 		/*
