@@ -490,7 +490,7 @@ runcmd(int c)
 	switch(c){
 	case Coverview: case Cprev: case Cnext: case Cnewdesk: case Cfull:
 	case Ccycle: case Ccycleback: case Cdisplays: case Cbardel:
-	case Clauncher: case Cpanelaway:
+	case Clauncher:
 	case Cvolpanel:	/* it would take the button's release */
 		return;
 	default:
@@ -1038,8 +1038,8 @@ resized(void)
 		for(j=0; j<nhidden; j++)
 			if(w == hidden[j])
 				break;
-		if(moved){
-			/* shown if on its monitor's desktop shown */
+		if(moved && !(w->panel && j < nhidden && !w->deskaway)){
+			/* shown if on its monitor's desktop shown; a launcher's put away stays so */
 			for(m=0; m<nmon; m++)
 				for(k=0; k<Maxdesk; k++)
 					if(mon[m].mdeskcur[k] == w)

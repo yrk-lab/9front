@@ -1382,18 +1382,47 @@ launcher(void)
 			return;
 		w = new(i, FALSE, scrolling, 0, nil, "/bin/rc", argv);
 		if(w != nil)
-			w->panel = 1;
+			setpanel(w, 1);
 		return;
 	}
 	if(Dx(w->screenr) > 0){
-		if(w == input && onmon(w))
+		if(w == input && onmon(w)){
 			whide(w);
-		else
+			return;
+		}
+		if(onmon(w)){
 			wmakecurrent(w);
-		return;
+			return;
+		}
+		/* on another monitor: to this one */
+		whide(w);
 	}
-	if(wbackat(w, 1, panelrect(w)) < 0)
-		wmakecurrent(w);	/* on another desktop: there */
+	/* one gone with its desktop comes to this one, and stays */
+	w->deskaway = 0;
+	wbackat(w, 1, w->fullscreen? ZR : panelrect(w));
+}
+
+/* w is the launcher's window, and no other; or it is no longer */
+void
+setpanel(Window *w, int on)
+{
+	int i;
+
+	if(on)
+		for(i=0; i<nwindow; i++)
+			window[i]->panel = 0;
+	w->panel = on;
+}
+
+/* a window was made current: the panel, if it is another and shown, is to go */
+void
+panelnote(void)
+{
+	Window *w;
+
+	w = panelwin();
+	if(w != nil && w != input && Dx(w->screenr) > 0)
+		nbsendul(cmdc, Cpanelaway);
 }
 
 /* another window current: the panel, if shown, goes */
@@ -1403,6 +1432,6 @@ panelaway(void)
 	Window *w;
 
 	w = panelwin();
-	if(w != nil && w != input && Dx(w->screenr) > 0)
+	if(w != nil && input != nil && w != input && Dx(w->screenr) > 0)
 		whide(w);
 }

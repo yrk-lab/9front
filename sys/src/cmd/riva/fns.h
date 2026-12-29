@@ -4,6 +4,8 @@ int	wback(Window*, int);
 int	wbackat(Window*, int, Rectangle);
 void	launcher(void);
 void	panelaway(void);
+void	panelnote(void);
+void	setpanel(Window*, int);
 void	freescrtemps(void);
 int	parsewctl(char**, Rectangle, Rectangle*, int*, int*, int*, int*, char**, char*, char*);
 int	writewctl(Xfid*, char*);

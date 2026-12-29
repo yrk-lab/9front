@@ -67,11 +67,17 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 	Rectangle r;
 	Vertex v[1];
 	int x, y, dx, dy;
+	ulong c, chan;
 
 	dx = Dx(dr);
 	dy = Dy(dr);
 	if(dx <= 0 || dy <= 0 || src == nil)
 		return;
+	/* one with alpha, as an icon, keeps it on the way */
+	chan = screen->chan;
+	for(c=src->chan; c!=0; c>>=8)
+		if(TYPE(c) == CAlpha)
+			chan = RGBA32;
 	if(probed != display){
 		probed = display;
 		flushimage(display, 0);
@@ -86,7 +92,7 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 				r.max.x = (r.max.x+1)/2;
 			if(r.max.y > 2*dy)
 				r.max.y = (r.max.y+1)/2;
-			h = allocimage(display, r, screen->chan, 0, DNofill);
+			h = allocimage(display, r, chan, 0, DNofill);
 			if(h == nil)
 				break;
 			smooth(h, r, src, sr, S);
@@ -99,11 +105,11 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 		freeimage(t);
 		return;
 	}
-	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), screen->chan, 0, DNofill);
+	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), chan, 0, DNofill);
 	if(t == nil)
 		return;
 	for(x=0; x<dx; x++)
-		draw(t, Rect(x, 0, x+1, Dy(sr)), src, nil, Pt(sr.min.x+x*Dx(sr)/dx, sr.min.y));
+		drawop(t, Rect(x, 0, x+1, Dy(sr)), src, nil, Pt(sr.min.x+x*Dx(sr)/dx, sr.min.y), S);
 	for(y=0; y<dy; y++)
 		draw(dst, Rect(dr.min.x, dr.min.y+y, dr.max.x, dr.min.y+y+1), t, nil, Pt(0, y*Dy(sr)/dy));
 	freeimage(t);

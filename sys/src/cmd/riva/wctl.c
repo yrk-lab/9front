@@ -604,7 +604,7 @@ writewctl(Xfid *x, char *err)
 	case Panel:
 	case Nopanel:
 		/* a launcher's: it goes when another window is current */
-		w->panel = cmd == Panel;
+		setpanel(w, cmd == Panel);
 		return 1;
 	}
 

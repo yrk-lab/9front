@@ -503,7 +503,7 @@ and
 .BR liveresize :
 a window that can't follow every size as it comes
 is resized by an outline, as on a far screen.
-.B icon
+.B Icon
 .I file
 gives the window a face, an
 .IR image (6)
@@ -512,7 +512,7 @@ file named relative to its directory, shown at the foot of its
 tile and before its label on the bar;
 .B icon
 alone takes it away.
-.B panel
+.B Panel
 makes the window the launcher's, and
 .B nopanel
 an ordinary one again.

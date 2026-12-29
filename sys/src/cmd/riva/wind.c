@@ -88,6 +88,7 @@ wcurrent(Window *w)
 		input = w;
 		wlit(w);
 		wcomp(w);
+		panelnote();
 		return;
 	}
 	if(w == input)
@@ -102,9 +103,7 @@ wcurrent(Window *w)
 	wlit(w);
 	wcomp(old);
 	wcomp(w);
-	/* a launcher's panel goes once another is current */
-	if(old->panel && w != nil && !old->deleted)
-		nbsendul(cmdc, Cpanelaway);
+	panelnote();
 	wclose(old);		/* release old input */
 }
 
