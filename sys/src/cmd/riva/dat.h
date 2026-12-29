@@ -81,6 +81,7 @@ enum	/* control messages */
 	Exited,
 	Relit,		/* draw the border again: the focus animation */
 	Parked,		/* a fullscreen window moved off the screen and back, its image kept */
+	Rethemed,	/* the theme changed: drawn anew in its image, its program told as of a resize */
 };
 
 struct Wctlmesg
