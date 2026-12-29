@@ -62,6 +62,8 @@ enum
 	Oddy,
 	Nopcode,
 
+	Oin	= Nopcode,	/* progscalar.c's: passed-on value n/4's part n%4 */
+
 	/* an operand: file, order<<4 with x's lowest, address part<<13, number<<16 */
 	Oneg	= 1<<3,
 	Orel	= 1<<12,
@@ -113,6 +115,48 @@ typedef void	Progtex(void*, int, u32int*, u32int*, u32int(*)[W], int);
 
 extern Regs*	_progregs(Memprog*, int, u32int*);
 extern void	_progpixels(Regs*, Progtex*, void*, uchar*, int);
+
+/* progscalar.c: the pixel part, one number a pixel at a time */
+typedef struct Sarg Sarg;
+typedef struct Sop Sop;
+typedef struct Progscalar Progscalar;
+
+enum
+{
+	Snone,
+	Sreg,
+	Suni,
+};
+
+struct Sarg
+{
+	uchar	file;
+	uchar	neg;
+	ushort	n;
+};
+
+struct Sop
+{
+	uchar	op;
+	uchar	nd;	/* results, from register d on: 0 of Okil, 4 of Otex, or 1 */
+	ushort	d;
+	ushort	n;	/* Otex's source, Oin's number */
+	Sarg	s[3];
+};
+
+struct Progscalar
+{
+	int	n;
+	Sop	*o;
+	int	nreg;	/* registers used */
+	int	nuni;
+	ushort	*uni;	/* where each uniform is: four of each source, args, constants */
+	Sarg	out[4];	/* the colour */
+};
+
+extern Progscalar*	_progscalar(Memprog*, ulong, int);
+extern u32int	_progunival(Memprog*, Progscalar*, int, float(*)[4], u32int*);
+extern int	_progbetween(u32int*, u32int*, int, double*);
 
 /*
  * What a machine does its own way, progflt.c or progsoft.c: n float32s

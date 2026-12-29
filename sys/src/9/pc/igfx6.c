@@ -18,6 +18,7 @@
 #include <memdraw.h>
 #include <cursor.h>
 #include "screen.h"
+#include "../../libmemdraw/prog.h"
 #include "igfx3d.h"
 
 enum {
@@ -31,17 +32,15 @@ enum {
 
 	/* state, offsets from State; dynamic state base is State */
 	Ssurf	= 0,		/* RENDER_SURFACE_STATE: the target */
-	Stex	= 0x20,		/* RENDER_SURFACE_STATE: the texture */
 	Sbind	= 0x40,		/* binding table */
-	Sccvp	= 0x80,		/* CC_VIEWPORT */
+	Sccvp	= 0xA0,		/* CC_VIEWPORT */
 	Sblend	= 0xC0,		/* BLEND_STATE, 64-aligned */
 	Sdepth	= 0x100,	/* DEPTH_STENCIL_STATE */
 	Scc	= 0x140,	/* COLOR_CALC_STATE */
-	Ssamp	= 0x180,	/* SAMPLER_STATE */
-	Ssamp1	= 0x190,	/* those of a program's other sources, or a video call's table */
-	Ssamp2	= 0x1A0,
-	Sborder	= 0x200,	/* border colour: zero, transparent black */
-	Syuv	= 0x280,	/* RENDER_SURFACE_STATE: a program's other sources, or u, v and the table of a video call */
+	Ssamp	= 0x200,	/* SAMPLER_STATE, one a source */
+	Sborder	= 0x300,	/* border colour: zero, transparent black */
+	Ssrc	= 0x400,	/* RENDER_SURFACE_STATE: the sources, Srcsz each */
+	Srcsz	= 0x20,
 
 	D24S8	= 2,	/* D24_UNORM_S8_UINT, its stencil unused: D24_UNORM_X8 drops computed depth's conversion */
 	D16	= 5,
@@ -171,21 +170,21 @@ inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
 	k[0] = op | qtr<<12 | esize<<21;
 	k[1] = d.file | d.type<<2 | s0.file<<5 | s0.type<<7
 		| s1.file<<10 | s1.type<<12 | d.sub<<16 | d.nr<<21 | 1<<29;
-	k[2] = s0.sub | s0.nr<<5 | s0.region<<16;
-	k[3] = s1.sub | s1.nr<<5 | s1.region<<16;
+	k[2] = s0.neg<<14 | s0.sub | s0.nr<<5 | s0.region<<16;
+	k[3] = s1.neg<<14 | s1.sub | s1.nr<<5 | s1.region<<16;
 	return k+4;
 }
 
 /*
- * send(16) d m(msg), the descriptor desc: dw0 bits 27:24 the shared
+ * send d m(msg), the descriptor desc: dw0 bits 27:24 the shared
  * function; src1 an immediate D, the descriptor, whose bits are:
  * 31 end of thread; 28:25 message length in registers; 24:20
  * reply length; 19 header present; and the function's own below 19.
  */
 static u32int*
-send(u32int *k, int sfid, int dreg, int dfile, int msg, u32int desc)
+send(u32int *k, int esize, int sfid, int dreg, int dfile, int msg, u32int desc)
 {
-	k[0] = Ofsend | 4<<21 | sfid<<24;
+	k[0] = Ofsend | esize<<21 | sfid<<24;
 	k[1] = dfile | Tuw<<2 | Fmrf<<5 | Td<<7 | Fimm<<10 | Td<<12 | dreg<<21 | 1<<29;
 	k[2] = msg<<5;
 	k[3] = desc;
@@ -194,25 +193,28 @@ send(u32int *k, int sfid, int dreg, int dfile, int msg, u32int desc)
 
 /*
  * sample (message type 0, bits 15:12) with sampler s (11:8) from
- * binding table entry t (7:0), SIMD16 (17:16 2), no header, mlen 4,
- * rlen 8: u and v in m2-m5, R G B A into g(d)-g(d+7).
+ * binding table entry t (7:0), no header; SIMD16 (17:16 2, esize 4),
+ * mlen 4, rlen 8: u and v in m2-m5, R G B A into g(d)-g(d+7); SIMD8
+ * (1, 3) has half of the registers.
  */
 static u32int*
-sample(u32int *k, int s, int t, int d)
+sample(u32int *k, int esize, int s, int t, int d)
 {
-	return send(k, Sfsampler, d, Fgrf, 2, 4<<25 | 8<<20 | 2<<16 | 0<<12 | s<<8 | t);
+	return send(k, esize, Sfsampler, d, Fgrf, 2, (2<<25 | 4<<20)<<esize-3 | esize-2<<16 | 0<<12 | s<<8 | t);
 }
 
 /*
  * Render target write (message type 12, bits 16:13) to entry 0,
- * the last (bit 12), SIMD16 single source (10:8 0), mlen 8 (10
- * with depth), no reply, end of thread. Its dst is the null
+ * the last (bit 12), of one source, SIMD16 (10:8 0) or SIMD8 (4),
+ * mlen 8 or 4 and what depth and a header (bit 19) take, no reply, end
+ * of thread. The header, of a program that has kil, says which pixels. Its dst is the null
  * register's encoding as tested (ARF 0x20).
  */
 static u32int*
-rtwrite(u32int *k, int mlen)
+rtwrite(u32int *k, int esize, int mlen, int kil)
 {
-	return send(k, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | 12<<13 | 1<<12);
+	return send(k, esize, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | kil<<19 | 12<<13 | 1<<12
+		| (esize == 3 ? 4 : 0)<<8);
 }
 
 /* RENDER_SURFACE_STATE of a linear texture of one level */
@@ -248,6 +250,7 @@ sampler(u32int *s, int how, int wrapu, int wrapv, int lod)
 static void
 setstate(Call *c)
 {
+	Csrc *t;
 	u32int *s;
 	int i, zf;
 
@@ -263,19 +266,12 @@ setstate(Call *c)
 	}
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
-	s[1] = Stex;			/* entry 1: the texture */
-	if(c->m.tex){
-		texsurf(gpage(State + Stex), c->texfmt, c->texga, c->m.t[0].tw, c->m.t[0].th, c->texpitch, c->lod[0]);
-		sampler(gpage(State + Ssamp), c->how[0], c->m.t[0].wrapu, c->m.t[0].wrapv, c->lod[0]);
+	for(i = 0; i < c->ns; i++){	/* the others: the sources */
+		t = &c->s[i];
+		s[1+i] = Ssrc + i*Srcsz;
+		texsurf(gpage(State + Ssrc + i*Srcsz), t->fmt, t->ga, t->w, t->h, t->pitch, t->lod);
+		sampler(gpage(State + Ssamp + i*0x10), t->how, t->wrapu, t->wrapv, t->lod);
 	}
-	s = gpage(State + Sbind);
-	for(i = 0; i < c->ns; i++){
-		s[2+i] = Syuv + i*0x20;
-		texsurf(gpage(State + Syuv + i*0x20), c->s[i].fmt,
-			c->s[i].ga, c->s[i].w, c->s[i].h, c->s[i].pitch, c->lod[i+1]);
-	}
-	for(i = 1; i < 3; i++)
-		sampler(gpage(State + Ssamp + i*0x10), c->how[i], c->m.t[1].wrapu, c->m.t[1].wrapv, c->lod[i]);
 	s = gpage(State + Sccvp);
 	s[0] = fu(-1e35);		/* min depth */
 	s[1] = fu(1e35);		/* max depth */
@@ -296,7 +292,10 @@ setstate(Call *c)
 		zf = "\1\2\3\4\5\6\7\0"[c->mode & Zfuncmask];
 		s[2] = 1<<31 | zf<<27 | ((c->mode & Zwrite) != 0)<<26;
 	}
-	if(c->yuv)
+	if(c->kern != nil){
+		memmove(gpage(State + Spush), c->push, sizeof c->push);
+		memmove(gpage(State + Skern), c->kern->k, c->kern->n*sizeof(u32int));
+	}else if(c->yuv)
 		mkyuvkernel(gpage(State + Skern), c->mat);
 	else
 		mkkernel(gpage(State + Skern), c);
@@ -306,9 +305,18 @@ setstate(Call *c)
 static int
 mkbatch(Call *c, int n)
 {
+	Kern *kn;
 	u32int *b;
-	int i, attrs;
+	int i, j, attrs, setup;
 
+	kn = c->kern;
+	if(kn != nil){
+		attrs = (c->m.nf-4)/4;
+		setup = kn->setup;
+	}else{
+		attrs = c->m.tex ? 2 : 1;	/* c, and u v */
+		setup = (c->m.tex && c->gouraud ? 10 : 6) + 2*c->zdiscard;	/* past source depth */
+	}
 	b = gpage(Batch);
 	i = 0;
 	/*
@@ -348,8 +356,8 @@ mkbatch(Call *c, int n)
 	b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001; b[i++] = 0xfffff001;
 	b[i++] = 0x61020000;		/* STATE_SIP */
 	b[i++] = 0;
-	b[i++] = 0x78050001;		/* 3DSTATE_URB: VS 24 entries of 128 bytes, no GS */
-	b[i++] = 0<<16 | 24;
+	b[i++] = 0x78050001;		/* 3DSTATE_URB: VS 24 entries, in 128 bytes, no GS */
+	b[i++] = (2+attrs-1)/8<<16 | 24;
 	b[i++] = 0;
 	b[i++] = 0x780d1002;		/* 3DSTATE_VIEWPORT_STATE_POINTERS: CC */
 	b[i++] = 0; b[i++] = 0;
@@ -371,6 +379,10 @@ mkbatch(Call *c, int n)
 	b[i++] = 0;
 	b[i++] = 0x78170003;		/* 3DSTATE_CONSTANT_PS */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
+	if(kn != nil && kn->s->nuni > 0){
+		b[i-5] |= 1<<12;		/* buffer 0, its length in registers less 1 */
+		b[i-4] = Spush | (kn->s->nuni-1)/8;
+	}
 	/* a depth stall and flush around a depth buffer change */
 	b[i++] = 0x7a000003;
 	b[i++] = 1<<13;
@@ -406,11 +418,10 @@ mkbatch(Call *c, int n)
 	b[i++] = Scc | 1;
 	b[i++] = 0x78021002;		/* 3DSTATE_SAMPLER_STATE_POINTERS: PS */
 	b[i++] = 0; b[i++] = 0;
-	b[i++] = c->m.tex ? Ssamp : 0;
-	attrs = c->m.tex ? 2 : 1;
+	b[i++] = c->ns > 0 ? Ssamp : 0;
 	b[i++] = 0x78130012;		/* 3DSTATE_SF */
-	b[i++] = attrs<<22		/* output attributes: c, and u v */
-		| 1<<11			/* URB read length 1: two attributes */
+	b[i++] = attrs<<22		/* output attributes */
+		| (attrs+1)/2<<11	/* URB read length, two in each */
 		| 1<<4;			/* read offset 1: past the header and position */
 	b[i++] = 1<<10;			/* statistics; no viewport transform */
 	b[i++] = 1<<29;			/* cull none: culled before (Noback, Nofront) */
@@ -419,16 +430,15 @@ mkbatch(Call *c, int n)
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;	/* attribute swizzles */
 	b[i++] = 0; b[i++] = 0; b[i++] = 0; b[i++] = 0;
 	b[i++] = 0;			/* point sprite */
-	b[i++] = c->gouraud ? 0 : 1;	/* constant interpolation of c when flat */
+	b[i++] = kn != nil || c->gouraud ? 0 : 1;	/* constant interpolation of c when flat */
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = 0x78140007;		/* 3DSTATE_WM */
 	b[i++] = Skern;
-	b[i++] = (c->m.tex ? 1<<27 : 0)	/* samplers 1-4 */
-		| (2 + c->ns)<<18;	/* binding table entries */
+	b[i++] = (c->ns+3)/4<<27	/* samplers, in fours */
+		| (1 + c->ns)<<18;	/* binding table entries */
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
-		| ((c->m.tex && c->gouraud ? 10 : 6)
-		  + 2*c->zdiscard)<<16;	/* setup data from, past source depth */
+		| setup<<16;		/* constants and setup data from */
 	/*
 	 * Threads: from about 24, overlapping triangles a few apart in
 	 * a batch lose colour writes now and then (a later one's write
@@ -441,28 +451,29 @@ mkbatch(Call *c, int n)
 		| c->zdiscard<<21	/* the shader computes depth */
 		| c->zdiscard<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
-		| 1<<1;			/* SIMD16 */
+		| (kn != nil && kn->kil)<<22
+		| (kn != nil && !kn->wide ? 1<<0 : 1<<1);	/* SIMD8, SIMD16 */
 	b[i++] = attrs<<20		/* SF output attributes */
-		| (c->m.tex || !c->gouraud ? 1<<10 : 0)	/* perspective pixel barycentrics */
+		| (kn != nil || c->m.tex || !c->gouraud ? 1<<10 : 0)	/* perspective pixel barycentrics */
 		| (c->gouraud ? 1<<13 : 0);		/* non-perspective, for c */
 	b[i++] = 0;
 	b[i++] = 0;
-	b[i++] = 0x78090007;		/* 3DSTATE_VERTEX_ELEMENTS: 4 */
+	if(kn == nil)
+		attrs = 2;		/* a vertex has both */
+	b[i++] = 0x78090000 | 2*(2+attrs)-1;	/* 3DSTATE_VERTEX_ELEMENTS */
 	b[i++] = 1<<25 | 0x000<<16 | 0;	/* VUE header: zeros */
 	b[i++] = 2<<28 | 2<<24 | 2<<20 | 2<<16;
-	b[i++] = 1<<25 | 0x000<<16 | 0;	/* x y z w: R32G32B32A32_FLOAT, from the buffer */
-	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
-	b[i++] = 1<<25 | 0x000<<16 | 16;	/* attribute 0: c */
-	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
-	b[i++] = 1<<25 | 0x000<<16 | 32;	/* attribute 1: u v u2 v2 */
-	b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	for(j = 0; j < 1+attrs; j++){	/* x y z w, the attributes: R32G32B32A32_FLOAT */
+		b[i++] = 1<<25 | 0x000<<16 | 16*j;
+		b[i++] = 1<<28 | 1<<24 | 1<<20 | 1<<16;
+	}
 	b[i++] = 0x78011002;		/* 3DSTATE_BINDING_TABLE_POINTERS: PS */
 	b[i++] = 0; b[i++] = 0;
 	b[i++] = Sbind;
 	b[i++] = 0x78080003;		/* 3DSTATE_VERTEX_BUFFERS */
-	b[i++] = 0<<26 | Vsize;
+	b[i++] = 0<<26 | c->m.nf*4;
 	b[i++] = Vbuf;
-	b[i++] = Vbuf + n*Vsize - 1;
+	b[i++] = Vbuf + n*c->m.nf*4 - 1;
 	b[i++] = 0;
 	b[i++] = 0x7b000000 | 4<<10 | 4;	/* 3DPRIMITIVE: TRILIST, sequential */
 	b[i++] = n;

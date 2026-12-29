@@ -25,6 +25,7 @@
 #include <memdraw.h>
 #include <cursor.h>
 #include "screen.h"
+#include "../../libmemdraw/prog.h"
 #include "igfx3d.h"
 
 extern int (*gputri)(Memtriparam*, Rectangle, Point);
@@ -46,6 +47,8 @@ struct Igfx ig;
  * mask (dqtouch, at memsync), and before the screen is shown.
  */
 enum {
+	Far	= 1<<24,	/* where a program's u, v end */
+
 	Maxq	= 2048,
 	Mindraw	= 64*64,	/* pixels: below, one draw is left to memdraw */
 };
@@ -554,8 +557,8 @@ igfxinit(void)
  * for the render target write, two registers a channel. Gen9 has none, and igfx9.c puts them
  * in high registers.
  */
-static Op
-operand(int file, int nr, int sub, int region)
+Op
+igop(int file, int nr, int sub, int region)
 {
 	Op o;
 
@@ -569,30 +572,25 @@ operand(int file, int nr, int sub, int region)
 	o.nr = nr;
 	o.sub = sub;
 	o.region = region;
+	o.neg = 0;
 	return o;
 }
 
-#define	grf(nr, sub, region)	operand(Fgrf, nr, sub, region)
-#define	mrf(nr)	operand(Fmrf, nr, 0, 0)
-#define	none	operand(Fnone, 0, 0, 0)
-#define	imm	operand(Fimm, 0, 0, 0)	/* a float; dw3 set after */
-
-static u32int*
-inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
+u32int*
+iginst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
 {
 	return ig.gen->inst(k, op, esize, qtr, d, s0, s1);
 }
 
-/* a plane (attribute channel) at the pixels' barycentrics b, into d and d+1 */
-static u32int*
-pln(u32int *k, Op d, int reg, int sub, int b)
+/* a plane (attribute channel) at the pixels' barycentrics b, into d and, of 16 pixels, d+1 */
+u32int*
+pln(u32int *k, int esize, Op d, int reg, int sub, int b)
 {
-	Op d1;
-
-	d1 = d;
-	d1.nr++;
-	k = inst(k, Ofpln, 3, 0, d, grf(reg, sub, Rscalar), grf(b, 0, Rvec8));
-	return inst(k, Ofpln, 3, 1, d1, grf(reg, sub, Rscalar), grf(b+2, 0, Rvec8));
+	k = iginst(k, Ofpln, 3, 0, d, grf(reg, sub, Rscalar), grf(b, 0, Rvec8));
+	if(esize == 3)
+		return k;
+	d.nr++;
+	return iginst(k, Ofpln, 3, 1, d, grf(reg, sub, Rscalar), grf(b+2, 0, Rvec8));
 }
 
 /*
@@ -611,35 +609,35 @@ mkyuvkernel(u32int *k, double m[3][4])
 	int i, ch;
 	Op t;
 
-	for(i = 0; i < 2; i++){		/* sampler 1, entry 4 */
-		k = pln(k, mrf(2), 8, 16*i, 2);
-		k = inst(k, Ofmov, 4, 0, mrf(4), grf(9, 16*i+12, Rscalar), none);
-		k = ig.gen->sample(k, 1, 4, 20+8*i);
+	for(i = 0; i < 2; i++){		/* the table, sampler 3 */
+		k = pln(k, 4, mrf(2), 8, 16*i, 2);
+		k = iginst(k, Ofmov, 4, 0, mrf(4), grf(9, 16*i+12, Rscalar), none);
+		k = ig.gen->sample(k, 4, 3, 4, 20+8*i);
 	}
-	for(i = 0; i < 3; i++){		/* sampler 0, entries 1 to 3 */
+	for(i = 0; i < 3; i++){		/* the planes, 0 to 2 */
 		ch = 2*(i != 0);
-		k = inst(k, Ofmov, 4, 0, mrf(2), grf(20+ch, 0, Rvec8), none);
-		k = inst(k, Ofmov, 4, 0, mrf(4), grf(28+ch, 0, Rvec8), none);
-		k = ig.gen->sample(k, 0, i+1, 36+8*i);
+		k = iginst(k, Ofmov, 4, 0, mrf(2), grf(20+ch, 0, Rvec8), none);
+		k = iginst(k, Ofmov, 4, 0, mrf(4), grf(28+ch, 0, Rvec8), none);
+		k = ig.gen->sample(k, 4, i, i+1, 36+8*i);
 	}
 	for(ch = 0; ch < 3; ch++){
 		t = grf(60, 0, 0);
-		k = inst(k, Ofmul, 4, 0, t, grf(36, 0, Rvec8), imm);
+		k = iginst(k, Ofmul, 4, 0, t, grf(36, 0, Rvec8), imm);
 		k[-1] = fu(m[ch][0]);
 		for(i = 1; i < 3; i++){
 			if(m[ch][i] == 0)
 				continue;
-			k = inst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(36+8*i, 0, Rvec8), imm);
+			k = iginst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(36+8*i, 0, Rvec8), imm);
 			k[-1] = fu(m[ch][i]);
-			k = inst(k, Ofadd, 4, 0, t, grf(60, 0, Rvec8), grf(62, 0, Rvec8));
+			k = iginst(k, Ofadd, 4, 0, t, grf(60, 0, Rvec8), grf(62, 0, Rvec8));
 		}
-		k = inst(k, Ofadd, 4, 0, mrf(2+2*ch), grf(60, 0, Rvec8), imm);
+		k = iginst(k, Ofadd, 4, 0, mrf(2+2*ch), grf(60, 0, Rvec8), imm);
 		k[-4] |= Sat;
 		k[-1] = fu(m[ch][3]);
 	}
 	/* alpha: c's, 1; then the write, as mkkernel's */
-	k = inst(k, Ofmov, 4, 0, mrf(8), grf(7, 16+12, Rscalar), none);
-	k = ig.gen->rtwrite(k, 8);
+	k = iginst(k, Ofmov, 4, 0, mrf(8), grf(7, 16+12, Rscalar), none);
+	k = ig.gen->rtwrite(k, 4, 8, 0);
 	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
 		k[0] = Ofnop;
 		k[1] = k[2] = k[3] = 0;
@@ -1189,17 +1187,23 @@ calc11(int a, int b)
 	return (t + (t>>8)) >> 8;
 }
 
-/* a vertex for the GPU; x, y in 28.4 from the origin, q in (0, 1] */
+/* where a vertex is, for the GPU; x, y in 28.4 from the origin, q in (0, 1] */
+static void
+place(Map *m, float *g, double x, double y, double z, double q)
+{
+	g[0] = x*(1.0/16);
+	g[1] = y*(1.0/16);
+	g[2] = z*m->zs + m->zb;		/* the depth mapping, set in igfxtri */
+	g[3] = q;
+}
+
 static void
 emit(Map *m, float *g, double x, double y, double z, double c[4], double q, double *u, double *v)
 {
 	double k;
 	int i;
 
-	g[0] = x*(1.0/16);
-	g[1] = y*(1.0/16);
-	g[2] = z*m->zs + m->zb;		/* the depth mapping, set in igfxtri */
-	g[3] = q;
+	place(m, g, x, y, z, q);
 	for(i = 0; i < 4; i++){
 		k = c[i];
 		if(!m->tex)
@@ -1340,9 +1344,12 @@ texels(Mtex *t, Point *uv, double *u, double *v)
 	}
 }
 
-/* one triangle into g, uv2 its second u, v if any; returns its vertices, 0, 3, or a fan's */
+/*
+ * One triangle into g, uv2 its second u, v if any, pass a program's
+ * passed-on values; returns its vertices, 0, 3, or a fan's.
+ */
 static int
-tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
+tri(Map *m, Vertex *v, Point *uv2, u32int *pass, ulong mode, float *g)
 {
 	vlong x[3], y[3], o;
 	double c[3][4], q[3], u[2][3], vv[2][3], lam[3], A, lc[4], lq, lu[2], lv[2], lz;
@@ -1382,15 +1389,20 @@ tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 			inside = 0;
 		for(j = 0; j < 4; j++)
 			c[i][j] = v[i].c >> (24-8*j) & 0xFF;
-		q[i] = m->tex && qmax != 0 ? (double)v[i].q / qmax : 1;
+		q[i] = (m->tex || m->npass > 0) && qmax != 0 ? (double)v[i].q / qmax : 1;
 	}
 	if(inside){
 		for(i = 0; i < 3; i++){
+			if(m->prog){
+				place(m, g+i*m->nf, x[i], y[i], v[i].z, q[i]);
+				memmove(g+i*m->nf+4, pass+i*4*m->npass, 16*m->npass);
+				continue;
+			}
 			for(k = 0; k < 2; k++){
 				lu[k] = u[k][i];
 				lv[k] = vv[k][i];
 			}
-			emit(m, g+i*Vfloats, x[i], y[i], v[i].z, c[i], q[i], lu, lv);
+			emit(m, g+i*m->nf, x[i], y[i], v[i].z, c[i], q[i], lu, lv);
 		}
 		return 3;
 	}
@@ -1420,6 +1432,18 @@ tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 				- (double)(y[r] - y[p])*(a[j].x - x[p])) / A;
 		}
 		lz = lq = 0;
+		if(m->prog){
+			for(i = 0; i < 3; i++){
+				lz += lam[i]*v[i].z;
+				lq += lam[i]*q[i];
+			}
+			for(i = 0; i < 3; i++)
+				lam[i] *= q[i]/lq;
+			place(m, g+(3*n+j)*m->nf, a[j].x, a[j].y, lz, lq);
+			if(_progbetween((u32int*)g+(3*n+j)*m->nf+4, pass, 4*m->npass, lam) < 0)
+				return 0;	/* what it draws is not said (§10.4) */
+			continue;
+		}
 		lu[0] = lu[1] = lv[0] = lv[1] = 0;
 		lc[0] = lc[1] = lc[2] = lc[3] = 0;
 		for(i = 0; i < 3; i++){
@@ -1439,14 +1463,14 @@ tri(Map *m, Vertex *v, Point *uv2, ulong mode, float *g)
 			lu[k] /= lq;
 			lv[k] /= lq;
 		}
-		emit(m, g+(3*n+j)*Vfloats, a[j].x, a[j].y, lz, lc, lq, lu, lv);
+		emit(m, g+(3*n+j)*m->nf, a[j].x, a[j].y, lz, lc, lq, lu, lv);
 	}
 	/* a fan; the polygon's vertices are after the 3(n-2) it needs */
 	k = 0;
 	for(j = 1; j+1 < n; j++){
-		memmove(g+(k++)*Vfloats, g+(3*n)*Vfloats, Vsize);
-		memmove(g+(k++)*Vfloats, g+(3*n+j)*Vfloats, Vsize);
-		memmove(g+(k++)*Vfloats, g+(3*n+j+1)*Vfloats, Vsize);
+		memmove(g+(k++)*m->nf, g+(3*n)*m->nf, m->nf*sizeof(float));
+		memmove(g+(k++)*m->nf, g+(3*n+j)*m->nf, m->nf*sizeof(float));
+		memmove(g+(k++)*m->nf, g+(3*n+j+1)*m->nf, m->nf*sizeof(float));
 	}
 	return k;
 }
@@ -1552,41 +1576,41 @@ progkernel(u32int *k, Call *c, int s)
 
 	if(c->prog == Pmul){
 		for(i = 0; i < 2; i++){
-			k = pln(k, mrf(2), s+i, 0, 2);
-			k = pln(k, mrf(4), s+i, 16, 2);
-			k = ig.gen->sample(k, i, i+1, 20+8*i);
+			k = pln(k, 4, mrf(2), s+i, 0, 2);
+			k = pln(k, 4, mrf(4), s+i, 16, 2);
+			k = ig.gen->sample(k, 4, i, i+1, 20+8*i);
 		}
 		for(ch = 0; ch < 4; ch++)
-			k = inst(k, Ofmul, 4, 0, grf(52+2*ch, 0, 0),
+			k = iginst(k, Ofmul, 4, 0, grf(52+2*ch, 0, 0),
 				grf(20+2*c->sw[ch], 0, Rvec8), grf(28+2*c->sw2[ch], 0, Rvec8));
 		return k;
 	}
-	k = pln(k, grf(60, 0, 0), s, 0, 2);
-	k = pln(k, grf(62, 0, 0), s, 16, 2);
+	k = pln(k, 4, grf(60, 0, 0), s, 0, 2);
+	k = pln(k, 4, grf(62, 0, 0), s, 16, 2);
 	for(i = 0; i < 3; i++){
-		k = inst(k, Ofmul, 4, 0, mrf(2), grf(60, 0, Rvec8), imm);
+		k = iginst(k, Ofmul, 4, 0, mrf(2), grf(60, 0, Rvec8), imm);
 		k[-1] = fu(i == 0 ? 1 : c->su);
-		k = inst(k, Ofmul, 4, 0, mrf(4), grf(62, 0, Rvec8), imm);
+		k = iginst(k, Ofmul, 4, 0, mrf(4), grf(62, 0, Rvec8), imm);
 		k[-1] = fu(i == 0 ? 1 : c->sv);
-		k = ig.gen->sample(k, i, i+1, 20+8*i);
+		k = ig.gen->sample(k, 4, i, i+1, 20+8*i);
 	}
 	for(ch = 0; ch < 3; ch++){
 		d = grf(52+2*ch, 0, 0);
-		k = inst(k, Ofmul, 4, 0, d, grf(20, 0, Rvec8), imm);
+		k = iginst(k, Ofmul, 4, 0, d, grf(20, 0, Rvec8), imm);
 		k[-1] = fu(c->mat[ch][0]);
 		for(i = 1; i < 3; i++){
-			k = inst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(20+8*i, 0, Rvec8), imm);
+			k = iginst(k, Ofmul, 4, 0, grf(62, 0, 0), grf(20+8*i, 0, Rvec8), imm);
 			k[-1] = fu(c->mat[ch][i]);
-			k = inst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), grf(62, 0, Rvec8));
+			k = iginst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), grf(62, 0, Rvec8));
 		}
-		k = inst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), imm);
+		k = iginst(k, Ofadd, 4, 0, d, grf(52+2*ch, 0, Rvec8), imm);
 		k[-4] |= Sat;
 		k[-1] = fu(c->mat[ch][3]);
 	}
 	/* alpha 1 */
-	k = inst(k, Ofmul, 4, 0, grf(58, 0, 0), grf(20, 0, Rvec8), imm);
+	k = iginst(k, Ofmul, 4, 0, grf(58, 0, 0), grf(20, 0, Rvec8), imm);
 	k[-1] = fu(0);
-	k = inst(k, Ofadd, 4, 0, grf(58, 0, 0), grf(58, 0, Rvec8), imm);
+	k = iginst(k, Ofadd, 4, 0, grf(58, 0, 0), grf(58, 0, Rvec8), imm);
 	k[-1] = fu(1);
 	return k;
 }
@@ -1614,9 +1638,9 @@ mkkernel(u32int *k, Call *c)
 	if(c->prog != 0)
 		k = progkernel(k, c, s+2);
 	else if(tex){
-		k = pln(k, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
-		k = pln(k, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
-		k = ig.gen->sample(k, 0, 1, 20);
+		k = pln(k, 4, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
+		k = pln(k, 4, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
+		k = ig.gen->sample(k, 4, 0, 1, 20);
 	}
 	for(ch = 0; ch < 4; ch++){
 		p = s + ch/2;
@@ -1626,16 +1650,16 @@ mkkernel(u32int *k, Call *c)
 		d = zout && ch == 3 ? grf(40, 0, 0) : mrf(2+2*ch);
 		if(gouraud){
 			if(tex)
-				k = pln(k, grf(30+2*ch, 0, 0), p, sub, cb);
+				k = pln(k, 4, grf(30+2*ch, 0, 0), p, sub, cb);
 			else
-				k = pln(k, d, p, sub, cb);
+				k = pln(k, 4, d, p, sub, cb);
 		}
 		if(tex && gouraud)
-			k = inst(k, Ofmul, 4, 0, d, t, grf(30+2*ch, 0, Rvec8));
+			k = iginst(k, Ofmul, 4, 0, d, t, grf(30+2*ch, 0, Rvec8));
 		else if(tex)
-			k = inst(k, Ofmul, 4, 0, d, t, grf(p, sub+12, Rscalar));
+			k = iginst(k, Ofmul, 4, 0, d, t, grf(p, sub+12, Rscalar));
 		else if(!gouraud)
-			k = inst(k, Ofmov, 4, 0, d, grf(p, sub+12, Rscalar), none);
+			k = iginst(k, Ofmov, 4, 0, d, grf(p, sub+12, Rscalar), none);
 	}
 	mlen = 8;
 	if(zout){
@@ -1650,17 +1674,17 @@ mkkernel(u32int *k, Call *c)
 		 *	add.sat(16) g42 g42 1960	1 below 0.00196, 0 above
 		 *	sel.ge(16) m10 g(s-2) g42	max: depth m10 m11
 		 */
-		k = inst(k, Ofmov, 4, 0, mrf(8), grf(40, 0, Rvec8), none);
-		k = inst(k, Ofmul, 4, 0, grf(42, 0, 0), grf(40, 0, Rvec8), imm);
+		k = iginst(k, Ofmov, 4, 0, mrf(8), grf(40, 0, Rvec8), none);
+		k = iginst(k, Ofmul, 4, 0, grf(42, 0, 0), grf(40, 0, Rvec8), imm);
 		k[-1] = fu(-1e6);
-		k = inst(k, Ofadd, 4, 0, grf(42, 0, 0), grf(42, 0, Rvec8), imm);
+		k = iginst(k, Ofadd, 4, 0, grf(42, 0, 0), grf(42, 0, Rvec8), imm);
 		k[-4] |= Sat;
 		k[-1] = fu(1960);
-		k = inst(k, Ofsel, 4, 0, mrf(10), grf(s-2, 0, Rvec8), grf(42, 0, Rvec8));
+		k = iginst(k, Ofsel, 4, 0, mrf(10), grf(s-2, 0, Rvec8), grf(42, 0, Rvec8));
 		k[-4] |= Cge;
 		mlen += 2;
 	}
-	k = ig.gen->rtwrite(k, mlen);
+	k = ig.gen->rtwrite(k, 4, mlen, 0);
 	for(ch = 0; ch < 8; ch++){	/* the EU prefetches past the end */
 		k[0] = Ofnop;
 		k[1] = k[2] = k[3] = 0;
@@ -1676,6 +1700,8 @@ static int	slotn[Nslot];
 static void
 drawbatch(Call *c, int n)
 {
+	if(c->m.nf == 0)
+		c->m.nf = Vfloats;
 	slotcall[ig.slot] = *c;
 	slotn[ig.slot] = n;
 	run(ig.gen->mkbatch(c, n));
@@ -1706,7 +1732,7 @@ hangdump(u32int a)
 		" gouraud %d zdiscard %d opaque %d zonly %d\n",
 		s, ig.slotseq[s], (a - (Gbase + s*Slotsz + 0x2000))/4, c->zga, n, c->op, c->mode, c->rtw, c->rth, c->rtpitch,
 		c->dr.min.x, c->dr.min.y, c->dr.max.x, c->dr.max.y,
-		c->m.tex, c->texfmt, c->m.t[0].tw, c->m.t[0].th, c->m.t[0].wrapu, c->how[0], c->prog,
+		c->ns, c->s[0].fmt, c->s[0].w, c->s[0].h, c->s[0].wrapu, c->s[0].how, c->prog,
 		c->m.zbits,
 		c->gouraud, c->zdiscard, c->opaque, c->zonly);
 	v = gpage(Gbase + s*Slotsz + 0x20000);
@@ -1715,16 +1741,16 @@ hangdump(u32int a)
 		lo[j] = 0x7FFFFFFF;
 		hi[j] = -0x7FFFFFFF;
 	}
-	for(i = 0; i < n && i < Maxv; i++)
-		for(j = 0; j < Vfloats; j++){
-			u = fu(v[i*Vfloats+j]);
+	for(i = 0; i < n && (i+1)*c->m.nf*4 <= Vmem; i++)
+		for(j = 0; j < c->m.nf; j++){
+			u = fu(v[i*c->m.nf+j]);
 			if((u>>23 & 0xFF) == 0xFF){
 				bad++;
 				continue;
 			}
 			if(j >= 4)
 				continue;
-			x = j < 2 ? v[i*Vfloats+j] : v[i*Vfloats+j]*1e6;
+			x = j < 2 ? v[i*c->m.nf+j] : v[i*c->m.nf+j]*1e6;
 			if(x < lo[j])
 				lo[j] = x;
 			if(x > hi[j])
@@ -1777,8 +1803,11 @@ dqflush(void)
 	c.m.o = dst->r.min;
 	c.m.t[0].tw = Dx(mask->r);
 	c.m.t[0].th = Dy(mask->r);
-	c.texfmt = L8;		/* sw is 0: the value, for all four */
-	c.texpitch = mask->width*sizeof(ulong);
+	c.ns = 1;
+	c.s[0].fmt = L8;	/* sw is 0: the value, for all four */
+	c.s[0].w = c.m.t[0].tw;
+	c.s[0].h = c.m.t[0].th;
+	c.s[0].pitch = mask->width*sizeof(ulong);
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);
 	c.rtpitch = dst->width*sizeof(ulong);
@@ -1789,9 +1818,9 @@ dqflush(void)
 	if(ig.init <= 0 || (hd = gethw(dst->data)) == nil || (hm = gethw(mask->data)) == nil
 	|| (c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min),
 		(ulong)(c.rth-1)*c.rtpitch + c.rtw*4)) == ~0
-	|| (c.texga = gaddr(&hm->tex, byteaddr(mask, mask->r.min),
-		(ulong)(c.m.t[0].th-1)*c.texpitch + c.m.t[0].tw)) == ~0
-	|| (c.texga & 3) != 0
+	|| (c.s[0].ga = gaddr(&hm->tex, byteaddr(mask, mask->r.min),
+		(ulong)(c.s[0].h-1)*c.s[0].pitch + c.s[0].w)) == ~0
+	|| (c.s[0].ga & 3) != 0
 	|| slotfree() < 0 || ig.init <= 0){
 		dqmemdraw(n);
 		return;
@@ -1858,17 +1887,58 @@ dqscreen(void)
 }
 
 /*
+ * What p->code needs, but for its sources' places: its shader, and
+ * what that takes. 0 if memdraw must draw it.
+ */
+static int
+setcode(Call *c, Memtriparam *p, Memimage **im, Memimage **tex)
+{
+	float s[Maxsrc][4];
+	ulong swap;
+	int i, sw[4];
+	Memimage *m;
+
+	swap = 0;
+	for(i = 0; i < c->ns; i++){
+		m = im[i];
+		if((c->s[i].fmt = texfmt(tex[i]->chan, sw)) < 0)
+			return gpuleft("src");
+		if(sw[0] != 0)
+			swap |= 1<<i;
+		/* past an edge, a surface without alpha answers alpha 1, not 0 */
+		if((c->s[i].how & (Gclampu|Gclampv)) != (Gclampu|Gclampv)
+		&& ((m->flags & Frepl) == 0 && (m->flags & Falpha) == 0
+			|| (m->flags & Frepl) != 0 && tex[i] == m && !rectinrect(Rect(-Far, -Far, Far, Far), m->clipr)))
+			return gpuleft("src");
+		if(tex[i] == m && !rectinrect(m->r, m->clipr))
+			return gpuleft("src");
+		s[i][0] = -m->r.min.x;
+		s[i][1] = -m->r.min.y;
+		s[i][2] = 1.0/Dx(m->r);
+		s[i][3] = 1.0/Dy(m->r);
+	}
+	if((c->kern = progkern(p->code, swap)) == nil)
+		return gpuleft("program");
+	for(i = 0; i < c->kern->s->nuni; i++)
+		c->push[i] = _progunival(p->code, c->kern->s, i, s, p->arg);
+	c->m.prog = 1;
+	c->m.npass = p->code->npass;
+	return 1;
+}
+
+/*
  * p's triangles into p->dst, clipped to r; the depth of dst pixel q
  * is at q+zoff in p->zbuf. 0 leaves the call to memdraw.
  */
 static int
 igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 {
-	Memimage *dst, *zb, *src, *im[3], *tex[3];	/* tex: im, or all its levels */
-	Memmips *mip[3];
-	Call c;
+	static Call c;
+	Memimage *dst, *zb, *src, *im[Maxsrc], *tex[Maxsrc];	/* tex: im, or all its levels */
+	Memmips *mip[Maxsrc];
+	Memprog *code;
 	Zcopy *z;
-	Hw *hd, *hs[3];
+	Hw *hd, *hs[Maxsrc];
 	float *g;
 	ulong ga;
 	int i, n, k, plain, nim;
@@ -1876,26 +1946,27 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	dst = p->dst;
 	zb = p->zbuf;
 	src = p->src;
+	code = p->code;
 	if(dq.n != 0)
 		dqflush();
-	if(p->code != nil)
-		return gpuleft("program");
 	if(p->op != S && p->op != SoverD)
 		return gpuleft("drawop");
-	if((src->flags|dst->flags)&Fbuf || zb != nil && !(zb->flags&Fbuf))
+	if(dst->flags & Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return gpuleft("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32 || !memapart(dst->data))
 		return gpuleft("dst");
 	im[0] = src;
 	mip[0] = p->mip;
-	nim = 1+p->nmore;
+	nim = code != nil ? code->nsrc : 1+p->nmore;
+	if(nim > Maxsrc || code != nil && code->npass > Maxpass)
+		return gpuleft("program");
 	for(i = 1; i < nim; i++){
 		im[i] = p->more[i-1].i;
 		mip[i] = p->more[i-1].mip;
 	}
 	for(i = 0; i < nim; i++)
-		if(im[i]->data == dst->data)
-			return gpuleft("dst");
+		if(im[i]->data == dst->data || im[i]->flags & Fbuf)
+			return gpuleft("src");
 	if(!rectclip(&r, p->r))
 		return 1;
 	memset(&c, 0, sizeof c);
@@ -1903,20 +1974,25 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.op = p->op;
 	c.mode = p->mode;
 	c.prog = p->prog;
+	c.ns = nim;
 	for(i = 0; i < nim; i++){
 		tex[i] = im[i];
 		if(mip[i] != nil){
 			tex[i] = mip[i]->i;
-			c.lod[i] = mip[i]->n;
+			c.s[i].lod = mip[i]->n;
 		}
+		c.s[i].how = i > 0 ? p->more[i-1].how : p->mode & (Gsmooth|Gclampu|Gclampv);
 	}
 
 	/* the source: a plain colour, or a texture the sampler can read (§5.3) */
-	plain = p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
-	c.how[0] = p->mode & (Gsmooth|Gclampu|Gclampv);
-	if(!settex(&c.m.t[0], src, p->sp, c.how[0], reach(p, 0, p->sp)))
+	plain = code == nil && p->prog == 0 && (src->flags & (Frepl|Fsimple)) == (Frepl|Fsimple);
+	if(code != nil){
+		if(!setcode(&c, p, im, tex))
+			return 0;
+	}else if(!settex(&c.m.t[0], src, p->sp, c.s[0].how, reach(p, 0, p->sp)))
 		return gpuleft("src");
-	if(plain){
+	else if(plain){
+		c.ns = 0;
 		/* a 1×1 colour the GPU does not draw on: no need to wait (memsync) */
 		if(zof(src->data) != nil)
 			memsync(src, src->r, Mread);
@@ -1924,17 +2000,14 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		if(c.m.srgba == 0 && p->op == SoverD)
 			return 1;	/* every fragment 0, discarded */
 	}else{
-		if((c.texfmt = texfmt(tex[0]->chan, c.sw)) < 0)
+		if((c.s[0].fmt = texfmt(tex[0]->chan, c.sw)) < 0)
 			return gpuleft("src");
-		if(Dx(src->r) > Maxside || Dy(src->r) > Maxside)
-			return gpuleft("size");
 		c.m.tex = 1;
-		c.texpitch = tex[0]->width*sizeof(ulong);
 	}
 	switch(p->prog){
 	case Pmul:
 		c.m.tex = 2;
-		if(!settex(&c.m.t[1], im[1], p->more[0].sp, p->more[0].how, reach(p, 1, p->more[0].sp)))
+		if(!settex(&c.m.t[1], im[1], p->more[0].sp, c.s[1].how, reach(p, 1, p->more[0].sp)))
 			return gpuleft("src");
 		break;
 	case Pyuv:
@@ -1959,22 +2032,23 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	}
 	/* past an edge, a surface without alpha answers alpha 1, not 0 */
-	if(!plain && p->prog != Pyuv && (p->op != S || dst->chan != XRGB32))
+	if(code == nil && !plain && p->prog != Pyuv && (p->op != S || dst->chan != XRGB32))
 		for(i = 0; i < nim; i++)
 			if(!(im[i]->flags&Falpha) && _memtripast(p, i))
 				return gpuleft("src");
-	c.ns = nim-1;
-	for(i = 1; i < nim; i++){
-		c.how[i] = p->more[i-1].how;
+	for(i = 1; i < nim && code == nil; i++)
 		if((im[i]->flags & Frepl) != 0 && p->prog == Pyuv
 		|| !rectinrect(im[i]->r, im[i]->clipr) && p->prog == Pyuv
-		|| (c.s[i-1].fmt = texfmt(tex[i]->chan, c.sw2)) < 0)
+		|| (c.s[i].fmt = texfmt(tex[i]->chan, c.sw2)) < 0)
 			return gpuleft("src");
+	for(i = 0; i < c.ns; i++){
 		if(Dx(im[i]->r) > Maxside || Dy(im[i]->r) > Maxside)
 			return gpuleft("size");
-		c.s[i-1].w = Dx(im[i]->r);
-		c.s[i-1].h = Dy(im[i]->r);
-		c.s[i-1].pitch = tex[i]->width*sizeof(ulong);
+		c.s[i].w = Dx(im[i]->r);
+		c.s[i].h = Dy(im[i]->r);
+		c.s[i].pitch = tex[i]->width*sizeof(ulong);
+		c.s[i].wrapu = (im[i]->flags & Frepl) != 0 && !(c.s[i].how & Gclampu);
+		c.s[i].wrapv = (im[i]->flags & Frepl) != 0 && !(c.s[i].how & Gclampv);
 	}
 
 	/* the target's origin: where the depth buffer lines up with dst */
@@ -2010,7 +2084,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	 * Zless|Zequal reject, and which costs about four times the fill
 	 * rate, so only where something is discarded.
 	 */
-	if(p->op == SoverD && z != nil && (p->mode & Zwrite)){
+	if(code == nil && p->op == SoverD && z != nil && (p->mode & Zwrite)){
 		if(p->prog == Pyuv)
 			n = discards(src, p->v, p->n, 1, 0xFF);	/* opaque but for c */
 		else
@@ -2040,7 +2114,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	c.gm[0] = hd->rt;
 	c.rtga = ga;
 	c.rtpitch = dst->width*sizeof(ulong);
-	for(i = 0; i < nim && c.m.tex; i++){
+	for(i = 0; i < c.ns; i++){
 		if((hs[i] = gethw(tex[i]->data)) == nil)
 			return 0;
 		ga = gaddr(&hs[i]->tex, byteaddr(tex[i], tex[i]->r.min),
@@ -2050,10 +2124,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		c.gm[2+i] = hs[i]->tex;
 		if(ga & 3)
 			return 0;	/* a surface starts on 4 bytes */
-		if(i == 0)
-			c.texga = ga;
-		else
-			c.s[i-1].ga = ga;
+		c.s[i].ga = ga;
 	}
 	if(z != nil){
 		c.zga = gaddr(&z->m, z->t, z->size);
@@ -2069,13 +2140,15 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 
 	/* the vertices, clipped where they leave the guard band */
-	if(ig.ngv < (p->n/3)*3*(Maxclip-2)){
-		g = malloc((p->n/3)*3*(Maxclip-2)*Vsize + 3*Maxclip*Vsize);
+	c.m.nf = code != nil ? 4 + 4*(code->npass > 0 ? code->npass : 1) : Vfloats;
+	i = (p->n/3)*3*(Maxclip-2)*c.m.nf;
+	if(ig.ngv < i){
+		g = malloc((i + 4*Maxclip*c.m.nf)*sizeof(float));
 		if(g == nil)
 			return 0;
 		free(ig.gv);
 		ig.gv = g;
-		ig.ngv = (p->n/3)*3*(Maxclip-2);
+		ig.ngv = i;
 	}
 	c.gouraud = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
@@ -2085,7 +2158,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 		}
 	c.m.flat = !c.gouraud;
 	/* an opaque source and opaque c: no blending, no read of dst */
-	c.opaque = plain && (c.m.srgba & 0xFF) == 0xFF || p->prog == Pyuv;
+	c.opaque = code == nil && plain && (c.m.srgba & 0xFF) == 0xFF || p->prog == Pyuv;
 	for(i = 0; c.opaque && i < p->n; i++)
 		if((p->v[i].c & 0xFF) != 0xFF)
 			c.opaque = 0;
@@ -2104,16 +2177,17 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	n = 0;
 	for(i = 0; i+3 <= p->n; i += 3)
-		n += tri(&c.m, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil, p->mode, ig.gv + n*Vfloats);
+		n += tri(&c.m, &p->v[i], p->uv2 != nil ? &p->uv2[i] : nil,
+			code != nil ? p->pass + i*4*code->npass : nil, p->mode, ig.gv + n*c.m.nf);
 
 	for(i = 0; i < n; i += k){
 		k = n - i;
-		if(k > Maxv)
-			k = Maxv;
+		if(k > Vmem/(4*c.m.nf))
+			k = Vmem/(4*c.m.nf)/3*3;
 		if(slotfree() < 0 || ig.init <= 0)	/* off, or reset by a wait above */
 			break;
 		ig.gen->setstate(&c);
-		memmove(gpage(Vbuf), ig.gv + i*Vfloats, k*Vsize);
+		memmove(gpage(Vbuf), ig.gv + i*c.m.nf, k*c.m.nf*sizeof(float));
 		drawbatch(&c, k);
 	}
 	for(k = 0; k < nelem(c.gm); k++)
@@ -2121,7 +2195,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(i > 0){
 		hd->seq = ig.seq;
 		hd->disc = 0;
-		for(k = 0; k < nim && c.m.tex; k++)
+		for(k = 0; k < c.ns; k++)
 			hs[k]->seq = ig.seq;
 		if(z != nil)
 			((Hw*)zb->data->hw)->seq = ig.seq;
@@ -2177,8 +2251,6 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	c.disjoint = 1;
 	c.opaque = 1;
 	c.op = S;
-	c.how[0] = Gclampu|Gclampv | (par->flags & Ysmooth ? Gsmooth : 0);
-	c.how[1] = Gclampu|Gclampv;	/* the table */
 	c.m.o = dst->r.min;
 	c.rtw = Dx(dst->r);
 	c.rth = Dy(dst->r);
@@ -2206,21 +2278,14 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 		if(ga == ~0 || (ga & 3) != 0)
 			return 0;
 		c.gm[1+i] = h[i]->tex;
-		if(i == 0){
-			c.m.tex = 1;
-			c.m.t[0].tw = w;
-			c.m.t[0].th = k;
-			c.texfmt = L8;
-			c.texga = ga;
-			c.texpitch = im[i]->width*sizeof(ulong);
-		}else{
-			c.s[i-1].ga = ga;
-			c.s[i-1].fmt = L8;
-			c.s[i-1].w = w;
-			c.s[i-1].h = k;
-			c.s[i-1].pitch = im[i]->width*sizeof(ulong);
-		}
+		c.s[i].ga = ga;
+		c.s[i].fmt = L8;
+		c.s[i].w = w;
+		c.s[i].h = k;
+		c.s[i].pitch = im[i]->width*sizeof(ulong);
+		c.s[i].how = Gclampu|Gclampv | (par->flags & Ysmooth ? Gsmooth : 0);
 	}
+	c.m.tex = 1;
 
 	m = _memyuvmatrix(par->flags);
 	for(i = 0; i < 3; i++)
@@ -2240,18 +2305,19 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 		free(t);
 		return 0;
 	}
-	c.ns = 3;
-	c.s[2].ga = Vbuf + Tab;
-	c.s[2].fmt = R32G32F;
-	c.s[2].w = w;
-	c.s[2].h = 2;
-	c.s[2].pitch = w*2*sizeof(float);
+	c.ns = 4;
+	c.s[3].ga = Vbuf + Tab;
+	c.s[3].fmt = R32G32F;
+	c.s[3].w = w;
+	c.s[3].h = 2;
+	c.s[3].pitch = w*2*sizeof(float);
+	c.s[3].how = Gclampu|Gclampv;
 	ig.gen->setstate(&c);
 	tab = gpage(Vbuf + Tab);
 	_memyuvtaps(par, 0, r.min.x, nx, t, t+nx);
-	yuvtable(tab, t, t+nx, nx, c.m.t[0].tw, c.s[0].w);
+	yuvtable(tab, t, t+nx, nx, c.s[0].w, c.s[1].w);
 	_memyuvtaps(par, 1, r.min.y, ny, t, t+ny);
-	yuvtable(tab + 2*w, t, t+ny, ny, c.m.t[0].th, c.s[0].h);
+	yuvtable(tab + 2*w, t, t+ny, ny, c.s[0].h, c.s[1].h);
 	free(t);
 
 	g = gpage(Vbuf);
@@ -2327,13 +2393,13 @@ igfxzclear(Zcopy *z, u32int v)
 	for(i = 0; i < 4; i++)
 		col[i] = 255;
 	zero[0] = zero[1] = 0;
-	if(ig.ngv < 6){
-		g = malloc(6*Vsize);
+	if(ig.ngv < 6*Vfloats){
+		g = malloc(6*Vfloats*sizeof(float));
 		if(g == nil)
 			return 0;
 		free(ig.gv);
 		ig.gv = g;
-		ig.ngv = 6;
+		ig.ngv = 6*Vfloats;
 	}
 	for(i = 0; i < 6; i++){
 		/* the corners 0 1 2, 2 1 3 */
@@ -2345,7 +2411,7 @@ igfxzclear(Zcopy *z, u32int v)
 	if(slotfree() < 0 || ig.init <= 0)
 		return 0;
 	ig.gen->setstate(&c);
-	memmove(gpage(Vbuf), ig.gv, 6*Vsize);
+	memmove(gpage(Vbuf), ig.gv, 6*Vfloats*sizeof(float));
 	drawbatch(&c, 6);
 	gstamp(z->m);
 	z->state = Zgpu;

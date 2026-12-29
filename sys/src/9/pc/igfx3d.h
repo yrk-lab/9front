@@ -47,11 +47,15 @@ enum {
 	Scratch	= 0x40,		/* its eight bytes for writes nothing reads */
 	Tstamp	= 0x400,	/* the status page's timestamps, start and end, 16 bytes a slot */
 
-	Skern	= 0x400,	/* the pixel shader, from State, 64-aligned */
+	Spush	= 0x800,	/* what a program's shader takes from registers set before, from State */
+	Skern	= 0xC00,	/* the pixel shader, 64-aligned; it has the rest up to the vertices */
+	Kernsz	= 0x10000-Skern,
+	Maxpush	= 256,		/* words */
+	Maxsrc	= 16,		/* a call's textures, as many as there are samplers */
+	Maxpass	= 15,		/* a program's passed-on values, in fours */
 
-	Vfloats	= 12,		/* x y z w, r g b a, u v, the second u v */
-	Vsize	= Vfloats*4,
-	Maxv	= (Slotsz-0x20000)/Vsize/3*3,
+	Vfloats	= 12,		/* x y z w, r g b a, u v, the second u v; or Map.nf */
+	Vmem	= Slotsz-0x20000,
 	Maxside	= 8192,		/* a surface's width or height */
 	/*
 	 * Gen6 rasterizes wrongly past about 10000 pixels from the
@@ -130,6 +134,8 @@ typedef struct Op Op;
 typedef struct Mtex Mtex;
 typedef struct Map Map;
 typedef struct Call Call;
+typedef struct Csrc Csrc;
+typedef struct Kern Kern;
 
 /* the pixel shader's instructions, as Gen6 and Gen9 number them (igfx6.c) */
 enum {
@@ -139,9 +145,19 @@ enum {
 	Ofsel	= 0x02,
 	Sat	= 1<<31,	/* dw0: saturate the result to [0, 1] */
 	Cge	= 4<<24,	/* dw0: conditional modifier ge; sel.ge is max */
+	Cl	= 5<<24,	/* l; sel.l is min */
+	Pflag	= 1<<16,	/* dw0: only where the flag is set, */
+	Pinv	= 1<<20,	/* or is not */
+	Align16	= 1<<8,	/* dw0: vectors of four, their parts in any order */
 	Ofsend	= 0x31,
 	Ofsendc	= 0x32,	/* waits for the threads before it on the same pixels */
 	Ofpln	= 0x5a,
+	Ofnot	= 0x04,
+	Ofand	= 0x05,
+	Ofcmp	= 0x10,	/* the conditional modifier's outcome, to the flag */
+	Ofmath	= 0x38,	/* which function, where that would be */
+	Offrc	= 0x43,
+	Ofrndd	= 0x45,
 	Ofnop	= 0x7e,
 
 	Farf	= 0,
@@ -150,12 +166,14 @@ enum {
 	Fimm	= 3,
 	Fnone	= 4,	/* an unused src1: encoded as ARF, type 0 */
 
+	Tud	= 0,
 	Td	= 1,
 	Tuw	= 2,
 	Tf	= 7,
 
 	Rscalar	= 0,		/* <0;1,0> */
 	Rvec8	= 0x8D,		/* <8;8,1> */
+	Rtwice	= 0x44,		/* <2;2,0>: every other one, twice */
 
 	Sfsampler	= 2,
 	Sfrender	= 5,
@@ -163,7 +181,7 @@ enum {
 
 struct Op
 {
-	int	file, type, nr, sub, region;
+	int	file, type, nr, sub, region, neg;
 };
 
 /* a source's place in the texture unit */
@@ -187,34 +205,59 @@ struct Map
 	double	zs, zb;		/* depth as z·zs + zb (emit) */
 	ulong	srgba;		/* a plain colour, when !tex */
 	Rectangle	clip;	/* r and Margin round it, from o */
+	int	prog;		/* a program's pixel part draws it */
+	int	npass;		/* its passed-on values, in fours */
+	int	nf;		/* floats in a vertex */
+};
+
+/* a texture, as the sampler of the same number reads it */
+struct Csrc
+{
+	ulong	ga;
+	int	fmt, w, h, pitch;
+	int	how;		/* Gsmooth, Gclampu, Gclampv */
+	int	wrapu, wrapv;
+	int	lod;		/* its levels past the first (Gmip) */
+};
+
+/* the shader of a program's pixel part (igfxprog.c) */
+struct Kern
+{
+	u32int	*w;	/* the words of the instructions it is of */
+	int	nw;
+	int	npass, nsrc, narg, nkonst;
+	ulong	swap;	/* the sources whose bytes come the other way round, by bits */
+	Progscalar	*s;
+	u32int	*k;
+	int	n;	/* words of k */
+	int	wide;	/* takes 16 pixels, not 8 */
+	int	kil;
+	int	setup;	/* the register the vertices' values start at */
+	ulong	used;
 };
 
 struct Call
 {
 	Map	m;
-	ulong	rtga, texga, zga;
+	ulong	rtga, zga;
 	int	rtpitch, rtw, rth;
-	int	texfmt, texpitch;
 	int	sw[4];
 	int	gouraud;
 	int	op;
 	ulong	mode;
-	int	how[3];		/* each texture's Gsmooth, Gclampu, Gclampv */
-	int	lod[3];		/* and its levels past the first (Gmip) */
 	int	zdiscard;	/* the discard rule in the shader, as depth */
 	int	opaque;		/* every fragment's alpha 1: SoverD is S */
 	Zcopy	*z;
-	Gmap	*gm[5];	/* the mappings it uses */
+	Gmap	*gm[2+Maxsrc];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth alone: no colour target (igfxzclear) */
 	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
-	int	yuv;	/* a 'V': the texture is y, and s are u, v and the table */
-	int	prog;	/* a program's: the texture is its first source, s the others */
 	int	ns;
-	struct {
-		ulong	ga;
-		int	fmt, w, h, pitch;
-	} s[3];
+	Csrc	s[Maxsrc];
+	int	yuv;	/* a 'V': s are y, u, v and the table */
+	int	prog;	/* a built-in program's */
+	Kern	*kern;	/* a program's, and what it takes: */
+	u32int	push[Maxpush];
 	int	sw2[4];		/* sw of Pmul's second source */
 	double	mat[3][4];	/* what each channel takes of y, u, v and 1, for 0..1 */
 	double	su, sv;		/* Pyuv: u, v of the planes u and v by those of y */
@@ -233,8 +276,8 @@ struct Igen
 	int	(*reset)(void);
 	void	(*submit)(u32int*);	/* the slot's batch, then a flush that stores ig.seq */
 	u32int*	(*inst)(u32int*, int, int, int, Op, Op, Op);
-	u32int*	(*sample)(u32int*, int, int, int);
-	u32int*	(*rtwrite)(u32int*, int);
+	u32int*	(*sample)(u32int*, int, int, int, int);
+	u32int*	(*rtwrite)(u32int*, int, int, int);
 	void	(*setstate)(Call*);
 	int	(*mkbatch)(Call*, int);
 };
@@ -275,8 +318,20 @@ extern struct Igfx ig;
 
 /* igfxtri.c */
 u32int	fu(float);
+Op	igop(int, int, int, int);
+u32int*	iginst(u32int*, int, int, int, Op, Op, Op);
+u32int*	pln(u32int*, int, Op, int, int, int);
+
+#define	grf(nr, sub, region)	igop(Fgrf, nr, sub, region)
+#define	mrf(nr)	igop(Fmrf, nr, 0, 0)
+#define	none	igop(Fnone, 0, 0, 0)
+#define	imm	igop(Fimm, 0, 0, 0)	/* a float; dw3 set after */
+
 void	mkkernel(u32int*, Call*);
 void	mkyuvkernel(u32int*, double[3][4]);
 int	gpuidle(void);
+
+/* igfxprog.c */
+Kern*	progkern(Memprog*, ulong);
 
 extern Igen igfx6, igfx9;

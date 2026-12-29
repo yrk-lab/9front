@@ -1152,21 +1152,6 @@ cliphalf(Pt2 *in, int n, Pt2 *out, int axis, double lim, int keepless)
 	return m;
 }
 
-/* n values between those of three vertices, k apart; -1 if one is not finite */
-static int
-between(float *d, float *s, int k, double *w, int n)
-{
-	int i, j;
-
-	for(i=0; i<3; i++)
-		for(j=0; j<n; j++)
-			if((((u32int*)s)[i*k+j]>>23 & 0xFF) == 0xFF)
-				return -1;
-	for(j=0; j<n; j++)
-		d[j] = s[j]*w[0] + s[k+j]*w[1] + s[2*k+j]*w[2];
-	return 0;
-}
-
 /* one triangle, and what its vertices pass on, into g; returns the number of vertices */
 static int
 tri(Map *m, Vertex *v, u32int *pass, ulong mode, float *g)
@@ -1261,7 +1246,7 @@ tri(Map *m, Vertex *v, u32int *pass, ulong mode, float *g)
 			for(i=0; i<3; i++)
 				lam[i] *= q[i]/lq;
 			place(m, g+(3*n+j)*m->nf, a[j].x, a[j].y, lz, lq);
-			if(between(g+(3*n+j)*m->nf+4, (float*)pass, 4*m->npass, lam, 4*m->npass) < 0)
+			if(_progbetween((u32int*)g+(3*n+j)*m->nf+4, pass, 4*m->npass, lam) < 0)
 				return 0;	/* what it draws is not said (§10.4) */
 			continue;
 		}

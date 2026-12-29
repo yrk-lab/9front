@@ -28,6 +28,7 @@ OFILES=\
 	prog.$O\
 	$PROGOPS.$O\
 	progrun.$O\
+	progscalar.$O\
 	read.$O\
 	string.$O\
 	sync.$O\
@@ -47,4 +48,4 @@ alloc.$O draw.$O: /sys/include/pool.h
 tri.$O wide.$O: tri.h
 tri.$O: flt.h prog.h
 flt.$O progflt.$O progsoft.$O progrun.$O: flt.h
-prog.$O progflt.$O progsoft.$O progrun.$O: prog.h
+prog.$O progflt.$O progsoft.$O progrun.$O progscalar.$O: prog.h
