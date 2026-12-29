@@ -1344,9 +1344,9 @@ sizedface(Prog *p, int size)
 	return fitted(p->face, size, size);
 }
 
-/* p's face in the middle of r and as large, faded if it is still to come */
+/* p's face in the middle of r and as large, through mask */
 void
-drawface(Image *dst, Prog *p, Rectangle r)
+drawface(Image *dst, Prog *p, Rectangle r, Image *mask)
 {
 	Image *i;
 	Point q;
@@ -1361,14 +1361,14 @@ drawface(Image *dst, Prog *p, Rectangle r)
 	if(i == nil)
 		return;
 	q = Pt((Dx(r)-Dx(i->r))/2, (Dy(r)-Dy(i->r))/2);
-	draw(dst, rectaddpt(i->r, addpt(r.min, q)), i, p->soon? faded: nil, ZP);
+	draw(dst, rectaddpt(i->r, addpt(r.min, q)), i, mask, ZP);
 	if(i != p->icon)
 		freeimage(i);
 }
 
 /*
  * A soft shadow on dst of p's face at r, a little below it.  There is
- * none under the face itself, which may be faded and let it through,
+ * none under the face itself, which may let it through,
  * nor in the letters of a generated one, to keep them clear.
  */
 void
@@ -1419,7 +1419,7 @@ iconpicture(Prog *p, int dx, int dy)
 	if(icon == nil)
 		return nil;
 	draw(icon, r, colour(DBack), nil, ZP);
-	drawface(icon, p, r);
+	drawface(icon, p, r, nil);
 
 	/* the middle of it, in the shape of the box */
 	w = facesize*2/Overscale;
@@ -1446,7 +1446,7 @@ iconpicture(Prog *p, int dx, int dy)
 	r.min = Pt((dx-w)/2, (dy-w)/2);
 	r.max = addpt(r.min, Pt(w, w));
 	dropshadow(back, p, r);
-	drawface(back, p, r);
+	drawface(back, p, r, nil);
 	return back;
 }
 
@@ -1493,7 +1493,7 @@ drawprog(Prog *p)
 	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
 	r.min.y = p->r.min.y + 2*pad;
 	r.max = addpt(r.min, Pt(facesize, facesize));
-	drawface(screen, p, r);
+	drawface(screen, p, r, p->soon? faded: nil);
 	y = r.max.y + pad;
 	centre(screen, p->r, y, font, colour(DText), p->name);
 
