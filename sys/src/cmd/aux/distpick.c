@@ -980,17 +980,34 @@ isgraphical(char *cmd)
 	return yes;
 }
 
+/* the file with its face for this theme, or an empty name */
+char*
+facefile(Prog *p)
+{
+	char *file;
+
+	file = smprint(Index "/%s/face.%s", p->name, isdark()? "dark": "light");
+	if(access(file, AREAD) == 0)
+		return file;
+	free(file);
+	file = smprint(Index "/%s/face", p->name);
+	if(access(file, AREAD) < 0)
+		*file = 0;
+	return file;
+}
+
 /*
  * Run it in a new window.  A program that draws has the window
  * to itself, unless it fails: then there is a shell under what
  * it said.  For any other there is a shell to type its arguments in.
  * The window scrolls, or a program that says much would wait for
- * its text to be read.
+ * its text to be read.  Riva shows the icon that the window is
+ * given; rio knows of none and refuses.
  */
 void
 runprog(Prog *p)
 {
-	char all[1024], *cmd, *home;
+	char all[1024], *cmd, *home, *face;
 	int fd;
 
 	cmd = commands(p, all, sizeof all);
@@ -1004,11 +1021,16 @@ runprog(Prog *p)
 		return;
 	}
 	home = getenv("home");
+	face = facefile(p);
 	if(isgraphical(cmd))
-		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; %s || exec rc -i", home, cmd, cmd);
+		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; "
+			"echo icon %s >/dev/wctl >[2]/dev/null; %s || exec rc -i",
+			home, cmd, face, cmd);
 	else
-		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; echo %s: %q; exec rc -i",
-			home, cmd, cmd, p->about);
+		fprint(fd, "new -scroll -cd %s echo -n %s >/dev/label; "
+			"echo icon %s >/dev/wctl >[2]/dev/null; echo %s: %q; exec rc -i",
+			home, cmd, face, cmd, p->about);
+	free(face);
 	free(home);
 	free(cmd);
 	close(fd);
