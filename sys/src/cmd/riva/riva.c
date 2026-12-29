@@ -1479,6 +1479,7 @@ enum
 static int	sizeat(Window*, Point, Rectangle*, int*);
 static Rectangle	cascade(Rectangle);
 static Rectangle	freearea(Window*, Point);
+static Rectangle	spaced(Rectangle, Window*);
 static int	sweepclick;	/* Resize's sweep ended in a click, */
 static Point	sweepat;	/* there */
 
@@ -2249,7 +2250,7 @@ sizeat(Window *w, Point p, Rectangle *r, int *d)
 		*r = cascade(v->screenr);
 		return Pwin;
 	}
-	*r = freearea(w, p);
+	*r = spaced(freearea(w, p), w);
 	/* a gap too narrow for a window */
 	return goodrect(*r)? Pback : Pnone;
 }
@@ -2332,6 +2333,82 @@ freearea(Window *w, Point p)
 			}
 		}
 	return best;
+}
+
+enum { Maxgap = 64 };	/* a space wider is not a spacing kept */
+
+/* the gap most often seen, the narrower of a tie; -1 if none */
+static int
+commongap(int *n)
+{
+	int g, best;
+
+	best = -1;
+	for(g=0; g<=Maxgap; g++)
+		if(n[g] > (best < 0? 0 : n[best]))
+			best = g;
+	return best;
+}
+
+/*
+ * r, free, kept as far from the windows round it and from the
+ * desktop's edges as the windows of the desktop keep from each other
+ * and from those edges, most often, 0 if they touch; where only one
+ * of the two is seen it does for both.  r as it is if neither is or
+ * there is too little room
+ */
+static Rectangle
+spaced(Rectangle r, Window *w)
+{
+	static int between[Maxgap+1], edge[Maxgap+1];
+	Rectangle a, b, s;
+	Window *u, *v;
+	int i, j, g, e;
+
+	memset(between, 0, sizeof between);
+	memset(edge, 0, sizeof edge);
+	for(i=0; i<nwindow; i++){
+		u = window[i];
+		if(u == w || u->deleted || !onmon(u) || u->desk != curdesk || Dx(u->screenr) <= 0)
+			continue;
+		a = u->screenr;
+		/* from the desktop's edges */
+		g = a.min.x - deskr.min.x; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = deskr.max.x - a.max.x; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = a.min.y - deskr.min.y; if(g >= 0 && g <= Maxgap) edge[g]++;
+		g = deskr.max.y - a.max.y; if(g >= 0 && g <= Maxgap) edge[g]++;
+		/* from the window facing it, beside or below */
+		for(j=0; j<nwindow; j++){
+			v = window[j];
+			if(v == u || v == w || v->deleted || !onmon(v) || v->desk != curdesk || Dx(v->screenr) <= 0)
+				continue;
+			b = v->screenr;
+			if(a.min.y < b.max.y && b.min.y < a.max.y){
+				g = b.min.x - a.max.x;
+				if(g >= 0 && g <= Maxgap)
+					between[g]++;
+			}
+			if(a.min.x < b.max.x && b.min.x < a.max.x){
+				g = b.min.y - a.max.y;
+				if(g >= 0 && g <= Maxgap)
+					between[g]++;
+			}
+		}
+	}
+	g = commongap(between);
+	e = commongap(edge);
+	if(g < 0)
+		g = e;
+	if(e < 0)
+		e = g;
+	if(g < 0)
+		return r;
+	s = r;
+	s.min.x += r.min.x == deskr.min.x? e : g;
+	s.max.x -= r.max.x == deskr.max.x? e : g;
+	s.min.y += r.min.y == deskr.min.y? e : g;
+	s.max.y -= r.max.y == deskr.max.y? e : g;
+	return goodrect(s)? s : r;
 }
 
 /* w sized by a click at p, as sizeat says */
