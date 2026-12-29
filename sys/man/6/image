@@ -92,10 +92,21 @@ for color-mapped,
 for greyscale,
 .B x
 for ``don't care'',
+.B z
+for depth,
+.B s
+for a stencil,
 and
 .B u
 for bytes that are not colors)
-followed by a number of bits per pixel.
+followed by a digit, the number of bits per pixel.
+A channel of depth can be wider than 8 bits:
+.B A
+is 16 bits,
+.B B
+24 and
+.B C
+32.
 The sum of the channel bits per pixel is the
 depth of the image, which must be either 
 a divisor or a multiple of eight.
@@ -104,9 +115,15 @@ one of any channel but
 .BR x .
 An image must have either a greyscale channel; a color mapped channel;
 or red, green, and blue channels.
-The exception is
+The exceptions are
 .BR u8 ,
-a buffer of plain bytes, which has no other channel.
+a buffer of plain bytes, which has no other channel,
+and depth buffers:
+.BR zA ,
+.BR zBx8 ,
+.B zC
+and
+.BR zBs8 .
 If the alpha channel is present, it must be at least as deep as any other channel.
 .PP
 The channel string defines the format of the pixels in the file,

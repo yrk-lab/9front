@@ -206,6 +206,7 @@ struct Memtriparam
 	Vertex	*v;
 	int	n;
 	ulong	mode;	/* and how src is read */
+	Stencil	*stencil;	/* with Gstencil, which zbuf then has */
 	int	op;
 	Rectangle	r;	/* the area being drawn */
 	Memmips	*mip;	/* src's, as Memtrisrc.mip */

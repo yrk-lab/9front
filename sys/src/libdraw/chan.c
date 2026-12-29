@@ -2,7 +2,20 @@
 #include <libc.h>
 #include <draw.h>
 
-static char channames[] = "rgbkamxzu";
+static char channames[] = "rgbkamxzus";
+static char digits[] = "0123456789ABCDEF";
+
+/* the bits of c's last channel; 0 for a width that means nothing */
+int
+chanbits(ulong c)
+{
+	int n;
+
+	n = NBITS(c);
+	if(n <= 8)
+		return n;
+	return n >= __WC(2) && n <= __WC(4) ? 8*(n&7) : 0;
+}
 
 /* the types a descriptor uses, as a bit mask; 0 if it is malformed */
 static int
@@ -11,18 +24,22 @@ chantypes(ulong c)
 	int t;
 
 	for(t=0; c; c>>=8){
-		if(TYPE(c) >= NChan || NBITS(c) > 8 || NBITS(c) <= 0)
+		if(TYPE(c) >= NChan || chanbits(c) == 0)
+			return 0;
+		if(chanbits(c) > 8 && TYPE(c) != CDepth)
 			return 0;
 		t |= 1<<TYPE(c);
 	}
 	return t;
 }
 
-/* colour, depth and plain bytes do not mix; x may pad any */
+/* colour, depth and plain bytes do not mix; x may pad any, and a stencil goes with depth */
 static int
 chanmixed(int t)
 {
 	t &= ~(1<<CIgnore);
+	if((t>>CStencil & 1) && !(t>>CDepth & 1))
+		return 1;
 	return ((t & ((1<<CDepth)-1)) != 0) + (t>>CDepth & 1) + (t>>CBuf & 1) > 1;
 }
 
@@ -35,7 +52,7 @@ chandepth(ulong c)
 	if(t == 0 || chanmixed(t))
 		return 0;
 	for(n=0; c; c>>=8)
-		n += NBITS(c);
+		n += chanbits(c);
 	if(n==0 || (n>8 && n%8) || (n<8 && 8%n))
 		return 0;
 	return n;
@@ -66,7 +83,7 @@ chantostr(char *buf, ulong cc)
 	p = buf;
 	for(c=rc; c; c>>=8) {
 		*p++ = channames[TYPE(c)];
-		*p++ = '0'+NBITS(c);
+		*p++ = digits[NBITS(c)];
 	}
 	*p = 0;
 
@@ -97,19 +114,19 @@ strtochan(char *s)
 		if((q = strchr(channames, p[0])) == nil) 
 			return 0;
 		t = q-channames;
-		if(t != CIgnore && t < CDepth && usedt & (1<<t))
+		if(t != CIgnore && usedt & (1<<t))
 			return 0;
-		if(p[1] < '0' || p[1] > '9')
+		if(p[1] == 0 || (q = strchr(digits, p[1])) == nil)
 			return 0;
-		n = p[1]-'0';
-		d += n;
+		n = q-digits;
+		d += chanbits(n);
 		c = (c<<8) | __DC(t, n);
 		p += 2;
 		usedt |= 1<<t;
 	}
 	if(d==0 || (d>8 && d%8) || (d<8 && 8%d))
 		return 0;
-	if(chanmixed(chantypes(c)))
+	if(chandepth(c) == 0)
 		return 0;
 	return c;
 }

@@ -128,6 +128,8 @@ struct Tri
 	Memimage	*zb;
 	Point	zoff;	/* the depth of dst pixel p is at p+zoff */
 	u32int	mode;
+	Stencil	*stencil;	/* or nil */
+	int	front;	/* the side of it that shows */
 	int	op;
 	int	dfmt;
 	int	prog;
@@ -206,6 +208,8 @@ struct Spanbuf
 	uvlong	nv[Chunk];
 	uvlong	dd[Chunk];
 	uchar	ok[Chunk];
+	uchar	pass[Chunk];	/* ok, but for a pixel that only changes its stencil */
+	uchar	stencil[Chunk];	/* what each becomes, if it isn't discarded */
 	Lin	pix[2][3];	/* Rs, Rt and Rd along this row, and along its block's other */
 	/* for W pixels of a client's program */
 	vlong	val[3][W];	/* the same */
@@ -364,6 +368,7 @@ pixfmt(Memimage *i)
 	case Z16:
 	case Z24X8:
 	case ZAUTO:
+	case Z24S8:
 		return Fdepth;
 	}
 	return Fgen;
@@ -438,7 +443,48 @@ putrgba(Memimage *i, Point p, u32int v)
 static int
 depthbits(Memimage *i)
 {
-	return i->chan == Z24X8 ? 24 : i->depth;
+	return i->chan == Z24X8 || i->chan == Z24S8 ? 24 : i->depth;
+}
+
+/* the stencil v after op, in the bits that may change */
+static int
+stencilop(Stencil *s, int op, int v)
+{
+	int r;
+
+	switch(op){
+	default:
+		return v;
+	case Stzero:
+		r = 0;
+		break;
+	case Streplace:
+		r = s->ref;
+		break;
+	case Stinc:
+		r = v == 0xFF ? v : v+1;
+		break;
+	case Stdec:
+		r = v == 0 ? v : v-1;
+		break;
+	case Stincwrap:
+		r = v+1;
+		break;
+	case Stdecwrap:
+		r = v-1;
+		break;
+	case Stinvert:
+		r = ~v;
+		break;
+	}
+	return v ^ (v^r) & s->wmask;
+}
+
+/* whether a stands to b as func, a set of relations, says: 1 <, 2 =, 4 > */
+static int
+stands(int func, u32int a, u32int b)
+{
+	return func >> (a < b ? 0 : a == b ? 1 : 2) & 1;
 }
 
 static u32int
@@ -1471,6 +1517,54 @@ setpix(Tri *t, vlong x, vlong y)
 }
 
 /*
+ * The stencil's test and the depth test of the n pixels at zp, whose
+ * depths are zf. ok: those that need a colour, as a discarded one leaves
+ * its stencil alone too. How many are ok.
+ */
+static int
+stenciltest(Tri *t, u32int *zf, uchar *zp, int n)
+{
+	Stencil *s;
+	u32int zv;
+	int i, v, r, func, fail, zfail, pass, nok;
+	uchar *ok;
+
+	s = t->stencil;
+	if(t->front){
+		func = s->front.func;
+		fail = s->front.fail;
+		zfail = s->front.zfail;
+		pass = s->front.pass;
+	}else{
+		func = s->back.func;
+		fail = s->back.fail;
+		zfail = s->back.zfail;
+		pass = s->back.pass;
+	}
+	ok = t->buf->ok;
+	nok = 0;
+	for(i=0; i<n; i++){
+		zf[i] &= ~0xFF;
+		zv = getle(zp+4*i);
+		v = zv & 0xFF;
+		zv &= ~0xFF;
+		t->buf->pass[i] = 0;
+		if(!stands(func, s->ref & s->rmask, v & s->rmask))
+			r = stencilop(s, fail, v);
+		else if(!stands(t->mode & Zfuncmask, zf[i], zv))
+			r = stencilop(s, zfail, v);
+		else{
+			r = stencilop(s, pass, v);
+			t->buf->pass[i] = 1;
+		}
+		t->buf->stencil[i] = r;
+		ok[i] = t->buf->pass[i] || r != v;
+		nok += ok[i];
+	}
+	return nok;
+}
+
+/*
  * The pixels [x, xe) of row y, all covered, in chunks: the depth
  * test, the colours, the samples and the writes each in a loop of
  * their own, so each loop is short and its state stays in registers.
@@ -1483,7 +1577,7 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 	Step *st;
 	u32int *zf, *frag, *f1, *f2, (*ch)[Chunk];
 	uchar *ok, *dp, *zp;
-	u32int zv, zmask, s, c, f, fc, fill;
+	u32int zv, zmask, zkeep, s, c, f, fc, fill;
 	int i, n, op, zfunc, zwrite, zw, z16, gouraud, tex, frags, dfmt, npass;
 
 	zf = t->buf->zf;
@@ -1498,12 +1592,13 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 	if(dfmt != Fgen)
 		dp = byteaddr(t->dst, Pt(x, y));
 	zp = nil;
-	zmask = 0;
+	zmask = zkeep = 0;
 	z16 = 0;
 	if(t->zb != nil){
 		zp = byteaddr(t->zb, Pt(x+t->zoff.x, y+t->zoff.y));
 		z16 = t->zb->depth == 16;
-		zmask = t->zb->chan == Z24X8 ? ~0xFF : ~0;
+		zmask = depthbits(t->zb) == 24 ? ~0xFF : ~0;
+		zkeep = t->zb->chan == Z24S8 ? 0xFF : 0;
 		run(&z, &t->r[Rz]);
 	}
 	zfunc = t->mode&Zfuncmask;
@@ -1575,6 +1670,9 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 				ok[i] = zfunc >> (zf[i] < zv ? 0 : zf[i] == zv ? 1 : 2) & 1;
 				npass += ok[i];
 			}
+		}else if(t->stencil != nil){
+			runs(&z, zf, n);
+			npass = stenciltest(t, zf, zp, n);
 		}else{
 			runs(&z, zf, n);
 			npass = 0;
@@ -1635,6 +1733,12 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 			/* discard (Q18): 0 under SoverD changes neither colour nor depth */
 			if(f == 0 && op == SoverD && t->regs == nil)
 				continue;
+			if(t->stencil != nil){
+				zv = getle(zp+4*i) & ~0xFF;
+				putle(zp+4*i, zv | t->buf->stencil[i]);
+				if(!t->buf->pass[i])
+					continue;
+			}
 			if(dp != nil){
 				if(op == SoverD){
 					if((f&0xFF) != 0xFF)
@@ -1651,7 +1755,9 @@ span(Tri *t, vlong y, vlong x, vlong xe)
 				if(z16){
 					zp[2*i] = zf[i];
 					zp[2*i+1] = zf[i]>>8;
-				}else
+				}else if(zkeep != 0)
+					putle(zp+4*i, zf[i] | zp[4*i]);
+				else
 					putle(zp+4*i, zf[i]);
 			}
 		}
@@ -1839,6 +1945,8 @@ tri1(Tri *t, Vertex *v, Point *uv2, u32int *pass, Rectangle clipr)
 	cull = t->mode&Cullmask;
 	if((cull == Noback && !front) || (cull == Nofront && front))
 		return;
+
+	t->front = front;
 
 	/* pixels whose centres lie in the bounding box, clipped */
 	x0 = -fdiv(-(min3(v[0].xy.x, v[1].xy.x, v[2].xy.x) - 8), 16);
@@ -2270,6 +2378,8 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	t->zb = par->zbuf;
 	t->zoff = zoff;
 	t->mode = par->mode;
+	if(par->mode & Gstencil)
+		t->stencil = par->stencil;
 	t->op = par->op;
 	t->dfmt = pixfmt(t->dst);
 	t->prog = par->prog;

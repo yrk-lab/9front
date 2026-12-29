@@ -255,7 +255,7 @@ memsetchan(Memimage *i, ulong chan)
 	}
 	bytes = 1;
 	usedt = 0;
-	for(cc=chan, j=0, k=0; cc; j+=NBITS(cc), cc>>=8, k++){
+	for(cc=chan, j=0, k=0; cc; j+=chanbits(cc), cc>>=8, k++){
 		t=TYPE(cc);
 		if(t < 0 || t >= NChan || (t != CIgnore && usedt & (1<<t))){
 			werrstr("bad channel string");
@@ -271,10 +271,10 @@ memsetchan(Memimage *i, ulong chan)
 		}
 
 		i->shift[t] = j;
-		i->mask[t] = (1<<NBITS(cc))-1;
-		i->nbits[t] = NBITS(cc);
+		i->mask[t] = (1<<chanbits(cc))-1;
+		i->nbits[t] = chanbits(cc);
 		usedt |= 1<<t;
-		if(NBITS(cc) != 8)
+		if(chanbits(cc) != 8)
 			bytes = 0;
 	}
 	i->nchan = k;

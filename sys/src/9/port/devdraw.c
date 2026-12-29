@@ -2000,7 +2000,7 @@ checkdepth(Memimage *dst, Memimage *zb, Rectangle area)
 static int
 iszbuf(Memimage *i)
 {
-	return isbuf(i) && (i->chan == Z16 || i->chan == Z24X8 || i->chan == ZAUTO);
+	return isbuf(i) && (i->chan == Z16 || i->chan == Z24X8 || i->chan == ZAUTO || i->chan == Z24S8);
 }
 
 static void
@@ -2008,6 +2008,26 @@ checkzbuf(Memimage *zb)
 {
 	if(zb != nil && !iszbuf(zb))
 		error(Ebaddepth);
+}
+
+/*
+ * Programs built before channels were wider than 8 bits name depth
+ * buffers as rows of channels; the bytes are the same.
+ */
+static ulong
+widechan(ulong chan)
+{
+	enum { Z8 = CHAN1(CDepth, 8) };
+
+	switch(chan){
+	case Z8<<8|Z8:
+		return Z16;
+	case (ulong)Z8<<24|Z8<<16|Z8<<8|CHAN1(CIgnore, 8):
+		return Z24X8;
+	case (ulong)Z8<<24|Z8<<16|Z8<<8|Z8:
+		return ZAUTO;
+	}
+	return chan;
 }
 
 /*
@@ -3845,7 +3865,7 @@ memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	countpiece(drew);
 	if(drew){
 		memgpudrew(par->dst);
-		if(par->zbuf != nil && par->mode & Zwrite)
+		if(par->zbuf != nil && par->mode & (Zwrite|Gstencil))
 			memgpudrew(par->zbuf);
 		return;
 	}
@@ -3886,9 +3906,34 @@ memyuvdraw(Memyuvparam *par, Rectangle clipr)
 		_memyuvdraw(par, clipr);
 }
 
+/* the 12 bytes of a stencil */
+static void
+getstencil(Stencil *s, uchar *a)
+{
+	int i;
+
+	if(a[3] != 0)
+		error("bad triangle mode");
+	for(i=4; i<Stencilsize; i++)
+		if(a[i] >= Nstencilop)
+			error("bad triangle mode");
+	s->ref = a[0];
+	s->rmask = a[1];
+	s->wmask = a[2];
+	s->front.func = a[4];
+	s->front.fail = a[5];
+	s->front.zfail = a[6];
+	s->front.pass = a[7];
+	s->back.func = a[8];
+	s->back.fail = a[9];
+	s->back.zfail = a[10];
+	s->back.pass = a[11];
+}
+
 /*
  * 'G' dstid[4] zid[4] progid[4] mode[4] vid[4] iid[4] base[4]
- * first[4] ni[4] ns[1] ns*(srcid[4] how[4]); returns its length.
+ * first[4] ni[4] ns[1] ns*(srcid[4] how[4]) and, with Gstencil in
+ * mode, 12 bytes of it; returns its length.
  */
 static int
 drawtrismesg(Client *client, uchar *a, int n)
@@ -3900,12 +3945,19 @@ drawtrismesg(Client *client, uchar *a, int n)
 	DImage *di;
 	Memprog *code;
 	Gverts g;
+	Stencil stencil;
 	ulong mode, ni;
-	int dstid, i, ns, w;
+	int dstid, i, ns, w, len;
 
-	if(n < Hdr || n < Hdr + 8*a[Hdr-1])
+	if(n < Hdr)
 		error(Eshortdraw);
 	ns = a[Hdr-1];
+	mode = BGLONG(a+13);
+	len = Hdr + 8*ns;
+	if(mode & Gstencil)
+		len += Stencilsize;
+	if(n < len)
+		error(Eshortdraw);
 	memset(&par, 0, sizeof par);
 	dstid = BGLONG(a+1);
 	par.dst = drawimage(client, dstid);
@@ -3913,7 +3965,6 @@ drawtrismesg(Client *client, uchar *a, int n)
 	code = nil;
 	if(BGLONG(a+5) != 0)
 		par.zbuf = drawimage(client, BGLONG(a+5));
-	mode = BGLONG(a+13);
 	if(BGLONG(a+17) != 0)
 		vb = drawimage(client, BGLONG(a+17));
 	if(BGLONG(a+21) != 0)
@@ -3945,8 +3996,10 @@ drawtrismesg(Client *client, uchar *a, int n)
 	par.op = drawtriop(client);
 	if(ni%3 != 0)
 		error("bad vertex count");
-	if((mode&~(Gmodemask&~Gsmooth)) != 0 || (mode&Cullmask) == Cullmask)
+	if((mode&~(Gmodemask&~Gsmooth|Gstencil)) != 0 || (mode&Cullmask) == Cullmask)
 		error("bad triangle mode");
+	if(mode & Gstencil)
+		getstencil(&stencil, a+Hdr+8*ns);
 	for(i=0; i<ns; i++)
 		if((src[i].how&~Ghowmask) != 0 || par.prog == Pyuv && (src[i].how&Gmip) != 0)
 			error("bad source mode");
@@ -3978,6 +4031,13 @@ drawtrismesg(Client *client, uchar *a, int n)
 			src[i].sp = subpt(src[i].i->r.min, src[0].i->r.min);
 	}
 	checkzbuf(par.zbuf);
+	if(mode & Gstencil){
+		if(par.zbuf == nil)
+			par.mode &= ~Gstencil;	/* nothing to test */
+		else if(par.zbuf->chan != Z24S8)
+			error(Ebaddepth);
+		par.stencil = &stencil;
+	}
 	g.v = g.i = nil;
 	g.vb = vb;
 	g.ib = ib;
@@ -4005,7 +4065,7 @@ drawtrismesg(Client *client, uchar *a, int n)
 			drawbuffers(dstid, &par, &g, ni);
 		countcall(client, SG);
 	}
-	return Hdr + 8*ns;
+	return len;
 }
 
 void
@@ -4050,6 +4110,7 @@ drawmesg(Client *client, void *av, int n)
 		case 'b':
 			printmesg(fmt="LLbLbRRL", a, 0);
 			m = drawunpack(a, n, "_llblbRRl", &dstid, &scrnid, &refresh, &chan, &repl, &r, &clipr, &value);
+			chan = widechan(chan);
 			if(drawlookup(client, dstid, 0))
 				error(Eimageexists);
 			if(scrnid){

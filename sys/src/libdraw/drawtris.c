@@ -99,20 +99,39 @@ progargs(Image *prog, int first, float *arg, int n)
 	return rc;
 }
 
+static uchar*
+putstencil(uchar *p, Stencil *s)
+{
+	*p++ = s->ref;
+	*p++ = s->rmask;
+	*p++ = s->wmask;
+	*p++ = 0;
+	*p++ = s->front.func;
+	*p++ = s->front.fail;
+	*p++ = s->front.zfail;
+	*p++ = s->front.pass;
+	*p++ = s->back.func;
+	*p++ = s->back.fail;
+	*p++ = s->back.zfail;
+	*p++ = s->back.pass;
+	return p;
+}
+
 /*
  * Triangles from buffers ('G'): the n vertices that the indices of
  * ibuf from first on name, plus base; without ibuf, those of vbuf
  * from base+first on. Without a program, vertices are putvertex's;
- * prog is one that namedimage found, or nil.
+ * prog is one that namedimage found, or nil. St, if not nil, tests and
+ * changes zbuf's stencil.
  */
 int
-drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode, Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)
+stenciltris(Image *dst, Image *zbuf, Image *prog, ulong mode, Stencil *st, Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)
 {
 	Display *d;
-	uchar a[255*8], *p;	/* as many as the message can count */
+	uchar a[255*8+Stencilsize], *p;	/* as many as the message can count */
 	int i, rc;
 
-	if(nsrc < 0 || nsrc > sizeof a/8){
+	if(nsrc < 0 || nsrc > 255){
 		werrstr("bad source count");
 		return -1;
 	}
@@ -121,10 +140,20 @@ drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode, Image *vbuf, Image *i
 		p = putl(p, src[i].i->id);
 		p = putl(p, src[i].how);
 	}
+	if(st != nil){
+		mode |= Gstencil;
+		p = putstencil(p, st);
+	}
 	d = dst->display;
 	_lockdisplay(d);
 	rc = drawcmd(d, "Oblllllllllb<", op, 'G', dst->id, zbuf ? zbuf->id : 0, prog ? prog->id : 0,
 		mode, vbuf ? vbuf->id : 0, ibuf ? ibuf->id : 0, base, first, n, nsrc, p-a, a);
 	_unlockdisplay(d);
 	return rc;
+}
+
+int
+drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode, Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)
+{
+	return stenciltris(dst, zbuf, prog, mode, nil, vbuf, ibuf, base, first, n, src, nsrc, op);
 }

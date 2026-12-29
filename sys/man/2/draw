@@ -1,7 +1,7 @@
 .TH DRAW 2
 .SH NAME
 Image, draw, drawop, gendraw, gendrawop, drawreplxy, drawrepl,
-replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, putvertex, putuv, allocprog, progargs, bezier, bezspline, fillbezier,
+replclipr, line, poly, fillpoly, triangles, trianglesop, drawtris, stenciltris, putvertex, putuv, allocprog, progargs, bezier, bezspline, fillbezier,
 fillbezspline, ellipse, fillellipse, arc, fillarc, icossin, icossin2,
 border, mkwarp, affinewarp, affinewarpop, genaffinewarp,
 genaffinewarpop, yuvdraw, yuvdrawop, string, stringn, runestring, runestringn, stringbg,
@@ -131,6 +131,22 @@ typedef struct Drawsrc {
 int	drawtris(Image *dst, Image *zbuf, Image *prog, ulong mode,
 		Image *vbuf, Image *ibuf, ulong base, ulong first, ulong n,
 		Drawsrc *src, int nsrc, Drawop op)
+.PB
+typedef struct Stencil {
+	uchar	ref;
+	uchar	rmask;
+	uchar	wmask;
+	struct {
+		uchar	func;	/* Zless|Zequal|Zgreater */
+		uchar	fail;	/* Stkeep, Stzero, Streplace, ... */
+		uchar	zfail;
+		uchar	pass;
+	} front, back;
+} Stencil;
+.PB
+int	stenciltris(Image *dst, Image *zbuf, Image *prog, ulong mode,
+		Stencil *st, Image *vbuf, Image *ibuf, ulong base,
+		ulong first, ulong n, Drawsrc *src, int nsrc, Drawop op)
 .PB
 uchar*	putvertex(uchar *p, Vertex *v)
 .PB
@@ -708,9 +724,10 @@ which is how a plain color is drawn from a replicated 1\(mu1
 .I Zbuf
 is nil or a depth buffer, an image of channel
 .BR Z16 ,
-.B Z24X8
+.BR Z24X8 ,
+.B ZAUTO
 or
-.BR ZAUTO
+.B Z24S8
 (see
 .IR allocimage (2)),
 anchored so that
@@ -878,6 +895,71 @@ as with
 the buffers may be nil if
 .I n
 is 0.
+.TP
+.PD 0
+\f5stenciltris(\f2dst\fP, \f2zbuf\fP, \f2prog\fP, \f2mode\fP, \f2st\fP,
+.TP
+\h'4n'\f2vbuf\fP, \f2ibuf\fP, \f2base\fP, \f2first\fP, \f2n\fP, \f2src\fP, \f2nsrc\fP, \f2op\fP)
+.PD
+.I Stenciltris
+is
+.I drawtris
+with a test against the stencil, a byte that each pixel of a
+.B Z24S8
+depth buffer has.
+A triangle uses
+.B front
+or
+.BR back ,
+by the side that shows.
+A pixel is drawn if
+.B ref&rmask
+stands to
+.B stencil&rmask
+in one of the relations in
+.BR func ,
+which are those of the depth test, and the depth test holds too.
+The stencil then becomes what
+.B fail
+says if the first of these failed, what
+.B zfail
+says if the second did, and what
+.B pass
+says otherwise:
+.B Stkeep
+leaves it,
+.B Stzero
+makes it 0 and
+.B Streplace
+.BR ref ,
+.B Stinc
+adds one and
+.B Stdec
+takes one away, within 0 and 255,
+.B Stincwrap
+and
+.B Stdecwrap
+do the same around the end, and
+.B Stinvert
+inverts it.
+Only the bits in
+.B wmask
+change.
+A pixel that is 0 under
+.B SoverD
+or that a program drops changes nothing.
+.IP
+If
+.I st
+is nil it is
+.IR drawtris ,
+which leaves stencils alone.
+With the
+.B Drawop
+.BR D ,
+which keeps
+.I dst
+as it is, a rectangle sets the stencil or the depth without the other.
 .TP
 \f5putvertex(\f2p\fP, \f2v\fP)
 .I Putvertex

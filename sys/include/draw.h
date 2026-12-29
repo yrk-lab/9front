@@ -18,6 +18,7 @@ typedef struct	Warp Warp;
 typedef struct	Vblank Vblank;
 typedef struct	Vertex Vertex;
 typedef struct	Drawsrc Drawsrc;
+typedef struct	Stencil Stencil;
 
 #pragma incomplete Mouse
 
@@ -130,16 +131,18 @@ enum {
 	/* buffer channels: not colours, refused by draw */
 	CDepth,		/* z */
 	CBuf,		/* bytes: vertices, indices, programs */
+	CStencil,	/* below a z */
 	NChan,
 };
 
 #define __DC(type, nbits)	((((type)&15)<<4)|((nbits)&15))
+#define __WC(nbytes)	(8|(nbytes))	/* the nbits of a channel wider than 8 */
 #define CHAN1(a,b)		__DC(a,b)
 #define CHAN2(a,b,c,d)		(CHAN1((a),(b))<<8|__DC((c),(d)))
 #define CHAN3(a,b,c,d,e,f)	(CHAN2((a),(b),(c),(d))<<8|__DC((e),(f)))
 #define CHAN4(a,b,c,d,e,f,g,h)	(CHAN3((a),(b),(c),(d),(e),(f))<<8|__DC((g),(h)))
 
-#define NBITS(c) ((c)&15)
+#define NBITS(c) ((c)&15)	/* of a colour; chanbits knows the wider ones */
 #define TYPE(c) (((c)>>4)&15)
 
 enum {
@@ -160,9 +163,10 @@ enum {
 	XBGR32	= CHAN4(CIgnore, 8, CBlue, 8, CGreen, 8, CRed, 8),
 
 	/* depth buffers */
-	Z16	= CHAN2(CDepth, 8, CDepth, 8),
-	Z24X8	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CIgnore, 8),
-	ZAUTO	= CHAN4(CDepth, 8, CDepth, 8, CDepth, 8, CDepth, 8),
+	Z16	= CHAN1(CDepth, __WC(2)),
+	Z24X8	= CHAN2(CDepth, __WC(3), CIgnore, 8),
+	ZAUTO	= CHAN1(CDepth, __WC(4)),
+	Z24S8	= CHAN2(CDepth, __WC(3), CStencil, 8),
 
 	BUF8	= CHAN1(CBuf, 8),
 };
@@ -178,6 +182,7 @@ enum {
 
 extern	char*	chantostr(char*, ulong);
 extern	ulong	strtochan(char*);
+extern	int	chanbits(ulong);
 extern	int	chantodepth(ulong);
 extern	int	buftodepth(ulong);
 extern	int	isbufchan(ulong);
@@ -264,6 +269,40 @@ struct Drawsrc
 	ulong	how;	/* Gsmooth, Gclampu, Gclampv, Gmip */
 };
 
+/*
+ * What stenciltris does with the stencil of a Z24S8. func is a set of
+ * Zless, Zequal and Zgreater, how ref&rmask must stand to stencil&rmask;
+ * the others say what the stencil becomes, in the bits of wmask, if that
+ * fails, if the depth test does, and if both pass.
+ */
+struct Stencil
+{
+	uchar	ref;
+	uchar	rmask;
+	uchar	wmask;
+	struct {
+		uchar	func;
+		uchar	fail;
+		uchar	zfail;
+		uchar	pass;
+	} front, back;
+};
+
+enum
+{
+	Stkeep,
+	Stzero,
+	Streplace,	/* ref */
+	Stinc,		/* no farther than 255 */
+	Stdec,		/* and 0 */
+	Stincwrap,
+	Stdecwrap,
+	Stinvert,
+	Nstencilop,
+
+	Stencilsize	= 12,	/* bytes in a message */
+};
+
 /* triangles mode */
 enum
 {
@@ -279,6 +318,7 @@ enum
 	Gcw	= 1<<6,	/* front faces are clockwise on screen */
 	Gsmooth	= 1<<7,	/* bilinear sampling */
 	Gmodemask	= 0xFF,
+	Gstencil	= 1<<13,	/* stenciltris sets it */
 
 	/* with Gsmooth, how drawtris reads a source: past src->r its edge goes on */
 	Gclampu	= 1<<10,
@@ -598,6 +638,7 @@ extern void	fillpoly(Image*, Point*, int, int, Image*, Point);
 extern void	fillpolyop(Image*, Point*, int, int, Image*, Point, Drawop);
 extern int	triangles(Image*, Image*, Image*, Point, Vertex*, int, ulong);
 extern int	trianglesop(Image*, Image*, Image*, Point, Vertex*, int, ulong, Drawop);
+extern int	stenciltris(Image*, Image*, Image*, ulong, Stencil*, Image*, Image*, ulong, ulong, ulong, Drawsrc*, int, Drawop);
 extern int	drawtris(Image*, Image*, Image*, ulong, Image*, Image*, ulong, ulong, ulong, Drawsrc*, int, Drawop);
 extern uchar*	putvertex(uchar*, Vertex*);
 extern uchar*	putuv(uchar*, Point);

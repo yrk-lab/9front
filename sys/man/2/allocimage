@@ -132,11 +132,14 @@ Depth buffers for
 .IR draw (2))
 are images of channel
 .BR Z16 ,
-.B Z24X8
+.BR Z24X8 ,
+.B ZAUTO
 or
-.BR ZAUTO ,
-which keep the top 16, 24 or, as the server chooses, up to 32
+.BR Z24S8 ,
+which keep the top 16, 24, as the server chooses up to 32, or 24
 bits of each depth.
+.B Z24S8
+has a stencil too, in the low 8 bits of a pixel.
 They can be loaded, read, freed and named,
 and drawn only to each other with
 .BR S ,

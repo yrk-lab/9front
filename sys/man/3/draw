@@ -251,7 +251,8 @@ a binary version of the channel format string.
 Specifically, the image format is the catenation of up to four
 8-bit numbers, each describing a particular image channel.
 Each of these 8-bit numbers contains a channel type in its
-high nibble and a bit count in its low nibble.
+high nibble and a bit count in its low nibble;
+10, 11 and 12 there are 16, 24 and 32 bits.
 The channel type is one of
 .BR CRed ,
 .BR CGreen ,
@@ -260,8 +261,10 @@ The channel type is one of
 .BR CAlpha ,
 .BR CMap ,
 .BR CIgnore ,
+.BR CDepth ,
+.BR CBuf ,
 and
-.BR CBuf .
+.BR CStencil .
 See
 .IR image (6).
 .IP
@@ -447,6 +450,7 @@ Windows on the screen must be freed separately.
 .IR ns [1]
 .IR ns *( srcid [4]
 .IR how [4])
+.RI [ stencil [12]]
 .br
 Draw the
 .IR ni /3
@@ -508,7 +512,26 @@ on.
 is as in
 .BR T ,
 without
-.BR Gsmooth .
+.BR Gsmooth ,
+and can have
+.BR Gstencil .
+Then the message ends with the stencil, a byte each:
+.BR ref ,
+.BR rmask ,
+.B wmask
+and 0, and
+.BR func ,
+.BR fail ,
+.B zfail
+and
+.B pass
+for the front and again for the back, as
+.I stenciltris
+has them.
+.I Zid
+must be a
+.B Z24S8
+or 0, which leaves the stencil without effect.
 .I Ns
 sources follow, each an image and how it is sampled:
 .BR Gsmooth ,
@@ -1135,9 +1158,10 @@ Depth buffers are images allocated by
 .B b
 with the channel
 .BR Z16 ,
-.B Z24X8
+.BR Z24X8 ,
+.B ZAUTO
 or
-.BR ZAUTO .
+.BR Z24S8 .
 Every other message refuses them with
 .LR "misused buffer" ,
 except reads, writes and
