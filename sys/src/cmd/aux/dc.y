@@ -141,6 +141,7 @@ struct Ins
 	int	source;	/* Itex's and Itxl's */
 	Src	s[Maxsrc];
 	int	gone;
+	int	next;	/* 1 + the one before it with the same hash */
 };
 
 enum
@@ -224,6 +225,7 @@ static int part;
 static char *partname[] = { "vertex", "pixel" };
 static Ins *code;
 static int ncode;
+static int made[4096];	/* 1 + the last one with each hash */
 static int ntemp;
 static Ref *indexes;
 static int nindex;
@@ -821,13 +823,32 @@ setsrc(Src *s, Ref *r, int reads)
 	}
 }
 
+/* where in made: alike for those that emit takes for the same */
+static int*
+hash(Ins *in)
+{
+	uint h;
+	int i;
+
+	h = in->op*31 + in->mask*7 + in->source;
+	for(i = 0; i < Maxsrc; i++)
+		if(in->s[i].file != Fconst)
+			h = h*1000003 + in->s[i].file + in->s[i].reg*8;
+	return &made[(h ^ h>>12) % nelem(made)];
+}
+
 static void
 addins(Ins *in)
 {
+	int *h;
+
 	if(ncode >= Maxins)
 		fatal("more than %d instructions", Maxins);
 	code = more(code, ncode, sizeof *code);
+	h = hash(in);
+	in->next = *h;
 	code[ncode++] = *in;
+	*h = ncode;
 }
 
 /* movs of r's numbers in mask, one from each register they are in */
@@ -1021,7 +1042,7 @@ Run:
 	for(i = 0; i < n; i++)
 		operand(&in.s[i], x[i]->r, m);
 	/* made before? */
-	for(j = ncode-1; j >= 0; j--){
+	for(j = *hash(&in)-1; j >= 0; j = code[j].next-1){
 		o = &code[j];
 		if(o->op != op || o->file != Ftemp || o->mask != mask || o->source != in.source)
 			continue;
@@ -2998,6 +3019,7 @@ makepart(int p)
 				syms[i].v.r[j].file = Fnone;
 	code = nil;
 	ncode = ntemp = nindex = nseen = 0;
+	memset(made, 0, sizeof made);
 	path = known(1);
 	returned = broken = continued = known(0);
 	n = node(Ncall, nil, nil);
