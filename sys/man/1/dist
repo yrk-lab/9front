@@ -160,7 +160,8 @@ A face is the image
 .IR image (6)),
 square, beside
 .BR source ,
-or else the program's first letter.
+or else the first letters of its name, cut out of a box
+whose colour depends on the name and the theme.
 It is scaled to the monitor's dpi, 48 pixels at 112 and
 twice that in place of a picture;
 one of 256 or 512 pixels looks good on every monitor.

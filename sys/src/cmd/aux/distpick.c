@@ -110,9 +110,16 @@ char *edits[] = {
 };
 Menu editmenu = { edits };
 
-ulong colours[Ncolour] = {
-	0x3B6EA5FF, 0x8A4F7DFF, 0x4C8C4AFF, 0xB0603AFF,
-	0x5C5CA8FF, 0x2F8583FF, 0xA04848FF, 0x7A6A2EFF,
+/* for the generated faces: each half one colour of the theme, half another */
+int palette[Ncolour][2] = {
+	{ DLink, DLink },
+	{ DGood, DGood },
+	{ DAlert, DAlert },
+	{ DTextdim, DTextdim },
+	{ DAlert, DLink },
+	{ DGood, DLink },
+	{ DAlert, DFocus },
+	{ DGood, DFocus },
 };
 
 Prog	**progs;
@@ -130,7 +137,7 @@ Channel	*done;			/* Job*, from it */
 
 Image	*facecol[Ncolour];
 Image	*faded;			/* the mask for a face still to come */
-Font	*bigfont;		/* for the letter of one without a face */
+Font	*bigfont;		/* for the letters of one without a face */
 Font	*hugefont;		/* and twice as big */
 Rectangle	barr;
 Rectangle	scrollr;
@@ -901,31 +908,60 @@ inside(int x, int y, int dx, int dy, double rad)
 	return u;
 }
 
-/* a mask of a rounded outline, as large as a program's place on the wall */
+/* a mask of a rectangle with round corners */
+Image*
+roundmask(int dx, int dy, double rad)
+{
+	Image *i;
+	uchar *buf;
+	int x, y;
+
+	i = allocimage(display, Rect(0, 0, dx, dy), GREY8, 0, DNofill);
+	if(i == nil)
+		sysfatal("allocimage: %r");
+	buf = emalloc(dx*dy);
+	for(y = 0; y < dy; y++)
+		for(x = 0; x < dx; x++)
+			buf[y*dx + x] = 255*inside(x, y, dx, dy, rad);
+	loadimage(i, i->r, buf, dx*dy);
+	free(buf);
+	return i;
+}
+
+/* the mask of the outline, a little smaller than a program's place on the wall */
 void
 makering(void)
 {
-	Rectangle r;
-	uchar *buf;
-	double a;
-	int x, y, dx, dy;
+	Image *hole;
+	int dx, dy;
 
 	dx = cellw - pad;
 	dy = cellh - pad;
-	buf = emalloc(dx*dy);
-	for(y = 0; y < dy; y++)
-		for(x = 0; x < dx; x++){
-			a = inside(x, y, dx, dy, ringrad);
-			a -= inside(x-ringwid, y-ringwid, dx-2*ringwid, dy-2*ringwid, ringrad-ringwid);
-			buf[y*dx + x] = 255*a;
-		}
-	r = Rect(0, 0, dx, dy);
 	freeimage(ring);
-	ring = allocimage(display, r, GREY8, 0, DNofill);
-	if(ring == nil)
+	ring = roundmask(dx, dy, ringrad);
+	hole = roundmask(dx-2*ringwid, dy-2*ringwid, ringrad-ringwid);
+	draw(ring, insetrect(ring->r, ringwid), display->black, hole, ZP);
+	freeimage(hole);
+}
+
+void
+makepalette(void)
+{
+	Image *half;
+	int i;
+
+	half = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x808080FF);
+	if(half == nil)
 		sysfatal("allocimage: %r");
-	loadimage(ring, r, buf, dx*dy);
-	free(buf);
+	for(i = 0; i < Ncolour; i++){
+		if(facecol[i] == nil)
+			facecol[i] = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, DNofill);
+		if(facecol[i] == nil)
+			sysfatal("allocimage: %r");
+		draw(facecol[i], facecol[i]->r, colour(palette[i][0]), nil, ZP);
+		draw(facecol[i], facecol[i]->r, colour(palette[i][1]), half, ZP);
+	}
+	freeimage(half);
 }
 
 /*
@@ -965,9 +1001,7 @@ layout(void)
 		hugefont = letterfont("/mnt/font/Go-Bold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(faded == nil)
 		faded = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x707070FF);
-	for(i = 0; i < Ncolour; i++)
-		if(facecol[i] == nil)
-			facecol[i] = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, colours[i]);
+	makepalette();
 
 	r = screen->r;
 	lineht = font->height + 2*pad;
@@ -1128,27 +1162,44 @@ fitted(Image *i, int dx, int dy)
 	return scaled(i, dx, dy, 1);
 }
 
-/* what stands for a program without a face: its first letter */
+/* the first letters of the first two words of a name, or of the only one */
+void
+initials(char *name, char *letters)
+{
+	char *s;
+	Rune c;
+
+	s = name + chartorune(&c, name);
+	letters += runetochar(letters, &c);
+	name = strpbrk(s, "-_.+");
+	if(name != nil && name[1] != 0)
+		s = name+1;
+	chartorune(&c, s);
+	letters[runetochar(letters, &c)] = 0;
+}
+
+/* a face for a program that comes without: letters cut out of a rounded box */
 Image*
 letterface(Prog *p, int size)
 {
-	char letter[UTFmax+1], *s;
-	Image *i;
-	Rune c;
+	char letters[2*UTFmax+1], *s;
+	Image *i, *m;
 	Font *f;
 	ulong hash;
 
-	i = allocimage(display, Rect(0, 0, size, size), RGB24, 0, DNofill);
+	i = allocimage(display, Rect(0, 0, size, size), RGBA32, 0, DTransparent);
 	if(i == nil)
 		return nil;
+	m = roundmask(size, size, size/6);
+	initials(p->name, letters);
+	f = size > facesize? hugefont: bigfont;
+	centre(m, m->r, (size-f->height)/2, f, display->black, letters);
+
 	hash = 0;
 	for(s = p->name; *s != 0; s++)
 		hash = hash*31 + (uchar)*s;
-	draw(i, i->r, facecol[hash%Ncolour], nil, ZP);
-	chartorune(&c, p->name);
-	letter[runetochar(letter, &c)] = 0;
-	f = size > facesize? hugefont: bigfont;
-	centre(i, i->r, (size-f->height)/2, f, display->white, letter);
+	draw(i, i->r, facecol[hash%Ncolour], m, ZP);
+	freeimage(m);
 	return i;
 }
 
