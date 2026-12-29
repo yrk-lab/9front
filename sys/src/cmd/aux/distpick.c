@@ -1132,20 +1132,17 @@ showdetail(void)
 		for(i = 0; i < Nparts; i++)
 			showpart(&parts[i], r, font, colour(DText), "");
 	}else{
-		/* the face is at the right, unless the picture is made from it */
-		if(nsmall > 0 || Dx(picturer) == 0){
-			ir.min = Pt(r.max.x - facesize - 2*pad, r.min.y);
-			ir.max = addpt(ir.min, Pt(facesize, facesize));
-			drawface(screen, p, ir, nil);
-			r.max.x = ir.min.x - pad;
-		}
+		ir.min = Pt(r.max.x - facesize - 2*pad, r.min.y);
+		ir.max = addpt(ir.min, Pt(facesize, facesize));
+		drawface(screen, p, ir, nil);
+		r.max.x = ir.min.x - pad;
 		s = wrapped(called(p), Dx(r) - pad, titlefont);
 		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), s);
 		free(s);
 		s = wrapped(p->about, Dx(r) - pad, font);
 		r.min.y = showpart(&parts[About], r, font, colour(DTextdim), s) + 2*pad;
 		free(s);
-		if(r.max.x < detailr.max.x && r.min.y < ir.max.y + pad)
+		if(r.min.y < ir.max.y + pad)
 			r.min.y = ir.max.y + pad;
 		r.max.x = detailr.max.x;
 		r.max.y = showfacts(p, r.min.y) - 2*pad;

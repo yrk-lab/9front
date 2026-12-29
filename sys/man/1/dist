@@ -202,7 +202,7 @@ beside
 .B source
 is shown, or else the first picture.
 In a narrow window the pictures become smaller to leave room for the text.
-Next to pictures of its own the details have the face as well.
+The details have the face at the right.
 A file
 .B description
 has a few sentences about the program.
