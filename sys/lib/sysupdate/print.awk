@@ -440,9 +440,7 @@ END{
 		if(nwhy > 6)
 			because = because " and " nwhy-6 " more"
 		section("kernel, for " because)
-		# its boot files get the mode of this system's /tmp, which has to
-		# be open to all: a ramfs is
-		command("cd " kdir " && rm -f " conf ".bootfs.paq && @{rfork n; ramfs && mk 'CONF=" conf "'}")
+		command("cd " kdir " && mk 'CONF=" conf "'")
 		kernel()
 	}
 }

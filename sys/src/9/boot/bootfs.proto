@@ -49,7 +49,7 @@ rc
 		ethermultilink
 		srvtls
 		bootrc 555 sys sys ../boot/bootrc
-tmp
+tmp	d555 sys sys
 sys
 	lib
 		kbmap
