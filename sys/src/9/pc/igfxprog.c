@@ -181,6 +181,38 @@ ddy(Kc *c, Op d, Op a)
 	}
 }
 
+/*
+ * Texels of source o->n at o->s[0] and s[1]. The level of txl is that of
+ * the protocol, k while z ≤ k+½, whatever the sampler rounds: -⌊½-z⌋,
+ * and 0 for less or what is not a number.
+ */
+static void
+texels(Kc *c, Sop *o)
+{
+	int m, lod;
+	Op z;
+
+	m = 2;
+	lod = 0;
+	if(o->op == Otxl){
+		lod = ig.gen->gen == 6 ? m + 4*c->w : m;
+		if(ig.gen->gen != 6)
+			m += c->w;
+		z = source(c, o->s[2]);
+		z.neg ^= 1;
+		alu(c, Ofadd, 0, grf(c->tmp, 0, 0), z, imm);
+		c->k[-1] = fu(0.5);
+		z = grf(c->tmp, 0, Rvec8);
+		alu(c, Ofrndd, 0, grf(c->tmp, 0, 0), z, none);
+		z.neg = 1;
+		alu(c, Ofsel, Cge, mrf(lod), z, imm);
+		c->k[-1] = fu(0);
+	}
+	alu(c, Ofmov, 0, mrf(m), source(c, o->s[0]), none);
+	alu(c, Ofmov, 0, mrf(m+c->w), source(c, o->s[1]), none);
+	c->k = ig.gen->sample(c->k, c->es, lod != 0, o->n, 1+o->n, c->temp + o->d*c->w);
+}
+
 static void
 operation(Kc *c, Sop *o)
 {
@@ -243,9 +275,8 @@ operation(Kc *c, Sop *o)
 		flag1(c->k);
 		break;
 	case Otex:
-		alu(c, Ofmov, 0, mrf(2), a, none);
-		alu(c, Ofmov, 0, mrf(2+c->w), b, none);
-		c->k = ig.gen->sample(c->k, c->es, o->n, 1+o->n, d.nr);
+	case Otxl:
+		texels(c, o);
 		break;
 	case Oddx:
 		/* of each two pixels of a row the second less the first */
@@ -323,7 +354,7 @@ mkkern(Kern *kn, int npass)
 		if(c.w == 1)
 			return -1;
 	}
-	n = 4*(4*kn->s->n + 32);	/* no operation takes more than four */
+	n = 4*(6*kn->s->n + 32);	/* no operation takes more than six */
 	kn->k = malloc(n*sizeof(u32int));
 	if(kn->k == nil)
 		return -1;

@@ -2726,6 +2726,7 @@ progins(Pc *c, Tex *t, u32int *w)
 	[Olg2]	Alog,
 	[Oex2]	Aexp,
 	[Otex]	Ttexld,
+	[Otxl]	Ttexld,
 	[Okil]	Ttexkill,
 	};
 	Pa a[3], b;
@@ -2751,8 +2752,11 @@ progins(Pc *c, Tex *t, u32int *w)
 		sample(c, Ttexkill, Ru, 0, 0, a[0]);
 		break;
 	case Otex:
+	case Otxl:
 		/* from the source's corner, in its sizes: progkonst's */
 		t += w[2];
+		if(op == Otxl && t->lod > 0)	/* the chip only has a bias */
+			c->fail = 1;
 		a[1] = konst(c, c->p->narg/4 + c->p->n[Hconst] + w[2], SW(2, 3, 3, 3));
 		if(t->bx != 0 || t->by != 0){
 			arith(c, Aadd, Rr, c->tmp, 3, a, 2);

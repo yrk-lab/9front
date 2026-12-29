@@ -207,12 +207,14 @@ send(u32int *k, int op, int esize, int sfid, int dreg, int dfile, int m, u32int 
  * sample (message type 0, bits 16:12) with sampler s (11:8) from
  * binding table entry t (7:0), no header; SIMD16 (18:17 2, esize 4),
  * mlen 4, rlen 8: u and v in m2-m5, R G B A into g(d)-g(d+7); SIMD8
- * (1, 3) has half of the registers.
+ * (1, 3) has half of the registers. With lod it is sample_l (2), and
+ * the level comes before u and v.
  */
 static u32int*
-sample(u32int *k, int esize, int s, int t, int d)
+sample(u32int *k, int esize, int lod, int s, int t, int d)
 {
-	return send(k, Ofsend, esize, Sfsampler, d, Fgrf, 2, (2<<25 | 4<<20)<<esize-3 | esize-2<<17 | 0<<12 | s<<8 | t);
+	return send(k, Ofsend, esize, Sfsampler, d, Fgrf, 2, ((lod ? 3 : 2)<<25 | 4<<20)<<esize-3
+		| esize-2<<17 | (lod ? 2 : 0)<<12 | s<<8 | t);
 }
 
 /*

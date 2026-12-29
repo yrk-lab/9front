@@ -613,13 +613,13 @@ mkyuvkernel(u32int *k, double m[3][4])
 	for(i = 0; i < 2; i++){		/* the table, sampler 3 */
 		k = pln(k, 4, mrf(2), 8, 16*i, 2);
 		k = iginst(k, Ofmov, 4, 0, mrf(4), grf(9, 16*i+12, Rscalar), none);
-		k = ig.gen->sample(k, 4, 3, 4, 20+8*i);
+		k = ig.gen->sample(k, 4, 0, 3, 4, 20+8*i);
 	}
 	for(i = 0; i < 3; i++){		/* the planes, 0 to 2 */
 		ch = 2*(i != 0);
 		k = iginst(k, Ofmov, 4, 0, mrf(2), grf(20+ch, 0, Rvec8), none);
 		k = iginst(k, Ofmov, 4, 0, mrf(4), grf(28+ch, 0, Rvec8), none);
-		k = ig.gen->sample(k, 4, i, i+1, 36+8*i);
+		k = ig.gen->sample(k, 4, 0, i, i+1, 36+8*i);
 	}
 	for(ch = 0; ch < 3; ch++){
 		t = grf(60, 0, 0);
@@ -1614,7 +1614,7 @@ progkernel(u32int *k, Call *c, int s)
 		for(i = 0; i < 2; i++){
 			k = pln(k, 4, mrf(2), s+i, 0, 2);
 			k = pln(k, 4, mrf(4), s+i, 16, 2);
-			k = ig.gen->sample(k, 4, i, i+1, 20+8*i);
+			k = ig.gen->sample(k, 4, 0, i, i+1, 20+8*i);
 		}
 		for(ch = 0; ch < 4; ch++)
 			k = iginst(k, Ofmul, 4, 0, grf(52+2*ch, 0, 0),
@@ -1628,7 +1628,7 @@ progkernel(u32int *k, Call *c, int s)
 		k[-1] = fu(i == 0 ? 1 : c->su);
 		k = iginst(k, Ofmul, 4, 0, mrf(4), grf(62, 0, Rvec8), imm);
 		k[-1] = fu(i == 0 ? 1 : c->sv);
-		k = ig.gen->sample(k, 4, i, i+1, 20+8*i);
+		k = ig.gen->sample(k, 4, 0, i, i+1, 20+8*i);
 	}
 	for(ch = 0; ch < 3; ch++){
 		d = grf(52+2*ch, 0, 0);
@@ -1676,7 +1676,7 @@ mkkernel(u32int *k, Call *c)
 	else if(tex){
 		k = pln(k, 4, mrf(2), s+2, 0, 2);	/* u: m2 m3 */
 		k = pln(k, 4, mrf(4), s+2, 16, 2);	/* v: m4 m5 */
-		k = ig.gen->sample(k, 4, 0, 1, 20);
+		k = ig.gen->sample(k, 4, 0, 0, 1, 20);
 	}
 	for(ch = 0; ch < 4; ch++){
 		p = s + ch/2;
@@ -1982,7 +1982,7 @@ setvert(Call *c, Memtriparam *p, Hw **hv, Hw **hi)
 	uvlong n;
 
 	t = p->verts;
-	if((c->vert = vertkern(t->p)) == nil)
+	if(t->p->vtex || (c->vert = vertkern(t->p)) == nil)
 		return gpuleft("program");
 	c->narg = t->p->narg;
 	c->args = t->arg;

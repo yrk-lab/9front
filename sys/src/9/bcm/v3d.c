@@ -2457,19 +2457,12 @@ pchan(Pc *c, int k, int sh)
 	PADD(Opitof, Wr0, 0, 0);
 }
 
-/*
- * psample's place in the level for the pixel (protocol.md §10.3), as
- * qlevel, but from how u, v in r0, r1 change in the block: the least
- * k with ρ² ≤ 2·4^k. They become the level's own, and rb2, rb3 and
- * rb5 its width and height less 1 and its first texel.
- */
+/* r2 = the level that how u, v in r0, r1 change in the block asks for */
 static void
-plevel(Pc *c, Mtex *t)
+psteps(Pc *c, Mtex *t)
 {
-	u32int row;
 	int i;
 
-	row = t->i->width*4;
 	for(i = 0; i < 2; i++){
 		pchange(c, 0, 1+i);
 		PMUL(Opfmul, Wr2, 2, 2);
@@ -2489,6 +2482,37 @@ plevel(Pc *c, Mtex *t)
 	PADD(Opmax, Wr2, 2, Imm+0);
 	punif(c, 3, t->lod);
 	PADD(Opmin, Wr2, 2, 3);	/* k */
+}
+
+/*
+ * psample's place in the level for the pixel (protocol.md §10.3), as
+ * qlevel, but from how u, v in r0, r1 change in the block: the least
+ * k with ρ² ≤ 2·4^k. They become the level's own, and rb2, rb3 and
+ * rb5 its width and height less 1 and its first texel. With lod
+ * z in r2 gives it (§10.4): the least k with z - ½ ≤ k.
+ */
+static void
+plevel(Pc *c, Mtex *t, int lod)
+{
+	u32int row;
+
+	row = t->i->width*4;
+	if(lod){
+		PADD(Opfsub, Wr2, Imm+Imhalf, 2);
+		PADD(Opfmin, Wr2, 2, Imm+0);	/* 0 for a NaN, which is the largest here */
+		PADD(Opfsub, Wr2, Imm+0, 2);
+		punif1(c, 3, t->lod);
+		PADD(Opfmin, Wr2, 2, 3);
+		PMOV(Fb+8, 2);
+		PADD(Opftoi, Wr3, 2, 2);
+		PADD(Opitof, Wr2, 3, 3);
+		PADD(Opfsub, Wnop, 2, Fb+8);
+		pflags(c);
+		PADD(Opadd, Wr3, 3, Imm+Im1);
+		pneg(c);
+		PMOV(Wr2, 3);
+	}else
+		psteps(c, t);
 	PADD(Opshl, Wr3, 2, Imm+23);
 	PADD(Opsub, Wr3, Imm+Imf1, 3);	/* 2^-k */
 	PMUL(Opfmul, Wr0, 0, 3);
@@ -2512,16 +2536,19 @@ plevel(Pc *c, Mtex *t)
 	pneg(c);
 }
 
-/* the sample of t at u, v in r0, r1, from its corner in texels; into value d and the three after */
+/*
+ * the sample of t at u, v in r0, r1, from its corner in texels, and
+ * with lod from the level of r2; into value d and the three after
+ */
 static void
-psample(Pc *c, Mtex *t, int d)
+psample(Pc *c, Mtex *t, int d, int lod)
 {
 	static int shift[4] = {16, 8, 0, 24};	/* of r g b a */
 	int i, k, zero, sh;
 
 	zero = t->pastu == Azero || t->pastv == Azero;
 	if(t->mip != nil)
-		plevel(c, t);
+		plevel(c, t, lod);
 	else{
 		punif(c, 2, t->tw - 1);
 		PMOV(Fb+2, 2);
@@ -2710,7 +2737,11 @@ poperation(Pc *c, Sop *o)
 		pneg(c);
 		break;
 	case Otex:
-		psample(c, &c->c->t[o->n], o->d);
+		psample(c, &c->c->t[o->n], o->d, 0);
+		break;
+	case Otxl:
+		parg(c, 2, o->s[2]);
+		psample(c, &c->c->t[o->n], o->d, 1);
 		break;
 	}
 	return 1;

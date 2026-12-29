@@ -47,6 +47,7 @@ enum {
 	Svcc	= 106,
 	Sexec	= 126,
 	Szero	= 128,
+	Shalf	= 240,		/* 0.5 */
 	Slit	= 255,		/* the next word */
 	Sv	= 256,		/* a vector register */
 
@@ -235,12 +236,21 @@ operation(Gc *c, Sop *o)
 		w1(c, 0x8A800000 | Slive<<16 | Svcc<<8 | Slive);	/* s_andn2_b64 */
 		break;
 	case Otex:
+	case Otxl:
 		move(c, o->s[0], 0);
 		move(c, o->s[1], 1);
+		if(o->op == Otxl){
+			/* the protocol's level, k while z ≤ k+½: -⌊½-z⌋, and 0 for less or a NaN */
+			move(c, o->s[2], 2);
+			i = c->tmp+2;
+			vop3(c, Vadd, i, 1<<0, Sv + i, Shalf, 0);
+			vop3(c, Vfloor, i, 0, Sv + i, 0, 0);
+			vop3(c, Vmax, i, 1<<0, Sv + i, Szero, 0);
+		}
 		sload(c, 3, Sdesc, Stab, o->n*Gdesc);
 		sload(c, 2, Sdesc+8, Stab, o->n*Gdesc+8);
 		loaded(c);
-		w1(c, 0xF0800F00);	/* image_sample, all four */
+		w1(c, 0xF0000F00 | (o->op == Otxl ? 0x24 : 0x20)<<18);	/* image_sample_l or image_sample, all four */
 		w1(c, (Sdesc+8)/4<<21 | Sdesc/4<<16 | d<<8 | c->tmp);
 		loaded(c);
 		break;

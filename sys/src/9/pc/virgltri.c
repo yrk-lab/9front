@@ -1836,7 +1836,7 @@ operand(char *p, char *e, Memprog *g, u32int w, char *order)
 }
 
 static char*
-texins(char *p, char *e, Memprog *g, u32int *w, char *dst, int mip)
+texins(char *p, char *e, Memprog *g, u32int *w, char *dst, int mip)	/* tex or txl */
 {
 	int t, i;
 
@@ -1845,7 +1845,12 @@ texins(char *p, char *e, Memprog *g, u32int *w, char *dst, int mip)
 	p = operand(seprint(p, e, "ADD TEMP[%d].xy, ", t), e, g, w[1], "0111");
 	p = seprint(p, e, ", CONST[%d].xyyy\n", i);
 	p = seprint(p, e, "MUL TEMP[%d].xy, TEMP[%d].xyyy, CONST[%d].zwww\n", t, t, i);
-	if(mip){
+	if(mip && OP(w[0]) == Otxl){
+		/* k while z ≤ k+½: -⌊½-z⌋ */
+		p = operand(seprint(p, e, "ADD TEMP[%d].w, IMM[0].xxxx, ", t), e, g, w[1]^Oneg, "2222");
+		p = seprint(p, e, "\nFLR TEMP[%d].w, TEMP[%d].wwww\n", t, t);
+		p = seprint(p, e, "MAX TEMP[%d].w, -TEMP[%d].wwww, IMM[0].zzzz\n", t, t);
+	}else if(mip){
 		t++;
 		p = operand(seprint(p, e, "DDX TEMP[%d].xy, ", t), e, g, w[1], "0111");
 		p = operand(seprint(p, e, "\nDDY TEMP[%d].zw, ", t), e, g, w[1], "0101");
@@ -1888,7 +1893,7 @@ progtext(char *p, char *e, Memprog *g, ulong mips)
 			if(DMASK(w[0]) & 1<<j)
 				*d++ = "xyzw"[j];
 		*d = 0;
-		if(op == Otex){
+		if(op == Otex || op == Otxl){
 			p = texins(p, e, g, w, dst, mips>>w[2] & 1);
 			continue;
 		}
@@ -1941,7 +1946,7 @@ progshader(Memprog *g, ulong mips)
 	}
 	ntex = 0;
 	for(i=0; i<n; i+=Pins)
-		ntex += OP(g->ins[1][i]) == Otex;
+		ntex += OP(g->ins[1][i]) == Otex || OP(g->ins[1][i]) == Otxl;
 	i = 4096 + 128*g->npix + 512*ntex;
 	s = malloc(i);
 	w = malloc(n*sizeof(u32int));

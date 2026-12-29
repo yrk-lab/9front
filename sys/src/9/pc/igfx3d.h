@@ -333,7 +333,7 @@ struct Igen
 	int	(*reset)(void);
 	void	(*submit)(u32int*);	/* the slot's batch, then a flush that stores ig.seq */
 	u32int*	(*inst)(u32int*, int, int, int, Op, Op, Op);
-	u32int*	(*sample)(u32int*, int, int, int, int);
+	u32int*	(*sample)(u32int*, int, int, int, int, int);
 	u32int*	(*rtwrite)(u32int*, int, int, int);
 	u32int*	(*pull)(u32int*, int, int);	/* the args numbered in a register, to one */
 	u32int*	(*vwrite)(u32int*, int);	/* a vertex thread's results, and its end */
