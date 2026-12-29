@@ -117,6 +117,7 @@ enum {
 	/* add ALU */
 	Opfadd		= 1,
 	Opfsub		= 2,
+	Opfmin		= 3,
 	Opfmax		= 4,
 	Opftoi		= 7,	/* toward zero */
 	Opitof		= 8,
@@ -134,6 +135,7 @@ enum {
 	/* mul ALU */
 	Opfmul		= 1,
 	Opmul24		= 2,	/* 24 bits of each, 32 of the product */
+	Opv8min		= 4,	/* mov when both inputs are the same */
 	Opv8muld	= 3,	/* bytes: a·b/255 */
 
 	Mux0		= 0,
@@ -150,6 +152,7 @@ enum {
 	Ra2		= 2,
 	Runif		= 32,	/* the next uniform */
 	Rvary		= 35,	/* file A: the next varying */
+	Relem		= 38,	/* file A: 0-15, the pixel's place in the thread, by blocks of 2×2 */
 	Rnop		= 39,
 	Rxy		= 41,	/* file A: pixel x; file B: pixel y */
 	/* write addresses */
@@ -161,6 +164,9 @@ enum {
 	Wtlbz		= 44,	/* the tile buffer's depth, 24 bits */
 	Wtlbcolour	= 46,
 	Wsfurecip	= 52,	/* 1/x into r4, two instructions later */
+	Wsfursqrt,	/* 1/√x */
+	Wsfuexp,	/* 2 to the x */
+	Wsfulog,	/* the logarithm to base 2 */
 	Wtmu0s		= 56,	/* alone: a 32-bit read at that bus address */
 	Wtmu1s		= 60,
 
@@ -174,10 +180,12 @@ enum {
 	Im16		= 16,
 	Im20		= 20,	/* -12: a shift by 20 */
 	Im24		= 24,
+	Imneg1		= 31,
 	Imf1		= 32,	/* 1.0 */
 	Imf2		= 33,	/* 2.0 */
 	Imhalf		= 47,
 	Im1by256	= 40,
+	Imrot		= 48,	/* and n: mul's result, of accumulators, is that of the pixel n before */
 
 	Pack8a		= 4,	/* pack the low 8 bits into byte 0 of ra */
 };
