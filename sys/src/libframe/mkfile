@@ -12,4 +12,9 @@ OFILES=\
 	frstr.$O\
 	frutil.$O\
 
+HFILES=\
+	/sys/include/frame.h\
+	/sys/include/mouse.h\
+	/sys/include/draw.h
+
 < /sys/src/cmd/mksyslib

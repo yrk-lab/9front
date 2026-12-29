@@ -465,6 +465,7 @@ function kernel(	raw, part, files, i)
 	if(part == "9fat" && nparts > 0){
 		if(nparts > 1)
 			print "# (of these, only the partition this machine starts from)"
+		print "#	bind -a '#S' /dev"
 		for(i = 1; i <= nparts; i++)
 			print "#	9fs 9fat " parts[i]
 	} else

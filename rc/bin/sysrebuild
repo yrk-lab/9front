@@ -194,6 +194,16 @@ for(i in $headers) if(test -f $i){
 	what=($what $new)
 }
 
+# and the libraries that include it have to agree on what it says
+for(i in $headers){
+	name=`{echo $i | sed 's,^/[^/]*/include/,,'}
+	if(! ~ $name u.h libc.h ape/*){
+		new=`$nl{grep -l '^#include[ 	]+<'^$name^'>' /sys/src/lib*/*.[ch] /sys/src/lib*/*/*.[ch] >[2]/dev/null |
+			sed 's,^/sys/src/(lib[^/]+)/.*,lib \1 -,' | sort -u}
+		what=($what $new)
+	}
+}
+
 fn list{ for(i in $what) echo $i }
 
 fn tag{ sed 's,^,'$1' ,' }
@@ -246,7 +256,9 @@ fn facts{
 	ls -d $bin/* $bin/*/* /acme/bin/$objtype/* >[2]/dev/null | tag bin
 	for(i in $running)
 		echo running $i
-	ls /dev/fs/9fat /dev/sd*/^(9fat esp dos) >[2]/dev/null | tag part
+	# a session from another machine lacks the disks in /dev
+	bind -a '#S' /dev >[2]/dev/null
+	ls /dev/fs/9fat /dev/sd*/^(9fat esp dos) >[2]/dev/null | sort -u | tag part
 	if(~ $#kdir 1){
 		sed -n 's,.*\.\./([a-z0-9]+)/.*,kdir \1,p' $kdir/mkfile
 		cat $kdir/$conf $kdir/mkfile | tr -cs 'a-zA-Z0-9_' '\012' | tag kword

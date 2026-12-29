@@ -42,6 +42,11 @@ OFILES=\
 	yuv.$O\
 	yuvdraw.$O\
 
+HFILES=\
+	/sys/include/memlayer.h\
+	/sys/include/memdraw.h\
+	/sys/include/draw.h
+
 </sys/src/cmd/mksyslib
 
 alloc.$O draw.$O: /sys/include/pool.h
