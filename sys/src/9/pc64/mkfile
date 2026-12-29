@@ -127,7 +127,8 @@ igfxvid.$O:			mfx.h ../port/video.h /sys/include/avc.h /sys/include/memdraw.h
 mfxavc.$O:			mfx.h /sys/include/avc.h
 i915tri.$O:			screen.h /sys/include/memdraw.h
 gcn.$O:				gcn.h gcntables.h /sys/include/memdraw.h
-gcntri.$O:			gcn.h gcnshaders.h /sys/include/memdraw.h
+gcntri.$O:			gcn.h gcnshaders.h /sys/include/memdraw.h ../../libmemdraw/prog.h
+gcnprog.$O:			gcn.h /sys/include/memdraw.h ../../libmemdraw/prog.h
 gcnpc.$O:			gcn.h screen.h /sys/include/memdraw.h
 
 mp.$O:				mp.h apbootstrap.i

@@ -288,3 +288,11 @@ int	gcntri(Memtriparam*, Rectangle, Point);
 int	gcndraw(Memdrawparam*);
 int	gcnflush(Memimage*, Rectangle, uvlong, int);
 void	gcnidle(void);
+
+/* gcnprog.c */
+enum {
+	Gdesc		= 12,		/* words for a texture and its sampler */
+	Maxuni		= 256,		/* what a load can reach */
+};
+int	gcnprog(struct Progscalar*, u32int*, int, int*, int*);
+int	gcnpassvs(int, u32int*);
