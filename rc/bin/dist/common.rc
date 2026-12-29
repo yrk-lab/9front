@@ -56,7 +56,11 @@ fn get { sed -n 's/^'$2'[ 	]+//p' $1/source }
 fn same {
 	a=`''{grep '^(tgz|git|build|release)' $1/source}
 	b=`''{grep '^(tgz|git|build|release)' $2/source}
-	~ $"a $"b && cmp -s $1/proto $2/proto
+	~ $"a $"b && cmp -s $1/proto $2/proto && @{
+		a=`''{test -d $1/files && cd $1/files && sum `{walk -f}}
+		b=`''{test -d $2/files && cd $2/files && sum `{walk -f}}
+		~ $"a $"b
+	}
 }
 
 # $d is the description of $p, of something to be had
@@ -82,6 +86,8 @@ fn getsource {
 		getgit $git
 	if not
 		die $p: no source given
+	if(test -d $1/files)
+		bind -a $1/files $w/src || die bind
 }
 
 # address, sha256
@@ -239,5 +245,8 @@ fn apply {
 	awk -f $lib/todo.awk -v 'soft='$soft -v 'src='$w/src $w/mine $w/exists $w/new >$w/todo
 	cp $w/db $db.new && chmod 664 $db.new || die cannot write in $rec
 	rc -e $w/todo || die $p: stopped, pull it again
+	rm -rf $rec/$p/files
+	if(test -d $1/files)
+		mkdir -p $rec/$p/files && dircp $1/files $rec/$p/files
 	cp $1/source $1/proto $rec/$p && mv $db.new $db
 }

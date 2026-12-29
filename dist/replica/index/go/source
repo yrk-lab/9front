@@ -1,5 +1,7 @@
-soon
+tgz https://go.dev/dl/go1.27.5.plan9-amd64.tar.gz sha256=4e68221ac2e0e83fef074519599b887984846bcb774f2c60cf97bfd2e8fe6c6a
+release 1.27.5
 licence BSD-3-Clause
 title Go
 about Go compiler and tools
 home https://go.dev
+bugs https://github.com/golang/go/issues

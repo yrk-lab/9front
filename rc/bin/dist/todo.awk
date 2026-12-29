@@ -1,4 +1,5 @@
 # files mine, exists and new in, the commands of the pull out.
+# Files are copied and removed many at a time, a process for each is slow.
 # Some file servers change a file's time with its name or mode, so the
 # time is set last.
 
@@ -12,6 +13,17 @@ function mode(m,	i, c, s) {
 	}
 	return s
 }
+function dir(p) { sub("/[^/]*$", "", p); return p }
+function name(p) { sub(".*/", "", p); return p }
+function copy(where) {
+	print "cp -x" copies[where] " " quote(where)
+	delete copies[where]
+}
+function remove() {
+	if(removals != "")
+		print "rm -f" removals
+	removals = ""
+}
 FILENAME ~ /mine$/ { mine[$2] = $1; next }
 FILENAME ~ /exists$/ { exists[$1] = 1; next }
 {
@@ -24,6 +36,7 @@ FILENAME ~ /exists$/ { exists[$1] = 1; next }
 	isdir = $4 ~ /^20000000/
 	isbin = $2 ~ "^[^/]*/bin/"
 }
+$1 != "d" || length(removals) > 4000 { remove() }
 $2 in mine && $1 != "m" {
 	what = mine[$2] == "d" ? "removed here, left out" : "edited here, kept"
 	say = "echo " quote("! " $2 ": " what)
@@ -34,9 +47,9 @@ $2 in mine && $1 != "m" {
 	next
 }
 $1 == "d" {
-	print "rm -f " to
+	removals = removals " " to
 	if(isbin)
-		print "rm -f " old
+		removals = removals " " old
 	next
 }
 isdir {
@@ -49,6 +62,13 @@ $1 == "m" {
 		print "chmod " mode($4) " " to
 	if($2 in exists && !($2 in mine))
 		print "touch -t " $5 " " to
+	next
+}
+!($2 in exists) && mode($4) == $4 && name($2) == name($3) {
+	where = dir(soft "/" $2)
+	copies[where] = copies[where] " " from
+	if(length(copies[where]) > 4000)
+		copy(where)
 	next
 }
 !($2 in exists) {
@@ -70,4 +90,9 @@ $1 == "m" {
 	print "mv " new " " to "\n}"
 	print "chmod " mode($4) " " to
 	print "touch -t " $5 " " to
+}
+END {
+	remove()
+	for(where in copies)
+		copy(where)
 }

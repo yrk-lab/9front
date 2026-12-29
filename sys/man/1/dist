@@ -155,6 +155,11 @@ where to report them: a web page or a mail address
 .BI video " file"
 a film of the program, for the window: an MP4 file's name or web address
 .PD
+.PP
+Files in a directory
+.B files
+beside it are added to the source's,
+for a program that needs a script to start it.
 .SS "The window"
 .I Pick
 shows the programs of the index and the installed ones on a wall,

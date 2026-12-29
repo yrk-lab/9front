@@ -1,0 +1,4 @@
+#!/bin/rc
+# the go command, told where the rest of it is
+GOROOT=/sys/lib/go
+exec /sys/lib/go/bin/go $*

@@ -1,0 +1,21 @@
+amd64	d775 sys sys /go
+	bin	d775 sys sys /go
+		gofmt	775 sys sys /go/bin/gofmt
+rc	d775 sys sys /go
+	bin	d775 sys sys /go
+		go	775 sys sys /go.rc
+sys	d775 sys sys /go
+	lib	d775 sys sys /go
+		go	d775 sys sys /go
+			LICENSE	- - - /go/LICENSE
+			PATENTS	- - - /go/PATENTS
+			VERSION	- - - /go/VERSION
+			go.env	- - - /go/go.env
+			bin	d775 sys sys /go/bin
+				go	775 sys sys /go/bin/go
+			lib	d775 sys sys /go/lib
+				+ - - - /go/lib
+			pkg	d775 sys sys /go/pkg
+				+ - - - /go/pkg
+			src	d775 sys sys /go/src
+				+ - - - /go/src
