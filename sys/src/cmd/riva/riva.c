@@ -971,7 +971,7 @@ void
 resized(void)
 {
 	Image *im;
-	int i, j, k, m, n, oldn, moved, shown;
+	int i, j, k, m, n, oldn, moved, shown, same;
 	Rectangle r, oldr[Maxmon];
 	Window *full[Maxmon];
 	Image *fulli[Maxmon];
@@ -992,6 +992,7 @@ resized(void)
 		themeto(theme);
 		return;
 	}
+	same = view->id == viewid;
 	view = screen;
 	viewid = view->id;
 	for(i=0; i<nmon; i++){
@@ -1005,13 +1006,20 @@ resized(void)
 	dispresized();
 	monlost(old, oldn, oldr);
 	backdrop();
-	/* the new screen before the old goes, so the kernel's console stays off */
-	ws = allocscreen(screen, background, 0);
-	if(ws == nil)
-		error("can't re-allocate screen");
-	freescreen(wscreen);
-	wscreen = ws;
-	compinit();
+	/*
+	 * the monitors laid out anew on the screen there was: it is kept.
+	 * Another one on the same view would be composed together with it,
+	 * and it, till its last window goes, over the new one's windows.
+	 */
+	if(!same){
+		/* the new screen before the old goes, so the kernel's console stays off */
+		ws = allocscreen(screen, background, 0);
+		if(ws == nil)
+			error("can't re-allocate screen");
+		freescreen(wscreen);
+		wscreen = ws;
+		compinit();
+	}
 	draw(view, view->r, background, nil, ZP);
 	barinit();
 	qsort(window, nwindow, sizeof(window[0]), wtopcmp);
