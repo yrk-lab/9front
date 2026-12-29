@@ -1,6 +1,6 @@
 </$objtype/mkfile
 
-TARG=top
+TARG=top nettop
 BIN=/$objtype/bin
 OFILES=rows.$O
 HFILES=rows.h

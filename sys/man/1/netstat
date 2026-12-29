@@ -52,4 +52,5 @@ The output is sorted with the youngest connections first.
 .SH SOURCE
 .B /rc/bin/netstat
 .SH "SEE ALSO"
+.IR nettop (1),
 .IR ipconfig (8)

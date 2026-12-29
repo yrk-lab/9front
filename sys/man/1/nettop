@@ -1,0 +1,145 @@
+.TH NETTOP 1
+.SH NAME
+nettop \- see who the machine is talking to
+.SH SYNOPSIS
+.B nettop
+[
+.B -n
+]
+[
+.B -T
+.I sleepsecs
+]
+[
+.I netmtpt
+]
+.SH DESCRIPTION
+.I Nettop
+shows in a window the network connections that carry data now.
+Each row is a far end:
+a machine and a service there, as in
+.BR mach!https ,
+or, when the call came from the far end, a service here, as in
+.BR "rcpu from mach" .
+The protocol is given if it is not TCP.
+All calls between the same two share the row.
+A row stays for as long as there is something in its last minute,
+dimmed once all its calls are over;
+connections that carry nothing are left to
+.IR netstat (1).
+.PP
+From left to right a row shows
+.TP
+.B in
+bytes a second received by programs in the last interval.
+.TP
+.B out
+bytes a second that programs sent.
+.TP
+.B last minute
+the two together for the last 60 intervals.
+Each sixth of the height is ten times more,
+from 100 bytes to 100 megabytes a second.
+It is left out of a narrow window.
+.TP
+.B far end
+the machine and the service, by name where one is known.
+.TP
+.B program
+the program that has the connection open, with its arguments.
+A connection that no program has open is given to the
+.BR kernel ;
+most often it is a mounted file server's.
+.TP
+.B calls
+how many there are,
+or
+.BR stalled ,
+in red and always at the top, if one of them has waited for 5 seconds
+to be answered or to have its data taken.
+.PP
+A kernel without the
+.B stats
+files of
+.IR ip (3)
+does not count bytes.
+There, the first three columns are left out,
+and all connections with a far end are shown.
+.PP
+The display is updated every second, or every
+.I sleepsecs
+seconds with
+.BR -T .
+With
+.B -n
+addresses and ports are not looked up in
+.IR ndb (6)
+and the domain name system.
+.PP
+The window works as that of
+.IR top (1):
+button 1 on a heading sorts by it;
+on a row it opens it to show the connections,
+each with its directory in
+.BR /net ,
+its state, the process id of its program, and the time that TCP
+takes to the far end and back.
+Typing keeps only the rows that have the letters in the far end or program.
+Text can be selected and snarfed.
+.PP
+Button 3 presents a menu.
+Choose an item, then point at a row, or at one connection,
+and click button 3 again.
+.TP
+.B hangup
+end the connections.
+Those of the kernel are left alone, if programs are shown.
+.TP
+.B snoopy
+watch the packets in a new window with
+.IR snoopy (8).
+.TP
+.B exit
+leave
+.IR nettop .
+.PP
+.I Netmtpt
+is where the network is mounted, by default
+.BR /net .
+It may be another machine's.
+Its programs are then shown if its
+.B /proc
+is mounted next to it.
+.SH EXAMPLES
+See who another machine is talking to, and its programs.
+.IP
+.EX
+rimport mach / /n/mach
+nettop /n/mach/net
+.EE
+.SH FILES
+.TF /net/*/*/status
+.TP
+.B /net/*/*/stats
+.TP
+.B /net/*/*/status
+.TP
+.B /proc/*/fd
+.SH SOURCE
+.B /sys/src/cmd/top
+.SH SEE ALSO
+.IR netstat (1),
+.IR top (1),
+.IR ip (3),
+.IR snoopy (8),
+.IR stats (8)
+.SH BUGS
+The bytes are those that programs read and write,
+without headers and without what is sent again.
+What the kernel itself answers, such as pings, is not seen.
+.PP
+A call that is over within the interval has no program,
+and one over UDP is missed.
+.PP
+Over a slow link it can take minutes until the programs
+of another machine are found.
