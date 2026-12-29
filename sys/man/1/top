@@ -127,7 +127,7 @@ top
 .TP
 .B /proc/*/status
 .SH SOURCE
-.B /sys/src/cmd/top.c
+.B /sys/src/cmd/top
 .SH SEE ALSO
 .IR acid (1),
 .IR kill (1),

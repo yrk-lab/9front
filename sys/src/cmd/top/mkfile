@@ -1,0 +1,8 @@
+</$objtype/mkfile
+
+TARG=top
+BIN=/$objtype/bin
+OFILES=rows.$O
+HFILES=rows.h
+
+</sys/src/cmd/mkmany
