@@ -27,6 +27,10 @@ vmx \- virtual PC
 .I blockfile
 ]
 [
+.B -p
+.I 9p
+]
+[
 .BR -v | -w
 .I vga
 ]
@@ -169,6 +173,26 @@ Some file servers drop such a lock when the file sees no access
 for a few minutes;
 .I vmx
 reads from each exclusive-use image every minute to keep it.
+.PP
+A
+.B -p
+option adds a
+.I virtio
+9P device, with which the guest can mount files of this machine.
+Its argument is a connection to a 9P server, such as a file in
+.B /srv
+or a pipe to
+.IR exportfs (4),
+which can have a name for the guest in front, \fIname\fL!\fIfile\fR, else
+.BR 9p .
+A 9front guest has it as
+.IR virtio9p (3).
+Linux wants a server for one of its own dialects, 9P2000.L, or mounts with
+.BR version=9p2000 :
+.IP
+.EX
+mount -t 9p -o trans=virtio,version=9p2000 9p /mnt
+.EE
 .SS "Multiboot kernels"
 .PP
 If the specified kernel complies with the Multiboot specification, then \fIargs\fR is concatenated with spaces and passed as the \fIcmdline\fR; the \fL-m\fR modules are passed as boot modules.

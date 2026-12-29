@@ -666,7 +666,7 @@ usage(void)
 	for(p = blanks; *p != 0; p++)
 		*p = ' ';
 	fprint(2, "usage: %s [ -H ] [ -M mem ] [ -c com1rd[,com1wr] ] [ -C com2rd[,com2r] ] [ -n nic ]\n", argv0);
-	fprint(2, "       %s [ -d blockfile ] [ -m module ] [ -v|-w vga ] [ -9 srv ] kernel [ args ... ]\n", blanks);
+	fprint(2, "       %s [ -d blockfile ] [ -p [tag!]9p ] [ -m module ] [ -v|-w vga ] [ -9 srv ] kernel [ args ... ]\n", blanks);
 	fprint(2, "       %s [ -d blockfile ] [ -v|-w vga ] [ -f name=file ] -b bios\n", blanks);
 	threadexitsall("usage");
 }
@@ -827,6 +827,13 @@ threadmain(int argc, char **argv)
 			edev[edevn] = mkvioblk;
 			edevt[edevn] = "virtio block";
 		}
+		edevn++;
+		break;
+	case 'p':
+		assert(edevn < nelem(edev));
+		edevaux[edevn] = strdup(EARGF(usage()));
+		edev[edevn] = mkvio9p;
+		edevt[edevn] = "virtio 9p";
 		edevn++;
 		break;
 	case 'b':

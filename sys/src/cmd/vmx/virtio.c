@@ -6,12 +6,15 @@
 
 #include <ip.h>		/* parseether() */
 #include <libsec.h>	/* genrandom() */
+#include <fcall.h>
 
 typedef struct VIODev VIODev;
 typedef struct VIOQueue VIOQueue;
 typedef struct VIOBuf VIOBuf;
 typedef struct VIONetDev VIONetDev;
 typedef struct VIOBlkDev VIOBlkDev;
+typedef struct VIO9pDev VIO9pDev;
+typedef struct VIO9pReq VIO9pReq;
 
 enum {
 	BUFCHAIN = 1,
@@ -67,6 +70,21 @@ struct VIOBlkDev {
 	uvlong size;
 };
 
+struct VIO9pReq {
+	VIOBuf *b;
+	u16int tag;
+	int flush; /* the tag that a Tflush is about, or -1 */
+	VIO9pReq *next;
+};
+
+struct VIO9pDev {
+	QLock;
+	int fd;
+	int dead;
+	char tag[64];
+	VIO9pReq *req;
+};
+
 struct VIODev {
 	PCIDev *pci;
 	u32int devfeat, guestfeat;
@@ -79,6 +97,7 @@ struct VIODev {
 	union {
 		VIONetDev net;
 		VIOBlkDev blk;
+		VIO9pDev p9;
 	};
 };
 
@@ -822,5 +841,164 @@ mkvioblk(char *fn)
 	keeplock(fd);
 	d->blk.size = seek(fd, 0, 2) >> 9;
 	proccreate(vioblkproc, d, 16384);
+	return 0;
+}
+
+/*
+ * 9P: the guest puts each request and room for its reply in a chain of
+ * buffers.  We pass the messages to a file server and back, and look only
+ * at the tags, and at Tflush, after which the old request gets no reply
+ * but its buffers must return.
+ */
+enum {
+	VIO9PMSG = 1024*1024 + IOHDRSZ,
+};
+
+u32int
+vio9pio(int isin, u16int port, u32int val, int sz, VIODev *v)
+{
+	u8int conf[2 + sizeof(v->p9.tag) + 4];
+	int n;
+
+	/* the length of the tag, and the tag */
+	memset(conf, 0, sizeof(conf));
+	n = strlen(v->p9.tag);
+	PUT16(conf, 0, n);
+	memmove(conf + 2, v->p9.tag, n);
+	if(isin && port < 2 + sizeof(v->p9.tag))
+		return GET32(conf, port);
+	return iowhine(isin, port, val, sz, "virtio 9p");
+}
+
+/* take the request with a tag off the list; nil if there is none */
+static VIOBuf *
+vio9ptake(VIO9pDev *p, int tag, int *flush)
+{
+	VIO9pReq *r, **l;
+	VIOBuf *b;
+
+	b = nil;
+	*flush = -1;
+	qlock(p);
+	for(l = &p->req; r = *l, r != nil; l = &r->next)
+		if(r->tag == tag){
+			*l = r->next;
+			b = r->b;
+			*flush = r->flush;
+			free(r);
+			break;
+		}
+	qunlock(p);
+	return b;
+}
+
+static void
+vio9prproc(void *vp)
+{
+	VIODev *v;
+	VIO9pDev *p;
+	VIO9pReq *r;
+	VIOBuf *b;
+	uchar *buf;
+	int n, tag, flush;
+
+	threadsetname("vio9prproc");
+	v = vp;
+	p = &v->p9;
+	buf = emalloc(VIO9PMSG);
+	while((n = read9pmsg(p->fd, buf, VIO9PMSG)) >= BIT32SZ+BIT8SZ+BIT16SZ){
+		tag = GBIT16(buf+BIT32SZ+BIT8SZ);
+		b = vio9ptake(p, tag, &flush);
+		if(b == nil){
+			vmerror("virtio 9p: reply with an unknown tag %d, ignored", tag);
+			continue;
+		}
+		if(flush >= 0)
+			vioputbuf(vio9ptake(p, flush, &flush));
+		if(vioqwrite(b, buf, n) != n)
+			vmerror("virtio 9p: no room for a reply of %d bytes", n);
+		vioputbuf(b);
+	}
+	vmerror("virtio 9p: %s: file server is gone", p->tag);
+	qlock(p);
+	p->dead = 1;
+	while(r = p->req, r != nil){
+		p->req = r->next;
+		vioputbuf(r->b);
+		free(r);
+	}
+	qunlock(p);
+	free(buf);
+	threadexits(nil);
+}
+
+static void
+vio9pwproc(void *vp)
+{
+	VIODev *v;
+	VIO9pDev *p;
+	VIO9pReq *r;
+	VIOBuf *b;
+	uchar *buf;
+	ulong n;
+
+	threadsetname("vio9pwproc");
+	v = vp;
+	p = &v->p9;
+	buf = emalloc(VIO9PMSG);
+	while(b = viogetbuf(&v->qu[0], 1), b != nil){
+		n = vioqread(b, buf, VIO9PMSG);
+		if(n < BIT32SZ+BIT8SZ+BIT16SZ || GBIT32(buf) < BIT32SZ+BIT8SZ+BIT16SZ || GBIT32(buf) > n){
+			vmerror("virtio 9p: invalid request, ignored");
+			vioputbuf(b);
+			continue;
+		}
+		n = GBIT32(buf);
+		r = emalloc(sizeof(VIO9pReq));
+		r->b = b;
+		r->tag = GBIT16(buf+BIT32SZ+BIT8SZ);
+		r->flush = -1;
+		if(buf[BIT32SZ] == Tflush && n >= BIT32SZ+BIT8SZ+2*BIT16SZ)
+			r->flush = GBIT16(buf+BIT32SZ+BIT8SZ+BIT16SZ);
+		qlock(p);
+		if(p->dead){
+			qunlock(p);
+			vioputbuf(b);
+			free(r);
+			continue;
+		}
+		r->next = p->req;
+		p->req = r;
+		qunlock(p);
+		if(write(p->fd, buf, n) != n)
+			vmerror("virtio 9p: write: %r");
+	}
+}
+
+/* [tag!]file: file is a connection to a 9P server */
+int
+mkvio9p(char *fn)
+{
+	int fd;
+	char *p;
+	VIODev *d;
+
+	p = strchr(fn, '!');
+	if(p != nil)
+		*p++ = 0;
+	else{
+		p = fn;
+		fn = "9p";
+	}
+	fd = open(p, ORDWR);
+	if(fd < 0) return -1;
+	d = mkviodev(0x1009, 0x000200, 9, 1);
+	mkvioqueue(d, 128, viowakeup);
+	d->devfeat = 1; /* has a tag */
+	d->io = vio9pio;
+	d->p9.fd = fd;
+	strncpy(d->p9.tag, fn, sizeof(d->p9.tag)-1);
+	proccreate(vio9prproc, d, 16384);
+	proccreate(vio9pwproc, d, 16384);
 	return 0;
 }

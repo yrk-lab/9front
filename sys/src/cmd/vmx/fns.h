@@ -41,6 +41,7 @@ int mkvionet(char *);
 int netopen(char *, uchar *, int *);
 int mkrtl8139(char *);
 int mkvioblk(char *);
+int mkvio9p(char *);
 int mkideblk(char *);
 int mkidecd(char *);
 u32int idebmio(int, u16int, u32int, int, void *);
