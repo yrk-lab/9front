@@ -20,6 +20,7 @@
 typedef struct Prog	Prog;
 typedef struct Job	Job;
 typedef struct Exec	Exec;
+typedef struct Part	Part;
 
 enum
 {
@@ -36,6 +37,7 @@ enum
 struct Prog
 {
 	char	*name;
+	char	*title;		/* what people call it, if not name */
 	char	*about;
 	char	*licence;
 	char	*release;	/* in the index */
@@ -61,6 +63,22 @@ struct Job
 	Prog	*p;		/* nil for ls */
 	char	*verb;
 	char	*text;
+};
+
+/* the details are parts one below the other, each in its own type */
+enum
+{
+	Title,
+	About,
+	Facts,		/* the values, right of their names */
+	Said,		/* by commands; this part scrolls */
+	Nparts,
+};
+
+struct Part
+{
+	Frame	f;
+	Rune	*text;		/* from the first rune shown */
 };
 
 /* for the process that becomes a command */
@@ -160,10 +178,11 @@ int	nshown;
 int	off;			/* first row shown */
 
 Frame	query;			/* what is typed */
-Frame	frame;
-Rune	*detail;		/* the text of the details */
-int	ndetail;
-int	origin;			/* first rune shown */
+Part	parts[Nparts];
+Part	*selected;		/* has the selection */
+char	*said;			/* the text of the last part */
+char	*origin;		/* the first line of it shown */
+Font	*titlefont;
 
 void*
 emalloc(ulong n)
@@ -225,6 +244,7 @@ addprog(char *name)
 		return p;
 	p = emalloc(sizeof *p);
 	p->name = estrdup(name);
+	p->title = estrdup("");
 	p->about = estrdup("");
 	p->licence = estrdup("");
 	p->release = estrdup("");
@@ -263,7 +283,9 @@ readsource(Prog *p, char *dir)
 		if(n > 0 && strcmp(f[0], "soon") == 0)
 			p->soon = 1;
 		if(n == 2){
-			if(strcmp(f[0], "about") == 0)
+			if(strcmp(f[0], "title") == 0)
+				setstr(&p->title, f[1]);
+			else if(strcmp(f[0], "about") == 0)
 				setstr(&p->about, f[1]);
 			else if(strcmp(f[0], "licence") == 0)
 				setstr(&p->licence, f[1]);
@@ -408,7 +430,7 @@ matches(Prog *p)
 	strecpy(buf, buf+sizeof buf, search);
 	n = tokenize(buf, f, nelem(f));
 	for(i = 0; i < n; i++)
-		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->about, f[i]) == nil)
+		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->title, f[i]) == nil && cistrstr(p->about, f[i]) == nil)
 			return 0;
 	return 1;
 }
@@ -758,23 +780,53 @@ act(Prog *p, int verb)
  * the details
  */
 
-void
-showframe(void)
+/* where the text of the details starts */
+int
+detailx(void)
+{
+	return picturer.max.x + 4*pad;
+}
+
+/* put text in a part whose top left is x, y and say where it ends */
+int
+showpart(Part *a, int x, int y, Font *f, Image *col, char *text)
 {
 	Rectangle r;
-	int n;
+	Image *cols[NCOL];
 
-	frclear(&frame, 0);
-	r = detailr;
-	r.min.x = picturer.max.x;
+	cols[BACK] = colour(DBack);
+	cols[HIGH] = colour(DSelect);
+	cols[BORD] = colour(DBorder);
+	cols[TEXT] = col;
+	cols[HTEXT] = colour(DText);
+	/* a frame starts its text a margin further right */
+	r = Rect(x - frmargin(f), y, detailr.max.x, detailr.max.y - pad);
+	if(Dy(r) < f->height)
+		r.max.y = y;
+	frclear(&a->f, 0);
+	frinit(&a->f, r, f, screen, cols);
+	free(a->text);
+	a->text = runesmprint("%s", text);
+	if(a->text == nil)
+		sysfatal("runesmprint: %r");
+	if(Dy(r) > 0 && text[0] != 0)
+		frinsert(&a->f, a->text, a->text+runestrlen(a->text), 0);
+	frtick(&a->f, frptofchar(&a->f, a->f.p0), 0);
+	if(text[0] == 0)
+		return y;
+	return y + a->f.nlines*f->height;
+}
+
+/* the last part has what the others leave */
+void
+showsaid(void)
+{
+	Rectangle r;
+
+	r = parts[Said].f.entire;
+	r.max.y = detailr.max.y;
 	draw(screen, r, colour(DBack), nil, ZP);
-	r = insetrect(detailr, pad);
-	r.min.x = picturer.max.x + Scrollwid;
-	frinit(&frame, r, font, screen, nil);
-	n = ndetail - origin;
-	if(n > 0)
-		frinsert(&frame, detail+origin, detail+origin+n, 0);
-	frtick(&frame, frptofchar(&frame, frame.p0), 0);
+	showpart(&parts[Said], detailx(), r.min.y, font, colour(DText), origin);
 }
 
 /* only the machine a program comes from: files shows the whole address */
@@ -792,75 +844,137 @@ fromwhere(Fmt *f, Prog *p)
 		s = p->from;
 		n = strlen(s);
 	}
-	if(p->build)
-		fmtprint(f, "source from %.*s, built here\n", n, s);
-	else
-		fmtprint(f, "from %.*s\n", n, s);
+	fmtprint(f, "%.*s%s", n, s, p->build? ", built here": "");
 }
 
 void
-setdetail(void)
+version(Fmt *f, Prog *p)
+{
+	if(!installed(p)){
+		fmtprint(f, "%s", p->soon? "coming soon": p->release);
+		return;
+	}
+	fmtprint(f, "%s", p->here);
+	if(!newer(p))
+		return;
+	if(strcmp(p->here, p->release) == 0)
+		fmtprint(f, ", the description has changed");
+	else
+		fmtprint(f, ", newer: %s", p->release);
+}
+
+/* a line of the facts: its name is drawn here, its value goes to f */
+void
+fact(Fmt *f, char *name, Point *pt)
+{
+	if(pt->y + font->height <= detailr.max.y - pad)
+		string(screen, *pt, colour(DTextdim), ZP, font, name);
+	if(f->nfmt > 0)
+		fmtprint(f, "\n");
+	pt->y += font->height;
+}
+
+/* the facts below y; the commands are last since they may take several lines */
+int
+showfacts(Prog *p, int y)
 {
 	Fmt f;
-	char all[1024], *best;
-	Prog *p;
+	Point pt;
+	char all[1024], *best, *values;
 
-	p = current;
-	runefmtstrinit(&f);
+	fmtstrinit(&f);
+	pt = Pt(detailx(), y);
+	fact(&f, "version", &pt);
+	version(&f, p);
+	fact(&f, "licence", &pt);
+	fmtprint(&f, "%s", p->licence);
+	if(p->from[0] != 0){
+		fact(&f, "from", &pt);
+		fromwhere(&f, p);
+	}
+	best = commands(p, all, sizeof all);
+	if(best != nil && strcmp(all+1, p->name) != 0){
+		fact(&f, "commands", &pt);
+		fmtprint(&f, "%s", all+1);
+	}
+	free(best);
+	values = fmtstrflush(&f);
+	if(values == nil)
+		sysfatal("fmtstrflush: %r");
+	y = showpart(&parts[Facts], pt.x + stringwidth(font, "commands") + 4*pad, y, font, colour(DText), values);
+	free(values);
+	return y;
+}
+
+void
+setsaid(void)
+{
+	Fmt f;
+
+	fmtstrinit(&f);
 	if(nprog == 0)
 		fmtprint(&f, "There are no descriptions in " Index ".\n");
-	else if(p == nil)
+	else if(current == nil)
 		fmtprint(&f, "Nothing has these words.\n");
 	else{
-		fmtprint(&f, "%s %s", p->name, installed(p)? p->here: p->soon? "is coming soon": p->release);
-		if(newer(p)){
-			if(strcmp(p->here, p->release) == 0)
-				fmtprint(&f, ", the description has changed");
-			else
-				fmtprint(&f, ", newer: %s", p->release);
-		}
-		fmtprint(&f, "\n%s\n", p->about);
-		fmtprint(&f, "licence %s\n", p->licence);
-		if(p->from[0] != 0)
-			fromwhere(&f, p);
-		best = commands(p, all, sizeof all);
-		if(best != nil && strcmp(all+1, p->name) != 0)
-			fmtprint(&f, "commands%s\n", all);
-		free(best);
 		if(access(Soft "/rc", AEXIST) < 0)
 			fmtprint(&f, "There is no place for programs yet, see dist/init in dist(1).\n");
-		fmtprint(&f, "%s", p->said);
+		fmtprint(&f, "%s", current->said);
 	}
 	if(message != nil)
 		fmtprint(&f, "%s\n", message);
-	free(detail);
-	detail = runefmtstrflush(&f);
-	if(detail == nil)
-		sysfatal("runefmtstrflush: %r");
-	ndetail = runestrlen(detail);
-	origin = 0;
+	free(said);
+	said = fmtstrflush(&f);
+	if(said == nil)
+		sysfatal("fmtstrflush: %r");
+	origin = said;
+}
+
+void
+showdetail(void)
+{
+	Rectangle r;
+	Prog *p;
+	int i, x, y;
+
+	r = detailr;
+	r.min.x = picturer.max.x;
+	draw(screen, r, colour(DBack), nil, ZP);
+	x = detailx();
+	y = detailr.min.y + 2*pad;
+	p = current;
+	if(p == nil){
+		for(i = 0; i < Said; i++)
+			showpart(&parts[i], x, y, font, colour(DText), "");
+	}else{
+		y = showpart(&parts[Title], x, y, titlefont, colour(DText), p->title[0] != 0? p->title: p->name);
+		y = showpart(&parts[About], x, y, font, colour(DTextdim), p->about);
+		y = showfacts(p, y + 2*pad) + 2*pad;
+	}
+	setsaid();
+	showpart(&parts[Said], x, y, font, colour(DText), origin);
+	selected = &parts[Said];
 }
 
 void
 scrolldetail(int lines)
 {
-	int i;
+	Part *a;
+	char *s;
 
-	i = origin;
-	for(; lines > 0 && frame.nchars+i < ndetail; lines--){
-		while(i < ndetail && detail[i] != '\n')
-			i++;
-		i++;
+	a = &parts[Said];
+	s = origin;
+	for(; lines > 0 && a->f.nchars < runestrlen(a->text) && strchr(s, '\n') != nil; lines--)
+		s = strchr(s, '\n') + 1;
+	for(; lines < 0 && s > said; lines++){
+		s--;
+		while(s > said && s[-1] != '\n')
+			s--;
 	}
-	for(; lines < 0 && i > 0; lines++){
-		i--;
-		while(i > 0 && detail[i-1] != '\n')
-			i--;
-	}
-	if(i == origin)
+	if(s == origin)
 		return;
-	origin = i;
-	showframe();
+	origin = s;
+	showsaid();
 	flushimage(display, 1);
 }
 
@@ -868,25 +982,38 @@ scrolldetail(int lines)
 char*
 selection(void)
 {
-	return smprint("%.*S", (int)(frame.p1-frame.p0), detail+origin+frame.p0);
+	Frame *f;
+
+	f = &selected->f;
+	return smprint("%.*S", (int)(f->p1-f->p0), selected->text+f->p0);
+}
+
+/* select from p0 to p1 instead of what was */
+void
+reselect(Frame *f, ulong p0, ulong p1)
+{
+	frdrawsel(f, frptofchar(f, f->p0), f->p0, f->p1, 0);
+	f->p0 = p0;
+	f->p1 = p1;
+	if(p0 != p1)
+		frdrawsel(f, frptofchar(f, p0), p0, p1, 1);
 }
 
 void
 selectword(void)
 {
 	Rune *s;
+	Frame *f;
 	ulong p0, p1;
 
-	s = detail + origin;
-	p0 = p1 = frame.p0;
+	s = selected->text;
+	f = &selected->f;
+	p0 = p1 = f->p0;
 	while(p0 > 0 && !isspacerune(s[p0-1]))
 		p0--;
-	while(p1 < frame.nchars && !isspacerune(s[p1]))
+	while(p1 < f->nchars && !isspacerune(s[p1]))
 		p1++;
-	frdrawsel(&frame, frptofchar(&frame, frame.p0), frame.p0, frame.p1, 0);
-	frame.p0 = p0;
-	frame.p1 = p1;
-	frdrawsel(&frame, frptofchar(&frame, p0), p0, p1, 1);
+	reselect(f, p0, p1);
 }
 
 /* how much of the pixel at x, y is inside a rounded rectangle at 0, 0 */
@@ -971,7 +1098,7 @@ makepalette(void)
  */
 
 Font*
-letterfont(char *name, char *other)
+boldfont(char *name, char *other)
 {
 	Font *f;
 
@@ -998,9 +1125,11 @@ layout(void)
 		freeicons();
 	}
 	if(bigfont == nil)
-		bigfont = letterfont("/mnt/font/GoBold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+		bigfont = boldfont("/mnt/font/GoBold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+	if(titlefont == nil)
+		titlefont = boldfont("/mnt/font/GoBold/18a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(hugefont == nil)
-		hugefont = letterfont("/mnt/font/GoBold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+		hugefont = boldfont("/mnt/font/GoBold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(faded == nil)
 		faded = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x707070FF);
 	makepalette();
@@ -1429,8 +1558,7 @@ redraw(void)
 	drawbar();
 	drawwall();
 	drawpicture();
-	setdetail();
-	showframe();
+	showdetail();
 	draw(screen, Rect(detailr.min.x, detailr.min.y, detailr.max.x, detailr.min.y+1),
 		colour(DBorder), nil, ZP);
 	flushimage(display, 1);
@@ -1491,7 +1619,7 @@ textmenu(void)
 	char *s;
 	int fd;
 
-	if(frame.p0 == frame.p1)
+	if(selected->f.p0 == selected->f.p1)
 		return;
 	s = selection();
 	switch(menuhit(2, mctl, &editmenu, nil)){
@@ -1536,13 +1664,19 @@ isdouble(void)
 void
 clickdetail(void)
 {
+	Part *a;
 	int twice;
 
 	if(mctl->buttons != 1)
 		return;
 	twice = isdouble();
-	frselect(&frame, mctl);
-	if(twice && frame.p0 == frame.p1)
+	for(a = parts; a < parts+Nparts-1 && mctl->xy.y >= a[1].f.entire.min.y; a++)
+		;
+	if(a != selected)
+		reselect(&selected->f, 0, 0);
+	selected = a;
+	frselect(&a->f, mctl);
+	if(twice && a->f.p0 == a->f.p1)
 		selectword();
 	flushimage(display, 1);
 }

@@ -136,6 +136,9 @@ the program is still to come: it is shown, but there is nothing to pull or build
 .TP
 .BI licence " text"
 .TP
+.BI title " text"
+the program's name as people write it, for the window
+.TP
 .BI about " text"
 .TP
 .BI home " url"
