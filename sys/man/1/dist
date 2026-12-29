@@ -186,11 +186,13 @@ The commands above.
 Send its
 .B source
 to the editor.
+.TP
+.BR home , " bugs"
+Plumb these addresses.
 .PP
 Commands run one after another, while the window stays usable.
 Text selected in the details can be snarfed, plumbed, or looked for on the
 wall with button 2.
-Button 3 on an address there plumbs it.
 .SS "The place"
 .I Init
 makes the tree's directories in

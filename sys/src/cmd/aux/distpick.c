@@ -81,6 +81,8 @@ enum
 	Diff,
 	Remove,
 	Files,
+	Home,
+	Bugs,
 	Nverb,
 };
 
@@ -96,6 +98,8 @@ struct
 	[Diff]		"diff",		"diff",	"comparing",
 	[Remove]	"remove",	"rm",	"removing",
 	[Files]		"files",	nil,	nil,
+	[Home]		"home",		nil,	nil,
+	[Bugs]		"bugs",		nil,	nil,
 };
 
 char *edits[] = {
@@ -660,6 +664,10 @@ can(Prog *p, int verb)
 		return newer(p) || strcmp(p->state, "edited") == 0;
 	case Remove:
 		return may && installed(p);
+	case Home:
+		return p->home[0] != 0;
+	case Bugs:
+		return p->bugs[0] != 0;
 	}
 	return 1;
 }
@@ -673,6 +681,12 @@ act(Prog *p, int verb)
 		break;
 	case Files:
 		showfiles(p);
+		break;
+	case Home:
+		plumb(nil, p->home, strlen(p->home));
+		break;
+	case Bugs:
+		plumb(nil, p->bugs, strlen(p->bugs));
 		break;
 	default:
 		ask(p, verb);
@@ -702,11 +716,32 @@ showframe(void)
 	frtick(&frame, frptofchar(&frame, frame.p0), 0);
 }
 
+/* only the machine a program comes from: files shows the whole address */
+void
+fromwhere(Fmt *f, Prog *p)
+{
+	char *s;
+	int n;
+
+	s = strstr(p->from, "://");
+	if(s != nil){
+		s += 3;
+		n = strcspn(s, "/:");
+	}else{
+		s = p->from;
+		n = strlen(s);
+	}
+	if(p->build)
+		fmtprint(f, "source from %.*s, built here\n", n, s);
+	else
+		fmtprint(f, "from %.*s\n", n, s);
+}
+
 void
 setdetail(void)
 {
 	Fmt f;
-	char all[1024];
+	char all[1024], *best;
 	Prog *p;
 
 	p = current;
@@ -725,16 +760,11 @@ setdetail(void)
 		}
 		fmtprint(&f, "\n%s\n", p->about);
 		fmtprint(&f, "licence %s\n", p->licence);
-		if(p->home[0] != 0)
-			fmtprint(&f, "home %s\n", p->home);
-		if(p->bugs[0] != 0)
-			fmtprint(&f, "bugs %s\n", p->bugs);
-		fmtprint(&f, "from %s\n", p->from);
-		if(p->build)
-			fmtprint(&f, "source only, built on this machine\n");
-		free(commands(p, all, sizeof all));
-		if(all[0] != 0)
+		fromwhere(&f, p);
+		best = commands(p, all, sizeof all);
+		if(best != nil && strcmp(all+1, p->name) != 0)
 			fmtprint(&f, "commands%s\n", all);
+		free(best);
 		if(access(Soft "/rc", AEXIST) < 0)
 			fmtprint(&f, "There is no place for programs yet, see dist/init in dist(1).\n");
 		fmtprint(&f, "%s", p->said);
@@ -1284,34 +1314,6 @@ clickdetail(void)
 	flushimage(display, 1);
 }
 
-/*
- * Button 3 in the details: send the address under the mouse, of a
- * page or for mail, to the plumber.  Returns 0 if there is none.
- */
-int
-plumbaddress(void)
-{
-	Rune *s;
-	char *a;
-	ulong p0, p1;
-	int yes;
-
-	if(!ptinrect(mctl->xy, frame.r))
-		return 0;
-	s = detail + origin;
-	p0 = p1 = frcharofpt(&frame, mctl->xy);
-	while(p0 > 0 && !isspacerune(s[p0-1]))
-		p0--;
-	while(p1 < frame.nchars && !isspacerune(s[p1]))
-		p1++;
-	a = smprint("%.*S", (int)(p1-p0), s+p0);
-	yes = strstr(a, "://") != nil || strchr(a, '@') != nil;
-	if(yes)
-		plumb(nil, a, strlen(a));
-	free(a);
-	return yes;
-}
-
 void
 clickwall(void)
 {
@@ -1375,7 +1377,7 @@ domouse(void)
 			clickscroll();
 		else if(ptinrect(mctl->xy, detailr) && b == 1)
 			clickdetail();
-		else if(b != 4 || !plumbaddress()){
+		else{
 			clickwall();
 			if(b == 4 && current != nil){
 				progmenu();
