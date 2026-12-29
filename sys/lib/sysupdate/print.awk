@@ -64,6 +64,26 @@ function top(dir,	i)
 	return dir
 }
 
+# does a program run both from its file and from _name, so that
+# neither can be replaced?
+function busy(dir, name,	d, n, i, a, old, found)
+{
+	for(d in progs){
+		if(d != dir && top(d) != dir)
+			continue
+		n = split(progs[d], a, " ")
+		for(i = 1; i <= n; i++){
+			old = a[i]
+			sub(/[^\/]*$/, "_&", old)
+			if(among(a[i], dir, name) && (a[i] in running) && (old in running)){
+				waiting = waiting " " a[i]
+				found = 1
+			}
+		}
+	}
+	return found
+}
+
 # ask for a program of dir, or for . which is all of it
 function want(list, how, dir, name)
 {
@@ -85,6 +105,8 @@ function want(list, how, dir, name)
 	if((dir, name) in asked || (dir, ".") in asked)
 		return
 	asked[dir, name] = 1
+	if(busy(dir, name))
+		return
 	if(!((list, dir) in goal))
 		order[list, ++count[list]] = dir
 	goal[list, dir] = goal[list, dir] " " name
@@ -125,11 +147,8 @@ function moves(dir, goals,	d, n, i, a, p, old, new, s)
 			p = a[i]
 			if(!(p in running) || !among(p, dir, goals))
 				continue
-			# past an old one that runs too
 			old = p
-			do
-				sub(/[^\/]*$/, "_&", old)
-			while(old in running)
+			sub(/[^\/]*$/, "_&", old)
 			new = O "." (many[d] ? base(p) : "out")
 			if(d != dir)
 				new = substr(d, length(dir)+2) "/" new
@@ -427,6 +446,10 @@ END{
 	if(elsewhere != ""){
 		section("the same, for programs not found in /sys/src")
 		print "#" elsewhere
+	}
+	if(waiting != ""){
+		section("left out: they run, and so does their _name; do these after a restart")
+		print "#" waiting
 	}
 	if(headers != ""){
 		section("changed headers; programs built with the old ones work as before")

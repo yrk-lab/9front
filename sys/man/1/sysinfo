@@ -100,12 +100,10 @@ under the name of the function, so as to let one skip those that don't matter.
 .PP
 A program that is running is moved to
 .BI _ name
-before the new one is installed, since the system still reads from its file,
-or to
-.BI _\|_ name
-if
+before the new one is installed, since the system still reads from its file.
+If
 .BI _ name
-is running too.
+is running too, the program is left out, and named in a comment.
 Building ends with
 .BR "mk clean" :
 objects left in the source directories by others are removed.

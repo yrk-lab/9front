@@ -34,9 +34,11 @@ if(~ $#conf 1){
 # the start differs from the one that runs, which may be _name by now
 fn running{
 	ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {sub(/^_+/, "", $NF); print $2, $NF}' | while(p=`{read}){
-		for(i in $bin/^('' _ __)^$p(2) $bin/*/^('' _ __)^$p(2))
-			if(test -f $i && cmp -s /proc/$p(1)^/text $i >[2]/dev/null)
-				echo $i
+		{
+			for(i in $bin/^('' _)^$p(2) $bin/*/^('' _)^$p(2))
+				if(test -f $i && cmp -s /proc/$p(1)^/text $i >[2]/dev/null)
+					echo $i
+		} | sed 1q
 	}
 }
 
