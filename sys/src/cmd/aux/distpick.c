@@ -34,6 +34,10 @@ enum
 	Stack	= 32*1024,
 };
 
+/* how much of the theme's blue is in the background at the bottom */
+#define	Darkblue	0.40
+#define	Lightblue	0.25
+
 /* one program */
 struct Prog
 {
@@ -135,6 +139,15 @@ char *edits[] = {
 };
 Menu editmenu = { edits };
 
+/* and for what is typed */
+char *queryedits[] = {
+	"cut",
+	"paste",
+	"snarf",
+	nil
+};
+Menu querymenu = { queryedits };
+
 /* for the generated faces: each half one colour of the theme, half another */
 int palette[Ncolour][2] = {
 	{ DLink, DLink },
@@ -153,7 +166,9 @@ Prog	**progs;
 int	nprog;
 Prog	*current;
 int	picked;			/* current is the user's choice */
-char	search[Nsearch];
+Rune	search[Nsearch];	/* what is typed */
+ulong	search0;		/* what is selected of it, or the tick */
+ulong	search1;
 char	*message;		/* what ls had to complain of */
 int	loading;
 
@@ -163,6 +178,9 @@ Channel	*jobs;			/* Job*, to the runner */
 Channel	*done;			/* Job*, from it */
 
 Image	*facecol[Ncolour];
+Image	*backdrop;		/* what is behind it all, a column of the window */
+Image	*dimtext;
+Image	*scrollback;		/* the scroll bar's part of it */
 Image	*faded;			/* the mask for a face still to come */
 Font	*bigfont;		/* for the letters of one without a face */
 Font	*hugefont;		/* and twice as big */
@@ -191,7 +209,7 @@ int	ncol;
 int	nshown;
 int	off;			/* first row shown */
 
-Frame	query;			/* what is typed */
+Frame	query;			/* for search */
 Part	parts[Nparts];
 Part	*selected;		/* has the selection */
 char	*said;			/* the text of the last part */
@@ -398,6 +416,73 @@ isdark(void)
 	return c[0]+c[1]+c[2] < 3*128;
 }
 
+/* the rgb of a theme colour */
+void
+themergb(int role, uchar *rgb)
+{
+	uchar c[3];
+
+	memset(c, 0, sizeof c);
+	unloadimage(colour(role), Rect(0, 0, 1, 1), c, sizeof c);
+	rgb[0] = c[2];
+	rgb[1] = c[1];
+	rgb[2] = c[0];
+}
+
+/*
+ * The background goes from the theme's at the top to a bluer one at the
+ * bottom, slowest at both ends.  It is a column of the window's height,
+ * repeated, with the screen's coordinates.
+ */
+void
+makeback(void)
+{
+	Rectangle r;
+	uchar top[3], low[3], c[3];
+	double t;
+	int i, y, h;
+
+	freeimage(backdrop);
+	freeimage(scrollback);
+	h = Dy(screen->r);
+	r = Rect(0, screen->r.min.y, 1, screen->r.max.y);
+	backdrop = allocimage(display, r, RGB24, 1, DNofill);
+	scrollback = allocimage(display, Rect(0, 0, 1, h), RGB24, 1, DNofill);
+	if(backdrop == nil || scrollback == nil)
+		sysfatal("allocimage: %r");
+	themergb(DBack, top);
+	themergb(DLink, low);
+	for(y = 0; y < h; y++){
+		t = (double)y/h;
+		t = t*t*(3 - 2*t);
+		t *= isdark()? Darkblue: Lightblue;
+		for(i = 0; i < 3; i++)
+			c[2-i] = top[i]*(1-t) + low[i]*t + 0.5;
+		r = Rect(0, backdrop->r.min.y + y, 1, backdrop->r.min.y + y + 1);
+		loadimage(backdrop, r, c, sizeof c);
+	}
+	/* the theme's dim text would be too dim on it */
+	themergb(DText, top);
+	themergb(DTextdim, low);
+	freeimage(dimtext);
+	dimtext = allocimage(display, Rect(0, 0, 1, 1), RGB24, 1, DNofill);
+	if(dimtext == nil)
+		sysfatal("allocimage: %r");
+	for(i = 0; i < 3; i++)
+		c[2-i] = (top[i] + low[i])/2;
+	loadimage(dimtext, dimtext->r, c, sizeof c);
+
+	/* the scroll bar takes its background from the image's 0,0 */
+	draw(scrollback, scrollback->r, backdrop, nil, scrollr.min);
+}
+
+/* nothing but the background in r */
+void
+clear(Rectangle r)
+{
+	draw(screen, r, backdrop, nil, r.min);
+}
+
 /* they are made again as they are drawn */
 void
 freeicons(void)
@@ -486,10 +571,10 @@ progcmp(void *a, void *b)
 int
 matches(Prog *p)
 {
-	char buf[Nsearch], *f[16];
+	char buf[Nsearch*UTFmax], *f[16];
 	int i, n;
 
-	strecpy(buf, buf+sizeof buf, search);
+	snprint(buf, sizeof buf, "%S", search);
 	n = tokenize(buf, f, nelem(f));
 	for(i = 0; i < n; i++)
 		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->title, f[i]) == nil
@@ -949,7 +1034,7 @@ showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
 {
 	Image *cols[NCOL];
 
-	cols[BACK] = colour(DBack);
+	cols[BACK] = backdrop;
 	cols[HIGH] = colour(DSelect);
 	cols[BORD] = colour(DBorder);
 	cols[TEXT] = col;
@@ -979,7 +1064,7 @@ showtext(void)
 	Rectangle r;
 
 	r = parts[Text].f.entire;
-	draw(screen, r, colour(DBack), nil, ZP);
+	clear(r);
 	r.min.x = detailx();
 	showpart(&parts[Text], r, font, colour(DText), origin);
 }
@@ -1023,7 +1108,7 @@ void
 fact(Fmt *f, char *name, Point *pt)
 {
 	if(pt->y >= detailr.min.y && pt->y + font->height <= detailr.max.y - pad)
-		string(screen, *pt, colour(DTextdim), ZP, font, name);
+		string(screen, *pt, dimtext, ZP, font, name);
 	if(f->nfmt > 0)
 		fmtprint(f, "\n");
 	pt->y += font->height;
@@ -1124,7 +1209,7 @@ showdetail(void)
 
 	r = detailr;
 	r.min.x = picturer.max.x;
-	draw(screen, r, colour(DBack), nil, ZP);
+	clear(r);
 	r = Rect(detailx(), detailr.min.y + 2*pad, detailr.max.x, detailr.max.y - pad);
 	setsaid();
 	p = current;
@@ -1140,7 +1225,7 @@ showdetail(void)
 		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), s);
 		free(s);
 		s = wrapped(p->about, Dx(r) - pad, font);
-		r.min.y = showpart(&parts[About], r, font, colour(DTextdim), s) + 2*pad;
+		r.min.y = showpart(&parts[About], r, font, dimtext, s) + 2*pad;
 		free(s);
 		if(r.min.y < ir.max.y + pad)
 			r.min.y = ir.max.y + pad;
@@ -1195,14 +1280,10 @@ reselect(Frame *f, ulong p0, ulong p1)
 }
 
 void
-selectword(void)
+selectword(Frame *f, Rune *s)
 {
-	Rune *s;
-	Frame *f;
 	ulong p0, p1;
 
-	s = selected->text;
-	f = &selected->f;
 	p0 = p1 = f->p0;
 	while(p0 > 0 && !isspacerune(s[p0-1]))
 		p0--;
@@ -1395,6 +1476,7 @@ layout(void)
 	wallr = scrollr;
 	wallr.min.x = scrollr.max.x;
 	wallr.max.x = r.max.x;
+	makeback();
 
 	/* the columns share the width */
 	cellw = facesize + 26*stringwidth(font, "0") + 8*pad;
@@ -1843,7 +1925,7 @@ drawpicture(void)
 	r = detailr;
 	r.min.y++;
 	r.max.x = picturer.max.x;
-	draw(screen, r, colour(DBack), nil, ZP);
+	clear(r);
 	if(current == nil || Dx(picturer) == 0)
 		return;
 	readpictures();
@@ -1873,7 +1955,7 @@ drawprog(Prog *p)
 	Point pt;
 	int maxx, w;
 
-	draw(screen, p->r, colour(DBack), nil, ZP);
+	clear(p->r);
 	if(p == current)
 		draw(screen, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
 	r.min = addpt(p->r.min, Pt(3*pad, (Dy(p->r)-facesize)/2));
@@ -1881,7 +1963,7 @@ drawprog(Prog *p)
 	drawface(screen, p, r, p->soon? faded: nil);
 
 	word = p->state;
-	col = colour(DTextdim);
+	col = dimtext;
 	if(p->doing != nil){
 		word = p->doing;
 		col = colour(DText);
@@ -1898,7 +1980,7 @@ drawprog(Prog *p)
 	string(screen, Pt(maxx-w, pt.y + namefont->ascent - font->ascent), col, ZP, font, word);
 	clipped(pt, maxx - w - pad, namefont, colour(DText), called(p));
 	pt.y += namefont->height;
-	clipped(pt, maxx, font, colour(DTextdim), p->about);
+	clipped(pt, maxx, font, dimtext, p->about);
 }
 
 void
@@ -1915,7 +1997,7 @@ drawwall(void)
 	if(off < 0)
 		off = 0;
 
-	draw(screen, wallr, colour(DBack), nil, ZP);
+	clear(wallr);
 	n = 0;
 	for(i = 0; i < nprog; i++){
 		p = progs[i];
@@ -1936,7 +2018,7 @@ drawwall(void)
 		t.min.y = scrollr.min.y + Dy(scrollr)*off/nrow;
 		t.max.y = scrollr.min.y + Dy(scrollr)*(off+vis)/nrow;
 	}
-	drawscroll(screen, scrollr, t, colour(DBack), Lit);
+	drawscroll(screen, scrollr, t, scrollback, Lit);
 }
 
 /* what is typed, in a frame for its tick */
@@ -1944,26 +2026,23 @@ void
 drawquery(Rectangle r)
 {
 	Image *cols[NCOL];
-	Rune *s;
+	ulong n;
 
-	cols[BACK] = colour(DBackalt);
+	cols[BACK] = backdrop;
 	cols[HIGH] = colour(DSelect);
 	cols[BORD] = colour(DBorder);
 	cols[TEXT] = colour(DText);
 	cols[HTEXT] = colour(DText);
 	frclear(&query, 0);
 	frinit(&query, r, font, screen, cols);
-	s = runesmprint("%s", search);
-	if(s == nil)
-		sysfatal("runesmprint: %r");
-	frinsert(&query, s, s+runestrlen(s), 0);
-	free(s);
-	if(search[0] == 0)
-		string(screen, addpt(query.r.min, Pt(pad, 0)), colour(DTextdim), ZP, font, "type to search");
+	n = runestrlen(search);
+	frinsert(&query, search, search+n, 0);
+	if(n == 0)
+		string(screen, addpt(query.r.min, Pt(pad, 0)), dimtext, ZP, font, "type to search");
 	frtick(&query, frptofchar(&query, query.p0), 0);
-	query.p0 = query.nchars;
-	query.p1 = query.p0;
-	frtick(&query, frptofchar(&query, query.p0), 1);
+	query.p0 = search0;
+	query.p1 = search1;
+	frdrawsel(&query, frptofchar(&query, query.p0), query.p0, query.p1, 1);
 }
 
 void
@@ -1972,11 +2051,11 @@ drawbar(void)
 	Rectangle r;
 	Point p;
 
-	draw(screen, barr, colour(DBackalt), nil, ZP);
+	clear(barr);
 	p = Pt(barr.max.x - pad, barr.min.y + pad);
 	if(loading){
 		p.x -= stringwidth(font, "looking");
-		string(screen, p, colour(DTextdim), ZP, font, "looking");
+		string(screen, p, dimtext, ZP, font, "looking");
 	}
 
 	r.min = Pt(wallr.min.x, p.y);
@@ -2034,34 +2113,96 @@ progmenu(void)
 		act(current, which[i]);
 }
 
+/* s in place of what is selected in the search, as far as there is room */
+void
+replace(char *s)
+{
+	Rune new[Nsearch];
+	int i, n, room;
+
+	room = Nsearch - runestrlen(search) + (search1-search0);
+	runesnprint(new, room, "%s", s);
+	n = runestrlen(new);
+	for(i = 0; i < n; i++)
+		if(new[i] < ' ')
+			new[i] = ' ';
+	runestrcpy(new+n, search+search1);
+	runestrcpy(search+search0, new);
+	search0 += n;
+	search1 = search0;
+}
+
 void
 look(char *s)
 {
-	char *e;
-
-	for(e = s; *e != 0; e++)
-		if(*e == '\n' || *e == '\t')
-			*e = ' ';
-	strecpy(search, search+sizeof search, s);
+	search0 = 0;
+	search1 = runestrlen(search);
+	replace(s);
 	choose();
+}
+
+void
+putsnarf(char *s)
+{
+	int fd;
+
+	fd = open("/dev/snarf", OWRITE|OTRUNC);
+	if(fd < 0)
+		return;
+	write(fd, s, strlen(s));
+	close(fd);
+}
+
+/* the selection in the search, to the snarf buffer */
+void
+snarfsearch(void)
+{
+	char *s;
+
+	if(search0 == search1)
+		return;
+	s = smprint("%.*S", (int)(search1-search0), search+search0);
+	if(s == nil)
+		return;
+	putsnarf(s);
+	free(s);
+}
+
+void
+cut(void)
+{
+	snarfsearch();
+	replace("");
+}
+
+void
+paste(void)
+{
+	char buf[Nsearch*UTFmax];
+	int fd, n;
+
+	fd = open("/dev/snarf", OREAD);
+	if(fd < 0)
+		return;
+	n = readn(fd, buf, sizeof buf - 1);
+	close(fd);
+	if(n <= 0)
+		return;
+	buf[n] = 0;
+	replace(buf);
 }
 
 void
 textmenu(void)
 {
 	char *s;
-	int fd;
 
 	if(selected->f.p0 == selected->f.p1)
 		return;
 	s = selection();
 	switch(menuhit(2, mctl, &editmenu, nil)){
 	case 0:
-		fd = open("/dev/snarf", OWRITE|OTRUNC);
-		if(fd >= 0){
-			write(fd, s, strlen(s));
-			close(fd);
-		}
+		putsnarf(s);
 		break;
 	case 1:
 		plumb(nil, s, strlen(s));
@@ -2110,8 +2251,60 @@ clickdetail(void)
 	selected = a;
 	frselect(&a->f, mctl);
 	if(twice && a->f.p0 == a->f.p1)
-		selectword();
+		selectword(&a->f, a->text);
 	flushimage(display, 1);
+}
+
+/* the search changed */
+void
+research(void)
+{
+	choose();
+	redraw();
+}
+
+void
+searchmenu(void)
+{
+	switch(menuhit(2, mctl, &querymenu, nil)){
+	case 0:
+		cut();
+		break;
+	case 1:
+		paste();
+		break;
+	case 2:
+		snarfsearch();
+		break;
+	}
+	research();
+}
+
+/* select in the search; with button 1 still down, 2 cuts and 3 pastes */
+void
+clicksearch(void)
+{
+	int b, twice;
+
+	twice = isdouble();
+	frselect(&query, mctl);
+	if(twice && query.p0 == query.p1)
+		selectword(&query, search);
+	search0 = query.p0;
+	search1 = query.p1;
+	flushimage(display, 1);
+	while(mctl->buttons != 0){
+		b = mctl->buttons;
+		if(b == (1|2)){
+			cut();
+			research();
+		}else if(b == (1|4)){
+			paste();
+			research();
+		}
+		while(mctl->buttons == b)
+			readmouse(mctl);
+	}
 }
 
 /*
@@ -2204,7 +2397,11 @@ domouse(void)
 			flushimage(display, 1);
 		}
 	}else if(b != 0 && was == 0){
-		if(b == 2)
+		if(b == 1 && ptinrect(mctl->xy, barr))
+			clicksearch();
+		else if(b == 2 && ptinrect(mctl->xy, barr))
+			searchmenu();
+		else if(b == 2)
 			textmenu();
 		else if(ptinrect(mctl->xy, scrollr))
 			clickscroll();
@@ -2223,8 +2420,8 @@ domouse(void)
 	was = mctl->buttons;
 }
 
-/* make the program n places further on the current one, and show it */
-void
+/* make the program n places further on the current one, if there is one, and show it */
+int
 move(int n)
 {
 	int i, at, want;
@@ -2234,7 +2431,7 @@ move(int n)
 		at += progs[i]->shown;
 	want = at + n;
 	if(want < 0 || want >= nshown)
-		return;
+		return 0;
 	for(i = 0; i < nprog; i++){
 		if(!progs[i]->shown)
 			continue;
@@ -2247,14 +2444,80 @@ move(int n)
 		off = want;
 	if(want >= off+wallrows())
 		off = want - wallrows() + 1;
+	return 1;
+}
+
+/* a key that changes the search or moves in it; is it one? */
+int
+edit(Rune k)
+{
+	char buf[UTFmax+1];
+	int n;
+
+	n = runestrlen(search);
+	switch(k){
+	case Kesc:
+		search0 = 0;
+		search1 = n;
+		replace("");
+		break;
+	case Knack:
+		search0 = 0;
+		replace("");
+		break;
+	case Kbs:
+		if(search0 == search1 && search0 > 0)
+			search0--;
+		replace("");
+		break;
+	case Ketb:
+		if(search0 == search1){
+			while(search0 > 0 && isspacerune(search[search0-1]))
+				search0--;
+			while(search0 > 0 && !isspacerune(search[search0-1]))
+				search0--;
+		}
+		replace("");
+		break;
+	case Ksoh:
+	case Khome:
+		search0 = search1 = 0;
+		break;
+	case Kenq:
+	case Kend:
+		search0 = search1 = n;
+		break;
+	case Kleft:
+		if(n == 0)
+			return 0;
+		if(search0 == search1 && search0 > 0)
+			search0--;
+		search1 = search0;
+		break;
+	case Kright:
+		if(n == 0)
+			return 0;
+		if(search0 == search1 && search1 < n)
+			search1++;
+		search0 = search1;
+		break;
+	default:
+		if(k < ' ' || k == Kdel || (k&~0xFFF) == KF)
+			return 0;
+		snprint(buf, sizeof buf, "%C", k);
+		replace(buf);
+		break;
+	}
+	return 1;
 }
 
 void
 type(Rune k)
 {
-	int n;
-
-	n = strlen(search);
+	if(edit(k)){
+		research();
+		return;
+	}
 	switch(k){
 	case Kdel:
 		stopvideo();
@@ -2263,17 +2526,6 @@ type(Rune k)
 		if(current != nil && can(current, Run))
 			act(current, Run);
 		break;
-	case Kesc:
-	case Knack:
-		search[0] = 0;
-		break;
-	case Kbs:
-		while(n > 0 && (search[n-1]&0xC0) == 0x80)
-			n--;
-		if(n > 0)
-			n--;
-		search[n] = 0;
-		break;
 	case Kleft:
 		move(-1);
 		break;
@@ -2281,10 +2533,12 @@ type(Rune k)
 		move(1);
 		break;
 	case Kup:
-		move(-ncol);
+		if(!move(-ncol))
+			move(-1);
 		break;
 	case Kdown:
-		move(ncol);
+		if(!move(ncol))
+			move(1);
 		break;
 	case Kpgup:
 		off -= wallrows();
@@ -2292,13 +2546,8 @@ type(Rune k)
 	case Kpgdown:
 		off += wallrows();
 		break;
-	default:
-		if(k >= ' ' && (k&~0xFFF) != KF && n < Nsearch-UTFmax)
-			snprint(search+n, Nsearch-n, "%C", k);
-		break;
 	}
-	choose();
-	redraw();
+	research();
 }
 
 void

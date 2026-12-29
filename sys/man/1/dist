@@ -210,6 +210,16 @@ Its lines are joined; an empty one ends a paragraph.
 .PP
 Typing narrows the wall to the programs with all the words typed in their
 name or in what they are; Esc clears them.
+They can be edited as in
+.IR rio (1):
+button 1 selects, a double click a word,
+button 2 has
+.BR cut ,
+.B paste
+and
+.BR snarf ,
+and the chords and control keys work.
+While there is something typed the left and right arrow keys move in it.
 Button 1 or an arrow key makes a program the current one.
 Button 3 has what can be done with it:
 .TP
