@@ -31,7 +31,8 @@ enum
 	Npicture	= 4,		/* of one program, its video included */
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
-	Pause	= 150,		/* ms without a key before the picture is read */
+	Burst	= 200,		/* keys fewer ms apart are being held or typed */
+	Pause	= 60,		/* ms after the last of those before the picture is read */
 	Slide	= 60,		/* ms in which what scrolls goes most of the way */
 	Stack	= 32*1024,
 };
@@ -170,7 +171,7 @@ ulong	search0;		/* what is selected of it, or the tick */
 ulong	search1;
 char	*message;		/* what ls had to complain of */
 int	loading;
-int	hurried;		/* keys are being typed: the picture can wait */
+int	hurried;		/* keys come fast: the picture can wait */
 ulong	lastkey;		/* when the last one was, in ms */
 int	ticking;		/* a tick is on its way */
 ulong	lasttick;		/* when the last one was, or was asked for */
@@ -2805,13 +2806,17 @@ edit(Rune k)
 	return 1;
 }
 
-/* the picture comes when no key was typed for Pause ms */
+/* the picture comes at once for a single key, after the last one when they come fast */
 void
 hurry(void)
 {
-	lastkey = now();
-	hurried = 1;
-	asktick();
+	ulong t;
+
+	t = now();
+	hurried = t - lastkey < Burst;
+	lastkey = t;
+	if(hurried)
+		asktick();
 }
 
 /* go on with what scrolls, and see whether it is time for the picture */
