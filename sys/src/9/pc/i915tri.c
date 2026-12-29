@@ -174,6 +174,10 @@ enum {
 	S4cullnone	= 1<<13,
 	S4linewidth1	= 2<<19,
 	S4pointwidth1	= 1<<23,
+	/* S5 */
+	S5write	= 1<<3,		/* the stencil's */
+	S5test	= 1<<2,
+
 	/* S6 */
 	S6alphatest	= 1<<31,
 	S6depthtest	= 1<<19,
@@ -275,7 +279,8 @@ struct Zcopy
 	uchar	*t;
 	ulong	size;
 	int	pitch;	/* bytes */
-	int	bpp;	/* bytes a pixel: 2 Z16, 4 Z24X8 or ZAUTO */
+	int	bpp;	/* bytes a pixel: 2 Z16, 4 the others */
+	int	stencil;	/* a Z24S8: each word's top byte */
 	int	xo;
 	Gmap	*m;
 	Rectangle	r;	/* the Memimage's */
@@ -1414,7 +1419,7 @@ i915draw2d(VGAscr *scr)
 	return 1;
 }
 
-/* memdraw's depth (Z24X8: the top 24 bits) to the GPU's, and back */
+/* memdraw's depth to the GPU's, and back: the top 24 bits go to the bottom, a stencil the other way */
 static void
 zupload(Memimage *i, Zcopy *z)
 {
@@ -1432,7 +1437,7 @@ zupload(Memimage *i, Zcopy *z)
 		}else{
 			t32 = (u32int*)(z->t + y*z->pitch) + z->xo;
 			for(x = 0; x < Dx(z->r); x++, p += 4)
-				t32[x] = (p[1] | p[2]<<8 | p[3]<<16);
+				t32[x] = p[1] | p[2]<<8 | p[3]<<16 | (z->stencil ? p[0]<<24 : 0);
 		}
 	}
 	cflush(z->t, z->size);
@@ -1459,7 +1464,7 @@ zdownload(Memimage *i, Zcopy *z)
 			t32 = (u32int*)(z->t + y*z->pitch) + z->xo;
 			for(x = 0; x < Dx(z->r); x++, p += 4){
 				v = t32[x];
-				p[0] = 0;
+				p[0] = z->stencil ? v>>24 : 0;
 				p[1] = v;
 				p[2] = v>>8;
 				p[3] = v>>16;
@@ -1489,6 +1494,7 @@ getz(Memimage *zb)
 		bpp = 2;
 		break;
 	case Z24X8:
+	case Z24S8:
 	case ZAUTO:	/* the best the GPU has: 24 bits, as Z24X8 */
 		bpp = 4;
 		break;
@@ -1501,6 +1507,7 @@ getz(Memimage *zb)
 	if(z == nil)
 		return nil;
 	z->bpp = bpp;
+	z->stencil = zb->chan == Z24S8;
 	z->r = zb->r;
 	z->zero = zb->zero;
 	z->width = zb->width;
@@ -1808,10 +1815,7 @@ i915draw(Memdrawparam *par)
 		v = par->sval;
 		ga = gaddr(&z->m, z->t, z->size);
 		if(ga != ~0){
-			if(z->bpp == 2)
-				v &= 0xFFFF;
-			else
-				v >>= 8;
+			v = z->bpp == 2 ? v & 0xFFFF : v>>8 | (z->stencil ? v<<24 : 0);
 			s = gfill(ga, 0, z->pitch, Rect(z->xo, 0, z->xo+Dx(z->r), Dy(z->r)), z->bpp, v);
 			if(s == 0)
 				return 0;
@@ -1828,7 +1832,7 @@ i915draw(Memdrawparam *par)
 			for(i = 0; i < z->size; i += 4)
 				*(u32int*)(z->t + i) = v;
 		}else{
-			v >>= 8;
+			v = v>>8 | (z->stencil ? v<<24 : 0);
 			for(y = 0; y < Dy(z->r); y++)
 				for(i = 0; i < Dx(z->r); i++)
 					((u32int*)(z->t + y*z->pitch))[z->xo + i] = v;
@@ -2365,6 +2369,7 @@ struct Call
 	int	op;
 	ulong	mode;
 	int	alphatest;	/* the discard rule, as the alpha test */
+	Stencil	*stencil;	/* the test of z's, or nil */
 	int	opaque;
 	Zcopy	*z;
 	Gmap	*gm[3+Maxsrc];	/* the target's, the depth's, the stage's, the textures' */
@@ -2924,6 +2929,34 @@ packq(u32int *b, Call *c, Dqent *e, int n)
 	return p - b;
 }
 
+/* one side's test and what comes of it, as S5 has them from bit 4 */
+static u32int
+side(Stencilside *t)
+{
+	return "\1\2\3\4\5\6\7\0"[t->func]<<9 | t->fail<<6 | t->zfail<<3 | t->pass;
+}
+
+/* S5's part of the stencil st; the chip takes what is clockwise as the front */
+static u32int
+frontstencil(Stencil *st, ulong mode)
+{
+	return st->ref<<16 | side(mode & Gcw ? &st->front : &st->back)<<4 | S5write | S5test;
+}
+
+/* and the state for the other side, and both sides' masks */
+static int
+backstencil(u32int *b, Stencil *st, ulong mode)
+{
+	u32int masks;
+
+	masks = 1<<17 | 1<<16 | st->rmask<<8 | st->wmask;
+	b[0] = CMD3D | 0x0d<<24 | 1<<23 | 0xc<<18 | masks;	/* as S3dmodes4 */
+	b[1] = CMD3D | 0x08<<24 | 1<<23 | st->ref<<15
+		| 1<<14 | side(mode & Gcw ? &st->back : &st->front)<<2 | 1<<1 | 1<<0;	/* on */
+	b[2] = CMD3D | 0x09<<24 | masks;
+	return 3;
+}
+
 /* the batch drawing the n vertices g, or n of the queue's draws; its length */
 static int
 mkbatch(Call *c, float *g, int n)
@@ -2952,8 +2985,12 @@ mkbatch(Call *c, float *g, int n)
 	b[i++] = S3dscissoroff;
 	b[i++] = S3dstipple;
 	b[i++] = 0;
-	b[i++] = S3dmodes4;
-	b[i++] = S3dbackstencil;
+	if(c->stencil != nil)
+		i += backstencil(b+i, c->stencil, c->mode);
+	else{
+		b[i++] = S3dmodes4;
+		b[i++] = S3dbackstencil;
+	}
 
 	b[i++] = S3dbufinfo;
 	b[i++] = Bufcolor | c->rtpitch;
@@ -2987,8 +3024,10 @@ mkbatch(Call *c, float *g, int n)
 	b[i++] = 0;				/* S3: no wrap-shortest, perspective on */
 	b[i++] = S4pointwidth1 | S4linewidth1 | S4cullnone | (c->m.prog ? S4vfmtxyzw : S4vfmtxyz) | S4vfmtcolor
 		| (c->gouraud ? 0 : S4flatcolor);
-	b[i++] = 0;				/* S5: all channels written; no stencil, fog, dither */
-	s6 = S6colorwrite | 2<<0;		/* tristrip provoking vertex as Mesa */
+	b[i++] = c->stencil != nil ? frontstencil(c->stencil, c->mode) : 0;	/* S5: all channels written; no fog, dither */
+	s6 = 2<<0;		/* tristrip provoking vertex as Mesa */
+	if(c->op != D)
+		s6 |= S6colorwrite;
 	switch(c->op){
 	case SoverD:
 		if(!c->opaque)
@@ -3275,6 +3314,10 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	case S:
 	case SoverD:
 		break;
+	case D:			/* for its depth and stencil alone */
+		if(zb == nil)
+			return 1;
+		break;
 	case DinS:
 	case DoutS:
 		/* blends of the target only; memdraw's depth writes under them are left to it */
@@ -3366,9 +3409,11 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		return 1;
 	c.m.clip = insetrect(c.dr, -Margin);
 	c.z = z;
+	if(z != nil && z->stencil)
+		c.stencil = p->stencil;
 
 	/* the discard rule (§4) under SoverD, where depth is written */
-	if(p->code == nil && p->op == SoverD && z != nil && (p->mode & Zwrite)){
+	if(p->code == nil && p->op == SoverD && z != nil && (p->mode & Zwrite || c.stencil != nil)){
 		k = discards(im[0], p->v, p->n, plain, c.m.srgba);
 		if(c.m.ntex == 2 && (i = discards(im[1], nil, 0, 0, 0)) > k)
 			k = i;
@@ -3537,7 +3582,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		return 0;
 	if(i < n)
 		return i == 0 ? 0 : 1;
-	if(z != nil && (p->mode & Zwrite) && n > 0)
+	if(z != nil && (p->mode & Zwrite || c.stencil != nil) && n > 0)
 		z->state = Zgpu;
 	return 1;
 }
