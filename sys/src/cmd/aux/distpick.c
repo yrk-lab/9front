@@ -1360,9 +1360,9 @@ drawbar(void)
 	if(loading)
 		snprint(buf, sizeof buf, "looking");
 	else if(nshown == nprog)
-		snprint(buf, sizeof buf, "%d programs", nprog);
+		snprint(buf, sizeof buf, "%d", nprog);
 	else
-		snprint(buf, sizeof buf, "%d of %d", nshown, nprog);
+		snprint(buf, sizeof buf, "%d/%d", nshown, nprog);
 	p.x = barr.max.x - pad - stringwidth(font, buf);
 	p.y = barr.min.y + pad;
 	string(screen, p, colour(DTextdim), ZP, font, buf);
