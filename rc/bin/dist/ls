@@ -17,7 +17,7 @@ fn state {
 		st=here
 		if(test -s $w/mine)
 			st=edited
-		if(! cmp -s $r/source $d/source || ! cmp -s $r/proto $d/proto){
+		if(! same $r $d){
 			st=newer
 			rel=($rel `{get $d release})
 		}

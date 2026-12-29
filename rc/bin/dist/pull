@@ -16,8 +16,7 @@ fn pull {
 	test -f $d/source || die $p: not in the index
 	r=$rec/$p
 	# nothing to do for the release that is here already
-	if(~ $#take 0 && test -f $r/db && ! test -f $r/db.new &&
-	   cmp -s $d/source $r/source && cmp -s $d/proto $r/proto){
+	if(~ $#take 0 && test -f $r/db && ! test -f $r/db.new && same $d $r){
 		edits $r/db >$w/mine
 		if(! lost $r/db)
 			exit ''

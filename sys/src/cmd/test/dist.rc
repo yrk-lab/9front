@@ -69,6 +69,8 @@ expect installed 'wid here 1 test' dist/ls
 expect runs 'wid 1' /bin/wid
 expect 'nobody else may write' '--rwxr-xr-x' walk -n0 -e x /n/soft/rc/bin/wid
 expect 'nothing to do' '' dist/pull wid
+echo home http://example.com >>$index/wid/source
+expect 'new words, same files' 'wid here 1 test' dist/ls wid
 
 echo mine >>$conf
 expect edited 'wid edited 1 test' dist/ls wid

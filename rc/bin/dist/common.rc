@@ -52,6 +52,13 @@ fn locked {
 # the words after a keyword in a description's source
 fn get { sed -n 's/^'$2'[ 	]+//p' $1/source }
 
+# do two descriptions give the same files?
+fn same {
+	a=`''{grep '^(tgz|git|build|release)' $1/source}
+	b=`''{grep '^(tgz|git|build|release)' $2/source}
+	~ $"a $"b && cmp -s $1/proto $2/proto
+}
+
 # leave the source of a description, checked, at $w/src
 fn getsource {
 	mkdir -p $w/src

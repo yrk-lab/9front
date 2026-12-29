@@ -28,7 +28,8 @@ enum
 	Pad	= 4,
 	Facesize	= 48,
 	Scrollwid	= 12,
-	Detaillines	= 8,
+	Detaillines	= 11,
+	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
 	Stack	= 32*1024,
 };
@@ -41,6 +42,8 @@ struct Prog
 	char	*licence;
 	char	*release;	/* in the index */
 	char	*from;		/* where its source is */
+	char	*home;		/* its home page */
+	char	*bugs;		/* where to report them, a page or a mail address */
 	int	build;		/* source only */
 	int	indexed;
 	char	*here;		/* the installed release */
@@ -127,6 +130,9 @@ Rectangle	barr;
 Rectangle	scrollr;
 Rectangle	wallr;
 Rectangle	detailr;
+Rectangle	picturer;		/* in detailr; empty if there is no room */
+Image	*picture;		/* what is there */
+Prog	*pictured;		/* the program it is of */
 int	facesize;
 int	cellw;
 int	cellh;
@@ -203,6 +209,8 @@ addprog(char *name)
 	p->licence = estrdup("");
 	p->release = estrdup("");
 	p->from = estrdup("");
+	p->home = estrdup("");
+	p->bugs = estrdup("");
 	p->here = estrdup("");
 	p->state = estrdup("");
 	p->said = estrdup("");
@@ -238,6 +246,10 @@ readsource(Prog *p, char *dir)
 				setstr(&p->licence, f[1]);
 			else if(strcmp(f[0], "release") == 0)
 				setstr(&p->release, f[1]);
+			else if(strcmp(f[0], "home") == 0)
+				setstr(&p->home, f[1]);
+			else if(strcmp(f[0], "bugs") == 0)
+				setstr(&p->bugs, f[1]);
 			else if(strcmp(f[0], "tgz") == 0 || strcmp(f[0], "git") == 0){
 				/* without the hash */
 				s = strpbrk(f[1], " \t");
@@ -251,15 +263,15 @@ readsource(Prog *p, char *dir)
 	Bterm(b);
 }
 
-/* its own picture, or nil */
+/* the image called what in its description, or nil */
 Image*
-readface(char *name)
+readpicture(char *name, char *what)
 {
 	char *file;
 	Image *i;
 	int fd;
 
-	file = smprint(Index "/%s/face", name);
+	file = smprint(Index "/%s/%s", name, what);
 	fd = open(file, OREAD);
 	free(file);
 	if(fd < 0)
@@ -288,7 +300,7 @@ readdescriptions(void)
 		p->indexed = 1;
 		readsource(p, Index);
 		if(p->face == nil)
-			p->face = readface(p->name);
+			p->face = readpicture(p->name, "face");
 	}
 	if(n > 0)
 		free(d);
@@ -678,9 +690,11 @@ showframe(void)
 	int n;
 
 	frclear(&frame, 0);
-	draw(screen, detailr, colour(DBack), nil, ZP);
+	r = detailr;
+	r.min.x = picturer.max.x;
+	draw(screen, r, colour(DBack), nil, ZP);
 	r = insetrect(detailr, Pad);
-	r.min.x += Scrollwid;
+	r.min.x = picturer.max.x + Scrollwid;
 	frinit(&frame, r, font, screen, nil);
 	n = ndetail - origin;
 	if(n > 0)
@@ -711,6 +725,10 @@ setdetail(void)
 		}
 		fmtprint(&f, "\n%s\n", p->about);
 		fmtprint(&f, "licence %s\n", p->licence);
+		if(p->home[0] != 0)
+			fmtprint(&f, "home %s\n", p->home);
+		if(p->bugs[0] != 0)
+			fmtprint(&f, "bugs %s\n", p->bugs);
 		fmtprint(&f, "from %s\n", p->from);
 		if(p->build)
 			fmtprint(&f, "source only, built on this machine\n");
@@ -809,6 +827,15 @@ layout(void)
 	detailr.min.y = r.max.y - Detaillines*font->height - 2*Pad;
 	if(detailr.min.y < r.min.y + Dy(r)/2)
 		detailr.min.y = r.min.y + Dy(r)/2;
+	/* 16 by 10, where that leaves more than half for the text */
+	picturer = insetrect(detailr, Pad);
+	picturer.min.y++;
+	picturer.max.x = picturer.min.x + Dy(picturer)*16/10;
+	if(Dx(picturer) > Dx(detailr)/2)
+		picturer.max.x = picturer.min.x;
+	freeimage(picture);
+	picture = nil;
+
 	scrollr = r;
 	scrollr.min.y = barr.max.y;
 	scrollr.max.y = detailr.min.y;
@@ -838,20 +865,20 @@ wallrows(void)
 }
 
 void
-centre(Rectangle r, int y, Font *f, Image *col, char *s)
+centre(Image *dst, Rectangle r, int y, Font *f, Image *col, char *s)
 {
 	int w;
 
 	w = stringwidth(f, s);
 	if(w > Dx(r))
 		w = Dx(r);
-	replclipr(screen, 0, r);
-	string(screen, Pt(r.min.x + (Dx(r)-w)/2, y), col, ZP, f, s);
-	replclipr(screen, 0, screen->r);
+	replclipr(dst, 0, r);
+	string(dst, Pt(r.min.x + (Dx(r)-w)/2, y), col, ZP, f, s);
+	replclipr(dst, 0, dst->r);
 }
 
 void
-drawface(Prog *p, Rectangle r)
+drawface(Image *dst, Prog *p, Rectangle r)
 {
 	Rectangle inner;
 	char letter[UTFmax+1], *s;
@@ -862,16 +889,181 @@ drawface(Prog *p, Rectangle r)
 		inner = rectaddpt(p->face->r, subpt(r.min, p->face->r.min));
 		inner = rectaddpt(inner, Pt((Dx(r)-Dx(inner))/2, (Dy(r)-Dy(inner))/2));
 		rectclip(&inner, r);
-		draw(screen, inner, p->face, nil, p->face->r.min);
+		draw(dst, inner, p->face, nil, p->face->r.min);
 		return;
 	}
 	hash = 0;
 	for(s = p->name; *s != 0; s++)
 		hash = hash*31 + (uchar)*s;
-	draw(screen, r, facecol[hash%Ncolour], nil, ZP);
+	draw(dst, r, facecol[hash%Ncolour], nil, ZP);
 	chartorune(&c, p->name);
 	letter[runetochar(letter, &c)] = 0;
-	centre(r, r.min.y + (Dy(r)-bigfont->height)/2, bigfont, display->white, letter);
+	centre(dst, r, r.min.y + (Dy(r)-bigfont->height)/2, bigfont, display->white, letter);
+}
+
+/*
+ * pictures
+ */
+
+/*
+ * Scale the rows of src, sw by sh pixels of 4 bytes, to dw pixels;
+ * the rows become the columns of dst, so doing it twice does both.
+ * A pixel is the average of those near it, the nearest counting
+ * most; how near is a source pixel, or one of dst's if larger,
+ * times blur.
+ */
+void
+scalerows(uchar *dst, int dw, uchar *src, int sw, int sh, double blur)
+{
+	double at, near, weight, sum, v[4];
+	int x, y, i, j, c;
+	uchar *p;
+
+	near = blur;
+	if(sw > dw)
+		near = blur*sw/dw;
+	for(x = 0; x < dw; x++){
+		at = (x+0.5)*sw/dw - 0.5;
+		for(y = 0; y < sh; y++){
+			memset(v, 0, sizeof v);
+			sum = 0;
+			for(i = ceil(at-near); i <= at+near; i++){
+				weight = near - fabs(i-at);
+				j = i;
+				if(j < 0)
+					j = 0;
+				if(j >= sw)
+					j = sw-1;
+				p = src + 4*(y*sw + j);
+				for(c = 0; c < 4; c++)
+					v[c] += weight*p[c];
+				sum += weight;
+			}
+			for(c = 0; c < 4; c++)
+				*dst++ = v[c]/sum + 0.5;
+		}
+	}
+}
+
+/* a copy of i in another size */
+Image*
+scaled(Image *i, int dx, int dy, double blur)
+{
+	uchar *src, *half, *dst;
+	Image *t;
+	Rectangle r;
+	int w, h;
+
+	w = Dx(i->r);
+	h = Dy(i->r);
+	if(w < 1 || h < 1 || dx < 1 || dy < 1)
+		return nil;
+	r = Rect(0, 0, w, h);
+	t = allocimage(display, r, XRGB32, 0, DBlack);
+	if(t == nil)
+		return nil;
+	draw(t, r, colour(DBack), nil, ZP);
+	draw(t, r, i, nil, i->r.min);
+	src = emalloc(4*w*h);
+	unloadimage(t, r, src, 4*w*h);
+	freeimage(t);
+
+	half = emalloc(4*dx*h);
+	scalerows(half, dx, src, w, h, blur);
+	free(src);
+	dst = emalloc(4*dx*dy);
+	scalerows(dst, dy, half, h, dx, blur);
+	free(half);
+
+	r = Rect(0, 0, dx, dy);
+	t = allocimage(display, r, XRGB32, 0, DNofill);
+	if(t != nil)
+		loadimage(t, r, dst, 4*dx*dy);
+	free(dst);
+	return t;
+}
+
+/* i as large as fits in dx by dy */
+Image*
+fitted(Image *i, int dx, int dy)
+{
+	int w, h;
+
+	w = Dx(i->r);
+	h = Dy(i->r);
+	if(w*dy > h*dx)
+		dy = h*dx/w;
+	else
+		dx = w*dy/h;
+	return scaled(i, dx, dy, 1);
+}
+
+/* in place of a picture: the icon on a blurred part of itself */
+Image*
+iconpicture(Prog *p, int dx, int dy)
+{
+	Image *icon, *part, *back, *tint;
+	Rectangle r;
+	int w, h;
+
+	r = Rect(0, 0, facesize, facesize);
+	icon = allocimage(display, r, XRGB32, 0, DNofill);
+	if(icon == nil)
+		return nil;
+	draw(icon, r, colour(DBack), nil, ZP);
+	drawface(icon, p, r);
+
+	/* the middle of it, in the shape of the box */
+	w = facesize*2/Overscale;
+	h = w*dy/dx;
+	part = allocimage(display, Rect(0, 0, w, h), XRGB32, 0, DNofill);
+	if(part == nil){
+		freeimage(icon);
+		return nil;
+	}
+	draw(part, part->r, icon, nil, Pt((facesize-w)/2, (facesize-h)/2));
+	freeimage(icon);
+	back = scaled(part, dx, dy, w/5.0);
+	freeimage(part);
+	if(back == nil)
+		return nil;
+
+	tint = allocimage(display, Rect(0, 0, 1, 1), GREY8, 1, 0x808080FF);
+	if(tint != nil)
+		draw(back, back->r, colour(DBack), tint, ZP);
+	freeimage(tint);
+	r = rectaddpt(r, Pt((dx-facesize)/2, (dy-facesize)/2));
+	drawface(back, p, r);
+	return back;
+}
+
+void
+drawpicture(void)
+{
+	Rectangle r;
+	Image *i;
+	Point p;
+
+	r = detailr;
+	r.max.x = picturer.max.x;
+	draw(screen, r, colour(DBack), nil, ZP);
+	if(current == nil || Dx(picturer) == 0)
+		return;
+
+	if(picture == nil || pictured != current){
+		freeimage(picture);
+		pictured = current;
+		i = readpicture(current->name, "picture");
+		if(i != nil)
+			picture = fitted(i, Dx(picturer), Dy(picturer));
+		else
+			picture = iconpicture(current, Dx(picturer), Dy(picturer));
+		freeimage(i);
+	}
+	if(picture == nil)
+		return;
+	p = Pt((Dx(picturer)-Dx(picture->r))/2, (Dy(picturer)-Dy(picture->r))/2);
+	draw(screen, rectaddpt(picture->r, addpt(picturer.min, p)), picture, nil, ZP);
 }
 
 void
@@ -886,9 +1078,9 @@ drawprog(Prog *p)
 	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
 	r.min.y = p->r.min.y + Pad;
 	r.max = addpt(r.min, Pt(facesize, facesize));
-	drawface(p, r);
+	drawface(screen, p, r);
 	y = r.max.y + Pad;
-	centre(p->r, y, font, colour(DText), p->name);
+	centre(screen, p->r, y, font, colour(DText), p->name);
 
 	word = p->state;
 	col = colour(DTextdim);
@@ -897,7 +1089,7 @@ drawprog(Prog *p)
 		col = colour(DText);
 	}else if(!installed(p) && p->build)
 		word = "source";
-	centre(p->r, y+font->height, font, col, word);
+	centre(screen, p->r, y+font->height, font, col, word);
 }
 
 void
@@ -969,6 +1161,7 @@ redraw(void)
 {
 	drawbar();
 	drawwall();
+	drawpicture();
 	setdetail();
 	showframe();
 	draw(screen, Rect(detailr.min.x, detailr.min.y, detailr.max.x, detailr.min.y+1),
@@ -1087,6 +1280,34 @@ clickdetail(void)
 	flushimage(display, 1);
 }
 
+/*
+ * Button 3 in the details: send the address under the mouse, of a
+ * page or for mail, to the plumber.  Returns 0 if there is none.
+ */
+int
+plumbaddress(void)
+{
+	Rune *s;
+	char *a;
+	ulong p0, p1;
+	int yes;
+
+	if(!ptinrect(mctl->xy, frame.r))
+		return 0;
+	s = detail + origin;
+	p0 = p1 = frcharofpt(&frame, mctl->xy);
+	while(p0 > 0 && !isspacerune(s[p0-1]))
+		p0--;
+	while(p1 < frame.nchars && !isspacerune(s[p1]))
+		p1++;
+	a = smprint("%.*S", (int)(p1-p0), s+p0);
+	yes = strstr(a, "://") != nil || strchr(a, '@') != nil;
+	if(yes)
+		plumb(nil, a, strlen(a));
+	free(a);
+	return yes;
+}
+
 void
 clickwall(void)
 {
@@ -1150,7 +1371,7 @@ domouse(void)
 			clickscroll();
 		else if(ptinrect(mctl->xy, detailr) && b == 1)
 			clickdetail();
-		else{
+		else if(b != 4 || !plumbaddress()){
 			clickwall();
 			if(b == 4 && current != nil){
 				progmenu();
