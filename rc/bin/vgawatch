@@ -38,7 +38,7 @@ while(){
 		if(! ~ $i $now)
 			gone=($gone $i)
 	if(! ~ $#gone 0){
-		if(! sleep 1 >[2]/dev/null)
+		if(! sleep 2 >[2]/dev/null)
 			exit
 		again=`{displays >[2]/dev/null}
 		if(! ~ $"now $"again)
