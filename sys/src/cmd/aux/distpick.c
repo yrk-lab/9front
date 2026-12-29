@@ -981,7 +981,7 @@ can(Prog *p, int verb)
 	char all[1024], *cmd;
 	int may;
 
-	may = p->doing == nil && !loading && access(Soft "/rc", AWRITE) == 0;
+	may = p->doing == nil && !loading && access(Soft "/rc", AEXIST) == 0;
 	switch(verb){
 	case Run:
 		if(!available(p))
