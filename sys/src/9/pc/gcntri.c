@@ -512,6 +512,10 @@ getimg(Memimage *m, int kind, int left, Memmips *mm)
 		&& v->left == left && v->bpp == m->depth/8
 		&& (kind == Krows ? rectinrect(m->r, v->r) : eqrect(m->r, v->r)))
 			goto found;
+		if(v->inuse){	/* the call has it already, laid out in another way */
+			gpuleft("src");
+			return nil;
+		}
 		evict(v);
 	}
 	v = mallocz(sizeof *v, 1);
@@ -1880,8 +1884,9 @@ gcntri(Memtriparam *p, Rectangle r, Point zoff)
 			goto no;
 		if(mm == nil && !eqrect(t->r, im[i]->r)){
 			/* part of what is kept: a texture starts where its image does */
-			if(t == v[0] || t == v[1])
-				goto no;
+			for(n = 0; n < 2+i; n++)
+				if(t == v[n])
+					goto no;
 			evict(t);
 			if((t = getimg(im[i], kind, 0, nil)) == nil)
 				goto no;
