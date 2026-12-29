@@ -30,7 +30,8 @@ fn state {
 		st=source
 	if(test -f $rec/$p/db.new)
 		st=unfinished
-	echo $p^'	'^$"st^'	'^$"rel^'	'^`$nl{get $d about}
+	about=`$nl{get $d about}
+	echo $p^'	'^$"st^'	'^$"rel^'	'^$"about
 	exit ''
 }
 if(~ $#* 0)

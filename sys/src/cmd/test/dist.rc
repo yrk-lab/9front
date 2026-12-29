@@ -165,6 +165,10 @@ expect 'build a library' '' dist/build hdr
 expect 'its header, in the system''s directory' /sys/include/hdr/c++.h walk -f /sys/include/hdr
 expect 'its library' /$objtype/lib/hdr/lib.a walk -f /$objtype/lib/hdr
 
+mkdir -p $index/blank
+echo release 1 >$index/blank/source
+expect 'says nothing about itself' 'blank 1' dist/ls blank
+
 mkdir -p $index/later
 echo 'soon
 about later' >$index/later/source
