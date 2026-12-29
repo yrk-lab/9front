@@ -565,7 +565,7 @@ poweroff(void)
 	if(tts)
 		amleval(tts, "i", 5, nil);
 
-	/* disable GPEs */
+	/* disable GPEs, or one that is pending starts the machine again */
 	ioa.space = facp.gpe0space;
 	iob.space = facp.gpe1space;
 	ioa.off = facp.gpe0;
@@ -573,12 +573,12 @@ poweroff(void)
 	amlmapio(&ioa);
 	amlmapio(&iob);
 
-	for(n = 0; facp.gpe0 > 0 && n < facp.gpe0len/2; n += facp.gpe0wid){
+	for(n = 0; facp.gpe0 > 0 && n < facp.gpe0len/2; n += 1<<(facp.gpe0wid-1)){
 		amlwrite(&ioa, facp.gpe0len/2 + n, facp.gpe0wid, 0);
 		amlwrite(&ioa, n, facp.gpe0wid, ~0);
 	}
 
-	for(n = 0; facp.gpe1 > 0 && n < facp.gpe1len/2; n += facp.gpe1wid){
+	for(n = 0; facp.gpe1 > 0 && n < facp.gpe1len/2; n += 1<<(facp.gpe1wid-1)){
 		amlwrite(&iob, facp.gpe1len/2 + n, facp.gpe1wid, 0);
 		amlwrite(&iob, n, facp.gpe1wid, ~0);
 	}
@@ -899,10 +899,12 @@ threadmain(int argc, char **argv)
 				facp.gpe0space = *(((uchar*)t) + 220);
 				facp.gpe0wid = *(((uchar*)t) + 223);
 				facp.gpe0 = get64(((uchar*)t) + 224);
+				facp.gpe0len = *(((uchar*)t) + 92);
 
 				facp.gpe1space = *(((uchar*)t) + 232);
 				facp.gpe1wid = *(((uchar*)t) + 235);
 				facp.gpe1 = get64(((uchar*)t) + 236);
+				facp.gpe1len = *(((uchar*)t) + 93);
 			}
 
 			/* fall back to the ACPI 1.0 io port method */
