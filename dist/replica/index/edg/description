@@ -1,0 +1,3 @@
+The Edison Design Group's front end, which several commercial C++
+compilers are built on.  It can turn C++ into C, for the system's
+own compilers to finish.

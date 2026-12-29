@@ -140,6 +140,7 @@ the program is still to come: it is shown, but there is nothing to pull or build
 the program's name as people write it, for the window
 .TP
 .BI about " text"
+what it is, in a few words
 .TP
 .BI home " url"
 the program's home page
@@ -149,9 +150,9 @@ where to report them: a web page or a mail address
 .PD
 .SS "The window"
 .I Pick
-shows the programs of the index and the installed ones as a wall of faces,
-the installed ones first.
-Under each is its state as
+shows the programs of the index and the installed ones on a wall,
+the installed ones first:
+each has its face, its title, what it is about and at the right its state as
 .I ls
 gives it, or
 .B source
@@ -181,6 +182,16 @@ beside
 .BR source ,
 scaled to fit;
 without one it is made from the face.
+There may be up to three more,
+.B picture.2
+to
+.BR picture.4 :
+all are then in a row below it, and button 1 on one makes it the large one.
+Next to pictures of its own the details have the face as well.
+A file
+.B description
+has a few sentences about the program.
+Its lines are joined; an empty one ends a paragraph.
 .PP
 Typing narrows the wall to the programs with all the words typed in their
 name or in what they are; Esc clears them.

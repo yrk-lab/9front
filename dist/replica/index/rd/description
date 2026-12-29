@@ -1,0 +1,3 @@
+Shows the desktop of a Windows machine in a window here, over the
+RDP protocol, and passes it the mouse, the keyboard and the snarf
+buffer.

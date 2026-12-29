@@ -1,0 +1,2 @@
+The engine of Safari and other browsers.  It lays out and draws web
+pages, and runs their scripts with JavaScriptCore.

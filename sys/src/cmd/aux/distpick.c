@@ -1,5 +1,5 @@
 /*
- * The window of dist(1): programs from outside as a wall of faces.
+ * The window of dist(1): programs from outside.
  * It reads the descriptions itself and leaves the rest to the
  * dist commands, which a process of its own runs one at a time.
  */
@@ -27,7 +27,8 @@ enum
 	Nsearch	= 64,
 	Ncolour	= 8,
 	Scrollwid	= 12,
-	Detaillines	= 11,
+	Detaillines	= 14,
+	Npicture	= 4,		/* of one program */
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
 	Stack	= 32*1024,
@@ -39,6 +40,7 @@ struct Prog
 	char	*name;
 	char	*title;		/* what people call it, if not name */
 	char	*about;
+	char	*text;		/* a few sentences more */
 	char	*licence;
 	char	*release;	/* in the index */
 	char	*from;		/* where its source is */
@@ -70,8 +72,8 @@ enum
 {
 	Title,
 	About,
+	Text,		/* what commands said and the description; this part scrolls */
 	Facts,		/* the values, right of their names */
-	Said,		/* by commands; this part scrolls */
 	Nparts,
 };
 
@@ -166,6 +168,11 @@ Rectangle	detailr;
 Rectangle	picturer;		/* in detailr; empty if there is no room */
 Image	*picture;		/* what is there */
 Prog	*pictured;		/* the program it is of */
+Rectangle	smallr;		/* the first of the small pictures below it */
+Image	*small[Npicture];	/* all of the program's, if there are several */
+int	nsmall;
+int	large;			/* which of them is the picture */
+Image	*smallring;		/* the outline of that one, a mask */
 Image	*ring;			/* the outline of the current program, a mask */
 int	pad;			/* these follow the dpi */
 int	facesize;
@@ -183,6 +190,9 @@ Part	*selected;		/* has the selection */
 char	*said;			/* the text of the last part */
 char	*origin;		/* the first line of it shown */
 Font	*titlefont;
+Font	*namefont;		/* on the wall */
+
+void	drawface(Image*, Prog*, Rectangle, Image*);
 
 void*
 emalloc(ulong n)
@@ -246,6 +256,7 @@ addprog(char *name)
 	p->name = estrdup(name);
 	p->title = estrdup("");
 	p->about = estrdup("");
+	p->text = estrdup("");
 	p->licence = estrdup("");
 	p->release = estrdup("");
 	p->from = estrdup("");
@@ -259,6 +270,46 @@ addprog(char *name)
 		sysfatal("realloc: %r");
 	progs[nprog++] = p;
 	return p;
+}
+
+/* what people call it */
+char*
+called(Prog *p)
+{
+	if(p->title[0] != 0)
+		return p->title;
+	return p->name;
+}
+
+/* the description: its lines are joined, but an empty one ends a paragraph */
+void
+readtext(Prog *p)
+{
+	char *file, *line;
+	Biobuf *b;
+	Fmt f;
+	int inside;
+
+	file = smprint(Index "/%s/description", p->name);
+	b = Bopen(file, OREAD);
+	free(file);
+	if(b == nil)
+		return;
+	fmtstrinit(&f);
+	inside = 0;
+	while((line = Brdstr(b, '\n', 1)) != nil){
+		if(line[0] != 0)
+			fmtprint(&f, "%s%s", inside? " ": "", line);
+		else if(inside)
+			fmtprint(&f, "\n\n");
+		inside = line[0] != 0;
+		free(line);
+	}
+	Bterm(b);
+	free(p->text);
+	p->text = fmtstrflush(&f);
+	if(p->text == nil)
+		sysfatal("fmtstrflush: %r");
 }
 
 /* a line of a description's source is a keyword and its value */
@@ -386,6 +437,7 @@ readdescriptions(void)
 		p = addprog(d[i].name);
 		p->indexed = 1;
 		readsource(p, Index);
+		readtext(p);
 	}
 	if(n > 0)
 		free(d);
@@ -417,10 +469,10 @@ progcmp(void *a, void *b)
 		return newer(q) - newer(p);
 	if(p->soon != q->soon)
 		return p->soon - q->soon;
-	return strcmp(p->name, q->name);
+	return cistrcmp(called(p), called(q));
 }
 
-/* does it have every word of the search in its name or in what it is? */
+/* does it have every word of the search in its names or in what it is? */
 int
 matches(Prog *p)
 {
@@ -430,7 +482,8 @@ matches(Prog *p)
 	strecpy(buf, buf+sizeof buf, search);
 	n = tokenize(buf, f, nelem(f));
 	for(i = 0; i < n; i++)
-		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->title, f[i]) == nil && cistrstr(p->about, f[i]) == nil)
+		if(cistrstr(p->name, f[i]) == nil && cistrstr(p->title, f[i]) == nil
+		&& cistrstr(p->about, f[i]) == nil && cistrstr(p->text, f[i]) == nil)
 			return 0;
 	return 1;
 }
@@ -787,11 +840,50 @@ detailx(void)
 	return picturer.max.x + 4*pad;
 }
 
-/* put text in a part whose top left is x, y and say where it ends */
-int
-showpart(Part *a, int x, int y, Font *f, Image *col, char *text)
+/* text with line breaks between words, so that no line is wider than wid */
+char*
+wrapped(char *text, int wid)
 {
-	Rectangle r;
+	char *s, *line, *space;
+
+	text = estrdup(text);
+	line = text;
+	space = nil;
+	for(s = text; *s != 0; s++){
+		if(*s == '\n'){
+			line = s+1;
+			space = nil;
+		}
+		if(*s != ' ')
+			continue;
+		if(space != nil && stringnwidth(font, line, utfnlen(line, s-line)) > wid){
+			*space = '\n';
+			line = space+1;
+		}
+		space = s;
+	}
+	if(space != nil && stringwidth(font, line) > wid)
+		*space = '\n';
+	return text;
+}
+
+int
+nlines(char *s)
+{
+	int n;
+
+	n = 1;
+	while((s = strchr(s, '\n')) != nil){
+		s++;
+		n++;
+	}
+	return n;
+}
+
+/* put text in a part at r and say where it ends */
+int
+showpart(Part *a, Rectangle r, Font *f, Image *col, char *text)
+{
 	Image *cols[NCOL];
 
 	cols[BACK] = colour(DBack);
@@ -800,9 +892,9 @@ showpart(Part *a, int x, int y, Font *f, Image *col, char *text)
 	cols[TEXT] = col;
 	cols[HTEXT] = colour(DText);
 	/* a frame starts its text a margin further right */
-	r = Rect(x - frmargin(f), y, detailr.max.x, detailr.max.y - pad);
+	r.min.x -= frmargin(f);
 	if(Dy(r) < f->height)
-		r.max.y = y;
+		r.max.y = r.min.y;
 	frclear(&a->f, 0);
 	frinit(&a->f, r, f, screen, cols);
 	free(a->text);
@@ -813,20 +905,20 @@ showpart(Part *a, int x, int y, Font *f, Image *col, char *text)
 		frinsert(&a->f, a->text, a->text+runestrlen(a->text), 0);
 	frtick(&a->f, frptofchar(&a->f, a->f.p0), 0);
 	if(text[0] == 0)
-		return y;
-	return y + a->f.nlines*f->height;
+		return r.min.y;
+	return r.min.y + a->f.nlines*f->height;
 }
 
-/* the last part has what the others leave */
+/* the text again, from another line */
 void
-showsaid(void)
+showtext(void)
 {
 	Rectangle r;
 
-	r = parts[Said].f.entire;
-	r.max.y = detailr.max.y;
+	r = parts[Text].f.entire;
 	draw(screen, r, colour(DBack), nil, ZP);
-	showpart(&parts[Said], detailx(), r.min.y, font, colour(DText), origin);
+	r.min.x = detailx();
+	showpart(&parts[Text], r, font, colour(DText), origin);
 }
 
 /* only the machine a program comes from: files shows the whole address */
@@ -867,23 +959,47 @@ version(Fmt *f, Prog *p)
 void
 fact(Fmt *f, char *name, Point *pt)
 {
-	if(pt->y + font->height <= detailr.max.y - pad)
+	if(pt->y >= detailr.min.y && pt->y + font->height <= detailr.max.y - pad)
 		string(screen, *pt, colour(DTextdim), ZP, font, name);
 	if(f->nfmt > 0)
 		fmtprint(f, "\n");
 	pt->y += font->height;
 }
 
-/* the facts below y; the commands are last since they may take several lines */
+/*
+ * The facts below the text, which starts at y and gets what they leave;
+ * returns where they start.  The commands are last since they may take several lines.
+ */
 int
 showfacts(Prog *p, int y)
 {
 	Fmt f;
 	Point pt;
-	char all[1024], *best, *values;
+	char all[1024], *best, *cmds, *values;
+	int n, x, maxy;
+
+	x = detailx() + stringwidth(font, "commands") + 4*pad;
+	best = commands(p, all, sizeof all);
+	cmds = nil;
+	if(best != nil && strcmp(all+1, p->name) != 0)
+		cmds = wrapped(all+1, detailr.max.x - x - pad);
+	free(best);
+	n = 3;
+	if(p->from[0] != 0)
+		n++;
+	if(cmds != nil)
+		n += nlines(cmds);
+	maxy = detailr.max.y - 2*pad - n*font->height;
+	if(said[0] != 0 && y < maxy){
+		y += nlines(said)*font->height + 2*pad;
+		if(y > maxy)
+			y = maxy;
+	}
 
 	fmtstrinit(&f);
 	pt = Pt(detailx(), y);
+	fact(&f, "name", &pt);
+	fmtprint(&f, "%s", p->name);
 	fact(&f, "version", &pt);
 	version(&f, p);
 	fact(&f, "licence", &pt);
@@ -892,16 +1008,15 @@ showfacts(Prog *p, int y)
 		fact(&f, "from", &pt);
 		fromwhere(&f, p);
 	}
-	best = commands(p, all, sizeof all);
-	if(best != nil && strcmp(all+1, p->name) != 0){
+	if(cmds != nil){
 		fact(&f, "commands", &pt);
-		fmtprint(&f, "%s", all+1);
+		fmtprint(&f, "%s", cmds);
 	}
-	free(best);
+	free(cmds);
 	values = fmtstrflush(&f);
 	if(values == nil)
 		sysfatal("fmtstrflush: %r");
-	y = showpart(&parts[Facts], pt.x + stringwidth(font, "commands") + 4*pad, y, font, colour(DText), values);
+	showpart(&parts[Facts], Rect(x, y, detailr.max.x, detailr.max.y - pad), font, colour(DText), values);
 	free(values);
 	return y;
 }
@@ -910,6 +1025,7 @@ void
 setsaid(void)
 {
 	Fmt f;
+	char *s;
 
 	fmtstrinit(&f);
 	if(nprog == 0)
@@ -923,10 +1039,14 @@ setsaid(void)
 	}
 	if(message != nil)
 		fmtprint(&f, "%s\n", message);
-	free(said);
-	said = fmtstrflush(&f);
-	if(said == nil)
+	if(current != nil && current->text[0] != 0)
+		fmtprint(&f, "%s%s", f.nfmt > 0? "\n": "", current->text);
+	s = fmtstrflush(&f);
+	if(s == nil)
 		sysfatal("fmtstrflush: %r");
+	free(said);
+	said = wrapped(s, detailr.max.x - detailx() - 2*pad);
+	free(s);
 	origin = said;
 }
 
@@ -935,25 +1055,35 @@ showdetail(void)
 {
 	Rectangle r;
 	Prog *p;
-	int i, x, y;
+	Rectangle ir;
+	int i;
 
 	r = detailr;
 	r.min.x = picturer.max.x;
 	draw(screen, r, colour(DBack), nil, ZP);
-	x = detailx();
-	y = detailr.min.y + 2*pad;
+	r = Rect(detailx(), detailr.min.y + 2*pad, detailr.max.x, detailr.max.y - pad);
+	setsaid();
 	p = current;
 	if(p == nil){
-		for(i = 0; i < Said; i++)
-			showpart(&parts[i], x, y, font, colour(DText), "");
+		for(i = 0; i < Nparts; i++)
+			showpart(&parts[i], r, font, colour(DText), "");
 	}else{
-		y = showpart(&parts[Title], x, y, titlefont, colour(DText), p->title[0] != 0? p->title: p->name);
-		y = showpart(&parts[About], x, y, font, colour(DTextdim), p->about);
-		y = showfacts(p, y + 2*pad) + 2*pad;
+		/* the face is at the right, unless the picture is made from it */
+		if(nsmall > 0 || Dx(picturer) == 0){
+			ir.min = Pt(r.max.x - facesize - 2*pad, r.min.y);
+			ir.max = addpt(ir.min, Pt(facesize, facesize));
+			drawface(screen, p, ir, nil);
+			r.max.x = ir.min.x - pad;
+		}
+		r.min.y = showpart(&parts[Title], r, titlefont, colour(DText), called(p));
+		r.min.y = showpart(&parts[About], r, font, colour(DTextdim), p->about) + 2*pad;
+		if(r.max.x < detailr.max.x && r.min.y < ir.max.y + pad)
+			r.min.y = ir.max.y + pad;
+		r.max.x = detailr.max.x;
+		r.max.y = showfacts(p, r.min.y) - 2*pad;
 	}
-	setsaid();
-	showpart(&parts[Said], x, y, font, colour(DText), origin);
-	selected = &parts[Said];
+	showpart(&parts[Text], r, font, colour(DText), origin);
+	selected = &parts[Text];
 }
 
 void
@@ -962,7 +1092,7 @@ scrolldetail(int lines)
 	Part *a;
 	char *s;
 
-	a = &parts[Said];
+	a = &parts[Text];
 	s = origin;
 	for(; lines > 0 && a->f.nchars < runestrlen(a->text) && strchr(s, '\n') != nil; lines--)
 		s = strchr(s, '\n') + 1;
@@ -974,7 +1104,7 @@ scrolldetail(int lines)
 	if(s == origin)
 		return;
 	origin = s;
-	showsaid();
+	showtext();
 	flushimage(display, 1);
 }
 
@@ -1057,20 +1187,30 @@ roundmask(int dx, int dy, double rad)
 	return i;
 }
 
-/* the mask of the outline, a little smaller than a program's place on the wall */
-void
-makering(void)
+/* a mask of the outline of a rectangle with round corners */
+Image*
+makering(int dx, int dy, int rad)
 {
-	Image *hole;
-	int dx, dy;
+	Image *i, *hole;
 
-	dx = cellw - pad;
-	dy = cellh - pad;
-	freeimage(ring);
-	ring = roundmask(dx, dy, ringrad);
-	hole = roundmask(dx-2*ringwid, dy-2*ringwid, ringrad-ringwid);
-	draw(ring, insetrect(ring->r, ringwid), display->black, hole, ZP);
+	i = roundmask(dx, dy, rad);
+	hole = roundmask(dx-2*ringwid, dy-2*ringwid, rad-ringwid);
+	draw(i, insetrect(i->r, ringwid), display->black, hole, ZP);
 	freeimage(hole);
+	return i;
+}
+
+/* the pictures are read again as they are drawn */
+void
+freepictures(void)
+{
+	int i;
+
+	freeimage(picture);
+	picture = nil;
+	for(i = 0; i < nsmall; i++)
+		freeimage(small[i]);
+	nsmall = 0;
 }
 
 void
@@ -1114,7 +1254,7 @@ void
 layout(void)
 {
 	Rectangle r;
-	int i, w, lineht;
+	int i, w, h, lineht;
 
 	pad = scalesize(display, 4);
 	ringrad = scalesize(display, 8);
@@ -1128,6 +1268,8 @@ layout(void)
 		bigfont = boldfont("/mnt/font/GoBold/24a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(titlefont == nil)
 		titlefont = boldfont("/mnt/font/GoBold/18a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
+	if(namefont == nil)
+		namefont = boldfont("/mnt/font/GoMedium/14a/font", "/lib/font/bit/lucidasans/boldunicode.8.font");
 	if(hugefont == nil)
 		hugefont = boldfont("/mnt/font/GoBold/48a/font", "/lib/font/bit/lucidasans/boldunicode.13.font");
 	if(faded == nil)
@@ -1142,18 +1284,27 @@ layout(void)
 	detailr.min.y = r.max.y - Detaillines*font->height - 2*pad;
 	if(detailr.min.y < r.min.y + Dy(r)/2)
 		detailr.min.y = r.min.y + Dy(r)/2;
-	/* 16 by 10, and no more than half of the width */
+	/*
+	 * The large picture is 16 by 10 and no more than half of the
+	 * width.  A row of small ones fits below it.
+	 */
 	picturer = insetrect(detailr, pad);
 	picturer.min.y++;
-	w = Dy(picturer)*16/10;
+	h = Dy(picturer);
+	w = (h-pad)*4/5*16/10;
 	if(w > Dx(detailr)/2)
 		w = Dx(detailr)/2;
 	if(w < 2*facesize)
 		w = 0;
 	picturer.max.x = picturer.min.x + w;
-	picturer.max.y = picturer.min.y + w*10/16;
-	freeimage(picture);
-	picture = nil;
+	smallr.min = Pt(picturer.min.x, picturer.min.y + w*10/16 + pad);
+	i = (w-(Npicture-1)*pad)/Npicture;
+	smallr.max = addpt(smallr.min, Pt(i, i*10/16));
+	freepictures();
+	freeimage(smallring);
+	smallring = nil;
+	if(w > 0)
+		smallring = makering(Dx(smallr), Dy(smallr), ringrad/2);
 
 	scrollr = r;
 	scrollr.min.y = barr.max.y;
@@ -1163,14 +1314,18 @@ layout(void)
 	wallr.min.x = scrollr.max.x;
 	wallr.max.x = r.max.x;
 
-	cellw = 12*stringwidth(font, "0") + 2*pad;
-	if(cellw < facesize + 2*pad)
-		cellw = facesize + 2*pad;
-	cellh = facesize + 2*font->height + 5*pad;
+	/* the columns share the width */
+	cellw = facesize + 26*stringwidth(font, "0") + 8*pad;
 	ncol = Dx(wallr)/cellw;
 	if(ncol < 1)
 		ncol = 1;
-	makering();
+	cellw = Dx(wallr)/ncol;
+	cellh = namefont->height + font->height;
+	if(cellh < facesize)
+		cellh = facesize;
+	cellh += 6*pad;
+	freeimage(ring);
+	ring = makering(cellw-pad, cellh-pad, ringrad);
 }
 
 int
@@ -1190,11 +1345,16 @@ centre(Image *dst, Rectangle r, int y, Font *f, Image *col, char *s)
 	int w;
 
 	w = stringwidth(f, s);
-	if(w > Dx(r))
-		w = Dx(r);
-	replclipr(dst, 0, r);
 	string(dst, Pt(r.min.x + (Dx(r)-w)/2, y), col, ZP, f, s);
-	replclipr(dst, 0, dst->r);
+}
+
+/* s on the screen from p up to maxx */
+void
+clipped(Point p, int maxx, Font *f, Image *col, char *s)
+{
+	replclipr(screen, 0, Rect(p.x, p.y, maxx, p.y + f->height));
+	string(screen, p, col, ZP, f, s);
+	replclipr(screen, 0, screen->r);
 }
 
 /*
@@ -1450,33 +1610,92 @@ iconpicture(Prog *p, int dx, int dy)
 	return back;
 }
 
+/* the program's picture number i, from 0, or nil */
+Image*
+numbered(Prog *p, int i)
+{
+	char what[32];
+
+	if(i == 0)
+		return readpicture(p->name, "picture");
+	snprint(what, sizeof what, "picture.%d", i+1);
+	return readpicture(p->name, what);
+}
+
+/* where the small picture i goes */
+Rectangle
+smallat(int i)
+{
+	return rectaddpt(smallr, Pt(i*(Dx(smallr)+pad), 0));
+}
+
+/* read what is shown of the current program, now that it or large has changed */
+void
+readpictures(void)
+{
+	Image *i, *first;
+
+	if(pictured != current){
+		freepictures();
+		pictured = current;
+		large = 0;
+	}
+	if(picture != nil)
+		return;
+	i = numbered(current, large);
+	if(i == nil){
+		picture = iconpicture(current, Dx(picturer), Dy(picturer));
+		return;
+	}
+	if(nsmall == 0){
+		first = i;
+		do{
+			small[nsmall++] = fitted(i, Dx(smallr)-3*ringwid, Dy(smallr)-3*ringwid);
+			if(i != first)
+				freeimage(i);
+		}while(nsmall < Npicture && (i = numbered(current, nsmall)) != nil);
+		i = first;
+	}
+	if(nsmall > 1)
+		picture = fitted(i, Dx(picturer), smallr.min.y - pad - picturer.min.y);
+	else
+		picture = fitted(i, Dx(picturer), Dy(picturer));
+	freeimage(i);
+}
+
+/* i in the middle of r */
+void
+drawmiddle(Image *i, Rectangle r)
+{
+	Point p;
+
+	if(i == nil)
+		return;
+	p = Pt((Dx(r)-Dx(i->r))/2, (Dy(r)-Dy(i->r))/2);
+	draw(screen, rectaddpt(i->r, addpt(r.min, p)), i, nil, ZP);
+}
+
 void
 drawpicture(void)
 {
 	Rectangle r;
-	Image *i;
-	Point p;
+	int i;
 
 	r = detailr;
+	r.min.y++;
 	r.max.x = picturer.max.x;
 	draw(screen, r, colour(DBack), nil, ZP);
 	if(current == nil || Dx(picturer) == 0)
 		return;
-
-	if(picture == nil || pictured != current){
-		freeimage(picture);
-		pictured = current;
-		i = readpicture(current->name, "picture");
-		if(i != nil)
-			picture = fitted(i, Dx(picturer), Dy(picturer));
-		else
-			picture = iconpicture(current, Dx(picturer), Dy(picturer));
-		freeimage(i);
+	readpictures();
+	r = picturer;
+	if(nsmall > 1){
+		r.max.y = smallr.min.y - pad;
+		for(i = 0; i < nsmall; i++)
+			drawmiddle(small[i], smallat(i));
+		draw(screen, smallat(large), colour(DFocus), smallring, ZP);
 	}
-	if(picture == nil)
-		return;
-	p = Pt((Dx(picturer)-Dx(picture->r))/2, (Dy(picturer)-Dy(picture->r))/2);
-	draw(screen, rectaddpt(picture->r, addpt(picturer.min, p)), picture, nil, ZP);
+	drawmiddle(picture, r);
 }
 
 void
@@ -1485,17 +1704,15 @@ drawprog(Prog *p)
 	Rectangle r;
 	char *word;
 	Image *col;
-	int y;
+	Point pt;
+	int maxx, w;
 
 	draw(screen, p->r, colour(DBack), nil, ZP);
 	if(p == current)
 		draw(screen, insetrect(p->r, pad/2), colour(DFocus), ring, ZP);
-	r.min.x = p->r.min.x + (Dx(p->r)-facesize)/2;
-	r.min.y = p->r.min.y + 2*pad;
+	r.min = addpt(p->r.min, Pt(3*pad, (Dy(p->r)-facesize)/2));
 	r.max = addpt(r.min, Pt(facesize, facesize));
 	drawface(screen, p, r, p->soon? faded: nil);
-	y = r.max.y + pad;
-	centre(screen, p->r, y, font, colour(DText), p->name);
 
 	word = p->state;
 	col = colour(DTextdim);
@@ -1506,7 +1723,16 @@ drawprog(Prog *p)
 		word = "soon";
 	else if(!installed(p) && p->build)
 		word = "source";
-	centre(screen, p->r, y+font->height, font, col, word);
+
+	/* the name, with the state at the right on the same base line */
+	maxx = p->r.max.x - 3*pad;
+	pt.x = r.max.x + 3*pad;
+	pt.y = p->r.min.y + (Dy(p->r) - namefont->height - font->height)/2;
+	w = stringwidth(font, word);
+	string(screen, Pt(maxx-w, pt.y + namefont->ascent - font->ascent), col, ZP, font, word);
+	clipped(pt, maxx - w - pad, namefont, colour(DText), called(p));
+	pt.y += namefont->height;
+	clipped(pt, maxx, font, colour(DTextdim), p->about);
 }
 
 void
@@ -1722,6 +1948,27 @@ clickdetail(void)
 	flushimage(display, 1);
 }
 
+/* make the small picture under the mouse the large one; on the large one, the next */
+void
+clickpicture(void)
+{
+	int i;
+
+	if(nsmall < 2)
+		return;
+	i = (large+1)%nsmall;
+	if(mctl->xy.y >= smallr.min.y)
+		for(i = 0; i < nsmall && !ptinrect(mctl->xy, smallat(i)); i++)
+			;
+	if(i == nsmall || i == large)
+		return;
+	large = i;
+	freeimage(picture);
+	picture = nil;
+	drawpicture();
+	flushimage(display, 1);
+}
+
 void
 clickwall(void)
 {
@@ -1783,6 +2030,8 @@ domouse(void)
 			textmenu();
 		else if(ptinrect(mctl->xy, scrollr))
 			clickscroll();
+		else if(ptinrect(mctl->xy, picturer) && b == 1)
+			clickpicture();
 		else if(ptinrect(mctl->xy, detailr) && b == 1)
 			clickdetail();
 		else{
