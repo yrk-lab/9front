@@ -67,11 +67,17 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 	Rectangle r;
 	Vertex v[1];
 	int x, y, dx, dy;
+	ulong c, chan;
 
 	dx = Dx(dr);
 	dy = Dy(dr);
 	if(dx <= 0 || dy <= 0 || src == nil)
 		return;
+	/* one with alpha, as an icon, keeps it on the way */
+	chan = screen->chan;
+	for(c=src->chan; c!=0; c>>=8)
+		if(TYPE(c) == CAlpha)
+			chan = RGBA32;
 	if(probed != display){
 		probed = display;
 		flushimage(display, 0);
@@ -86,7 +92,7 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 				r.max.x = (r.max.x+1)/2;
 			if(r.max.y > 2*dy)
 				r.max.y = (r.max.y+1)/2;
-			h = allocimage(display, r, screen->chan, 0, DNofill);
+			h = allocimage(display, r, chan, 0, DNofill);
 			if(h == nil)
 				break;
 			smooth(h, r, src, sr, S);
@@ -99,11 +105,11 @@ shrink(Image *dst, Rectangle dr, Image *src, Rectangle sr)
 		freeimage(t);
 		return;
 	}
-	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), screen->chan, 0, DNofill);
+	t = allocimage(display, Rect(0, 0, dx, Dy(sr)), chan, 0, DNofill);
 	if(t == nil)
 		return;
 	for(x=0; x<dx; x++)
-		draw(t, Rect(x, 0, x+1, Dy(sr)), src, nil, Pt(sr.min.x+x*Dx(sr)/dx, sr.min.y));
+		drawop(t, Rect(x, 0, x+1, Dy(sr)), src, nil, Pt(sr.min.x+x*Dx(sr)/dx, sr.min.y), S);
 	for(y=0; y<dy; y++)
 		draw(dst, Rect(dr.min.x, dr.min.y+y, dr.max.x, dr.min.y+y+1), t, nil, Pt(0, y*Dy(sr)/dy));
 	freeimage(t);
@@ -237,6 +243,25 @@ label(Image *o, char *s, Rectangle r, int cw, int cur)
 		len--;
 	x = (r.min.x+r.max.x)/2 - stringnwidth(f, s, len)/2;
 	stringn(o, Pt(x, lr.min.y), c, ZP, f, s, len);
+}
+
+/* w's face, if it has one, on the foot of its tile r, half over it */
+static void
+tileicon(Image *o, Window *w, Rectangle r)
+{
+	Rectangle ir;
+	int s, x;
+
+	if(w->icon == nil)
+		return;
+	s = 2*labelfont()->height;
+	if(s > Dx(r)/2)
+		s = Dx(r)/2;
+	if(s > 4*Labelgap)
+		s = 4*Labelgap;	/* its foot stays clear of the label */
+	x = (r.min.x+r.max.x)/2;
+	ir = Rect(x-s/2, r.max.y-s*3/4, x-s/2+s, r.max.y+s/4);
+	shrink(o, ir, w->icon, w->icon->r);
 }
 
 /*
@@ -631,7 +656,7 @@ tiles(void)
 	 */
 	for(i=0; i<nhidden && n<Maxwin; i++){
 		w = hidden[i];
-		if(!w->deleted && w != wkeyboard && w != wkprint && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
+		if(!w->deleted && w != wkeyboard && w != wkprint && !w->panel && onmon(w) && w->desk == curdesk && ovhidden(w) && w->i != nil)
 			v[n++] = w;
 	}
 	for(cols=1; cols*cols<n; cols++)
@@ -681,6 +706,7 @@ canvas(Image *o)
 		if(i >= ov->nshown)
 			veil(o, ov->tr[i]);
 		border(o, insetrect(ov->tr[i], -1), 1, role[DBorder], ZP);
+		tileicon(o, ov->v[i], ov->tr[i]);
 		label(o, ov->v[i]->label, ov->tr[i], ov->cw, i == ov->sel);
 	}
 	if(ov->n > 0)

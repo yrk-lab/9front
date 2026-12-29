@@ -1275,7 +1275,7 @@ hiddenwins(Window **v, int max)
 	for(pass=0; pass<2; pass++)
 		for(i=0; i<nhidden && k<max; i++){
 			w = hidden[i];
-			if(w->deleted || w == wkeyboard || !onmon(w) || w->deskaway)
+			if(w->deleted || w == wkeyboard || w->panel || !onmon(w) || w->deskaway)
 				continue;
 			if((w->desk == curdesk) == (pass == 0))
 				v[k++] = w;
@@ -1321,4 +1321,117 @@ windowlist(Mousectl *mc)
 		wunhide(listw[i]);
 	else
 		wmakecurrent(listw[i]);
+}
+
+/*
+ * The launcher: one window marked panel by wctl, or started here
+ * from $launcher (dist/pick if unset).  Super-Space or the bar's
+ * launcher mark shows it in the middle of the monitor under the
+ * pointer, current, or puts it away if it is that already; it goes
+ * by itself when another window is made current.
+ */
+static Window*
+panelwin(void)
+{
+	int i;
+
+	for(i=0; i<nwindow; i++)
+		if(window[i]->panel && !window[i]->deleted)
+			return window[i];
+	return nil;
+}
+
+/* r of w's size in the middle of the desktop shown */
+static Rectangle
+panelrect(Window *w)
+{
+	Point s;
+
+	if(w != nil)
+		s = subpt(w->i->r.max, w->i->r.min);
+	else
+		s = Pt(Dx(deskr)*2/3, Dy(deskr)*2/3);
+	if(s.x > Dx(deskr))
+		s.x = Dx(deskr);
+	if(s.y > Dy(deskr))
+		s.y = Dy(deskr);
+	return rectaddpt(Rect(0, 0, s.x, s.y),
+		Pt(deskr.min.x+(Dx(deskr)-s.x)/2, deskr.min.y+(Dy(deskr)-s.y)/2));
+}
+
+void
+launcher(void)
+{
+	static char *argv[] = { "rc", "-c", nil, nil };
+	static char *cmd;
+	Window *w;
+	Image *i;
+
+	setmon(monat(mouse->xy));
+	w = panelwin();
+	if(w == nil){
+		free(cmd);
+		cmd = getenv("launcher");
+		if(cmd == nil || *cmd == 0){
+			free(cmd);
+			cmd = estrdup("exec dist/pick");
+		}
+		argv[2] = cmd;
+		i = allocwindow(wscreen, panelrect(nil), Refbackup, DNofill);
+		if(i == nil)
+			return;
+		w = new(i, FALSE, scrolling, 0, nil, "/bin/rc", argv);
+		if(w != nil)
+			setpanel(w, 1);
+		return;
+	}
+	if(Dx(w->screenr) > 0){
+		if(w == input && onmon(w)){
+			whide(w);
+			return;
+		}
+		if(onmon(w)){
+			wmakecurrent(w);
+			return;
+		}
+		/* on another monitor: to this one */
+		whide(w);
+	}
+	/* one gone with its desktop comes to this one, and stays */
+	w->deskaway = 0;
+	wbackat(w, 1, w->fullscreen? ZR : panelrect(w));
+}
+
+/* w is the launcher's window, and no other; or it is no longer */
+void
+setpanel(Window *w, int on)
+{
+	int i;
+
+	if(on)
+		for(i=0; i<nwindow; i++)
+			window[i]->panel = 0;
+	w->panel = on;
+}
+
+/* a window was made current: the panel, if it is another and shown, is to go */
+void
+panelnote(void)
+{
+	Window *w;
+
+	w = panelwin();
+	if(w != nil && w != input && Dx(w->screenr) > 0)
+		nbsendul(cmdc, Cpanelaway);
+}
+
+/* another window current: the panel, if shown, goes */
+void
+panelaway(void)
+{
+	Window *w;
+
+	w = panelwin();
+	if(w != nil && input != nil && w != input && Dx(w->screenr) > 0)
+		whide(w);
 }

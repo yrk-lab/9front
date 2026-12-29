@@ -88,6 +88,7 @@ wcurrent(Window *w)
 		input = w;
 		wlit(w);
 		wcomp(w);
+		panelnote();
 		return;
 	}
 	if(w == input)
@@ -102,6 +103,7 @@ wcurrent(Window *w)
 	wlit(w);
 	wcomp(old);
 	wcomp(w);
+	panelnote();
 	wclose(old);		/* release old input */
 }
 
@@ -1639,6 +1641,7 @@ wctlmesg(Window *w, int m, Rectangle r, void *p)
 		free(w->r);
 		free(w->dir);
 		free(w->label);
+		freeimage(w->icon);
 		free(w);
 		break;
 	}

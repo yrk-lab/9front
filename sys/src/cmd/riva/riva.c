@@ -462,6 +462,9 @@ superkey(char *s)
 	case 'P':
 		nbsendul(cmdc, Cdisplays);
 		return 1;
+	case ' ':
+		nbsendul(cmdc, Clauncher);
+		return 1;
 	case '\t':
 		nbsendul(cmdc, shiftdown? Ccycleback : Ccycle);
 		return 1;
@@ -487,6 +490,7 @@ runcmd(int c)
 	switch(c){
 	case Coverview: case Cprev: case Cnext: case Cnewdesk: case Cfull:
 	case Ccycle: case Ccycleback: case Cdisplays: case Cbardel:
+	case Clauncher:
 	case Cvolpanel:	/* it would take the button's release */
 		return;
 	default:
@@ -537,6 +541,12 @@ runcmd(int c)
 		break;
 	case Cdisplays:
 		dispanel();
+		break;
+	case Clauncher:
+		launcher();
+		break;
+	case Cpanelaway:
+		panelaway();
 		break;
 	case Cvolshow:
 		volshowcmd();
@@ -1036,8 +1046,8 @@ resized(void)
 		for(j=0; j<nhidden; j++)
 			if(w == hidden[j])
 				break;
-		if(moved){
-			/* shown if on its monitor's desktop shown */
+		if(moved && !(w->panel && j < nhidden && !w->deskaway)){
+			/* shown if on its monitor's desktop shown; a launcher's put away stays so */
 			for(m=0; m<nmon; m++)
 				for(k=0; k<Maxdesk; k++)
 					if(mon[m].mdeskcur[k] == w)
@@ -2723,6 +2733,13 @@ wunhide(Window *w)
 int
 wback(Window *w, int cur)
 {
+	return wbackat(w, cur, ZR);
+}
+
+/* w back as wback brings it, but at r if r is not empty */
+int
+wbackat(Window *w, int cur, Rectangle r)
+{
 	int j;
 	Image *i;
 
@@ -2737,7 +2754,9 @@ wback(Window *w, int cur)
 	incref(w);
 	if(cur)
 		wcurrent(w);
-	if(w->parked && eqrect(w->i->r, w->parkr)){
+	if(Dx(r) <= 0)
+		r = w->i->r;
+	if(w->parked && eqrect(r, w->parkr)){
 		/* back where it was, as it was */
 		--nhidden;
 		memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
@@ -2745,13 +2764,13 @@ wback(Window *w, int cur)
 		wclose(w);
 		return 1;
 	}
-	i = allocwindow(wscreen, w->i->r, Refbackup, DNofill);
+	i = allocwindow(wscreen, r, Refbackup, DNofill);
 	if(i!=nil){
 		/* back with the picture it had, before its program redraws */
 		draw(i, i->r, w->i, nil, w->i->r.min);
 		--nhidden;
 		memmove(hidden+j, hidden+j+1, (nhidden-j)*sizeof(Window*));
-		wsendctlmesg(w, Reshaped, w->i->r, i);
+		wsendctlmesg(w, Reshaped, r, i);
 	}
 	wclose(w);
 	return i!=0;
