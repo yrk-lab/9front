@@ -559,8 +559,8 @@ vgascreenwin(VGAscr* scr)
 		return;
 	if(screenputs != vgascreenputs && (p = getconf("*bootcons")) != nil && strcmp(p, "full") == 0)
 		full = 1;
-	/* the loader's *bootdpi till vga(8) sets it */
-	if((p = getconf("*dpi")) != nil || (p = getconf("*bootdpi")) != nil)
+	/* the loader's *bootdpi till vga(8) sets it; this runs at each drawinit */
+	if((p = getconf("*dpi")) != nil || drawdpi == 0 && (p = getconf("*bootdpi")) != nil)
 		drawdpi = atoi(p);
 	if((p = getconf("*samesize")) != nil && strcmp(p, "off") == 0)
 		samesize = 0;

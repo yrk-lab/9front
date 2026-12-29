@@ -216,7 +216,8 @@ edidshape(EFI_HANDLE h, ulong *pw, ulong *ph, ulong *mm)
 	b = e->Edid;
 	if(b == nil || memcmp(b, "\0\xFF\xFF\xFF\xFF\xFF\xFF\0", 8) != 0)
 		return 0;
-	*mm = b[21]*10;
+	if(b[22] != 0)	/* else b[21] is a ratio */
+		*mm = b[21]*10;
 	if(b[54] != 0 || b[55] != 0){
 		if(b[66] != 0 || (b[68]&0xF0) != 0)
 			*mm = b[66] | (b[68]&0xF0)<<4;
