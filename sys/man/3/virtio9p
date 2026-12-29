@@ -11,7 +11,9 @@ virtio9p \- virtio 9P transport
 The
 .I virtio9p
 device gives access to virtio 9P devices, such as QEMU's
-.BR virtio-9p-pci ,
+.BR virtio-9p-pci
+and that of
+.IR vmx (1),
 with which a virtual machine's host shares a directory.
 Each device is a file named by its number,
 .BR 0 ,
@@ -22,7 +24,8 @@ the kernel prints each one's mount tag as it finds it.
 A device file is a 9P channel, ready to
 .IR mount (1),
 and can be opened by one process at a time.
-The host's server speaks 9P2000.u; the device translates to and
+A server that speaks plain 9P2000 is left to do so.
+QEMU's speaks 9P2000.u; the device translates to and
 from plain 9P2000, maps the common Unix error numbers to Plan 9
 error strings, and drops the
 .B .
@@ -38,8 +41,10 @@ mounts device
 .I n
 (default 0) as the root.
 .PP
-The device must be virtio 1.0; under QEMU, use
-.BR disable-legacy=on .
+The device can be virtio 1.0 or what was before.
+Of one that is both, as QEMU's is without
+.BR disable-legacy=on ,
+the older kind is used.
 .SH EXAMPLE
 On the host:
 .IP

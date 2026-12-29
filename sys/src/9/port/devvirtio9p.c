@@ -26,7 +26,8 @@
  * Tversion ("9P2000"->"9P2000.u"), Tattach (+n_uname), Tcreate
  * (+extension) and the Twstat stat; on the way back Rversion, Rerror
  * (map the errno and drop the trailing errno[4]), and the stat entries
- * in Rstat and directory reads.
+ * in Rstat and directory reads.  A server that answers "9P2000", as
+ * exportfs behind vmx(1)'s device does, gets and sends that unchanged.
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -66,6 +67,17 @@ enum {
 	VringSize	= 4,
 
 	Fmounttag	= 1,	/* 9P device feature bit 0: config carries a mount tag */
+
+	/* registers of a legacy device, from its I/O port on */
+	Ldevfeat	= 0,
+	Ldrvfeat	= 4,
+	Lqaddr		= 8,
+	Lqsize		= 12,
+	Lqselect	= 14,
+	Lqnotify	= 16,
+	Lstatus		= 18,
+	Lisr		= 19,
+	Lconfig		= 20,
 
 	Msize		= IOHDRSZ + 32768,	/* MAXRPC in devmnt.c */
 	Maxslot		= 64,	/* cap on outstanding RPCs per device */
@@ -129,6 +141,7 @@ struct Vqueue {
 	int	nfree;
 
 	void	*notify;
+	int	port;		/* or this, of a legacy device */
 
 	Vdesc	*desc;
 
@@ -164,6 +177,7 @@ struct Fid {			/* a fid known to be a directory */
 
 struct Ctlr {
 	Pcidev	*pci;
+	int	port;		/* of a legacy device, else 0 */
 	Vconfig	*cfg;
 	u8int	*isr;
 	u8int	*notify;
@@ -187,6 +201,7 @@ struct Ctlr {
 	QLock	fidlk;		/* guards the directory-fid set and its offsets */
 	Fid	*fids[Fidhash];	/* fids known to be directories */
 
+	int	plain;		/* the server speaks 9P2000 itself: no shim */
 	int	started;	/* DriverOk + interrupt enabled */
 	int	inuse;		/* one mount at a time */
 
@@ -313,6 +328,78 @@ readtag(Ctlr *c)
 	c->tag[n] = 0;
 }
 
+/* the queue, and a pool of request slots, each with a T- and R-buffer */
+static int
+mkslots(Ctlr *c, int n)
+{
+	Slot *s;
+	int i;
+
+	if(n < 2 || (n & (n-1)) != 0){
+		print("virtio9p: bad queue size %d\n", n);
+		return -1;
+	}
+	if((c->vq = mkvqueue(n)) == nil)
+		return -1;
+	c->nslot = n/2;
+	if(c->nslot > Maxslot)
+		c->nslot = Maxslot;
+	c->slot = malloc(sizeof(Slot) * c->nslot);
+	if(c->slot == nil)
+		return -1;
+	c->sfree = nil;
+	for(i=0; i<c->nslot; i++){
+		s = &c->slot[i];
+		s->out = malloc(Msize + 64);	/* +shim growth slack */
+		s->in = malloc(Msize);
+		if(s->out == nil || s->in == nil){
+			print("virtio9p: no memory for slots\n");
+			return -1;
+		}
+		s->next = c->sfree;
+		c->sfree = s;
+	}
+	return 0;
+}
+
+/* a device of before virtio 1.0, as vmx(1) has: registers in I/O space */
+static Ctlr*
+legacy(Pcidev *p)
+{
+	Ctlr *c;
+	int i, n;
+
+	if((p->mem[0].bar & 3) != 1)
+		return nil;
+	pcienable(p);
+	if((c = malloc(sizeof(*c))) == nil)
+		return nil;
+	c->pci = p;
+	c->port = p->mem[0].bar & ~3;
+	outb(c->port+Lstatus, 0);
+	while(inb(c->port+Lstatus) != 0)
+		delay(1);
+	outb(c->port+Lstatus, Acknowledge|Driver);
+	c->feat[0] = inl(c->port+Ldevfeat) & Fmounttag;
+	outl(c->port+Ldrvfeat, c->feat[0]);
+	outs(c->port+Lqselect, 0);
+	if(mkslots(c, ins(c->port+Lqsize)) < 0){
+		free(c);
+		return nil;
+	}
+	c->vq->port = c->port;
+	if(c->feat[0]){
+		n = ins(c->port+Lconfig);
+		if(n >= sizeof(c->tag))
+			n = sizeof(c->tag)-1;
+		for(i = 0; i < n; i++)
+			c->tag[i] = inb(c->port+Lconfig+2+i);
+	}
+	coherence();
+	outl(c->port+Lqaddr, PADDR(c->vq->desc)/BY2PG);
+	return c;
+}
+
 static void
 v9probe(void)
 {
@@ -320,8 +407,7 @@ v9probe(void)
 	Vconfig *cfg;
 	Pcidev *p;
 	Vqueue *q;
-	Slot *s;
-	int cap, n, i, ndev;
+	int cap, ndev;
 
 	if(probed)
 		return;
@@ -329,8 +415,13 @@ v9probe(void)
 
 	ndev = 0;
 	tail = &ctlrs;
-	for(p = nil; p = pcimatch(p, 0x1AF4, 0x1040+Typ9p);){
-		if(p->rid == 0)		/* legacy/transitional; we want modern */
+	for(p = nil; p = pcimatch(p, 0x1AF4, 0);){
+		if(p->did == 0x1000+Typ9p && p->rid == 0){
+			if((c = legacy(p)) != nil)
+				goto Found;
+			continue;
+		}
+		if(p->did != 0x1040+Typ9p || p->rid == 0)
 			continue;
 		pcienable(p);
 		if((cap = virtiocap(p, 1)) < 0)
@@ -380,16 +471,11 @@ Baddev:
 
 		/* set up the single request queue (index 0) */
 		cfg->queuesel = 0;
-		n = cfg->queuesize;
-		if(n == 0 || (n & (n-1)) != 0){
-			print("virtio9p: bad queue size %d\n", n);
+		if(mkslots(c, cfg->queuesize) < 0)
 			goto Baddev;
-		}
-		if((q = mkvqueue(n)) == nil)
-			goto Baddev;
+		q = c->vq;
 		q->idx = 0;
 		q->notify = c->notify + c->notifyoffmult * cfg->queuenotifyoff;
-		c->vq = q;
 		coherence();
 		cfg->queuedesc = PADDR(q->desc);
 		cfg->queueavail = PADDR(q->avail);
@@ -397,26 +483,7 @@ Baddev:
 
 		readtag(c);
 
-		/* a pool of request slots, each with a T- and R-buffer */
-		c->nslot = n/2;
-		if(c->nslot > Maxslot)
-			c->nslot = Maxslot;
-		c->slot = malloc(sizeof(Slot) * c->nslot);
-		if(c->slot == nil)
-			goto Baddev;
-		c->sfree = nil;
-		for(i=0; i<c->nslot; i++){
-			s = &c->slot[i];
-			s->out = malloc(Msize + 64);	/* +shim growth slack */
-			s->in = malloc(Msize);
-			if(s->out == nil || s->in == nil){
-				print("virtio9p: no memory for slots\n");
-				goto Baddev;
-			}
-			s->next = c->sfree;
-			c->sfree = s;
-		}
-
+Found:
 		*tail = c;
 		tail = &c->next;
 		print("#9/%d: virtio9p tag \"%s\" nslot %d msize %d\n",
@@ -432,16 +499,23 @@ v9start(Ctlr *c)
 	pcisetbme(c->pci);
 	intrenable(c->pci->intl, v9interrupt, c, c->pci->tbdf, "virtio9p");
 	coherence();
-	c->cfg->queuesel = 0;
-	c->cfg->queueenable = 1;
-	c->cfg->status |= DriverOk;
+	if(c->port != 0)
+		outb(c->port+Lstatus, Acknowledge|Driver|DriverOk);
+	else{
+		c->cfg->queuesel = 0;
+		c->cfg->queueenable = 1;
+		c->cfg->status |= DriverOk;
+	}
 	c->started = 1;
 }
 
 static void
 kick(Vqueue *q)
 {
-	*((u16int*)q->notify) = q->idx;
+	if(q->port != 0)
+		outs(q->port+Lqnotify, q->idx);
+	else
+		*((u16int*)q->notify) = q->idx;
 }
 
 /* harvest completed chains: recycle descriptors, queue replies, wake readers */
@@ -516,7 +590,7 @@ v9interrupt(Ureg*, void *arg)
 {
 	Ctlr *c = arg;
 
-	if(c->isr[0] & 1)
+	if((c->port != 0 ? inb(c->port+Lisr) : c->isr[0]) & 1)
 		vqharvest(c);
 }
 
@@ -1051,8 +1125,12 @@ rfixup(Ctlr *cl, Slot *s)
 	n = s->inlen;
 	if(n < BIT32SZ+BIT8SZ+BIT16SZ)
 		return;
+	if(cl->plain && m[BIT32SZ] != Rversion)
+		return;
 	switch(m[BIT32SZ]){
 	case Rversion:
+		cl->plain = GBIT16(m + BIT32SZ+BIT8SZ+BIT16SZ + BIT32SZ) == 6
+			&& memcmp(m + BIT32SZ+BIT8SZ+BIT16SZ + BIT32SZ + BIT16SZ, "9P2000", 6) == 0;
 		s->inlen = fixversion(m, m, "9P2000");
 		return;
 	case Rerror: {
@@ -1111,7 +1189,6 @@ static int
 v9gen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 {
 	Qid q;
-	char buf[16];
 
 	if(s == DEVDOTDOT){
 		mkqid(&q, 0, 0, QTDIR);
@@ -1120,9 +1197,9 @@ v9gen(Chan *c, char*, Dirtab*, int, int s, Dir *dp)
 	}
 	if(ctlrindex(s) == nil)
 		return -1;
-	snprint(buf, sizeof buf, "%d", s);
+	snprint(up->genbuf, sizeof up->genbuf, "%d", s);
 	mkqid(&q, s+1, 0, QTFILE);
-	devdir(c, q, buf, 0, eve, 0660, dp);
+	devdir(c, q, up->genbuf, 0, eve, 0660, dp);
 	return 1;
 }
 
@@ -1283,6 +1360,12 @@ v9write(Chan *c, void *a, long n, vlong)
 		memmove(cl->user, u+BIT16SZ, ul);
 		cl->user[ul] = 0;
 		break;
+	}
+
+	if(cl->plain && s->op != Tversion){
+		memmove(s->out, m, n);
+		submit(cl, s, n);
+		return n;
 	}
 
 	outlen = tshim(m, n, s->out);
