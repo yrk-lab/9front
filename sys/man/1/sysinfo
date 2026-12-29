@@ -13,7 +13,12 @@ sysinfo, sysupdate, sysrebuild \- report information about, update the system
 .B sysupdate
 .br
 .B sysrebuild
-.I from to
+[
+.I from
+[
+.I to
+]
+]
 .SH DESCRIPTION
 .I Sysinfo
 executes a number of commands that report information
@@ -64,6 +69,16 @@ prints the commands that build and install what differs between the commits
 and
 .IR to .
 It runs none of them.
+Without
+.IR to ,
+it is
+.BR HEAD .
+Without
+.IR from ,
+it is worked out from the times of files:
+the last commit whose files are all older than the newest library in
+.BI / $objtype /lib\fR.
+.PP
 They come in the order they are to be run in:
 compilers, libraries, programs, boot loader and kernel.
 Only what this machine uses is listed: not the files of other
@@ -94,12 +109,6 @@ in the way (see
 sysrebuild 'HEAD^' HEAD >/tmp/todo
 dist/without rc /tmp/todo
 .EE
-.SH FILES
-.TF /sys/lib/sysupdate/rules
-.TP
-.B /sys/lib/sysupdate/rules
-what is built for which file, as regular expressions
-.PD
 .SH SOURCE
 .B /rc/bin/sysinfo
 .br
@@ -118,6 +127,12 @@ what is built for which file, as regular expressions
 A function that a program compiles in from a header, as a macro,
 is not noticed.
 Neither is a change in a mkfile, unless the files it names changed too.
+.PP
+Without
+.IR from ,
+.I sysrebuild
+misses what is left to do when a library was installed by itself since the last pull,
+and lists programs and kernels again until a library is next installed.
 .SH HISTORY
 .I Sysinfo
 first appeared in 9front (May, 2012).

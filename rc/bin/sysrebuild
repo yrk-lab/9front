@@ -1,12 +1,12 @@
 #!/bin/rc
 # print the commands that build and install what changed between two commits
-# usage: sysrebuild from to
+# usage: sysrebuild [from [to]]
 
 rfork en
 nl='
 '
-if(! ~ $#* 2){
-	echo usage: sysrebuild from to >[1=2]
+if(! ~ $#* 0 1 2){
+	echo 'usage: sysrebuild [from [to]]' >[1=2]
 	exit usage
 }
 if(! test -d /.git)
@@ -30,12 +30,139 @@ if(~ $#conf 1){
 		kern=s9$conf
 }
 
+# The commit this machine was last rebuilt at, by the times of its files.
+# The newest library tells when that was: a program may have been installed
+# by itself since. A pull writes the files it changes, so the last commit
+# whose files are all older was there by then. A merge proves nothing,
+# as its files are those of one side.
+fn installed{
+	cd /
+	. /sys/lib/git/common.rc
+	gitup
+	built=`{ls -t /$objtype/lib/*.a /$objtype/lib/ape/*.a | sed 1q}
+	for(i in `{git/log -s -n 1000 | sed 's/ .*//'}){
+		parent=`{cat $gitfs/object/$i/parent}
+		if(~ $#parent 1){
+			files=`$nl{git/query -c $parent $i | sed 's/^..//'}
+			files=`{ls -dt $built $files >[2]/dev/null}
+			if(! ~ $#files 1 && ~ $files(1) $built){
+				echo $i
+				exit ''
+			}
+		}
+	}
+}
+
 from=$1
 to=$2
+if(~ $#from 0){
+	from=`{@{installed}}
+	if(~ $#from 0){
+		echo sysrebuild: cannot tell when this system was built: name a commit >[1=2]
+		exit from
+	}
+	echo '# from '^$from^', by the times of the files'
+}
+if(~ $#to 0)
+	to=HEAD
 running=`{ps | awk '$5 != "0K" && $NF != "ps" && $NF != "awk" {print $NF}' }
 changed=`$nl{cd / && git/query -c $from $to | sed 's/^..//'}
 if(~ $#changed 0)
 	exit ''
+
+# the rules, for sed: what a changed file asks for.
+# The first that matches wins, since its result is no path under sys.
+#
+#	lib name object		native library, and the object that changed;
+#				* is all of them, - is none (or those that
+#				sysrebuild finds, for a header)
+#	ape name object		the same for APE's
+#	make dir program	install one program of a directory; . is all
+#	force dir program	the same, though its files did not change
+#	compiler letter		all compilers (c), assemblers (a), loaders (l)
+#	kernel file
+#	loader dir
+rules='
+# nothing to build
+/\/test\//d
+/(README|TODO|NOTES|\.md|\.ms|\/guide|\/words)$/d
+/^sys\/src\/cmd\/mk[^\/]*$/d
+/^sys\/src\/(games\/)?mkfile/d
+
+# libraries, some of whose files APE compiles too
+s,^sys/src/lib(auth|bio|draw|mp|plumb|sec)/(.*/)?([^/]+)\.[cs]$,lib lib\1 \3\
+ape \1 \3,
+s,^sys/src/libauthsrv/passtokey\.c$,lib libauthsrv passtokey\
+ape auth passtokey,
+s,^sys/src/libc/(9sys|port)/(sysfatal|getfields|tokenize|crypt|truerand|u16|u32|u64|idn)\.c$,lib libc \2\
+ape 9 \2,
+s,^sys/src/(lib[^/]+)/(.*/)?([^/]+)\.[cs]$,lib \1 \3,
+s,^sys/src/(lib[^/]+)/(.*/)?(mkfile|[^/]+\.h)$,lib \1 -,
+s,^sys/src/(lib[^/]+)/.*,lib \1 *,
+s,^sys/src/ape/lib/([^/]+)/(.*/)?([^/]+)\.[cs]$,ape \1 \3,
+s,^sys/src/ape/lib/([^/]+)/(.*/)?(mkfile|[^/]+\.h)$,ape \1 -,
+s,^sys/src/ape/lib/([^/]+)/.*,ape \1 *,
+
+# kernels and boot loaders
+s,^sys/src/9/,kernel ,
+s,^(lib/vgadb|lib/riva/logo|rc/bin/(fstype|diskparts|srvtls|ethermultilink)|rc/lib/rcmain|sys/lib/kbmap/.*)$,kernel /\1,
+s,^sys/src/boot/([^/]+)/.*,loader \1,
+
+# files used from another directory
+s,^sys/src/cmd/cc/(macbody|lexbody)$,make cmd/cc .\
+compiler a,
+s,^sys/src/cmd/cc/compat.*,make cmd/cc .\
+compiler c\
+compiler a\
+compiler l,
+s,^sys/src/cmd/cc/.*,make cmd/cc .\
+compiler c,
+s,^sys/src/cmd/(.)c/.\.out\.h$,make cmd/\1c .\
+force cmd/\1a .\
+force cmd/\1l .,
+s,^sys/src/cmd/wells/.*,make cmd stats\
+make cmd/ip gping,
+s,^sys/src/cmd/nusb/cam/(jpeg|planes)\..*,make cmd/nusb .\
+make cmd camv,
+s,^sys/src/cmd/nusb/kb/touch\..*,make cmd/nusb .\
+make cmd/aux/synpad .,
+s,^sys/src/cmd/mothra/fsfont\..*,make cmd/mothra .\
+make cmd/abaco .,
+s,^sys/src/cmd/sam/mesg\.h$,make cmd/sam .\
+make cmd/samterm .,
+s,^sys/src/cmd/scuzz/scsireq\.h$,make cmd/scuzz .\
+make cmd/cdfs .,
+s,^sys/src/cmd/ndb/convM2DNS\.c$,make cmd/ndb .\
+make cmd/ip/snoopy .,
+s,^sys/src/cmd/bzip2/lib/([^/.]+).*,make cmd/bzip2 .\
+force cmd/bzfs .\
+ape bz2 \1,
+s,^sys/src/cmd/colors\.c$,make cmd colors\
+ape draw colors,
+s,^sys/src/games/eui\..*,make games/2600 .\
+make games/c64 .\
+make games/gb .\
+make games/gba .\
+make games/md .\
+make games/nes .\
+make games/snes .,
+s,^sys/src/games/blit/cpu\..*,make games/blit .\
+make games/md .,
+
+# commands
+s,^sys/src/ape/(cmd/[^/]+|9src)/.*,make ape/\1 .,
+s,^sys/src/ape/cmd/([^/]+)\.c,make ape/cmd \1,
+s,^acme/bin/source/([^/]+)/.*,make /acme/bin/source/\1 .,
+s,^acme/bin/source/([^/]+)\.c,make /acme/bin/source \1,
+s,^acme/(news|wiki)/src/.*,make /acme/\1/src .,
+s,^sys/src/(cmd|games)/([^/]+)\.[chpy]$,make \1 \2,
+s,^sys/src/cmd/(nusb|audio|postscript)/.*,make cmd/\1 .,
+s,^sys/src/((cmd|games)/[^/]+)/([^/]+)\.[cy]$,make \1 \3,
+s,^sys/src/(cmd/[^/]+/[^/]+)/.*,make \1 .,
+s,^sys/src/((cmd|games)/[^/]+)/.*,make \1 .,
+
+/^(lib|ape|make|force|compiler|kernel|loader) /!d
+'
 
 # leave out what is only for other machines
 fn here{
@@ -44,7 +171,7 @@ fn here{
 		if(! ~ $i $objtype)
 			echo '/^sys\/src\/.*\/'$i'\//d'
 }
-what=`$nl{for(i in $changed) echo $i | sed -f <{here} -f $lib/rules}
+what=`$nl{for(i in $changed) echo $i | sed -f <{here; echo $rules}}
 headers=`$nl{for(i in $changed) echo $i | sed -n 's,^((sys|'$objtype')/include/.*\.h)$,/\1,p'}
 
 # a header that names its library asks for that

@@ -1,4 +1,4 @@
-# sysrebuild's second half: from what changed (see rules) and from what
+# sysrebuild's second half: from what changed (see its rules) and from what
 # this machine has, the commands to print
 
 # read the names of a mkfile's programs, and where it installs them
