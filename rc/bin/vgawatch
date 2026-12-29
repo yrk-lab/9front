@@ -9,11 +9,11 @@ if(~ $"mode '' text none)
 	exit
 bind -a '#v' /dev >[2]/dev/null
 
-# connected displays: number and connector; not the EDID's name or
+# connected displays: their connectors; not the EDID's name or
 # mode, which come and go where DDC is unreliable, nor a built-in
 # panel, which is always there though its EDID read may fail
 fn displays {
-	aux/vga -D | awk '$3 == "connected" && $2 !~ /^(lvds|edp)$/ {print $1, $2}'
+	aux/vga -D | awk '$3 == "connected" && $2 !~ /^(lvds|edp)$/ {print $2}'
 }
 
 if(~ `{aux/vga -D >[2]/dev/null | wc -l} 0)
@@ -32,8 +32,12 @@ while(){
 	if(! sleep 1 >[2]/dev/null)
 		exit
 	now=`{displays >[2]/dev/null}
-	# a change only if it holds a moment later too
-	if(! ~ $"now $"last){
+	# one that is gone may be back in a moment, as when a monitor wakes
+	gone=()
+	for(i in $last)
+		if(! ~ $i $now)
+			gone=($gone $i)
+	if(! ~ $#gone 0){
 		if(! sleep 2 >[2]/dev/null)
 			exit
 		again=`{displays >[2]/dev/null}
