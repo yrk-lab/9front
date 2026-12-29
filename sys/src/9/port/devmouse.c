@@ -108,6 +108,9 @@ void	mouseblankscreen(int);
 int	mousechanged(void*);
 void	mouseredraw(void);
 
+/* move the pointer without drawlock; 0 if it can't be. Set by the screen, or nil */
+int	(*hwpointer)(void);
+
 enum{
 	Qdir,
 	Qcursor,
@@ -780,7 +783,12 @@ mouseproc(void*)
 		sleep(&mouse.redrawr, shouldredraw, nil);
 		mouse.redraw = 0;
 
-		qlock(&drawlock);
+		if(!canqlock(&drawlock)){
+			/* a long draw holds it: a pointer the display draws need not wait */
+			if(hwpointer != nil && hwpointer())
+				continue;
+			qlock(&drawlock);
+		}
 		cursoroff();
 		cursoron();
 		qunlock(&drawlock);

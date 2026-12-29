@@ -454,6 +454,21 @@ cursoron(void)
 	}
 }
 
+/* the display's own pointer to the mouse, with someone else drawing (hwpointer) */
+int
+movepointer(void)
+{
+	VGAscr *scr;
+	VGAcur *cur;
+
+	scr = &vgascreen[0];
+	cur = scr->cur;
+	if(cur == nil || !cur->nolock || scr->tilt)
+		return 0;
+	cur->move(scr, mousexy());
+	return 1;
+}
+
 void
 cursoroff(void)
 {
