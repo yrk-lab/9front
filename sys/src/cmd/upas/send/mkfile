@@ -34,8 +34,8 @@ HFILES=\
 <../mkupas
 CFLAGS=$CFLAGS -I../common
 
-$O.send: $SOBJ $OFILES
-	$LD $LDFLAGS -o $target $prereq $LIB
+$O.send: $SOBJ $OFILES $LIB
+	$LD $LDFLAGS -o $target $prereq
 
 $O.filter: $FOBJ
 
