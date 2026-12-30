@@ -662,7 +662,7 @@ hangclock(Ureg *u)
 		return;
 	}
 	next = MACHP((m->machno+1) % conf.nmach);
-	if(active.machs[next->machno] == 0 || next->ticks != h->ticks){
+	if(active.machs[next->machno] == 0 || next->ticks == 0 || next->ticks != h->ticks){
 		h->ticks = next->ticks;
 		h->since = m->ticks;
 	}else if(TK2MS(m->ticks - h->since) > Hangms){
