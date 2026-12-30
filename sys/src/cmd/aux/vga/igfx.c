@@ -2150,8 +2150,11 @@ sklwell2(Igfx *igfx)
 }
 
 /*
- * With two pipes on, the memory's clock must not change under them
- * (SAGV): the machine can hang.  Ask the power unit, until it agrees.
+ * While the power unit changes the memory's clock (SAGV), the display
+ * can't read memory for 30 us.  It may do so only if every plane has a
+ * watermark for a wait that long, and the firmware's and ours are for
+ * the shortest: a pipe can run dry, and that can hang the machine, with
+ * no message.  Ask the power unit to keep the clock, until it agrees.
  */
 static int
 sklkeepmem(Igfx *igfx)
@@ -2251,11 +2254,6 @@ loadsklmon(Igfx *igfx)
 	d = p->dpctl.v>>28 & 7;
 	dp = &igfx->dp[d];
 
-	if(sklkeepmem(igfx) < 0){
-		trace("%s: the memory's clock can't be kept: %#ux\n", igfx->ctlr->name, rr(igfx, Pcode));
-		return -1;
-	}
-
 	/* power: well 2, then the port's lanes */
 	if(sklwell2(igfx) < 0)
 		return -1;
@@ -2330,7 +2328,11 @@ loadskl(Vga *vga, Igfx *igfx)
 {
 	Mode box;
 	Pipe *p;
-	int x, hdmi;
+	int x, hdmi, kept;
+
+	kept = sklkeepmem(igfx) == 0;
+	if(!kept)
+		trace("%s: the memory's clock can't be kept: %#ux\n", igfx->ctlr->name, rr(igfx, Pcode));
 
 	/* beside the panel, pipe B is set up from scratch; else the first pipe on is all there is */
 	hdmi = (igfx->pipe[3].conf.v & 1<<31) != 0;
@@ -2349,7 +2351,7 @@ loadskl(Vga *vga, Igfx *igfx)
 		if((p->conf.v & 1<<31) != 0 && (x != 1 || !hdmi))
 			loadsklplane(igfx, p);
 	}
-	if(hdmi && (igfx->pipe[1].conf.v & 1<<31) != 0 && loadsklmon(igfx) < 0){
+	if(hdmi && (igfx->pipe[1].conf.v & 1<<31) != 0 && (!kept || loadsklmon(igfx) < 0)){
 		sklpipeoff(igfx, 1);
 		sklportoff(igfx, igfx->pipe[1].dpctl.v>>28 & 7);
 		igfx->pipe[1].conf.v &= ~(1<<31);
