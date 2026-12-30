@@ -1303,6 +1303,33 @@ labwidth(char *l, int one)
 	return w;
 }
 
+/*
+ * without the label column, in wid by ht: is there room over each
+ * graph for its name and value, as wellset and labcell will lay
+ * them out?
+ */
+int
+bandsfit(int wid, int ht)
+{
+	int i, dx, dy, gap, fw;
+
+	picklook(wid/nmach, ht/ngraph);
+	gap = decor[look][0];
+	fw = decor[look][2];
+	dx = (wid-gap)/nmach - gap - 2*decor[look][1];
+	dy = (ht-gap)/ngraph - gap - 2*fw;
+	if(look == Lplain)
+		dy--;	/* the line between graphs */
+	if(2*dy < 5*font->height)
+		return 0;
+	/* a value of 100%: labwidth's 100°C is for a column of any names */
+	dx += stringwidth(font, "°C") - stringwidth(font, "%");
+	for(i=0; i<ngraph; i++)
+		if(labwidth(graph[i].label, 1) > dx-4)
+			return 0;
+	return 1;
+}
+
 void
 resize(void)
 {
@@ -1340,11 +1367,18 @@ resize(void)
 	lw += 2*Labspace+2;
 	if(row || (Dx(screen->r)-lw)/nmach < dy || dy < font->height+2)
 		lw = 0;
-	labx = x+lw;
-
 	maxx = screen->r.max.x;
 	if(ylabels)
 		maxx = drawlabels(maxx);
+
+	/*
+	 * more machines than one: the column could carry only the first
+	 * one's values, so each graph its own name and value in a band
+	 * over it, if they all have room for one
+	 */
+	if(lw > 0 && nmach > 1 && bandsfit(maxx-x, screen->r.max.y-y))
+		lw = 0;
+	labx = x+lw;
 
 	dx = (maxx - labx)/nmach;
 	if(row)
