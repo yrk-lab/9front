@@ -210,12 +210,16 @@ static Mousectl *mctl;
 static void
 openkmr(void)
 {
+	int tries;
+
 	/* get channels for subsequent newcontrolset calls  */
 	kctl = initkeyboard(nil);
 	if(kctl == nil)
 		sysfatal("can't initialize keyboard: %r");
 	kbdc = kctl->c;
-	mctl = initmouse(nil, screen);
+	/* the last request's mouse process may still be on its way out */
+	for(tries = 0; (mctl = initmouse(nil, screen)) == nil && tries < 20; tries++)
+		sleep(50);
 	if(mctl == nil)
 		sysfatal("can't initialize mouse: %r");
 	mousec = mctl->c;
@@ -262,6 +266,9 @@ fitwindow(Point sz)
 	int fd, n;
 	Rectangle o;
 
+	/* it may have changed while hidden */
+	if(getwindow(display, Refnone) < 0)
+		ctlerror("resize failed: %r");
 	fd = open("/dev/wctl", ORDWR);
 	if(fd < 0)
 		return;
@@ -281,7 +288,7 @@ fitwindow(Point sz)
 
 /* a new size: the window cleared to the theme's back before the controls */
 static void
-newwindow(void)
+clearwindow(void)
 {
 	if(getwindow(display, Refnone) < 0)
 		ctlerror("resize failed: %r");
@@ -405,12 +412,14 @@ resizeconfirm(Controlset *cs)
 	fontwidth = font->height;
 
 	/* get usable window rectangle */
-	newwindow();
+	clearwindow();
 	r = insetrect(screen->r, 10);
 
 	/* message box fills everything not needed for buttons */
 	mr = r;
 	mr.max.y = mr.min.y + font->height*((Dy(mr)-3*ButtonDim-font->height-4)/font->height);
+	if(Dy(mr) < font->height)
+		mr.max.y = mr.min.y + font->height;
 
 	/* remember button */
 	nr.min = Pt(mr.min.x, mr.max.y+ButtonDim);
@@ -421,6 +430,8 @@ resizeconfirm(Controlset *cs)
 		nr.max.y = nr.min.y+ButtonDim;
 	ntr.min = Pt(nr.max.x+ButtonDim, nr.min.y);
 	ntr.max = Pt(r.max.x, nr.min.y+font->height);
+	if(Dx(ntr) < 1)
+		ntr.max.x = ntr.min.x + 1;
 
 	/* accept/refuse buttons */
 	ar.min = Pt(r.min.x+Dx(r)/2-ButtonDim-6*fontwidth, nr.max.y+ButtonDim);
@@ -718,7 +729,7 @@ resizeneedkey(Controlset *cs)
 	int mid, i, n, lasty;
 
 	/* get usable window rectangle */
-	newwindow();
+	clearwindow();
 	r = insetrect(screen->r, 10);
 
 	/* find largest name */
@@ -755,6 +766,8 @@ resizeneedkey(Controlset *cs)
 		r.max.x = mr.max.x;
 		if(Dx(r) > 32*font->height)
 			r.max.x = r.min.x + 32*font->height;
+		if(Dx(r) < 1)	/* no room: out of sight */
+			r.max.x = r.min.x + 1;
 		chanprint(cs->ctl, "val_%d rect %R\nval_%d show", i, r, i);
 		lasty = r.max.y;
 	}
