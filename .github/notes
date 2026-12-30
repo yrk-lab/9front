@@ -1,0 +1,36 @@
+#!/bin/sh
+# notes: the text of a release's page: how to use the image, then
+# summary.md; a paragraph is one line, as GitHub keeps line breaks there
+# usage: notes commit
+{
+	cat <<EOF
+An installation and live image of this fork of 9front, for amd64, built
+from branch \`next\` at $1. It is not a release of the 9front project.
+
+Unpack it with gunzip, then write it to a USB stick or a DVD, or start a
+virtual machine from it. It boots by BIOS and by UEFI. Answer the
+questions with Enter to reach the desktop; \`inst/start\` there installs
+the system on a disk.
+
+The sources and their history are in the image. License:
+/lib/legal/NOTICE.
+
+EOF
+	cat "$(dirname "$0")/summary.md"
+} | awk '
+	/^$/ || /^#/ || /^- / {
+		if(line != "")
+			print line
+		line = ""
+	}
+	/^$/ {
+		print
+		next
+	}
+	{
+		sub(/^ +/, "")
+		line = line (line == "" ? "" : " ") $0
+	}
+	END {
+		print line
+	}'

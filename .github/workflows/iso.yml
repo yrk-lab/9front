@@ -87,19 +87,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cat >notes <<EOF
-          An installation and live image of this fork of 9front, for amd64,
-          built from branch \`next\` at $commit. It is not a release of
-          the 9front project.
-
-          Unpack it with gunzip, then write it to a USB stick or a DVD, or
-          start a virtual machine from it. It boots by BIOS and by UEFI.
-          Answer the questions with Enter to reach the desktop; \`inst/start\`
-          there installs the system on a disk.
-
-          The sources and their history are in the image. License:
-          /lib/legal/NOTICE.
-          EOF
+          ci/.github/notes $commit >notes
           tag=${name%.amd64.iso} tag=${tag#9front-}
           gh release create $tag $name.gz $name.gz.sha256 --target $commit \
             --title "9front $tag" --notes-file notes
