@@ -1,0 +1,107 @@
+.TH DIST 6
+.SH NAME
+dist \- description of a program from outside the system
+.SH DESCRIPTION
+A program that
+.IR dist (1)
+can install has a directory of its name in
+.BR /dist/replica/index .
+.PP
+.B Source
+says where it comes from and what it is, a keyword and its values on each line:
+.TF "\fLtgz\fP \fIaddress hash\fP"
+.TP
+.BI tgz " address hash"
+a compressed tar file, at a URL or a path, and its SHA-256
+.TP
+.BI git " address commit \fR[\fIbranch\fR]
+a git repository, a full commit hash, and the only branch to fetch
+.TP
+.BI tgz " file"
+beside
+.BR git :
+a tar file in the repository, taken instead of the repository's files
+.TP
+.BI build " dir"
+has to be built, by
+.B "mk install"
+in
+.I dir
+.TP
+.B soon
+cannot be had yet
+.TP
+.BI release " text"
+.TP
+.BI licence " text"
+.TP
+.BI title " text"
+the name as people write it
+.TP
+.BI about " text"
+what it is, in a few words
+.TP
+.BI home " url"
+.TP
+.BI bugs " address"
+a web page or a mail address
+.TP
+.BI video " file"
+an MP4 file, at a URL or a path
+.TP
+.BI size " bytes"
+to be fetched
+.TP
+.BI work " cycles"
+of the processors in a build, in billions
+.PD
+.PP
+After a build,
+.B size
+and
+.B work
+are in
+.BI /dist/replica/ name /cost
+to be copied from there.
+.PP
+.B Proto
+names the files to install (see
+.IR proto (2)).
+They may only go to the directories in
+.BR /rc/bin/dist/places .
+Files in a directory
+.B files
+are added to the source's.
+.PP
+The rest is for the window, and optional.
+.B Description
+has a few sentences;
+an empty line ends a paragraph.
+The others are images (see
+.IR image (6)):
+.TF description
+.TP
+.B face
+a square icon, best 256 or 512 pixels wide;
+.B face.dark
+and
+.B face.light
+are for those themes
+.TP
+.BR picture ", " picture.2 " ... " picture.4
+.TP
+.B still
+shown until the video plays
+.PD
+.PP
+A build sees the system read-only, and no network, keys or home directory.
+What it writes to
+.B $home/bin/$objtype
+is installed in
+.BR /$objtype/bin .
+.SH SEE ALSO
+.IR dist (1),
+.IR image (6),
+.IR proto (2)
+.SH BUGS
+File names with spaces or quotes are refused.
