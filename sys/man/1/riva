@@ -233,7 +233,8 @@ The mark of three by three dots after the
 .B +
 is the launcher.
 Button 1 on it, or Super-Space, shows the launcher's window, current,
-in the middle of the monitor under the pointer, or puts it away if it is
+in the middle of the monitor under the pointer, five sixths of it each way
+(or its own size if bigger), or puts it away if it is
 current already; it goes away by itself when another window is made current.
 The launcher's window is the one that has said
 .B panel
