@@ -143,6 +143,9 @@ echo 'install:V:
 	test ! -e /n/other -a ! -e /srv/boot -a ! -e /n/soft/rc' >$t/made/mkfile
 release made 1
 echo build . >>$index/made/source
+echo needs later >>$index/made/source
+expect 'needs another' 'dist/build: made: install later first, dist/pull later' dist/build made
+grep -v '^needs' $index/made/source >$t/s && cp $t/s $index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
 expect 'its cost' 'size work time' awk '$2 > 0 {printf "%s ", $1}' /dist/replica/made/cost

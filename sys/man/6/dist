@@ -28,6 +28,9 @@ has to be built, by
 in
 .I dir
 .TP
+.BI needs " name ..."
+programs to install before the build
+.TP
 .B soon
 cannot be had yet
 .TP

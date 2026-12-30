@@ -8,6 +8,8 @@ fn build {
 	describe
 	sub=`{get $d build}
 	grep -s '^build' $d/source || die $p: is ready made, use dist/pull $p
+	for(i in `{get $d needs})
+		test -f $rec/$i/db || die $p: install $i first, dist/pull $i
 	getsource $d
 
 	log=$keep/log
