@@ -1,0 +1,65 @@
+.TH VIDEOFS 4
+.SH NAME
+videofs \- decode H.264 video in software
+.SH SYNOPSIS
+.B videofs
+[
+.B -D
+] [
+.B -m
+.I mtpt
+] [
+.B -s
+.I srvname
+]
+.SH DESCRIPTION
+.I Videofs
+stands in for the draw device's decoder where the kernel has none.
+It serves
+.BI /dev/video/ n
+for draw connection
+.IR n ,
+a file that takes the messages of
+.BI /dev/draw/ n /video
+(see
+.IR draw (3)),
+so a program that can use the one can use the other.
+Programs that play films, such as
+.IR video (1),
+start it themselves when neither file is there;
+it then ends with them.
+Run from a profile, it serves every program in its name space.
+.PP
+A frame's write is answered before the frame is decoded.
+An error in a frame is reported by the next write.
+The pictures don't pass through
+.IR videofs 's
+files:
+it opens the connection's
+.BI /dev/draw/ n /data
+and loads them into the program's images.
+.PP
+The options are:
+.TP
+.B -D
+Print the 9P messages.
+.TP
+.BI -m " mtpt
+Mount at
+.I mtpt
+instead of
+.BR /dev .
+.TP
+.BI -s " srvname
+Post the service as
+.BI /srv/ srvname\fR.
+.PP
+Progressive frames of 8-bit 4:2:0 or grey video in baseline, main and
+high profile are decoded.
+.SH SOURCE
+.B /sys/src/cmd/videofs
+.br
+.B /sys/src/libh264
+.SH SEE ALSO
+.IR video (1),
+.IR draw (3)

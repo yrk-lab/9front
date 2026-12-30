@@ -1,0 +1,765 @@
+/*
+ * pixel.c's functions with SSE2.
+ */
+
+/* a word to all eight, a byte to all sixteen */
+#define	WORDS(r, x)	MOVL r, x; PSHUFLW $0, x, x; PUNPCKLQDQ x, x
+#define	BYTES(r, x)	MOVL r, x; PUNPCKLBW x, x; PSHUFLW $0, x, x; PUNPCKLQDQ x, x
+
+/* the 6-tap filter: a = the outer two's sum, b = the middle's, c = the inner's, which is lost */
+#define	SIXTAP(a, b, c, five)\
+	PSLLW	$2, c;\
+	PSUBW	b, c;\
+	PMULLW	five, c;\
+	PADDW	c, a
+
+/* half(d, dw, s, sw, w, h, step): eight columns at a time */
+TEXT	half(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	dw+8(FP), R11
+	MOVQ	s+16(FP), SI
+	MOVLQSX	sw+24(FP), R12
+	MOVL	w+32(FP), R10
+	MOVL	h+40(FP), R13
+	MOVLQSX	step+48(FP), AX
+	LEAQ	(AX)(AX*2), R8
+	LEAQ	(AX)(AX*4), R9
+	SUBQ	AX, SI
+	SUBQ	AX, SI
+	PXOR	X7, X7
+	MOVL	$5, CX
+	WORDS(CX, X6)
+	MOVL	$16, CX
+	WORDS(CX, X5)
+halfcol:
+	MOVQ	SI, BX
+	MOVQ	DI, DX
+	MOVL	R13, CX
+halfrow:
+	MOVQ	(BX), X0
+	MOVQ	(BX)(AX*1), X1
+	MOVQ	(BX)(AX*2), X2
+	MOVQ	(BX)(R8*1), X3
+	MOVQ	(BX)(AX*4), X4
+	MOVQ	(BX)(R9*1), X8
+	PUNPCKLBW	X7, X0
+	PUNPCKLBW	X7, X1
+	PUNPCKLBW	X7, X2
+	PUNPCKLBW	X7, X3
+	PUNPCKLBW	X7, X4
+	PUNPCKLBW	X7, X8
+	PADDW	X8, X0
+	PADDW	X4, X1
+	PADDW	X3, X2
+	SIXTAP(X0, X1, X2, X6)
+	PADDW	X5, X0
+	PSRAW	$5, X0
+	PACKUSWB	X0, X0
+	CMPL	R10, $8
+	JLT	half4
+	MOVQ	X0, (DX)
+halfnext:
+	ADDQ	R12, BX
+	ADDQ	R11, DX
+	DECL	CX
+	JNE	halfrow
+	ADDQ	$8, SI
+	ADDQ	$8, DI
+	SUBL	$8, R10
+	JGT	halfcol
+	RET
+half4:
+	MOVL	X0, (DX)
+	JMP	halfnext
+
+/* sixrows(q, s, sw, w, h) */
+TEXT	sixrows(SB), 1, $0
+	MOVQ	BP, DI
+	MOVQ	s+8(FP), SI
+	MOVLQSX	sw+16(FP), R12
+	MOVL	w+24(FP), R10
+	MOVL	h+32(FP), R13
+	PXOR	X7, X7
+	MOVL	$5, CX
+	WORDS(CX, X6)
+sixrcol:
+	MOVQ	SI, BX
+	MOVQ	DI, DX
+	MOVL	R13, CX
+sixrrow:
+	MOVQ	-2(BX), X0
+	MOVQ	-1(BX), X1
+	MOVQ	0(BX), X2
+	MOVQ	1(BX), X3
+	MOVQ	2(BX), X4
+	MOVQ	3(BX), X8
+	PUNPCKLBW	X7, X0
+	PUNPCKLBW	X7, X1
+	PUNPCKLBW	X7, X2
+	PUNPCKLBW	X7, X3
+	PUNPCKLBW	X7, X4
+	PUNPCKLBW	X7, X8
+	PADDW	X8, X0
+	PADDW	X4, X1
+	PADDW	X3, X2
+	SIXTAP(X0, X1, X2, X6)
+	MOVOU	X0, (DX)
+	ADDQ	R12, BX
+	ADDQ	$32, DX
+	DECL	CX
+	JNE	sixrrow
+	ADDQ	$8, SI
+	ADDQ	$16, DI
+	SUBL	$8, R10
+	JGT	sixrcol
+	RET
+
+/*
+ * sixcols(d, dw, q, w, h). To stay in 16 bits (a - 5b + 20c)/16 is
+ * ((a-b)/4 - b + c)/4 + c, which rounds down to the same.
+ */
+TEXT	sixcols(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	dw+8(FP), R11
+	MOVQ	q+16(FP), SI
+	MOVL	w+24(FP), R10
+	MOVL	h+32(FP), R13
+	MOVL	$32, CX
+	WORDS(CX, X5)
+sixccol:
+	MOVQ	SI, BX
+	MOVQ	DI, DX
+	MOVL	R13, CX
+sixcrow:
+	MOVOU	0(BX), X0
+	MOVOU	32(BX), X1
+	MOVOU	64(BX), X2
+	MOVOU	96(BX), X3
+	MOVOU	128(BX), X4
+	MOVOU	160(BX), X8
+	PADDW	X8, X0
+	PADDW	X4, X1
+	PADDW	X3, X2
+	PSUBW	X1, X0
+	PSRAW	$2, X0
+	PSUBW	X1, X0
+	PADDSW	X2, X0
+	PSRAW	$2, X0
+	PADDW	X2, X0
+	PADDW	X5, X0
+	PSRAW	$6, X0
+	PACKUSWB	X0, X0
+	CMPL	R10, $8
+	JLT	sixc4
+	MOVQ	X0, (DX)
+sixcnext:
+	ADDQ	$32, BX
+	ADDQ	R11, DX
+	DECL	CX
+	JNE	sixcrow
+	ADDQ	$16, SI
+	ADDQ	$8, DI
+	SUBL	$8, R10
+	JGT	sixccol
+	RET
+sixc4:
+	MOVL	X0, (DX)
+	JMP	sixcnext
+
+/* average(d, dw, s, sw, w, h) */
+TEXT	average(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	dw+8(FP), R11
+	MOVQ	s+16(FP), SI
+	MOVLQSX	sw+24(FP), R12
+	MOVL	w+32(FP), R10
+	MOVL	h+40(FP), CX
+	CMPL	R10, $8
+	JEQ	avg8
+	JGT	avg16
+	CMPL	R10, $2
+	JEQ	avg2
+avg4:
+	MOVL	(SI), X0
+	MOVL	(DI), X1
+	PAVGB	X1, X0
+	MOVL	X0, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	avg4
+	RET
+avg2:
+	MOVWLZX	(SI), AX
+	MOVWLZX	(DI), BX
+	MOVL	AX, X0
+	MOVL	BX, X1
+	PAVGB	X1, X0
+	MOVL	X0, AX
+	MOVW	AX, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	avg2
+	RET
+avg8:
+	MOVQ	(SI), X0
+	MOVQ	(DI), X1
+	PAVGB	X1, X0
+	MOVQ	X0, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	avg8
+	RET
+avg16:
+	MOVOU	(SI), X0
+	MOVOU	(DI), X1
+	PAVGB	X1, X0
+	MOVOU	X0, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	avg16
+	RET
+
+/* copy(d, dw, s, sw, w, h) */
+TEXT	copy(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	dw+8(FP), R11
+	MOVQ	s+16(FP), SI
+	MOVLQSX	sw+24(FP), R12
+	MOVL	w+32(FP), R10
+	MOVL	h+40(FP), CX
+	CMPL	R10, $8
+	JEQ	copy8
+	JGT	copy16
+	CMPL	R10, $2
+	JEQ	copy2
+copy4:
+	MOVL	(SI), AX
+	MOVL	AX, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	copy4
+	RET
+copy2:
+	MOVW	(SI), AX
+	MOVW	AX, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	copy2
+	RET
+copy8:
+	MOVQ	(SI), AX
+	MOVQ	AX, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	copy8
+	RET
+copy16:
+	MOVOU	(SI), X0
+	MOVOU	X0, (DI)
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	copy16
+	RET
+
+/* blend(d, dw, s, sw, fx, fy, w, h) */
+TEXT	blend(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	dw+8(FP), R11
+	MOVQ	s+16(FP), SI
+	MOVLQSX	sw+24(FP), R12
+	MOVL	fx+32(FP), R8
+	MOVL	fy+40(FP), R9
+	MOVL	w+48(FP), R10
+	MOVL	h+56(FP), CX
+	MOVL	$8, AX
+	SUBL	R8, AX
+	MOVL	$8, BX
+	SUBL	R9, BX
+	MOVL	AX, DX
+	IMULL	BX, DX
+	WORDS(DX, X4)	/* (8-fx)*(8-fy) */
+	IMULL	R8, BX
+	WORDS(BX, X5)
+	IMULL	R9, AX
+	WORDS(AX, X6)
+	IMULL	R9, R8
+	WORDS(R8, X8)
+	MOVL	$32, AX
+	WORDS(AX, X9)
+	PXOR	X7, X7
+blendrow:
+	MOVQ	(SI), X0
+	MOVQ	1(SI), X1
+	MOVQ	(SI)(R12*1), X2
+	MOVQ	1(SI)(R12*1), X3
+	PUNPCKLBW	X7, X0
+	PUNPCKLBW	X7, X1
+	PUNPCKLBW	X7, X2
+	PUNPCKLBW	X7, X3
+	PMULLW	X4, X0
+	PMULLW	X5, X1
+	PMULLW	X6, X2
+	PMULLW	X8, X3
+	PADDW	X1, X0
+	PADDW	X2, X0
+	PADDW	X3, X0
+	PADDW	X9, X0
+	PSRLW	$6, X0
+	PACKUSWB	X0, X0
+	CMPL	R10, $4
+	JGT	blend8
+	JEQ	blend4
+	MOVL	X0, AX
+	MOVW	AX, (DI)
+	JMP	blendnext
+blend4:
+	MOVL	X0, (DI)
+	JMP	blendnext
+blend8:
+	MOVQ	X0, (DI)
+blendnext:
+	ADDQ	R12, SI
+	ADDQ	R11, DI
+	DECL	CX
+	JNE	blendrow
+	RET
+
+/* the transform of four rows, X0, X1, X2, X3; X4 to X7 are lost */
+#define	BUTTERFLY4\
+	MOVO	X0, X4; PADDW X2, X4;\
+	PSUBW	X2, X0;\
+	MOVO	X1, X5; PSRAW $1, X5; PSUBW X3, X5;\
+	PSRAW	$1, X3; PADDW X1, X3;\
+	MOVO	X0, X1; PADDW X5, X1;\
+	MOVO	X0, X2; PSUBW X5, X2;\
+	MOVO	X4, X0; PADDW X3, X0;\
+	PSUBW	X3, X4; MOVO X4, X3
+
+/* rows of four words to columns; X4 is lost */
+#define	TURN4\
+	PUNPCKLWL	X1, X0;\
+	PUNPCKLWL	X3, X2;\
+	MOVO	X0, X4;\
+	PUNPCKLLQ	X2, X0;\
+	PUNPCKHLQ	X2, X4;\
+	MOVO	X0, X1; PUNPCKHQDQ X1, X1;\
+	MOVO	X4, X2;\
+	MOVO	X4, X3; PUNPCKHQDQ X3, X3
+
+#define	ADD4(row)\
+	MOVL	(DI), X4;\
+	PUNPCKLBW	X7, X4;\
+	PADDW	row, X4;\
+	PACKUSWB	X4, X4;\
+	MOVL	X4, (DI);\
+	ADDQ	R11, DI
+
+/* idct4(p, w, c) */
+TEXT	idct4(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	w+8(FP), R11
+	MOVQ	c+16(FP), SI
+	MOVQ	0(SI), X0
+	MOVQ	8(SI), X1
+	MOVQ	16(SI), X2
+	MOVQ	24(SI), X3
+	PXOR	X7, X7
+	MOVOU	X7, 0(SI)
+	MOVOU	X7, 16(SI)
+	TURN4
+	BUTTERFLY4
+	TURN4
+	MOVL	$32, CX
+	WORDS(CX, X6)
+	PADDW	X6, X0
+	BUTTERFLY4
+	PSRAW	$6, X0
+	PSRAW	$6, X1
+	PSRAW	$6, X2
+	PSRAW	$6, X3
+	PXOR	X7, X7
+	ADD4(X0)
+	ADD4(X1)
+	ADD4(X2)
+	ADD4(X3)
+	RET
+
+/* the same for eight: X0 to X7, the others are lost */
+#define	BUTTERFLY8\
+	MOVO	X0, X8; PADDW X4, X8;\
+	PSUBW	X4, X0;\
+	MOVO	X2, X9; PSRAW $1, X9; PSUBW X6, X9;\
+	PSRAW	$1, X6; PADDW X6, X2;\
+	MOVO	X8, X10; PADDW X2, X10;		/* b0 */\
+	PSUBW	X2, X8;				/* b6 */\
+	MOVO	X0, X11; PADDW X9, X11;		/* b2 */\
+	PSUBW	X9, X0;				/* b4 */\
+	MOVO	X5, X2; PSUBW X3, X2; PSUBW X7, X2;\
+	MOVO	X7, X4; PSRAW $1, X4; PSUBW X4, X2;	/* a1 */\
+	MOVO	X1, X4; PADDW X7, X4; PSUBW X3, X4;\
+	MOVO	X3, X6; PSRAW $1, X6; PSUBW X6, X4;	/* a3 */\
+	MOVO	X7, X6; PSUBW X1, X6; PADDW X5, X6;\
+	MOVO	X5, X9; PSRAW $1, X9; PADDW X9, X6;	/* a5 */\
+	MOVO	X1, X9; PSRAW $1, X9; PADDW X1, X9;\
+	PADDW	X3, X9; PADDW X5, X9;		/* a7 */\
+	MOVO	X9, X1; PSRAW $2, X1; PADDW X2, X1;	/* b1 */\
+	PSRAW	$2, X2; PSUBW X2, X9;		/* b7 */\
+	MOVO	X6, X3; PSRAW $2, X3; PADDW X4, X3;	/* b3 */\
+	PSRAW	$2, X4; PSUBW X6, X4;		/* b5 */\
+	MOVO	X0, X2; PADDW X3, X2;\
+	MOVO	X0, X5; PSUBW X3, X5;\
+	MOVO	X8, X3; PADDW X1, X3;\
+	MOVO	X11, X6; PSUBW X4, X6;\
+	PADDW	X4, X11;\
+	MOVO	X8, X4; PSUBW X1, X4;\
+	MOVO	X11, X1;\
+	MOVO	X10, X0; PADDW X9, X0;\
+	MOVO	X10, X7; PSUBW X9, X7
+
+#define	TURN8\
+	MOVO	X0, X8; PUNPCKLWL X1, X8; PUNPCKHWL X1, X0;\
+	MOVO	X2, X9; PUNPCKLWL X3, X9; PUNPCKHWL X3, X2;\
+	MOVO	X4, X10; PUNPCKLWL X5, X10; PUNPCKHWL X5, X4;\
+	MOVO	X6, X11; PUNPCKLWL X7, X11; PUNPCKHWL X7, X6;\
+	MOVO	X8, X12; PUNPCKLLQ X9, X12; PUNPCKHLQ X9, X8;\
+	MOVO	X0, X13; PUNPCKLLQ X2, X13; PUNPCKHLQ X2, X0;\
+	MOVO	X10, X14; PUNPCKLLQ X11, X14; PUNPCKHLQ X11, X10;\
+	MOVO	X4, X15; PUNPCKLLQ X6, X15; PUNPCKHLQ X6, X4;\
+	MOVO	X0, X6; PUNPCKLQDQ X4, X6;\
+	MOVO	X0, X7; PUNPCKHQDQ X4, X7;\
+	MOVO	X13, X4; PUNPCKLQDQ X15, X4;\
+	MOVO	X13, X5; PUNPCKHQDQ X15, X5;\
+	MOVO	X8, X2; PUNPCKLQDQ X10, X2;\
+	MOVO	X8, X3; PUNPCKHQDQ X10, X3;\
+	MOVO	X12, X0; PUNPCKLQDQ X14, X0;\
+	MOVO	X12, X1; PUNPCKHQDQ X14, X1
+
+#define	ADD8(row)\
+	MOVQ	(DI), X8;\
+	PUNPCKLBW	X9, X8;\
+	PSRAW	$6, row;\
+	PADDW	row, X8;\
+	PACKUSWB	X8, X8;\
+	MOVQ	X8, (DI);\
+	ADDQ	R11, DI
+
+/* idct8(p, w, c) */
+TEXT	idct8(SB), 1, $0
+	MOVQ	BP, DI
+	MOVLQSX	w+8(FP), R11
+	MOVQ	c+16(FP), SI
+	MOVOU	0(SI), X0
+	MOVOU	16(SI), X1
+	MOVOU	32(SI), X2
+	MOVOU	48(SI), X3
+	MOVOU	64(SI), X4
+	MOVOU	80(SI), X5
+	MOVOU	96(SI), X6
+	MOVOU	112(SI), X7
+	PXOR	X9, X9
+	MOVOU	X9, 0(SI)
+	MOVOU	X9, 16(SI)
+	MOVOU	X9, 32(SI)
+	MOVOU	X9, 48(SI)
+	MOVOU	X9, 64(SI)
+	MOVOU	X9, 80(SI)
+	MOVOU	X9, 96(SI)
+	MOVOU	X9, 112(SI)
+	TURN8
+	BUTTERFLY8
+	TURN8
+	MOVL	$32, CX
+	WORDS(CX, X8)
+	PADDW	X8, X0
+	BUTTERFLY8
+	PXOR	X9, X9
+	ADD8(X0)
+	ADD8(X1)
+	ADD8(X2)
+	ADD8(X3)
+	ADD8(X4)
+	ADD8(X5)
+	ADD8(X6)
+	ADD8(X7)
+	RET
+
+/*
+ * The filter across an edge, for 16 pixels. X0 to X5 are p2 p1 p0 q0
+ * q1 q2, X6 and X7 alpha-1 and beta-1, X8 tc, or 255 where nothing is
+ * to be done.
+ */
+
+/* d = |a-b|, t is lost */
+#define	APART(a, b, d, t)\
+	MOVO	a, d; PSUBUSB b, d;\
+	MOVO	b, t; PSUBUSB a, t;\
+	POR	t, d
+
+/* X9: where to filter; X8 is 0 elsewhere; X14 is 0, X15 all bytes 1 */
+#define	WHERE\
+	PXOR	X14, X14;\
+	PCMPEQL	X15, X15;\
+	PSUBB	X15, X14;\
+	MOVO	X14, X15;\
+	PCMPEQL	X9, X9;\
+	PCMPEQB	X8, X9;\
+	PXOR	X14, X14;\
+	APART(X2, X3, X10, X11);\
+	PSUBUSB	X6, X10;\
+	POR	X10, X9;\
+	APART(X1, X2, X10, X11);\
+	PSUBUSB	X7, X10;\
+	POR	X10, X9;\
+	APART(X4, X3, X10, X11);\
+	PSUBUSB	X7, X10;\
+	POR	X10, X9;\
+	PCMPEQB	X14, X9;\
+	PAND	X9, X8
+
+/* the change of p0 and q0, at most X8; X6, X7, X9, X12 and X13 are lost */
+#define	CHANGE\
+	MOVO	X15, X12; PSRLW $8, X12; PSLLW $2, X12;\
+	MOVO	X3, X6; PUNPCKLBW X14, X6;\
+	MOVO	X2, X7; PUNPCKLBW X14, X7;\
+	PSUBW	X7, X6; PSLLW $2, X6;\
+	MOVO	X1, X7; PUNPCKLBW X14, X7; PADDW X7, X6;\
+	MOVO	X4, X7; PUNPCKLBW X14, X7; PSUBW X7, X6;\
+	PADDW	X12, X6; PSRAW $3, X6;\
+	MOVO	X3, X13; PUNPCKHBW X14, X13;\
+	MOVO	X2, X7; PUNPCKHBW X14, X7;\
+	PSUBW	X7, X13; PSLLW $2, X13;\
+	MOVO	X1, X7; PUNPCKHBW X14, X7; PADDW X7, X13;\
+	MOVO	X4, X7; PUNPCKHBW X14, X7; PSUBW X7, X13;\
+	PADDW	X12, X13; PSRAW $3, X13;\
+	PACKSSWB	X13, X6;\
+	MOVO	X14, X9; PCMPGTB X6, X9;\
+	MOVO	X14, X7; PSUBB X6, X7; PAND X9, X7;	/* down */\
+	PANDN	X6, X9;					/* up */\
+	PMINUB	X8, X7;\
+	PMINUB	X8, X9;\
+	PADDUSB	X9, X2; PSUBUSB X7, X2;\
+	PSUBUSB	X9, X3; PADDUSB X7, X3
+
+/*
+ * near moved towards the average of far and X12 = (p0+q0+1)/2, by at
+ * most tc and only where on is set; left in far
+ */
+#define	SECOND(far, near, on)\
+	MOVO	X12, X13; PAVGB far, X13;\
+	PXOR	X12, far; PAND X15, far; PSUBB far, X13;\
+	MOVO	X8, X6; PAND on, X6;\
+	MOVO	near, X7; PSUBUSB X6, X7;\
+	PADDUSB	near, X6;\
+	PMAXUB	X7, X13;\
+	PMINUB	X6, X13;\
+	MOVO	X13, far
+
+TEXT	luma16<>(SB), 1, $0
+	WHERE
+	APART(X0, X2, X10, X11)
+	PSUBUSB	X7, X10
+	PCMPEQB	X14, X10
+	PAND	X9, X10
+	APART(X5, X3, X11, X12)
+	PSUBUSB	X7, X11
+	PCMPEQB	X14, X11
+	PAND	X9, X11
+	MOVO	X2, X12
+	PAVGB	X3, X12
+	SECOND(X0, X1, X10)
+	SECOND(X5, X4, X11)
+	PSUBB	X10, X8
+	PSUBB	X11, X8
+	CHANGE
+	MOVO	X0, X1
+	MOVO	X5, X4
+	RET
+
+/* eight rows of eight pixels to four pairs of columns, X0 to X3 */
+#define	COLUMNS8\
+	MOVQ	(SI), X0;\
+	MOVQ	(SI)(AX*1), X4; PUNPCKLBW X4, X0;\
+	MOVQ	(SI)(AX*2), X1;\
+	MOVQ	(SI)(R8*1), X4; PUNPCKLBW X4, X1;\
+	LEAQ	(SI)(AX*4), SI;\
+	MOVQ	(SI), X2;\
+	MOVQ	(SI)(AX*1), X4; PUNPCKLBW X4, X2;\
+	MOVQ	(SI)(AX*2), X3;\
+	MOVQ	(SI)(R8*1), X4; PUNPCKLBW X4, X3;\
+	LEAQ	(SI)(AX*4), SI;\
+	MOVO	X0, X4; PUNPCKLWL X1, X0; PUNPCKHWL X1, X4;\
+	MOVO	X2, X5; PUNPCKLWL X3, X2; PUNPCKHWL X3, X5;\
+	MOVO	X0, X1; PUNPCKLLQ X2, X0; PUNPCKHLQ X2, X1;\
+	MOVO	X4, X2; PUNPCKLLQ X5, X2;\
+	MOVO	X4, X3; PUNPCKHLQ X5, X3
+
+/* x's four times four pixels to four rows */
+#define	PUT4(x)\
+	MOVL	x, (DI); PSRLO $4, x;\
+	MOVL	x, (DI)(AX*1); PSRLO $4, x;\
+	MOVL	x, (DI)(AX*2); PSRLO $4, x;\
+	MOVL	x, (DI)(R8*1);\
+	LEAQ	(DI)(AX*4), DI
+
+#define	LUMAARGS\
+	MOVL	alpha+24(FP), BX;\
+	DECL	BX;\
+	BYTES(BX, X6);\
+	MOVL	beta+32(FP), BX;\
+	DECL	BX;\
+	BYTES(BX, X7);\
+	MOVQ	tc+40(FP), BX;\
+	MOVL	(BX), X8;\
+	PUNPCKLBW	X8, X8;\
+	PUNPCKLWL	X8, X8
+
+/* lumaedge(p, step, next, alpha, beta, tc) */
+TEXT	lumaedge(SB), 1, $0
+	MOVQ	BP, SI
+	MOVLQSX	step+8(FP), AX
+	CMPL	AX, $1
+	JEQ	lumaside
+	LEAQ	(AX)(AX*2), R8
+	MOVQ	SI, DI
+	SUBQ	R8, DI
+	MOVOU	(DI), X0
+	MOVOU	(DI)(AX*1), X1
+	MOVOU	(DI)(AX*2), X2
+	MOVOU	(SI), X3
+	MOVOU	(SI)(AX*1), X4
+	MOVOU	(SI)(AX*2), X5
+	LUMAARGS
+	CALL	luma16<>(SB)
+	MOVOU	X1, (DI)(AX*1)
+	MOVOU	X2, (DI)(AX*2)
+	MOVOU	X3, (SI)
+	MOVOU	X4, (SI)(AX*1)
+	RET
+lumaside:
+	MOVLQSX	next+16(FP), AX
+	LEAQ	(AX)(AX*2), R8
+	LEAQ	-2(SI), DI
+	SUBQ	$4, SI
+	COLUMNS8
+	MOVO	X0, X8
+	MOVO	X1, X9
+	MOVO	X2, X10
+	MOVO	X3, X11
+	COLUMNS8
+	PUNPCKHQDQ	X0, X8
+	MOVO	X9, X12
+	PUNPCKLQDQ	X1, X12
+	PUNPCKHQDQ	X1, X9
+	MOVO	X10, X13
+	PUNPCKLQDQ	X2, X13
+	PUNPCKHQDQ	X2, X10
+	PUNPCKLQDQ	X3, X11
+	MOVO	X8, X0
+	MOVO	X12, X1
+	MOVO	X9, X2
+	MOVO	X13, X3
+	MOVO	X10, X4
+	MOVO	X11, X5
+	LUMAARGS
+	CALL	luma16<>(SB)
+	MOVO	X1, X0
+	PUNPCKLBW	X2, X0
+	PUNPCKHBW	X2, X1
+	MOVO	X3, X5
+	PUNPCKLBW	X4, X5
+	PUNPCKHBW	X4, X3
+	MOVO	X0, X2
+	PUNPCKLWL	X5, X0
+	PUNPCKHWL	X5, X2
+	MOVO	X1, X4
+	PUNPCKLWL	X3, X1
+	PUNPCKHWL	X3, X4
+	PUT4(X0)
+	PUT4(X2)
+	PUT4(X1)
+	PUT4(X4)
+	RET
+
+TEXT	chroma8<>(SB), 1, $0
+	WHERE
+	MOVO	X15, X10
+	PAND	X9, X10
+	PADDB	X10, X8
+	CHANGE
+	RET
+
+#define	CHROMAARGS\
+	MOVL	alpha+24(FP), BX;\
+	DECL	BX;\
+	BYTES(BX, X6);\
+	MOVL	beta+32(FP), BX;\
+	DECL	BX;\
+	BYTES(BX, X7);\
+	MOVQ	tc+40(FP), BX;\
+	MOVL	(BX), X8;\
+	PUNPCKLBW	X8, X8
+
+/* chromaedge(p, step, next, alpha, beta, tc) */
+TEXT	chromaedge(SB), 1, $0
+	MOVQ	BP, SI
+	MOVLQSX	step+8(FP), AX
+	CMPL	AX, $1
+	JEQ	chromaside
+	MOVQ	SI, DI
+	SUBQ	AX, DI
+	SUBQ	AX, DI
+	MOVQ	(DI), X1
+	MOVQ	(DI)(AX*1), X2
+	MOVQ	(SI), X3
+	MOVQ	(SI)(AX*1), X4
+	CHROMAARGS
+	CALL	chroma8<>(SB)
+	MOVQ	X2, (DI)(AX*1)
+	MOVQ	X3, (SI)
+	RET
+chromaside:
+	MOVLQSX	next+16(FP), AX
+	LEAQ	(AX)(AX*2), R8
+	SUBQ	$2, SI
+	MOVQ	SI, DI
+	MOVL	(SI), X0
+	MOVL	(SI)(AX*1), X4
+	PUNPCKLBW	X4, X0
+	MOVL	(SI)(AX*2), X1
+	MOVL	(SI)(R8*1), X4
+	PUNPCKLBW	X4, X1
+	LEAQ	(SI)(AX*4), SI
+	MOVL	(SI), X2
+	MOVL	(SI)(AX*1), X4
+	PUNPCKLBW	X4, X2
+	MOVL	(SI)(AX*2), X3
+	MOVL	(SI)(R8*1), X4
+	PUNPCKLBW	X4, X3
+	PUNPCKLWL	X1, X0
+	PUNPCKLWL	X3, X2
+	MOVO	X0, X3
+	PUNPCKLLQ	X2, X0
+	PUNPCKHLQ	X2, X3
+	MOVO	X0, X1
+	MOVO	X0, X2
+	PUNPCKHQDQ	X2, X2
+	MOVO	X3, X4
+	PUNPCKHQDQ	X4, X4
+	CHROMAARGS
+	CALL	chroma8<>(SB)
+	PUNPCKLBW	X2, X1
+	PUNPCKLBW	X4, X3
+	MOVO	X1, X2
+	PUNPCKLWL	X3, X1
+	PUNPCKHWL	X3, X2
+	PUT4(X1)
+	PUT4(X2)
+	RET

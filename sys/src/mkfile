@@ -18,6 +18,7 @@ LIBS=\
 	libfis\
 	libframe\
 	libgeometry\
+	libh264\
 	libhtml\
 	libhttpd\
 	libip\

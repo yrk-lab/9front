@@ -1,0 +1,51 @@
+</$objtype/mkfile
+<../config
+
+# faad2 decodes; its libfaad and include are copied into faad2 as they
+# are.  It is under the GPL (faad2/COPYING), so aacdec, the program, is
+# too.  mk vendor copies $COMMIT afresh; commit the change.
+REPO=https://codeload.github.com/knik0/faad2/tar.gz
+COMMIT=a335040022e14ff9b6c54bbd459590d4c7edffe8
+FAAD=faad2/libfaad
+
+TARG=aacdec
+OFILES=\
+	aacdec.$O\
+	bits.$O cfft.$O common.$O decoder.$O drc.$O drm_dec.$O error.$O\
+	filtbank.$O hcr.$O huffman.$O ic_predict.$O is.$O lt_predict.$O\
+	mdct.$O mp4.$O ms.$O output.$O pns.$O ps_dec.$O ps_syntax.$O\
+	pulse.$O rvlc.$O sbr_dct.$O sbr_dec.$O sbr_e_nf.$O sbr_fbt.$O\
+	sbr_hfadj.$O sbr_hfgen.$O sbr_huff.$O sbr_qmf.$O sbr_syntax.$O\
+	sbr_tf_grid.$O specrec.$O ssr.$O ssr_fb.$O ssr_ipqf.$O syntax.$O tns.$O\
+
+HFILES=\
+	faad2/include/neaacdec.h\
+
+</sys/src/cmd/mkone
+
+CC=pcc
+LD=pcc
+CFLAGS=-B -c -Ifaad2/include -I$FAAD -D_POSIX_SOURCE -D_BSD_EXTENSION\
+	-DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1\
+	-D__inline= -DHAVE_SYS_TYPES_H=1 -DAPPLY_DRC -DPACKAGE_VERSION="2"
+
+%.$O:	$FAAD/%.c
+	$CC $CFLAGS $FAAD/$stem.c
+
+vendor:V:
+	@{
+		rfork e
+		t=/tmp/faad2.$pid
+		mkdir $t || exit tmp
+		hget $REPO/$COMMIT | gunzip | @{cd $t && tar x} || exit fetch
+		s=$t/faad2-$COMMIT
+		test -f $s/COPYING || exit fetch
+		rm -rf faad2
+		mkdir faad2 faad2/include faad2/libfaad
+		cp $s/COPYING $s/AUTHORS faad2
+		cp $s/include/*.h faad2/include
+		dircp $s/libfaad faad2/libfaad
+		rm -f faad2/libfaad/*.in
+		rm -rf $t
+		echo faad2 $COMMIT
+	}

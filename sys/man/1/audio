@@ -1,7 +1,9 @@
 .TH AUDIO 1
 .SH NAME
-mp3dec, mp3enc, oggdec, oggenc, flacdec, flacenc, sundec, wavdec, pcmconv, mixfs \- decode and encode audio files
+aacdec, mp3dec, mp3enc, oggdec, oggenc, flacdec, flacenc, sundec, wavdec, pcmconv, mixfs \- decode and encode audio files
 .SH SYNOPSIS
+.B audio/aacdec
+.br
 .B audio/mp3dec
 [
 .B -s
@@ -114,6 +116,8 @@ and
 are like
 .I mp3dec
 but decode OGG Vorbis, FLAC lossless audio, Sun audio and RIFF wave.
+.I Aacdec
+decodes AAC with ADTS headers, as MP4 films and web radio have it.
 .SS Decoding options
 .TF "\fB-s seconds \fP"
 .TP
