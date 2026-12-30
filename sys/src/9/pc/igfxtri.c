@@ -1006,95 +1006,23 @@ igfxfreed(Memdata *md)
 static int	igfxzclear(Zcopy*, u32int);
 static int	igfxtri(Memtriparam*, Rectangle, Point);
 static int	igfxon(void);
+static int	may2d(void);
 
 enum {
 	Mincopy	= 256*256,	/* pixels: below, the CPU's copy is as fast */
 };
 
-/*
- * gpudraw: a copy of an image the GPU drew on (a finished frame, at
- * swap) to another, as two 1:1 triangles sampled at the nearest
- * texel, which is exact. It is queued after the batches that drew
- * the frame, with no wait. The triangles share no pixel, so the call
- * takes every pixel shader thread (Call.disjoint); 0 leaves it to
- * the CPU.
- */
+/* par's rectangle as two 1:1 triangles; they share no pixel */
 static int
-igfxcopy(Memdrawparam *par)
+rectdraw(Memdrawparam *par, int op)
 {
-	Memimage *src, *dst;
-	Memtriparam t;
-	Vertex v[6];
-	Point d;
-	Hw *h;
-	int i, r;
-	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
-
-	src = par->src;
-	dst = par->dst;
-	h = src->data->hw;
-	if(!hwaccel || ig.init <= 0 || h == nil || h->rt == nil)
-		return 0;	/* the GPU never drew on it */
-	if(src->chan != dst->chan && (src->chan != XRGB32 && src->chan != ARGB32
-		|| dst->chan != XRGB32 && dst->chan != ARGB32)
-	|| (src->flags & Frepl) != 0
-	|| (par->state & Fullmask) != Fullmask)
-		return 0;
-	if(par->op != S && !(par->op == SoverD && (src->flags & Falpha) == 0))
-		return 0;
-	d = subpt(par->r.max, par->r.min);
-	if(d.x*d.y < Mincopy || !eqpt(d, subpt(par->sr.max, par->sr.min)))
-		return 0;
-	memset(v, 0, sizeof v);
-	for(i = 0; i < 6; i++){
-		v[i].xy.x = (corner[i] & 1 ? par->r.max.x : par->r.min.x) << 4;
-		v[i].xy.y = (corner[i] & 2 ? par->r.max.y : par->r.min.y) << 4;
-		v[i].uv.x = (corner[i] & 1 ? d.x : 0) << 16;
-		v[i].uv.y = (corner[i] & 2 ? d.y : 0) << 16;
-		v[i].q = ~0;
-		v[i].c = ~0;
-	}
-	memset(&t, 0, sizeof t);
-	t.dst = dst;
-	t.src = src;
-	t.sp = par->sr.min;
-	t.v = v;
-	t.n = 6;
-	t.op = S;
-	t.r = par->r;
-	ig.disjoint = 1;
-	r = igfxtri(&t, par->r, ZP);
-	ig.disjoint = 0;
-	return r;
-}
-
-/*
- * gpudraw: a big SoverD through a full mask, of an image with alpha
- * or a translucent colour, as igfxcopy's two triangles. The shader's
- * colour is the source's, and the blender rounds the rest once; near
- * a half it may go the other way than memdraw, one off.
- */
-static int
-igfxblend(Memdrawparam *par)
-{
-	Memimage *src;
 	Memtriparam t;
 	Vertex v[6];
 	Point d;
 	int i, r;
 	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
 
-	src = par->src;
-	if(par->op != SoverD || (par->state & Fullmask) != Fullmask)
-		return 0;
-	if(par->state & Simplesrc){
-		if((par->srgba & 0xFF) == 0xFF)
-			return 0;
-	}else if((src->flags & Falpha) == 0 || src->depth != 32)
-		return 0;
 	d = subpt(par->r.max, par->r.min);
-	if(d.x*d.y < Mindraw)
-		return 0;
 	memset(v, 0, sizeof v);
 	for(i = 0; i < 6; i++){
 		v[i].xy.x = (corner[i] & 1 ? par->r.max.x : par->r.min.x) << 4;
@@ -1106,20 +1034,90 @@ igfxblend(Memdrawparam *par)
 	}
 	memset(&t, 0, sizeof t);
 	t.dst = par->dst;
-	t.src = src;
+	t.src = par->src;
 	t.sp = par->sr.min;
 	t.v = v;
 	t.n = 6;
-	t.op = SoverD;
+	t.op = op;
 	t.r = par->r;
 	ig.disjoint = 1;
 	r = igfxtri(&t, par->r, ZP);
 	ig.disjoint = 0;
-	if(r){
-		gpu2ddraws++;
-		gpu2dcalls++;
-	}
 	return r;
+}
+
+/* has the GPU drawn on it? */
+static int
+gpudrew(Memimage *i)
+{
+	Hw *h;
+
+	h = i->data->hw;
+	return h != nil && h->rt != nil;
+}
+
+/*
+ * gpudraw: a copy from or to an image the GPU drew on (a finished
+ * frame, at swap), or one colour over such an image, sampled at the
+ * nearest texel, which is exact. It is queued after the batches that
+ * drew the frame, with no wait. The call takes every pixel shader
+ * thread (Call.disjoint); 0 leaves it to the CPU.
+ */
+static int
+igfxcopy(Memdrawparam *par)
+{
+	Memimage *src, *dst;
+	Point d;
+	int min;
+
+	src = par->src;
+	dst = par->dst;
+	if(!hwaccel || ig.init <= 0 || (par->state & Fullmask) != Fullmask)
+		return 0;
+	if(par->op != S && !(par->op == SoverD && (src->flags & Falpha) == 0))
+		return 0;
+	/* the CPU would have to wait for what draws on dst */
+	min = gpudrew(dst) ? Mindraw : Mincopy;
+	d = subpt(par->r.max, par->r.min);
+	if(d.x*d.y < min)
+		return 0;
+	if(!gpudrew(src) && !(gpudrew(dst) && may2d()))
+		return 0;
+	if(par->state & Simplesrc)
+		return rectdraw(par, S);
+	if(src->chan != dst->chan && (src->chan != XRGB32 && src->chan != ARGB32
+		|| dst->chan != XRGB32 && dst->chan != ARGB32)
+	|| (src->flags & Frepl) != 0)
+		return 0;
+	if(!eqpt(d, subpt(par->sr.max, par->sr.min)))
+		return 0;
+	return rectdraw(par, S);
+}
+
+/*
+ * gpudraw: a big SoverD through a full mask, of an image with alpha
+ * or a translucent colour, as rectdraw's two triangles. The shader's
+ * colour is the source's, and the blender rounds the rest once; near
+ * a half it may go the other way than memdraw, one off.
+ */
+static int
+igfxblend(Memdrawparam *par)
+{
+	Memimage *src;
+
+	src = par->src;
+	if(par->op != SoverD || (par->state & Fullmask) != Fullmask)
+		return 0;
+	if(par->state & Simplesrc){
+		if((par->srgba & 0xFF) == 0xFF)
+			return 0;
+	}else if((src->flags & Falpha) == 0 || src->depth != 32)
+		return 0;
+	if(Dx(par->r)*Dy(par->r) < Mindraw || !rectdraw(par, SoverD))
+		return 0;
+	gpu2ddraws++;
+	gpu2dcalls++;
+	return 1;
 }
 
 /* gpudraw: queue a draw of an opaque colour through a GREY8 mask */
