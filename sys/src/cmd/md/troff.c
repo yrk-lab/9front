@@ -284,13 +284,14 @@ diagram(Diagram *d)
 	req(man ? ".IP\n.nf" : ".LP\n.nf");
 	if(d->h < 50)
 		req(".ne %d", d->h);
+	req(".ft 5");
 	for(l = sstr(&t); *l != '\0'; l = e){
 		e = strchr(l, '\n');
 		*e++ = '\0';
 		literal(l);
 		put("\n");
 	}
-	req(".fi\n.\\}");
+	req(".ft 1\n.fi\n.\\}");
 	memset(&t, 0, sizeof t);
 	ht = pic(&t, d);
 	req(".el \\{\\");

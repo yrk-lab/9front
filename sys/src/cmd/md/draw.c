@@ -276,16 +276,16 @@ head(Point a, Point b)
 
 	if(b.x > a.x){
 		b.x--;
-		r = L'►';
+		r = L'▸';
 	}else if(b.x < a.x){
 		b.x++;
-		r = L'◄';
+		r = L'◂';
 	}else if(b.y > a.y){
 		b.y--;
-		r = L'▼';
+		r = L'▾';
 	}else{
 		b.y++;
-		r = L'▲';
+		r = L'▴';
 	}
 	cel(b.x, b.y)->r = r;
 	return b;
@@ -351,11 +351,16 @@ celrune(Cel *c)
 	return joints[c->dirs];
 }
 
+/*
+ * In a proportional font lines and letters for code are of one
+ * width, and so is a figure space, unlike the ordinary one.
+ */
 void
 boxchars(Str *o, Diagram *d)
 {
 	Shape *s;
 	Cel *c;
+	Rune r;
 	int x, y, end;
 
 	gridw = d->w;
@@ -376,7 +381,10 @@ boxchars(Str *o, Diagram *d)
 				end = x+1;
 		for(x = 0; x < end; x++){
 			c = cel(x, y);
-			sprune(o, celrune(c));
+			r = celrune(c);
+			if(r == ' ')
+				r = 0x2007;
+			sprune(o, r);
 			if(c->mark != 0)
 				sprune(o, c->mark);
 		}
