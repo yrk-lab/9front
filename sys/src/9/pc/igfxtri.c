@@ -1018,7 +1018,9 @@ igfxcopy(Memdrawparam *par)
 	h = src->data->hw;
 	if(!hwaccel || ig.init <= 0 || h == nil || h->rt == nil)
 		return 0;	/* the GPU never drew on it */
-	if(src->chan != dst->chan || (src->flags & Frepl) != 0
+	if(src->chan != dst->chan && (src->chan != XRGB32 && src->chan != ARGB32
+		|| dst->chan != XRGB32 && dst->chan != ARGB32)
+	|| (src->flags & Frepl) != 0
 	|| (par->state & Fullmask) != Fullmask)
 		return 0;
 	if(par->op != S && !(par->op == SoverD && (src->flags & Falpha) == 0))
