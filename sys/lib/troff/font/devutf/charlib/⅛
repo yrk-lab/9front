@@ -1,0 +1,15 @@
+/build_X215b {
+	pop
+	/opt ptsize def
+	/ofont font def
+	/up size .27 mul def
+	opt .6 mul R f
+	0 up rmoveto
+	(1) show
+	0 up neg rmoveto
+	opt R f
+	/fraction glyphshow
+	opt .6 mul R f
+	(8) show
+	opt ofont f
+} def

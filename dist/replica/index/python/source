@@ -1,0 +1,7 @@
+tgz https://github.com/yrk-lab/cpython9/releases/download/plan9-3.15.3-1/python-3.15.3-1-9front-amd64.tgz sha256=a74e3335d2d456c705b8cda98425ec3736b0c79e772c58f1f7b8a633c4808961
+release 3.15.3-1
+licence PSF-2.0
+title Python
+about programming language
+home https://www.python.org
+size 16432510

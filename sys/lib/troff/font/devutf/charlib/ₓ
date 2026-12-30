@@ -1,0 +1,9 @@
+/build_X2093 {
+	pop
+	/opt ptsize def
+	/ofont font def
+	0 size -.15 mul rmoveto
+	opt .6 mul R f
+	(x) show
+	opt ofont f
+} def

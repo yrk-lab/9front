@@ -1,0 +1,19 @@
+</sys/doc/fonts
+
+FIG=fig1.png fig2.png
+
+all:V: video.ps video.pdf
+
+video.ms:D:	video.md $FIG
+	md -ms video.md >$target
+
+video.ps:D:	video.ms
+	{echo $FONTS; cat video.ms} | pic | tbl | eqn | troff -ms | lp -dstdout >$target
+	../../cleanps $target
+
+video.html:D:	video.md $FIG
+	md -h video.md >$target
+
+%.pdf:D: %.ps
+	cat ../../docfonts $stem.ps >_$stem.ps
+	ps2pdf _$stem.ps $stem.pdf && rm -f _$stem.ps

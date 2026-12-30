@@ -1,0 +1,6 @@
+The Python programming language, CPython 3.15, with its standard
+library.  It has threads, sockets and subprocesses; it has no ssl,
+zlib or decimal module yet.
+
+This package was built on 9front with clang.  To build it yourself,
+take the -src file of the same release: mk makes all of it.

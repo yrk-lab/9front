@@ -35,7 +35,7 @@ static char*
 program(char *file)
 {
 	Kind *k;
-	char buf[8];
+	char buf[8], *s;
 	int fd;
 
 	fd = open(file, OREAD);
@@ -49,6 +49,13 @@ program(char *file)
 	for(k = kinds; k->magic != nil; k++)
 		if(memcmp(buf, k->magic, strlen(k->magic)) == 0)
 			return k->prog;
+	if(buf[0] == 'P' && buf[1] >= '1' && buf[1] <= '6')
+		return "ppm";
+	if(memcmp(buf, "\0\0\1\0", 4) == 0)
+		return "ico";
+	s = strrchr(file, '.');
+	if(s != nil && cistrcmp(s, ".tga") == 0)	/* it has no magic */
+		return "tga";
 	return "";
 }
 
@@ -69,7 +76,7 @@ convert(char *prog, char *file)
 		dup(fd[1], 1);
 		close(fd[1]);
 		path = smprint("/bin/%s", prog);
-		execl(path, prog, "-9t", file, nil);
+		execl(path, prog, strcmp(prog, "ico") == 0 ? "-c" : "-9t", file, nil);
 		exits("exec");
 	}
 	close(fd[1]);

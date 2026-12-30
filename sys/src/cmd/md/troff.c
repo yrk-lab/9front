@@ -284,13 +284,14 @@ diagram(Diagram *d)
 	req(man ? ".IP\n.nf" : ".LP\n.nf");
 	if(d->h < 50)
 		req(".ne %d", d->h);
+	req(".ft 5");
 	for(l = sstr(&t); *l != '\0'; l = e){
 		e = strchr(l, '\n');
 		*e++ = '\0';
 		literal(l);
 		put("\n");
 	}
-	req(".fi\n.\\}");
+	req(".ft 1\n.fi\n.\\}");
 	memset(&t, 0, sizeof t);
 	ht = pic(&t, d);
 	req(".el \\{\\");
@@ -345,13 +346,23 @@ image(Node *n)
 	p = oneline ? nil : pictsize(n, &w, &h);
 	if(p == nil){
 		text(smprint("[%s]", *alt == '\0' ? n->info : alt));
+		if(*alt != '\0' && !intable && !(oneline && man)){
+			text(" ");
+			put("\\%");	/* in one piece, to be plumbed */
+			text(n->info);
+		}
 		return;
 	}
 	resetfont();
 	newline();
 	put(".ie n \\&[");
 	literal(*alt == '\0' ? n->info : alt);
-	put("]\n");
+	put("]");
+	if(*alt != '\0'){
+		put(" \\%");
+		literal(n->info);
+	}
+	put("\n");
 	req(".el \\{\\\n.br");
 	req("\\!x X InlinePicture %s %d", p->name, p->eps.n);
 	for(s = sstr(&p->eps); *s != '\0'; s = e){

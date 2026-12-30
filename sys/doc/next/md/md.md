@@ -1,7 +1,8 @@
 ---
 title: Writing Plan 9 Documents in Markdown
+author: Yaroslav Kolomiiets
 date: December 2026
-abstract: Md translates Markdown for the formatting programs of Plan 9. Tables go through tbl, equations through eqn and diagrams through pic, and one file is good for paper, for the screen and for a terminal. This paper describes it by example. It is itself written in Markdown.
+abstract: Md translates Markdown for the formatting programs of Plan 9. Tables go through tbl, equations through eqn and diagrams through pic, and one file is good for paper, for the screen and for a terminal. This paper describes it by example. It is itself written in Markdown. Most of the code, and the first draft of this text, were written with Claude, an AI model.
 ---
 
 ## Introduction
@@ -398,3 +399,11 @@ characters now.
   it would have no room.
 
 The manual page *md*(1) has the rest.
+
+## How it was made
+
+The author set the goals, made the design decisions, tried the results on real
+machines, and read much of the code of the critical parts, such as the drivers
+and the file system, rigorously. *Claude*, an AI model made by Anthropic,
+wrote most of the code and the first draft of this paper under that direction.
+The commits it had a part in are marked in the log.

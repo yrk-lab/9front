@@ -1,0 +1,8 @@
+tgz wk-2.54.6-1-9front-amd64.tgz
+git git@github.com:yrk-lab/webkit9 e7191aff4c3ed85a5f5116d68a0bb087888e9afd 9front-amd64
+release 2.54.6-1
+licence LGPL-2.1+, BSD-2-Clause
+title WebKit
+about web browser
+home https://webkit.org
+size 80321463

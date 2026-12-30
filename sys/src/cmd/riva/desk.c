@@ -1341,16 +1341,22 @@ panelwin(void)
 	return nil;
 }
 
-/* r of w's size in the middle of the desktop shown */
+/*
+ * r in the middle of the desktop shown: most of it, five sixths
+ * each way, or w's own size if that is bigger
+ */
 static Rectangle
 panelrect(Window *w)
 {
 	Point s;
 
-	if(w != nil)
-		s = subpt(w->i->r.max, w->i->r.min);
-	else
-		s = Pt(Dx(deskr)*2/3, Dy(deskr)*2/3);
+	s = Pt(Dx(deskr)*5/6, Dy(deskr)*5/6);
+	if(w != nil){
+		if(Dx(w->i->r) > s.x)
+			s.x = Dx(w->i->r);
+		if(Dy(w->i->r) > s.y)
+			s.y = Dy(w->i->r);
+	}
 	if(s.x > Dx(deskr))
 		s.x = Dx(deskr);
 	if(s.y > Dy(deskr))

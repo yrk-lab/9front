@@ -56,7 +56,9 @@ for(i in /dist/9front /dist/plan9front) if(! test -d .git && test -d $i/.git)
 		bind /sys/lib/news /lib/news
 		news -t .git/newstime >[1=2]
 	}
+	# from the times of files, so as to list also what an earlier pull
+	# brought and nobody built
 	if(! ~ $old $new)
-		sysrebuild $old $new
+		sysrebuild || sysrebuild $old $new
 	exit ''
 }

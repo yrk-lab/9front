@@ -1,0 +1,19 @@
+</sys/doc/fonts
+
+FIG=fig1.png fig2.png fig3.png fig4.png
+
+all:V: riva.ps riva.pdf
+
+riva.ms:D:	riva.md $FIG
+	md -ms riva.md >$target
+
+riva.ps:D:	riva.ms
+	{echo $FONTS; cat riva.ms} | pic | tbl | eqn | troff -ms | lp -dstdout >$target
+	../../cleanps $target
+
+riva.html:D:	riva.md $FIG
+	md -h riva.md >$target
+
+%.pdf:D: %.ps
+	cat ../../docfonts $stem.ps >_$stem.ps
+	ps2pdf _$stem.ps $stem.pdf && rm -f _$stem.ps

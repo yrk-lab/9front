@@ -2,3 +2,7 @@ The C and C++ compiler of the LLVM project, with its own optimizer and
 code generators, and the C++ library.
 It runs on amd64 and makes programs for amd64 and arm64: Plan 9 ones,
 mixed with what the system's compilers make, or ones for APE.
+
+This package was built on 9front, by the previous one.  To build it
+yourself, take the -src file of the same release: mk makes all of it,
+in one to six hours.

@@ -1,0 +1,93 @@
+# iso: on demand, build this branch on 9front (p9vm's bin/next), make
+# the amd64 ISO (.github/iso.rc), boot it by BIOS and by UEFI, install
+# from it on a disk and boot that (.github/isotest), and publish it as
+# a release, unless told not to.
+# Run it from the Actions page, or: gh workflow run iso.yml
+name: iso
+run-name: iso ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      release: {description: "publish it as a release", type: boolean, default: true}
+concurrency: iso
+permissions:
+  contents: write
+env:
+  commit: ${{ github.sha }}
+  url: https://github.com/${{ github.repository }}
+jobs:
+  iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          path: ci
+      - uses: actions/checkout@v7
+        with:
+          repository: yrk-lab/p9vm
+          persist-credentials: false
+          path: p9vm
+      - name: kvm, qemu
+        run: |
+          sudo chmod 666 /dev/kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf socat imagemagick
+      - uses: actions/cache@v6
+        with:
+          path: p9vm/dl
+          key: iso-9front-${{ hashFiles('p9vm/lib/9front') }}
+      - name: build the system
+        run: |
+          p9vm/bin/setup 9front
+          p9vm/bin/next $commit || { tail -n 40 p9vm/work/mknext/console; exit 1; }
+      # the whole history, for sysupdate and git/pull; a clone of its
+      # own, as checkout's has the job's settings in it
+      - name: history
+        run: |
+          git clone -q --single-branch -b next $url t
+          git -C t reset -q --hard $commit
+          mv t/.git p9vm/next/.git
+          mkdir -p p9vm/next/.git/refs/remotes/origin
+          echo $commit >p9vm/next/.git/refs/remotes/origin/next
+      - name: make the ISO
+        run: |
+          mem=6G cpus=4 timeout=1800 sys=next vols="src9=$PWD/p9vm/next ci=$PWD/ci/.github" \
+            p9vm/bin/run iso ci/iso.rc
+          name=9front-next-$(date -u +%Y%m%d)-${commit::8}.amd64.iso
+          mv p9vm/work/iso/9front.amd64.iso $name
+          echo "name=$name" >>$GITHUB_ENV
+          ls -l $name
+      - name: boot it, install it, boot that
+        run: |
+          mkdir screens
+          ci/.github/isotest $name bios $commit $PWD/screens/bios & a=$!
+          ci/.github/isotest $name uefi $commit $PWD/screens/uefi & b=$!
+          r=0; wait $a || r=1; wait $b || r=1; exit $r
+      - name: screens
+        if: always()
+        run: for i in screens/*.ppm; do convert $i ${i%ppm}png; done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screens
+          path: |
+            screens/*.png
+            screens/*.log
+      - run: |
+          gzip $name
+          sha256sum $name.gz >$name.gz.sha256
+          ls -l $name.gz
+      - name: release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ci/.github/notes $commit >notes
+          tag=${name%.amd64.iso} tag=${tag#9front-}
+          gh release create $tag $name.gz $name.gz.sha256 --target $commit \
+            --title "9front $tag" --notes-file notes

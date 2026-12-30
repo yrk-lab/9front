@@ -1,0 +1,17 @@
+</sys/doc/fonts
+
+all:V: webkit.ps webkit.pdf
+
+webkit.ms:D:	webkit.md fig1.png fig2.png
+	md -ms webkit.md >$target
+
+webkit.ps:D:	webkit.ms
+	{echo $FONTS; cat webkit.ms} | pic | tbl | eqn | troff -ms | lp -dstdout >$target
+	../../cleanps $target
+
+webkit.html:D:	webkit.md fig1.png fig2.png
+	md -h webkit.md >$target
+
+%.pdf:D: %.ps
+	cat ../../docfonts $stem.ps >_$stem.ps
+	ps2pdf _$stem.ps $stem.pdf && rm -f _$stem.ps

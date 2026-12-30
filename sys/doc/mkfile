@@ -42,7 +42,13 @@ ALL=\
 	fossil\
 	backup\
 	unicode\
-	md/md\
+	next/md/md\
+	next/draw3d/draw3d\
+	next/video/video\
+	next/webkit/webkit\
+	next/cxx/cxx\
+	next/riva/riva\
+	next/dist/dist\
 
 ALLPS=${ALL:%=%.ps}
 HTML=${ALL:%=%.html} release3.html release4.html
@@ -111,11 +117,11 @@ index.html: contents.html
 
 pdf:V: $PDF
 
-^(8½|acme|fs|il|md|net|nupas|sam(tut)?|venti)/([^/]*\.(pdf|ps|html))'$':R:
+^(8½|acme|fs|il|net|next/[^/]+|nupas|sam(tut)?|venti)/([^/]*\.(pdf|ps|html))'$':R:
 	cd $stem1
 	mk $stem3
 
-^(8½|acme|fs|il|md|net|nupas|sam(tut)?|venti)\.html'$':R: \1/\1.html
+^(8½|acme|fs|il|net|nupas|sam(tut)?|venti)\.html'$':R: \1/\1.html
 	cp $stem1/$stem1.html .
 
 %.all:V:
@@ -137,7 +143,7 @@ clean:V:
 	clean=`{
 		for(i in $ALLPS $PDF $HTML *.png */*.png){
 			echo $i
-		} | grep -v 'acme\.(pdf|ps)|venti|md/(md\.(pdf|ps)|fig)|fig.\.ps'
+		} | grep -v 'acme\.(pdf|ps)|venti|next/.*\.(pdf|ps)|fig.\.ps'
 	}
 	rm -f $clean
 	@{ cd fs && mk clean }

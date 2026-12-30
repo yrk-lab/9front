@@ -1,0 +1,9 @@
+/build_X1d4f {
+	pop
+	/opt ptsize def
+	/ofont font def
+	0 size .33 mul rmoveto
+	opt .6 mul R f
+	(k) show
+	opt ofont f
+} def

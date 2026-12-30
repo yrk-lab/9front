@@ -1,0 +1,6 @@
+A web browser, wk, on the engine of Safari and other browsers.  It
+lays out and draws web pages, runs their scripts with JavaScriptCore,
+and plays their films with the system's decoders.
+
+Its repository is private: to install it, factotum needs an ssh key
+that may read it.
