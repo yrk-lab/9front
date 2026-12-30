@@ -1340,6 +1340,13 @@ resize(void)
 	lw += 2*Labspace+2;
 	if(row || (Dx(screen->r)-lw)/nmach < dy || dy < font->height+2)
 		lw = 0;
+	/*
+	 * more machines than one: the column could carry only the first
+	 * one's values, so each graph its own name and value in a band
+	 * over it, where the graphs are high enough for one
+	 */
+	if(nmach > 1 && 2*dy >= 6*font->height)
+		lw = 0;
 	labx = x+lw;
 
 	maxx = screen->r.max.x;
