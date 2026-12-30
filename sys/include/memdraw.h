@@ -256,6 +256,7 @@ struct Memprog
 	u32int	*field;
 	u32int	*konst;
 	u32int	*ins[2];
+	void	*cpu[2];	/* the parts as progrun.c runs them */
 	uchar	*in;	/* which parts of each passed-on value the pixel part reads */
 };
 

@@ -28,6 +28,9 @@ _progop(int op, u32int *d, u32int *a, u32int *b, u32int *c, int n)
 
 	for(i=0; i<n; i++)
 		switch(op){
+		case Osign:
+			d[i] = a[i] ^ 1U<<31;
+			break;
 		case Omov:
 			d[i] = a[i];
 			break;
@@ -60,12 +63,6 @@ _progop(int op, u32int *d, u32int *a, u32int *b, u32int *c, int n)
 			break;
 		case Orsq:
 			d[i] = _flrsq(a[i]);
-			break;
-		case Olg2:
-			d[i] = _fllg2(a[i]);
-			break;
-		case Oex2:
-			d[i] = _flex2(a[i]);
 			break;
 		}
 }

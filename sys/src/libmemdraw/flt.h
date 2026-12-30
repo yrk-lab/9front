@@ -10,8 +10,6 @@ u32int	_flmul(u32int, u32int);
 u32int	_fldiv(u32int, u32int);
 u32int	_flneg(u32int);
 u32int	_flrsq(u32int);
-u32int	_fllg2(u32int);
-u32int	_flex2(u32int);
 u32int	_flflr(u32int);
 int	_flless(u32int, u32int);
 int	_flfinite(u32int);

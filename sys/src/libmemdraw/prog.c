@@ -297,7 +297,12 @@ allocmemprog(uchar *a, ulong n, char *err, int *where)
 		p->npix = p->n[Hpix];
 		if(p->npix > 0)
 			p->npass = p->n[Hpass];
-		return p;
+		p->cpu[0] = _progcpu(p, 0);
+		p->cpu[1] = _progcpu(p, 1);
+		if(p->cpu[0] != nil && p->cpu[1] != nil)
+			return p;
+		*where = -1;
+		e = "no memory";
 	}
 	if(*where < 0)
 		snprint(err, ERRMAX, "bad program: %s", e);
@@ -316,5 +321,7 @@ freememprog(Memprog *p)
 		return;
 	free(p->w);
 	free(p->in);
+	free(p->cpu[0]);
+	free(p->cpu[1]);
 	free(p);
 }

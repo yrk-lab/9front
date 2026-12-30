@@ -5,22 +5,24 @@
 #include "prog.h"
 
 /*
- * A part of a program for a GPU whose instructions take one number a
- * pixel or vertex, not four: each of its instructions as one for each
- * part of the result, the result in a register of its own, from a pool
- * that starts at 0. There are no jumps, so a value is used up at the
- * last place that names it, and its register is free from there on.
+ * A part of a program for progrun.c, or for a GPU whose instructions
+ * take one number a pixel or vertex, not four: each of its instructions
+ * as one for each part of the result, the result in a register of its
+ * own, from a pool that starts at 0. There are no jumps, so a value is
+ * used up at the last place that names it, and its register is free from
+ * there on.
  *
  * The changes made to it: a mov is only another name for what it
  * copies; what nothing uses is left out; dp3 and dp4 are mul and mad;
  * a passed-on value is brought in (Oin) where it is first used, and the
- * fields of a vertex before all else; and u and v of a source are moved
- * to its corner and divided by its size.
+ * fields of a vertex before all else. For a GPU, u and v of a source are
+ * moved to its corner and divided by its size. For progrun.c, what is the
+ * same for all vertices or pixels comes first, to be done once.
  */
 
 enum
 {
-	Maxregs	= 256,	/* more than any of them has */
+	Maxregs	= 256,	/* more than any GPU has */
 };
 
 typedef struct Comp Comp;
@@ -29,16 +31,19 @@ struct Comp
 	Memprog	*p;
 	int	part;	/* 0 vertex, 1 pixel */
 	Progscalar	*s;
+	int	cpu;	/* for progrun.c */
 	ulong	swap;
 	int	max;	/* room in s->o, */
 	int	maxuni;	/* and in s->uni, */
 	int	maxkonst;	/* and there for a constant */
+	int	*where;	/* 1 + where each is in s->uni, or 0 */
 	int	nval;
 	Sarg	*temp;	/* what each part of a temp is now */
 	Sarg	*in;	/* and of a passed-on value or a field; file Snone before it is used */
 	Sarg	addr[4];
 	int	*reg;	/* a value's register, */
-	int	*last;	/* and the last operation that uses it */
+	int	*last;	/* the last operation that uses it, */
+	uchar	*once;	/* and is it the same for all? */
 	int	fail;
 };
 
@@ -48,23 +53,20 @@ uniform(Comp *c, int i)
 {
 	Progscalar *s;
 	Sarg a;
-	int j;
 
 	s = c->s;
 	a.file = Suni;
 	a.neg = 0;
 	a.n = 0;
-	for(j=0; j<s->nuni; j++)
-		if(s->uni[j] == i)
-			break;
-	if(j == s->nuni){
-		if(j == c->maxuni){
+	if(c->where[i] == 0){
+		if(s->nuni == c->maxuni){
 			c->fail = 1;
 			return a;
 		}
 		s->uni[s->nuni++] = i;
+		c->where[i] = s->nuni;
 	}
-	a.n = j;
+	a.n = c->where[i] - 1;
 	return a;
 }
 
@@ -73,13 +75,10 @@ static Sarg
 konst(Comp *c, int i)
 {
 	Sarg a;
-	int j, n;
+	int n;
 
 	n = 4*c->p->nsrc + c->p->narg + i;
-	for(j=0; j<c->s->nuni; j++)
-		if(c->s->uni[j] == n)
-			break;
-	if(j < c->maxkonst)
+	if((c->where[n] != 0 ? c->where[n]-1 : c->s->nuni) < c->maxkonst)
 		return uniform(c, n);
 	a.file = Snum;
 	a.neg = 0;
@@ -129,6 +128,12 @@ operand(Comp *c, u32int w, int k)
 		a = c->temp[i];
 		break;
 	case Rin:
+		if(c->cpu && c->part == 1){
+			a.file = Sin;
+			a.neg = 0;
+			a.n = i;
+			break;
+		}
 		if(c->in[i].file == Snone)
 			c->in[i] = op(c, Oin, 1, nil, 0, i);
 		a = c->in[i];
@@ -178,6 +183,10 @@ instr(Comp *c, u32int *w)
 	case Otxl:
 		for(k=0; k<2; k++){
 			a[0] = operand(c, w[1], k);
+			if(c->cpu){
+				d[k] = a[0];
+				continue;
+			}
 			a[1] = uniform(c, 4*w[2] + k);
 			a[0] = op(c, Oadd, 1, a, 2, 0);
 			a[1] = uniform(c, 4*w[2] + 2 + k);
@@ -221,7 +230,7 @@ instr(Comp *c, u32int *w)
 				continue;
 			}
 			i = code;
-			if((code == Oddx || code == Oddy) && a[0].file != Sreg){
+			if((code == Oddx || code == Oddy) && (a[0].file == Suni || a[0].file == Snum)){
 				i = Oadd;	/* 0 */
 				a[1] = a[0];
 				if(a[1].file == Snum)
@@ -234,22 +243,63 @@ instr(Comp *c, u32int *w)
 		}
 		break;
 	}
-	for(k=0; k<4; k++)
-		if(mask & 1<<k)
-			switch(DFILE(w[0])){
-			case Rpos:
-				c->s->out[k] = d[k];
+	for(k=0; k<4; k++){
+		if((mask & 1<<k) == 0)
+			continue;
+		if(c->cpu && d[k].neg && (DFILE(w[0]) == Rpos || DFILE(w[0]) == Rout))
+			d[k] = op(c, Omov, 1, &d[k], 1, 0);
+		switch(DFILE(w[0])){
+		case Rpos:
+			c->s->out[k] = d[k];
+			break;
+		case Rout:
+			c->s->out[(c->part == 0 ? 4*(1+REG(w[0])) : 0) + k] = d[k];
+			break;
+		case Raddr:
+			c->addr[k] = op(c, Oflr, 1, &d[k], 1, 0);
+			break;
+		default:
+			c->temp[4*REG(w[0]) + k] = d[k];
+			break;
+		}
+	}
+}
+
+/*
+ * Put the operations whose results are the same for all vertices or
+ * pixels before the others.
+ */
+static int
+onces(Comp *c)
+{
+	Progscalar *s;
+	Sop *all, *o, *e, *t;
+	int j;
+
+	s = c->s;
+	all = malloc(s->n*sizeof *all + 1);
+	if(all == nil)
+		return -1;
+	memmove(all, s->o, s->n*sizeof *all);
+	e = all + s->n;
+	t = s->o;
+	for(o=all; o<e; o++){
+		if(o->nd != 1 || o->op == Oin)
+			continue;
+		for(j=0; j<nelem(o->s); j++)
+			if(o->s[j].file == Sin || o->s[j].file == Sreg && !c->once[o->s[j].n])
 				break;
-			case Rout:
-				c->s->out[(c->part == 0 ? 4*(1+REG(w[0])) : 0) + k] = d[k];
-				break;
-			case Raddr:
-				c->addr[k] = op(c, Oflr, 1, &d[k], 1, 0);
-				break;
-			default:
-				c->temp[4*REG(w[0]) + k] = d[k];
-				break;
-			}
+		if(j < nelem(o->s))
+			continue;
+		c->once[o->d] = 1;
+		*t++ = *o;
+	}
+	s->nonce = t - s->o;
+	for(o=all; o<e; o++)
+		if(o->nd != 1 || !c->once[o->d])
+			*t++ = *o;
+	free(all);
+	return 0;
 }
 
 /* drop what nothing uses, and find where the rest is last used */
@@ -278,26 +328,27 @@ live(Comp *c)
 		}
 		for(j=0; j<nelem(o->s); j++)
 			if(o->s[j].file == Sreg && c->last[o->s[j].n] < 0)
-				c->last[o->s[j].n] = i;
+				c->last[o->s[j].n] = i >= s->nonce && c->once[o->s[j].n] ? s->n : i;
 	}
 }
 
-/* registers for the values */
+/* registers for the values: c->reg[], and in used[] those that are taken */
 static void
-place(Comp *c)
+place(Comp *c, uchar *used, int max)
 {
-	uchar used[Maxregs];
 	Progscalar *s;
 	Sop *o, *t;
-	int i, j, k, v;
+	int i, j, k, v, nonce;
 
 	s = c->s;
-	memset(used, 0, sizeof used);
+	nonce = 0;
 	t = s->o;
 	for(i=0; i<s->n; i++){
 		o = &s->o[i];
 		if(o->op == 0)
 			continue;
+		if(i < s->nonce)
+			nonce++;
 		for(j=0; j<nelem(o->s); j++)
 			if(o->s[j].file == Sreg){
 				v = o->s[j].n;
@@ -308,7 +359,7 @@ place(Comp *c)
 		if(o->nd > 0){
 			k = 0;
 			for(j=0; j<o->nd; j++)
-				if(k+j >= Maxregs){
+				if(k+j >= max){
 					c->fail = 1;
 					return;
 				}else if(used[k+j]){
@@ -328,27 +379,32 @@ place(Comp *c)
 		*t++ = *o;
 	}
 	s->n = t - s->o;
+	s->nonce = nonce;
 	for(k=0; k<s->nout; k++)
 		if(s->out[k].file == Sreg)
 			s->out[k].n = c->reg[s->out[k].n];
 }
 
 static Progscalar*
-scalar(Memprog *p, int part, ulong swap, int maxuni, int maxkonst)
+scalar(Memprog *p, int part, int cpu, ulong swap, int maxuni, int maxkonst)
 {
 	Comp c;
 	Progscalar *s;
 	u32int *w;
-	int i, j, k, n, nin, nout, max;
+	int i, j, k, n, nin, nout, nuni, max;
 
 	n = part == 0 ? p->nvert : p->npix;
 	nin = 4*(part == 0 ? p->n[Hfield] : p->npass);
 	nout = part == 0 ? 4*(1+p->n[Hpass]) : 4;
+	nuni = 4*p->nsrc + p->narg + 4*p->n[Hconst];
+	if(cpu)
+		maxuni = maxkonst = nuni;
 	max = nin;	/* Oin's; and what the others make */
 	w = p->ins[part];
 	for(i=0; i<n; i++, w+=Pins){
 		switch(OP(w[0])){
 		case Omov:
+			max += 4;	/* of an output with its sign changed */
 			break;
 		case Otex:
 		case Otxl:
@@ -379,18 +435,20 @@ scalar(Memprog *p, int part, ulong swap, int maxuni, int maxkonst)
 	memset(&c, 0, sizeof c);
 	c.p = p;
 	c.part = part;
+	c.cpu = cpu;
 	c.swap = swap;
 	c.max = max;
 	c.maxuni = maxuni;
 	c.maxkonst = maxkonst;
-	s = mallocz(sizeof *s + max*sizeof(Sop) + nout*sizeof(Sarg) + maxuni*sizeof(ushort), 1);
+	s = mallocz(sizeof *s + max*sizeof(Sop) + nout*sizeof(Sarg) + maxuni*sizeof(int), 1);
 	c.temp = mallocz(((ulong)p->ntemp[part]*4 + nin)*sizeof(Sarg)+1, 1);
-	if(s == nil || c.temp == nil)
+	c.where = mallocz(nuni*sizeof(int)+1, 1);
+	if(s == nil || c.temp == nil || c.where == nil)
 		goto no;
 	s->o = (Sop*)(s+1);
 	s->nout = nout;
 	s->out = (Sarg*)(s->o + max);
-	s->uni = (ushort*)(s->out + nout);
+	s->uni = (int*)(s->out + nout);
 	c.s = s;
 	c.in = c.temp + 4*p->ntemp[part];
 	w = p->ins[part];
@@ -401,20 +459,27 @@ scalar(Memprog *p, int part, ulong swap, int maxuni, int maxkonst)
 		instr(&c, w);
 	if(c.fail)
 		goto no;
-	c.reg = malloc(2*(c.nval+1)*sizeof(int));
+	n = c.nval+1;
+	max = cpu ? n : Maxregs;
+	c.reg = mallocz(2*n*sizeof(int) + n + max, 1);
 	if(c.reg == nil)
 		goto no;
-	c.last = c.reg + c.nval+1;
+	c.last = c.reg + n;
+	c.once = (uchar*)(c.last + n);
+	if(cpu && onces(&c) < 0)
+		goto no;
 	live(&c);
-	place(&c);
+	place(&c, c.once + n, max);
 	if(c.fail)
 		goto no;
 	free(c.temp);
+	free(c.where);
 	free(c.reg);
 	return s;
 no:
 	free(s);
 	free(c.temp);
+	free(c.where);
 	free(c.reg);
 	return nil;
 }
@@ -428,14 +493,21 @@ no:
 Progscalar*
 _progscalar(Memprog *p, ulong swap, int maxuni, int maxkonst)
 {
-	return scalar(p, 1, swap, maxuni, maxkonst);
+	return scalar(p, 1, 0, swap, maxuni, maxkonst);
 }
 
 /* the vertex part; out is the position, then what it passes on */
 Progscalar*
 _progvscalar(Memprog *p, int maxuni, int maxkonst)
 {
-	return scalar(p, 0, 0, maxuni, maxkonst);
+	return scalar(p, 0, 0, 0, maxuni, maxkonst);
+}
+
+/* either part for progrun.c, which has no limits */
+Progscalar*
+_progcpu(Memprog *p, int part)
+{
+	return scalar(p, part, 1, 0, 0, 0);
 }
 
 /* what the operations take uniform i from: those of source j are add[2], 1/size[2] */

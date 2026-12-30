@@ -1583,17 +1583,17 @@ progpixels(Tri *t, vlong x, uchar *ok, u32int *frag, int n)
 			for(j=0; j<4; j++){
 				e = t->lerp + 3*(4*i+j);
 				if(t->in[i] & 1<<j)
-					_proglerp(r->in[i][j], e, s, w, k);
+					_proglerp(r->in[4*i+j], e, s, w, k);
 			}
 		_progpixels(r, t->run, k);
 		for(j=0; j<4; j++){
 			if(t->dfmt == Fnum16){
 				for(i=0; i<m; i++)
 					if(t->run[i])
-						t->num->c[j][a+i] = r->pass[0][j][i];
+						t->num->c[j][a+i] = r->out[j][i];
 				continue;
 			}
-			_progop(Omul, s, r->pass[0][j], full, nil, m);
+			_progop(Omul, s, r->out[j], full, nil, m);
 			_progfix(f, s, 0, m);
 			for(i=0; i<m; i++)
 				if(t->run[i])
@@ -2544,15 +2544,14 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	t = alloctri(par);
 	if(t == nil)
 		return;
+	fcr = _progenter();
 	if(par->code != nil){
 		t->regs = _progregs(par->code, 1, par->arg);
 		t->in = par->code->in;
 		t->npass = par->code->npass;
 		t->lerp = malloc((3*4*t->npass+1)*sizeof(u32int));
-		if(t->regs == nil || t->lerp == nil){
-			freetri(t);
-			return;
-		}
+		if(t->regs == nil || t->lerp == nil)
+			goto out;
 		t->regs->tex = _progtex;
 		t->regs->aux = t;
 	}
@@ -2566,14 +2565,11 @@ _memtridraw(Memtriparam *par, Rectangle clipr, Point zoff)
 	t->dfmt = pixfmt(t->dst);
 	t->prog = par->prog;
 	setsources(t, par);
-	fcr = 0;
-	if(t->regs != nil)
-		fcr = _progenter();
 	for(i=0; i+3<=par->n; i+=3)
 		tri1(t, &par->v[i], par->uv2 != nil ? &par->uv2[i] : nil,
 			t->regs != nil ? par->pass+(uintptr)i*4*t->npass : nil, clipr);
-	if(t->regs != nil)
-		_progleave(fcr);
+out:
+	_progleave(fcr);
 	freetri(t);
 }
 

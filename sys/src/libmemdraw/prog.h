@@ -41,6 +41,7 @@ enum
 	Raddr,	/* what indexes args; one, rounded down when written */
 
 	/* an operation: code, file<<6, mask<<12 with x lowest, number<<16 */
+	Osign	= 0,	/* progrun.c's: -a */
 	Omov	= 1,
 	Oadd,
 	Omul,
@@ -89,14 +90,12 @@ extern struct Opinfo
 	int	reads;	/* a mask of what an operand gives; 0: what the result's mask has */
 } _opinfo[Nopcode];
 
-/* registers of W vertices or pixels: all x, then all y, z and w */
+/* a register is one number of W vertices or pixels */
 enum
 {
 	W	= 32,
-	Nwork	= 4,
+	Nwork	= 3,
 };
-
-typedef u32int	Reg[4][W];
 
 /*
  * Reads source i for n pixels or vertices, at the first two; the third
@@ -104,17 +103,19 @@ typedef u32int	Reg[4][W];
  */
 typedef void	Progtex(void*, int, u32int*, u32int*, u32int*, u32int(*)[W], int);
 
+typedef struct Progscalar Progscalar;
 typedef struct Regs Regs;
 struct Regs
 {
 	Memprog	*p;
+	Progscalar	*s;	/* the part of it that runs */
 	u32int	*arg;
-	Reg	*temp;
-	Reg	*in;
-	Reg	*pass;	/* passed on, or the pixel part's colour */
-	Reg	*pos;
-	Reg	*work;	/* an instruction's three operands and its result */
-	int	addr[4][W];
+	u32int	(*v)[W];	/* s's registers, */
+	u32int	(*uni)[W];	/* its uniforms, */
+	u32int	(*zero)[W];	/* 0, */
+	u32int	(*work)[W];	/* and an instruction's operands */
+	u32int	(*in)[W];	/* what was passed on, or room for a vertex's position and that */
+	u32int	**out;	/* the colour, or the position and what is passed on */
 	int	odd;	/* the pixels of a block that come first are its lower ones */
 	Progtex	*tex;	/* for those who have sources, and its first argument */
 	void	*aux;
@@ -154,7 +155,6 @@ extern int	_halvenum(Memimage*, Rectangle, Rectangle);
 /* progscalar.c: a part, one number a pixel or vertex at a time */
 typedef struct Sarg Sarg;
 typedef struct Sop Sop;
-typedef struct Progscalar Progscalar;
 
 enum
 {
@@ -162,6 +162,7 @@ enum
 	Sreg,
 	Suni,
 	Snum,	/* n is a float32's bits, and neg 0 */
+	Sin,	/* a passed-on value, for progrun.c */
 };
 
 struct Sarg
@@ -183,23 +184,30 @@ struct Sop
 struct Progscalar
 {
 	int	n;
+	int	nonce;	/* the first so many are the same for all, for progrun.c */
 	Sop	*o;
 	int	nreg;	/* registers used */
 	int	nuni;
-	ushort	*uni;	/* where each uniform is: four of each source, args, constants */
+	int	*uni;	/* where each uniform is: four of each source, args, constants */
 	int	nout;	/* the colour's four; or four of the position, and of each value passed on */
 	Sarg	*out;	/* file Snone: not written */
 };
 
 extern Progscalar*	_progscalar(Memprog*, ulong, int, int);
 extern Progscalar*	_progvscalar(Memprog*, int, int);
+extern Progscalar*	_progcpu(Memprog*, int);
 extern u32int	_progunival(Memprog*, Progscalar*, int, float(*)[4], u32int*);
 extern int	_progbetween(u32int*, u32int*, int, double*);
+
+/* progpow.c */
+extern void	_proglg2(u32int*, u32int*, int);
+extern void	_progex2(u32int*, u32int*, int);
 
 /*
  * What a machine does its own way, progflt.c or progsoft.c: n float32s
  * at a time, as their bits. No trap comes of them between
- * _progenter and _progleave.
+ * _progenter and _progleave. _progop has the operations up to Orsq but
+ * for dp3 and dp4, and may go on to a multiple of four numbers.
  */
 extern ulong	_progenter(void);
 extern void	_progleave(ulong);

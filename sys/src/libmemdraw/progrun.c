@@ -9,8 +9,9 @@
  * Runs programs. What the vertex part gives becomes the vertices of
  * triangles without a program: clipped at the near and far planes,
  * divided by w, in fixed point; tri.c runs the pixel part on theirs.
- * Each instruction is done for W vertices or pixels before the next, so
- * that finding out what it is costs little.
+ * A part runs as progscalar.c has it, and each operation is done for W
+ * vertices or pixels before the next, so that finding out what it is
+ * costs little.
  */
 
 enum
@@ -33,6 +34,8 @@ enum
 	Off	= 1<<1,	/* too far away to draw */
 
 	Maxpoly	= 5,	/* corners of a triangle cut twice */
+
+	Align	= 16,	/* of registers, for those who work on several numbers at a time */
 };
 
 typedef struct Progvert Progvert;
@@ -83,194 +86,59 @@ fill(u32int *d, u32int v, int n)
 		*d++ = v;
 }
 
-/* field f of the n vertices at v[] */
+/* number i of the fields' parts, four each, of the n vertices at v[] */
 static void
-fetch(u32int f, uchar **v, Reg d, int n)
+fetch(Memprog *p, int i, uchar **v, u32int *d, int n)
 {
-	u32int x;
-	int i, k, nk, off, type;
+	u32int f;
+	int k, off;
 
+	f = p->field[i/4];
+	i %= 4;
 	off = f & 0xFFFF;
-	type = f>>16 & 0xFF;
-	nk = f>>24;
-	for(k=0; k<4; k++){
-		if(k >= nk){
-			fill(d[k], k == 3 ? Fone : 0, n);
-			continue;
-		}
-		switch(type){
-		case Ffloat:
-			for(i=0; i<n; i++)
-				d[k][i] = lelong(v[i]+off+4*k);
-			break;
-		case Ffixed:
-			for(i=0; i<n; i++)
-				d[k][i] = _flflt((int)lelong(v[i]+off+4*k), -16);
-			break;
-		case Fcolour:
-			for(i=0; i<n; i++){
-				x = v[i][off+3-k];
-				d[k][i] = _fldiv(_flflt(x, 0), _flflt(255, 0));
-			}
-			break;
-		}
+	if(i >= f>>24){
+		fill(d, i == 3 ? Fone : 0, n);
+		return;
+	}
+	switch(f>>16 & 0xFF){
+	case Ffloat:
+		for(k=0; k<n; k++)
+			d[k] = lelong(v[k]+off+4*i);
+		break;
+	case Ffixed:
+		for(k=0; k<n; k++)
+			d[k] = _flflt((int)lelong(v[k]+off+4*i), -16);
+		break;
+	case Fcolour:
+		for(k=0; k<n; k++)
+			d[k] = _fldiv(_flflt(v[k][off+3-i], 0), _flflt(255, 0));
+		break;
 	}
 }
 
-/* component k of operand s; tmp is room for it */
+/* where the value a is; tmp is room for it */
 static u32int*
-operand(Regs *r, u32int s, int k, u32int *tmp, int n)
+value(Regs *r, Sarg *a, u32int *tmp, int n)
 {
-	u32int *a, neg;
-	vlong reg;
-	int i;
+	u32int *v;
 
-	neg = s & Oneg ? 1U<<31 : 0;
-	reg = REG(s);
-	k = SORDER(s, k);
-	switch(SFILE(s)){
-	case Rtemp:
-		a = r->temp[reg][k];
+	switch(a->file){
+	case Sreg:
+		v = r->v[a->n];
 		break;
-	case Rin:
-		a = r->in[reg][k];
+	case Suni:
+		v = r->uni[a->n];
 		break;
-	case Rarg:
-		if(s & Orel){
-			for(i=0; i<n; i++){
-				reg = (vlong)REG(s) + r->addr[SADDR(s)][i];
-				tmp[i] = 0;
-				if(reg >= 0 && reg < r->p->n[Harg])
-					tmp[i] = r->arg[4*reg+k] ^ neg;
-			}
-			return tmp;
-		}
-		fill(tmp, r->arg[4*reg+k] ^ neg, n);
-		return tmp;
+	case Sin:
+		v = r->in[a->n];
+		break;
 	default:
-		fill(tmp, r->p->konst[4*reg+k] ^ neg, n);
-		return tmp;
+		return r->zero[0];
 	}
-	if(neg == 0)
-		return a;
-	for(i=0; i<n; i++)
-		tmp[i] = a[i] ^ neg;
+	if(!a->neg)
+		return v;
+	_progop(Osign, tmp, v, nil, nil, n);
 	return tmp;
-}
-
-/* where part k of a result goes */
-static u32int*
-place(Regs *r, u32int w, int k)
-{
-	switch(DFILE(w)){
-	case Rtemp:
-		return r->temp[REG(w)][k];
-	case Rpos:
-		return r->pos[0][k];
-	case Rout:
-		return r->pass[REG(w)][k];
-	}
-	return nil;
-}
-
-static void
-setaddr(int *addr, u32int *d, int n)
-{
-	vlong a;
-
-	for(; n>0; n--){
-		a = _flfix(_flflr(*d++), 0);
-		if(a < -Maxreg)
-			a = -Maxreg;
-		if(a > Maxreg)
-			a = Maxreg;
-		*addr++ = a;
-	}
-}
-
-/* tex or txl */
-static void
-sampled(Regs *r, u32int *w, int n)
-{
-	u32int *a[3];
-	int k;
-
-	a[2] = nil;
-	for(k=0; k < (OP(w[0]) == Otxl ? 3 : 2); k++)
-		a[k] = operand(r, w[1], k, r->work[0][k], n);
-	r->tex(r->aux, w[2], a[0], a[1], a[2], r->work[1], n);
-	for(k=0; k<4; k++)
-		if(DMASK(w[0]) & 1<<k){
-			if(DFILE(w[0]) == Raddr)
-				setaddr(r->addr[k], r->work[1][k], n);
-			else
-				memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
-		}
-}
-
-static void
-instr(Regs *r, u32int *w, int n)
-{
-	u32int *a[3], *d;
-	int op, nsrc, mask, reads, k, j, safe;
-
-	op = OP(w[0]);
-	if(op == Otex || op == Otxl){
-		sampled(r, w, n);
-		return;
-	}
-	mask = DMASK(w[0]);
-	nsrc = _opinfo[op].nsrc;
-	reads = _opinfo[op].reads;
-	if(reads != 0){
-		/* one number for all of the result */
-		d = r->work[3][0];
-		a[0] = operand(r, w[1], 0, r->work[0][0], n);
-		if(reads == 1)
-			_progop(op, d, a[0], nil, nil, n);
-		else{
-			a[1] = operand(r, w[2], 0, r->work[1][0], n);
-			_progop(Omul, d, a[0], a[1], nil, n);
-			for(k=1; reads>>k != 0; k++){
-				a[0] = operand(r, w[1], k, r->work[0][0], n);
-				a[1] = operand(r, w[2], k, r->work[1][0], n);
-				_progop(Omad, d, a[0], a[1], d, n);
-			}
-		}
-		for(k=0; k<4; k++)
-			if(mask & 1<<k){
-				if(DFILE(w[0]) == Raddr)
-					setaddr(r->addr[k], d, n);
-				else
-					memmove(place(r, w[0], k), d, n*sizeof(u32int));
-			}
-		return;
-	}
-
-	/* straight to its place, unless a later part reads that register in another order */
-	safe = DFILE(w[0]) != Raddr;
-	for(j=0; j<nsrc; j++)
-		if(DFILE(w[0]) == Rtemp && SFILE(w[1+j]) == Rtemp && REG(w[1+j]) == REG(w[0]))
-			for(k=0; k<4; k++)
-				if((mask & 1<<k) && SORDER(w[1+j], k) != k)
-					safe = 0;
-	for(k=0; k<4; k++){
-		if((mask & 1<<k) == 0)
-			continue;
-		for(j=0; j<nsrc; j++)
-			a[j] = operand(r, w[1+j], k, r->work[j][k], n);
-		d = safe ? place(r, w[0], k) : r->work[3][k];
-		_progop(op, d, a[0], nsrc > 1 ? a[1] : nil, nsrc > 2 ? a[2] : nil, n);
-	}
-	if(safe)
-		return;
-	for(k=0; k<4; k++)
-		if(mask & 1<<k){
-			if(DFILE(w[0]) == Raddr)
-				setaddr(r->addr[k], r->work[3][k], n);
-			else
-				memmove(place(r, w[0], k), r->work[3][k], n*sizeof(u32int));
-		}
 }
 
 static vlong
@@ -279,7 +147,127 @@ clamp(vlong x, vlong lo, vlong hi)
 	return x < lo ? lo : x > hi ? hi : x;
 }
 
-/* on the screen: from r's position and passed-on values to m's vertices from the o'th on */
+/* part i%4 of arg i/4 and as many on as x says */
+static void
+relative(Regs *r, int i, u32int *d, u32int *x, int n)
+{
+	vlong a;
+	int k;
+
+	for(k=0; k<n; k++){
+		a = clamp(_flfix(x[k], 0), -Maxreg, Maxreg) + i/4;
+		d[k] = a >= 0 && a < r->p->n[Harg] ? r->arg[4*a + i%4] : 0;
+	}
+}
+
+/*
+ * How much a changes from pixel to pixel. The first half of the pixels
+ * are of one row, the others above or below.
+ */
+static void
+slope(Regs *r, int op, u32int *d, u32int *a, int n)
+{
+	u32int t[W];
+	int i, h;
+
+	h = n/2;
+	for(i=0; i<n; i++)
+		if(op == Oddx)
+			t[i] = _flsub(a[i|1], a[i&~1]);
+		else if(r->odd)
+			t[i] = _flsub(a[i%h], a[i%h + h]);
+		else
+			t[i] = _flsub(a[i%h + h], a[i%h]);
+	memmove(d, t, n*sizeof *d);
+}
+
+/* the operations from o up to e; v[] are the vertices, and kil makes ok[] 0 */
+static void
+operate(Regs *r, Sop *o, Sop *e, uchar **v, uchar *ok, int n)
+{
+	u32int *a[3], *d;
+	int i;
+
+	for(; o<e; o++){
+		for(i=0; i<nelem(a); i++)
+			a[i] = o->s[i].file == Snone ? nil : value(r, &o->s[i], r->work[i], n);
+		d = r->v[o->d];
+		switch(o->op){
+		case Oin:
+			fetch(r->p, o->n, v, d, n);
+			break;
+		case Oarg:
+			relative(r, o->n, d, a[0], n);
+			break;
+		case Otex:
+		case Otxl:
+			r->tex(r->aux, o->n, a[0], a[1], a[2], r->v + o->d, n);
+			break;
+		case Oddx:
+		case Oddy:
+			slope(r, o->op, d, a[0], n);
+			break;
+		case Okil:
+			for(i=0; i<n; i++)
+				if(_flless(a[0][i], 0))
+					ok[i] = 0;
+			break;
+		case Olg2:
+			_proglg2(d, a[0], n);
+			break;
+		case Oex2:
+			_progex2(d, a[0], n);
+			break;
+		default:
+			_progop(o->op, d, a[0], a[1], a[2], n);
+			break;
+		}
+	}
+}
+
+/* p's part, with args arg, ready to run, or nil */
+Regs*
+_progregs(Memprog *p, int part, u32int *arg)
+{
+	Progscalar *s;
+	Regs *r;
+	int i, nin;
+
+	s = p->cpu[part];
+	nin = part == 0 ? s->nout : 4*p->npass;
+	r = mallocz(sizeof(Regs) + s->nout*sizeof(u32int*)
+		+ (ulong)(s->nreg+s->nuni+1+Nwork+nin)*W*sizeof(u32int) + Align, 1);
+	if(r == nil)
+		return nil;
+	r->p = p;
+	r->s = s;
+	r->arg = arg;
+	r->out = (u32int**)(r+1);
+	r->v = (u32int(*)[W])((uintptr)(r->out+s->nout) + Align-1 & ~(uintptr)(Align-1));
+	r->uni = r->v + s->nreg;
+	r->zero = r->uni + s->nuni;
+	r->work = r->zero + 1;
+	r->in = r->work + Nwork;
+	for(i=0; i<s->nuni; i++)
+		fill(r->uni[i], _progunival(p, s, i, nil, arg), W);
+	operate(r, s->o, s->o + s->nonce, nil, nil, W);
+	return r;
+}
+
+/* the rest of it */
+static void
+run(Regs *r, uchar **v, uchar *ok, int n)
+{
+	Progscalar *s;
+	int i;
+
+	s = r->s;
+	operate(r, s->o + s->nonce, s->o + s->n, v, ok, n);
+	for(i=0; i<s->nout; i++)
+		r->out[i] = value(r, &s->out[i], nil, n);
+}
+
+/* on the screen: from r->out to m's vertices from the o'th on */
 static void
 project(Memprogtris *m, int o, int n)
 {
@@ -294,11 +282,11 @@ project(Memprogtris *m, int o, int n)
 	for(i=0; i<n; i++)
 		v[i] = vert(m, o+i);
 	for(k=0; k<nk; k++){
-		x = k < Ppass ? r->pos[0][k] : r->pass[(k-Ppass)/4][(k-Ppass)%4];
+		x = r->out[k];
 		for(i=0; i<n; i++)
 			v[i]->x[k] = x[i];
 	}
-	w = r->pos[0][3];
+	w = r->out[Pw];
 	for(i=0; i<n; i++){
 		t = v[i];
 		t->how = 0;
@@ -311,7 +299,7 @@ project(Memprogtris *m, int o, int n)
 			t->how |= Cut;
 	}
 	for(k=0; k<2; k++){
-		_progdiv(d, r->pos[0][k], w, n);
+		_progdiv(d, r->out[k], w, n);
 		_progfix(f, d, 4, n);
 		for(i=0; i<n; i++){
 			t = v[i];
@@ -323,7 +311,7 @@ project(Memprogtris *m, int o, int n)
 				t->v.xy.y = f[i];
 		}
 	}
-	_progdiv(d, r->pos[0][2], w, n);
+	_progdiv(d, r->out[Pz], w, n);
 	_progfix(f, d, 32, n);
 	for(i=0; i<n; i++){
 		t = v[i];
@@ -334,7 +322,7 @@ project(Memprogtris *m, int o, int n)
 	if(r->p->npix > 0)
 		return;
 	for(k=0; k<2; k++){
-		_progfix(f, r->pass[0][k], 16, n);
+		_progfix(f, r->out[Pu+k], 16, n);
 		for(i=0; i<n; i++)
 			if(k == 0)
 				v[i]->v.uv.x = clamp(f[i], -0x80000000LL, 0x7FFFFFFF);
@@ -343,7 +331,7 @@ project(Memprogtris *m, int o, int n)
 	}
 	fill(full, _flflt(255, 0), n);
 	for(k=0; k<4; k++){
-		_progop(Omul, d, r->pass[1][k], full, nil, n);
+		_progop(Omul, d, r->out[Pc+k], full, nil, n);
 		_progfix(f, d, 0, n);
 		for(i=0; i<n; i++){
 			t = v[i];
@@ -352,111 +340,24 @@ project(Memprogtris *m, int o, int n)
 	}
 }
 
-/* what p's part works in, with args arg, or nil */
-Regs*
-_progregs(Memprog *p, int part, u32int *arg)
-{
-	Regs *r;
-	Reg *g;
-	int nin, nout;
-
-	nin = p->n[part == 0 ? Hfield : Hpass];
-	nout = part == 0 ? p->n[Hpass] : 1;
-	r = mallocz(sizeof(Regs) + (ulong)(p->ntemp[part] + nin + nout + 1 + Nwork)*sizeof(Reg), 1);
-	if(r == nil)
-		return nil;
-	g = (Reg*)(r+1);
-	r->p = p;
-	r->arg = arg;
-	r->temp = g;
-	g += p->ntemp[part];
-	r->in = g;
-	g += nin;
-	r->pass = g;
-	g += nout;
-	r->pos = g++;
-	r->work = g;
-	return r;
-}
-
 /*
- * The pixel part on n pixels whose inputs are in r->in; the colours go
- * to r->pass[0]. Kil makes ok[] 0, and the others go on.
+ * The pixel part on n pixels whose inputs are in r->in; the colours are
+ * r->out's. Kil makes ok[] 0, and the others go on.
  */
 void
 _progpixels(Regs *r, uchar *ok, int n)
 {
-	u32int *w, *a, *b;
-	int i, j, k;
-
-	w = r->p->ins[1];
-	for(i=0; i<r->p->n[Hpix]; i++, w += Pins)
-		switch(OP(w[0])){
-		case Okil:
-			for(k=0; k<4; k++){
-				a = operand(r, w[1], k, r->work[0][k], n);
-				for(j=0; j<n; j++)
-					if(_flless(a[j], 0))
-						ok[j] = 0;
-			}
-			break;
-		case Oddx:
-		case Oddy:
-			/* the first half of the pixels are of one row, the others above or below */
-			for(k=0; k<4; k++){
-				if((DMASK(w[0]) & 1<<k) == 0)
-					continue;
-				a = operand(r, w[1], k, r->work[0][k], n);
-				b = r->work[1][k];
-				for(j=0; j<n; j++)
-					if(OP(w[0]) == Oddx)
-						b[j] = _flsub(a[j|1], a[j&~1]);
-					else if(r->odd)
-						b[j] = _flsub(a[j%(n/2)], a[j%(n/2) + n/2]);
-					else
-						b[j] = _flsub(a[j%(n/2) + n/2], a[j%(n/2)]);
-			}
-			for(k=0; k<4; k++)
-				if(DMASK(w[0]) & 1<<k)
-					memmove(place(r, w[0], k), r->work[1][k], n*sizeof(u32int));
-			break;
-		default:
-			instr(r, w, n);
-			break;
-		}
+	run(r, nil, ok, n);
 }
 
 /* the fields of the finished vertex at v, as they are passed on */
 void
 memprogfields(Memprog *p, uchar *v, u32int *pass)
 {
-	Reg g;
-	int i, k;
-
-	for(i=0; i<p->npass; i++){
-		fetch(p->field[i], &v, g, 1);
-		for(k=0; k<4; k++)
-			*pass++ = g[k][0];
-	}
-}
-
-/* the program on the n vertices at v[], which are m's from the o'th on */
-static void
-run(Memprogtris *m, uchar **v, int o, int n)
-{
-	Memprog *p;
-	Regs *r;
-	u32int *w;
 	int i;
 
-	p = m->p;
-	r = m->regs;
-	for(i=0; i<p->n[Hfield]; i++)
-		fetch(p->field[i], v, r->in[i], n);
-	w = p->ins[0];
-	for(i=0; i<p->n[Hvert]; i++, w += Pins)
-		instr(r, w, n);
-	project(m, o, n);
+	for(i=0; i<4*p->npass; i++)
+		fetch(p, i, &v, pass++, 1);
 }
 
 /*
@@ -512,13 +413,16 @@ batch(Memprogtris *m, int n)
 		m->at[i] = ndone+j;
 		v[j++] = m->v + (k + m->base)*p->vsize;
 		if(j == W){
-			run(m, v, ndone, j);
+			run(m->regs, v, nil, j);
+			project(m, ndone, j);
 			ndone += j;
 			j = 0;
 		}
 	}
-	if(j > 0)
-		run(m, v, ndone, j);
+	if(j > 0){
+		run(m->regs, v, nil, j);
+		project(m, ndone, j);
+	}
 	return 0;
 }
 
@@ -596,12 +500,11 @@ clipped(Memprogtris *m, Progvert **t)
 	n = cut(x, y, n, nx, 1);
 	if(n < 3)
 		return 0;
-	for(i=0; i<n; i++, x+=nx)
-		for(k=0; k<nx; k++)
-			if(k < Ppass)
-				r->pos[0][k][i] = x[k];
-			else
-				r->pass[(k-Ppass)/4][(k-Ppass)%4][i] = x[k];
+	for(k=0; k<nx; k++){
+		r->out[k] = r->in[k];
+		for(i=0; i<n; i++)
+			r->in[k][i] = x[i*nx + k];
+	}
 	project(m, 0, n);
 	for(i=0; i<n; i++)
 		if(vert(m, i)->how != 0)

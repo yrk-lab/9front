@@ -5,9 +5,9 @@
 /*
  * float32 arithmetic with integers only, for programs where the FPU
  * can't be used or trusted to be the same everywhere. A float is its
- * bits. Results are rounded to nearest, halves to even, but for _flrsq,
- * _fllg2 and _flex2, which are close. A number too small for a normal
- * float32 is 0, going in and coming out.
+ * bits. Results are rounded to nearest, halves to even; _flrsq is two
+ * such steps. A number too small for a normal float32 is 0, going in and
+ * coming out.
  */
 
 enum
@@ -172,11 +172,11 @@ root(uvlong n)
 	return r;
 }
 
-/* 1/√a; of a number below 0, not a number */
+/* 1/√a, each of the two rounded; of a number below 0, not a number */
 u32int
 _flrsq(u32int a)
 {
-	uvlong m;
+	uvlong m, r;
 	int e;
 
 	if(ISNAN(a))
@@ -193,73 +193,11 @@ _flrsq(u32int a)
 		m <<= 1;
 		e--;
 	}
-	/* √(m·2³⁸) has 31 bits, and 2⁶²/it as many */
-	m = root(m<<38);
-	return pack(0, ((uvlong)1<<62)/m, -e/2 + 19 - 62);
-}
-
-/* log₂ a, a bit at a time: the square of 1.x is 2 or more if the next is 1 */
-u32int
-_fllg2(u32int a)
-{
-	uvlong y;
-	vlong r;
-	int i;
-
-	if(ISNAN(a))
-		return Fnan;
-	if(EXP(a) == 0)
-		return Fsign | Finf;
-	if(a & Fsign)
-		return Fnan;
-	if(EXP(a) == 255)
-		return Finf;
-	r = EXP(a) - 127;
-	y = (uvlong)MANT(a)<<8;	/* 1.31 */
-	for(i = 0; i < 31; i++){
-		y = (y*y)>>31;
-		r *= 2;
-		if(y>>32){
-			y >>= 1;
-			r++;
-		}
-	}
-	if(r < 0)
-		return pack(Fsign, -r, -31);
-	return pack(0, r, -31);
-}
-
-/* 2^½, 2^¼, 2^⅛, ... as 1.31, each the root of the one before, rounded down */
-static u32int halves[32] = {
-	0xB504F333, 0x9837F051, 0x8B95C1E3, 0x85AAC367,
-	0x82CD8698, 0x8164D1F3, 0x80B1ED4F, 0x8058D7D2,
-	0x802C6436, 0x8016302E, 0x800B179B, 0x80058BAE,
-	0x8002C5CF, 0x800162E5, 0x8000B172, 0x800058B8,
-	0x80002C5B, 0x8000162D, 0x80000B16, 0x8000058A,
-	0x800002C4, 0x80000161, 0x800000B0, 0x80000057,
-	0x8000002B, 0x80000015, 0x8000000A, 0x80000004,
-	0x80000001, 0x80000000, 0x80000000, 0x80000000,
-};
-
-/* 2^a: the whole part is the exponent, each bit of the rest a factor */
-u32int
-_flex2(u32int a)
-{
-	uvlong y;
-	vlong x;
-	int i, e;
-
-	if(ISNAN(a))
-		return Fnan;
-	if(EXP(a) >= 127+8)
-		return a & Fsign ? 0 : Finf;
-	x = _flfix(a, 32);
-	e = x>>32;	/* rounds down */
-	y = 1U<<31;	/* 1.31 */
-	for(i = 0; i < 32; i++)
-		if(x>>(31-i) & 1)
-			y = (y*halves[i])>>31;
-	return pack(0, y, e-31);
+	/* √(m·2³⁸) has 31 bits; one more tells whether it is less than the root */
+	m <<= 38;
+	r = root(m);
+	r = r<<1 | (r*r != m);
+	return _fldiv(Fone, pack(0, r, e/2 - 19 - 1));
 }
 
 u32int
@@ -282,6 +220,7 @@ _flflr(u32int a)
 		a += m;
 	return a & ~m;
 }
+
 
 /* is a below b? Not if either is not a number */
 int
