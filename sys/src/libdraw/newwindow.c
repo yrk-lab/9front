@@ -19,6 +19,7 @@ newwindow(char *str)
 		return -1;
 	}
 	rfork(RFNAMEG);
+	unmount("/mnt/acme", "/dev");	/* its draw refuses programs */
 	unmount(wsys, "/dev");	/* drop reference to old window */
 	free(wsys);
 	if(str)
