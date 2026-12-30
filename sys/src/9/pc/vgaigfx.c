@@ -61,18 +61,19 @@ hasedp(Pcidev *pci)
 }
 
 /*
- * The cursor image's pages. A page in the first megabyte is no good:
- * Sandy Bridge's display was seen to scan the video BIOS there, not
- * the page, so keep allocating until one lies above it.
+ * size bytes for the display to read, in pages of their own: the cursor's
+ * image, say. A page in the first megabyte is no good: Sandy Bridge's
+ * display was seen to scan the video BIOS there, not the page, so keep
+ * allocating until one lies above it.
  */
 static void*
-curbuf(void)
+dispbuf(ulong size)
 {
 	void *buf, *low[8];
 	int i, n;
 
 	for(n=0; n<nelem(low); n++){
-		buf = mallocalign(64*64*4, BY2PG, 0, 0);
+		buf = mallocalign(size, BY2PG, 0, 0);
 		if(buf == nil || PADDR(buf) >= MB)
 			break;
 		low[n] = buf;
@@ -86,6 +87,42 @@ curbuf(void)
 	return buf;
 }
 
+/*
+ * The firmware fills the GTT only for its picture and some memory after
+ * it; the rest holds what was there at power on. On a Skylake half of
+ * those entries were valid, nearly all leading to no memory, one of them
+ * next to the cursor's image. The display and the engines read ahead,
+ * past the end of what they are given, and such a read may stop the
+ * whole machine. So have all entries from the firmware's last lead to a
+ * page of zeros, up to those igfxtri.c looks after.
+ */
+static void
+gttfill8(Pcidev *pci, void *mmio)
+{
+	uvlong *gtt, pa;
+	ulong i, n;
+	void *p;
+
+	gtt = (uvlong*)((uchar*)mmio + pci->mem[0].size/2);
+	n = (MB<<(pcicfgr16(pci, 0x50)>>6 & 3)) / sizeof(gtt[0]);	/* GGC: the table's size */
+	if(n > 1024*MB/BY2PG)
+		n = 1024*MB/BY2PG;
+	pa = gtt[0];
+	if((pa & 1) == 0)
+		return;
+	for(i = 1; i < n && gtt[i] == pa + ((uvlong)i<<12); i++)
+		;
+	if((p = dispbuf(BY2PG)) == nil){
+		print("igfx: no memory to fill the GTT\n");
+		return;
+	}
+	memset(p, 0, BY2PG);
+	for(; i < n; i++)
+		gtt[i] = PADDR(p) | 1;
+	USED(gtt[0]);	/* posted: read one back */
+	*(u32int*)((uchar*)mmio + 0x101008) = 1;	/* flush the GTT's TLB */
+}
+
 static uintptr
 igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 {
@@ -95,7 +132,7 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 	uchar *gtt;
 
 	if(isgen3(pci)){
-		if((buf = curbuf()) == nil){
+		if((buf = dispbuf(64*64*4)) == nil){
 			print("igfx: no memory for cursor image\n");
 			return 0;
 		}
@@ -118,7 +155,7 @@ igfxcuralloc(Pcidev *pci, void *mmio, int apsize)
 	if(i == 4)
 		return (uintptr)n << 12;
 
-	buf = curbuf();
+	buf = dispbuf(64*64*4);
 	if(buf == nil){
 		print("igfx: no memory for cursor image\n");
 		return 0;
@@ -345,6 +382,8 @@ igfxenable(VGAscr* scr)
 		vgalinearpci(scr);
 	if(scr->apsize){
 		addvgaseg("igfxscreen", scr->paddr, scr->apsize);
+		if(isgen8(p))
+			gttfill8(p, scr->mmio);
 		scr->storage = igfxcuralloc(p, scr->mmio, scr->apsize);
 	}
 	igfxhotplug(scr);
