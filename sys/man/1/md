@@ -169,7 +169,7 @@ and
 .I page
 show it.
 .I Nroff
-shows the words that describe it.
+shows the words that describe it and its name, which can be plumbed.
 .SH FILES
 .TF /sys/doc/mkfile
 .TP

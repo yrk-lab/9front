@@ -346,13 +346,23 @@ image(Node *n)
 	p = oneline ? nil : pictsize(n, &w, &h);
 	if(p == nil){
 		text(smprint("[%s]", *alt == '\0' ? n->info : alt));
+		if(*alt != '\0' && !intable && !(oneline && man)){
+			text(" ");
+			put("\\%");	/* in one piece, to be plumbed */
+			text(n->info);
+		}
 		return;
 	}
 	resetfont();
 	newline();
 	put(".ie n \\&[");
 	literal(*alt == '\0' ? n->info : alt);
-	put("]\n");
+	put("]");
+	if(*alt != '\0'){
+		put(" \\%");
+		literal(n->info);
+	}
+	put("\n");
 	req(".el \\{\\\n.br");
 	req("\\!x X InlinePicture %s %d", p->name, p->eps.n);
 	for(s = sstr(&p->eps); *s != '\0'; s = e){
