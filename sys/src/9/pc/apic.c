@@ -229,6 +229,7 @@ Retry:
 }
 
 static int hangmute;	/* and stop the printing too */
+static void hangmc(Ureg*, void*);
 
 /* stop this processor, to try the watch below */
 static long
