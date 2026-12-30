@@ -50,6 +50,8 @@ struct Prog
 	char	*home;		/* its home page */
 	char	*video;		/* a film of it, a URL or a file */
 	char	*bugs;		/* where to report them, a page or a mail address */
+	double	size;		/* bytes to fetch, or 0 if not known */
+	double	work;		/* of a build, in billions of cycles, or 0 */
 	int	build;		/* source only */
 	int	soon;		/* cannot be had yet */
 	int	inbin;		/* the machine has it, though not from dist */
@@ -385,6 +387,10 @@ readsource(Prog *p, char *dir)
 				setstr(&p->video, f[1]);
 			else if(strcmp(f[0], "bugs") == 0)
 				setstr(&p->bugs, f[1]);
+			else if(strcmp(f[0], "size") == 0)
+				p->size = atof(f[1]);
+			else if(strcmp(f[0], "work") == 0)
+				p->work = atof(f[1]);
 			else if(strcmp(f[0], "tgz") == 0 || strcmp(f[0], "git") == 0){
 				/* without the hash */
 				s = strpbrk(f[1], " \t");
@@ -1358,6 +1364,109 @@ fact(Fmt *f, char *name, Point *pt)
 	pt->y += font->height;
 }
 
+/* what a line of a file says after a word, or 0 */
+double
+number(char *file, char *word)
+{
+	Biobuf *b;
+	char *line, *f[2];
+	double v;
+
+	b = Bopen(file, OREAD);
+	if(b == nil)
+		return 0;
+	v = 0;
+	while((line = Brdstr(b, '\n', 1)) != nil){
+		if(getfields(line, f, 2, 1, " ") == 2 && strcmp(f[0], word) == 0)
+			v = atof(f[1]);
+		free(line);
+	}
+	Bterm(b);
+	return v;
+}
+
+/* billions of cycles a second of all processors together */
+double
+speed(void)
+{
+	char buf[8192], *s;
+	int fd, n, ncpu;
+	double mhz;
+
+	ncpu = 0;
+	fd = open("/dev/sysstat", OREAD);
+	if(fd >= 0){
+		n = readn(fd, buf, sizeof buf);
+		while(n > 0)
+			if(buf[--n] == '\n')
+				ncpu++;
+		close(fd);
+	}
+	mhz = 0;
+	fd = open("#P/cputype", OREAD);
+	if(fd >= 0){
+		n = read(fd, buf, sizeof buf-1);
+		if(n > 0){
+			buf[n] = 0;
+			s = strrchr(buf, ' ');
+			if(s != nil)
+				mhz = atof(s+1);
+		}
+		close(fd);
+	}
+	if(ncpu < 1)
+		ncpu = 1;
+	if(mhz < 1)
+		mhz = 1000;
+	return ncpu*mhz/1000;
+}
+
+/*
+ * The seconds that a billion cycles of a build last here.  Once
+ * programs were built here, how long those took tells; before that
+ * it is a guess from the processors, which are never all busy.
+ */
+double
+pace(void)
+{
+	char *file;
+	double t, time, work;
+	int i;
+
+	time = 0;
+	work = 0;
+	for(i = 0; i < nprog; i++){
+		file = smprint(Rec "/%s/cost", progs[i]->name);
+		t = number(file, "time");
+		if(t > 0 && progs[i]->work > 0){
+			time += t;
+			work += progs[i]->work;
+		}
+		free(file);
+	}
+	if(work > 0)
+		return time/work;
+	return 1.5/speed();
+}
+
+void
+howlong(Fmt *f, double sec)
+{
+	int min;
+
+	min = sec/60 + 0.5;
+	if(min >= 90)
+		fmtprint(f, "about %d hours here", (min+30)/60);
+	else if(min >= 10)
+		fmtprint(f, "about %d minutes here", (min+2)/5*5);
+	else if(min > 1)
+		fmtprint(f, "about %d minutes here", min);
+	else if(sec > 40)
+		fmtprint(f, "about a minute here");
+	else
+		fmtprint(f, "less than a minute here");
+}
+
 /*
  * The facts below the text, which starts at y and gets what they leave;
  * returns where they start.  The commands are last since they may take several lines.
@@ -1368,7 +1477,7 @@ showfacts(Prog *p, int y)
 	Fmt f;
 	Point pt;
 	char all[1024], *best, *cmds, *values;
-	int n, x, maxy;
+	int n, x, maxy, fetch, build;
 
 	x = detailx() + stringwidth(font, "commands") + 4*pad;
 	best = commands(p, all, sizeof all);
@@ -1376,7 +1485,9 @@ showfacts(Prog *p, int y)
 	if(best != nil && all[0] != 0 && strcmp(all+1, p->name) != 0)
 		cmds = wrapped(all+1, detailr.max.x - x - pad, font);
 	free(best);
-	n = 3;
+	fetch = p->size > 0 && (!installed(p) || newer(p));
+	build = p->build && p->work > 0 && (!installed(p) || newer(p));
+	n = 3 + fetch + build;
 	if(p->from[0] != 0)
 		n++;
 	if(cmds != nil)
@@ -1399,6 +1510,17 @@ showfacts(Prog *p, int y)
 	if(p->from[0] != 0){
 		fact(&f, "from", &pt);
 		fromwhere(&f, p);
+	}
+	if(fetch){
+		fact(&f, "download", &pt);
+		if(p->size < 1e6)
+			fmtprint(&f, "%.0f KB", p->size/1e3);
+		else
+			fmtprint(&f, "%.0f MB", p->size/1e6);
+	}
+	if(build){
+		fact(&f, "build", &pt);
+		howlong(&f, p->work*pace());
 	}
 	if(cmds != nil){
 		fact(&f, "commands", &pt);

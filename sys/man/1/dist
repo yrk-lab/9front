@@ -133,6 +133,16 @@ what it is, in a few words
 .BI home " url"
 the program's home page
 .TP
+.BI size " bytes"
+how much is fetched
+.TP
+.BI work " cycles"
+what a build takes of the processors, in billions of cycles;
+.I build
+leaves it and the size in
+.BI /dist/replica/ name /cost
+to be copied from there
+.TP
 .BI bugs " address"
 where to report them: a web page or a mail address
 .TP

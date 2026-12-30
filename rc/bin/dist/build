@@ -17,7 +17,7 @@ fn build {
 	@{ rfork n; system; srvfs -R dist.$pid $sys } || die srvfs
 	mount -c /srv/dist.$pid $w/system || die mount
 	rm -f /srv/dist.$pid
-	@{ closed } >$log >[2=1] || {
+	time rc -c 'fn sigexit; closed >$log >[2=1]' >[2]$w/time || {
 		tail -5 $log >[1=2]
 		die $p: build failed, see $log
 	}
@@ -25,7 +25,21 @@ fn build {
 	bind $w/root $w/src
 	compare $d
 	apply $d
+	cost >$rec/$p/cost
 	exit ''
+}
+
+# what was fetched, in bytes, what the build took of the processors,
+# in billions of cycles, and how many seconds it lasted
+fn cost {
+	if(test -d $got)
+		size=`{du -s $got/.git | awk '{print $1*1024}'}
+	if not
+		size=`{wc -c <$got}
+	mhz=`{awk '{print $NF}' '#P/cputype'}
+	tail -1 $w/time | awk -v 'size='$size -v 'mhz='$mhz '{
+		printf "size %d\nwork %d\ntime %d\n", size, ($1+$2)*mhz/1000 + 1, $3 + 1
+	}'
 }
 
 # mk install, with the system read only and nothing else of the machine.

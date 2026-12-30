@@ -145,6 +145,7 @@ release made 1
 echo build . >>$index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
+expect 'its cost' 'size work time' awk '$2 > 0 {printf "%s ", $1}' /dist/replica/made/cost
 
 mkdir -p $t/homely
 echo 'install:V:
