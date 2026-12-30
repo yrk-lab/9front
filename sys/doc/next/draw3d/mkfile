@@ -1,0 +1,19 @@
+</sys/doc/fonts
+
+PICS=pots.png land.png shadow.png video.png pixels.png uses.png
+
+all:V: draw3d.ps draw3d.pdf
+
+draw3d.ms:D:	draw3d.md $PICS
+	md -ms draw3d.md >$target
+
+draw3d.ps:D:	draw3d.ms
+	{echo $FONTS; cat draw3d.ms} | pic | tbl | eqn | troff -ms | lp -dstdout >$target
+	../../cleanps $target
+
+draw3d.html:D:	draw3d.md $PICS
+	md -h draw3d.md >$target
+
+%.pdf:D: %.ps
+	cat ../../docfonts $stem.ps >_$stem.ps
+	ps2pdf _$stem.ps $stem.pdf && rm -f _$stem.ps

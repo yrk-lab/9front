@@ -173,8 +173,28 @@
 .Au "Joseph F. Ossanna and Brian W. Kernighan
 .Co updated
 .De "The old warhorse, updated for Unicode characters.
-.Ti 0 md/md "Writing Plan 9 Documents in Markdown
+.De "The next seven papers are about work done largely with Claude, an AI model, which also drafted them. Each says how.
+.Ti 0 next/md/md "Writing Plan 9 Documents in Markdown
+.Au "Yaroslav Kolomiiets
 .De "Papers and manual pages from Markdown, with tables, equations, diagrams and pictures.
+.Ti 0 next/draw3d/draw3d "Triangles in the Draw Device
+.Au "Yaroslav Kolomiiets
+.De "One message for games, video and web pages: what it carries, and the parts an image can play, by examples.
+.Ti 0 next/video/video "Films in the Draw Device
+.Au "Yaroslav Kolomiiets
+.De "How films are drawn, timed and decoded, on machines with the hardware for it and without.
+.Ti 0 next/webkit/webkit "WebKit on Plan 9
+.Au "Yaroslav Kolomiiets
+.De "A current web browser: the choice of engine, how the port uses the system, and what is missing.
+.Ti 0 next/cxx/cxx "The Road to a Native Compiler
+.Au "Yaroslav Kolomiiets
+.De "How C++ came to 9front: llvm-cbe, EDG and a clang that builds itself there, tested by four games.
+.Ti 0 next/riva/riva "Riva, a Window System for Plan 9
+.Au "Yaroslav Kolomiiets
+.De "What rio became with colour themes, a status bar, several desktops and an overview of all windows.
+.Ti 0 next/dist/dist "Programs from Outside the System
+.Au "Yaroslav Kolomiiets
+.De "How programs that are not part of 9front are described, fetched, built and kept apart, without packages.
 .bp
 .Ti 373 spin "Using SPIN
 .Au "Gerard Holzmann
