@@ -9,6 +9,9 @@ FreeType and an AAC decoder. About 6,000 upstream lines are removed or
 changed. See the
 [full diff](https://github.com/yrk-lab/9front/compare/front...next).
 
+Most of the branch's own code, and this text, were written with Claude, an
+AI model.
+
 ### Graphics
 
 - **3D in the draw device.** `draw(3)` gains triangles, depth and stencil
