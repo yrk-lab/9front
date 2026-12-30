@@ -1,9 +1,0 @@
-/build_X230b {
-	pop
-	gsave
-	currentpoint translate
-	size dup scale
-	.168 -.156 .075 .818 rectfill
-	.033 -.156 .21 .045 rectfill
-	grestore
-} def

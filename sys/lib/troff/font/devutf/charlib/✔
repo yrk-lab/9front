@@ -1,8 +1,0 @@
-/build_X2714 {
-	pop
-	/opt ptsize def
-	/ofont font def
-	opt ZD f
-	(4) show
-	opt ofont f
-} def
