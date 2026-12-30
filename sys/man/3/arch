@@ -7,6 +7,7 @@ arch \- architecture-specific information and control
 .sp 0.3v
 .B /dev/acpitbls
 .B /dev/archctl
+.B /dev/cpuclock
 .B /dev/cputype
 .B /dev/cputemp
 .B /dev/ec
@@ -32,6 +33,59 @@ An
 .L alarm
 status string preceded by a space character
 may be appended to the line in case critical temperature levels are detected.
+.PP
+.I Cpuclock
+tells how fast the processors run, and sets it.
+It is there if the processor counts its own cycles.
+A read returns a line for each processor:
+its clock in MHz while it was busy,
+the clock asked of it,
+and the percentage of the time that it was busy.
+The first is an average over half a second,
+the last over about a second, as in
+.BR /dev/sysstat .
+If something holds the clock back,
+.L lim
+follows and then what it is:
+.L heat
+or
+.L critical
+for the temperature,
+.L power
+or
+.L current
+for the most that the chip may draw,
+.L prochot
+for a signal from the chip or the board,
+which the firmware of a laptop may raise for its own reasons,
+and
+.L duty
+if the clock stands still part of the time.
+.IP
+.EX
+core 0 mhz 2893 asked 3000 busy 97% lim power
+core 1 mhz 2895 asked 3000 busy 3%
+range low 400 base 2400 boost 3000
+ctl firmware
+.EE
+.LP
+.L Range
+gives the lowest clock, the highest that all processors can keep,
+and the highest for one alone.
+The last line is the present setting, and can be written:
+.TP
+.B ctl firmware
+Ask for what the firmware asked for, and leave it at that;
+this is the setting at boot.
+.TP
+.BI ctl " n"
+Ask for
+.I n
+MHz, or the nearest there is.
+.PP
+The clock can be set on Intel's Core processors since about 2009,
+unless the firmware lets the chip choose it.
+Elsewhere only the clock and the percentage are given.
 .PP
 Reads from
 .I cputype
@@ -189,3 +243,5 @@ inportb(unsigned port)
 .EE
 .SH SOURCE
 .B /sys/src/9/pc/devarch.c
+.br
+.B /sys/src/9/pc/cpuclock.c
