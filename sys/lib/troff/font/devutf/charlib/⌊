@@ -1,0 +1,9 @@
+/build_X230a {
+	pop
+	gsave
+	currentpoint translate
+	size dup scale
+	.09 -.156 .075 .818 rectfill
+	.09 -.156 .21 .045 rectfill
+	grestore
+} def
