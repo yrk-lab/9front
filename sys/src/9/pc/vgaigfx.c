@@ -1127,3 +1127,26 @@ VGAcur vgaigfxcur = {
 	igfxcurmove,
 	1,	/* curlock covers it, not drawlock */
 };
+
+/*
+ * Test: a square of colour on the screen itself, by plain writes that
+ * take no lock, so that a photo of a frozen screen tells how far each
+ * processor came.
+ */
+void
+hangpaint(int n, u32int c)
+{
+	VGAscr *scr;
+	u32int *p;
+	int x, y;
+
+	scr = &vgascreen[0];
+	if(scr->mmio == nil || scr->vaddr == nil || scr->bpp != 4 || n > 16)
+		return;
+	for(y = 0; y < 12; y++){
+		p = (u32int*)((uchar*)scr->vaddr + (scr->height-16+y)*scr->pitch) + 16*(n+1);
+		for(x = 0; x < 12; x++)
+			p[x] = c;
+	}
+	coherence();
+}

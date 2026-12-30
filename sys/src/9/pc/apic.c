@@ -331,6 +331,8 @@ lapicinit(Apic* apic)
 	lapictimerinit();
 	if(m->machno == 0)
 		addarchfile("hang", 0220, nil, hangwrite);
+	if(m->machno == 0)
+		trapenable(VectorMC, hangmc, nil, "mc");
 
 	/* Acknowledge any outstanding interrupts. */
 	lapiceoi(0);
@@ -543,6 +545,14 @@ enum {
 	Nround		= 4,
 	Hangms		= 3000,
 	Nframe		= 12,
+
+	/* each processor's square on the screen, and one more for the report */
+	Ctick		= 0x00FF00,	/* once a second: green, */
+	Ctock		= 0x0000FF,	/* blue */
+	Cnmi		= 0xFFFF00,	/* yellow */
+	Cmc		= 0xFF0000,	/* red */
+	Cfound		= 0xFF00FF,	/* purple: a fault was found, */
+	Csaid		= 0xFFFFFF,	/* white: and printed */
 };
 
 typedef struct Hang Hang;
@@ -613,6 +623,7 @@ hangreport(Ureg *u, int n, char *what)
 	int i;
 
 	hanging = 1;
+	hangpaint(conf.nmach, Cfound);
 	hangsay(u);
 	lapicicr(LapicALLEXC|ApicEDGE|LapicASSERT|ApicNMI);
 	for(i = 0; i < 300; i++)
@@ -626,6 +637,7 @@ hangreport(Ureg *u, int n, char *what)
 	for(i = 0; i < conf.nmach; i++)
 		iprint("%s\n", hang[i].said? hangrec[i]: "no answer");
 	hangtold = 1;
+	hangpaint(conf.nmach, Csaid);
 }
 
 static void
@@ -633,6 +645,48 @@ hangreset(void)
 {
 	outb(0xcf9, 0x02);
 	outb(0xcf9, 0x06);
+}
+
+/*
+ * A machine check: all processors get it at once.  The banks keep
+ * theirs over the reset, and cpuidentify prints them at the next start.
+ */
+static void
+hangmc(Ureg *u, void*)
+{
+	static Lock first;
+	char *b, *be;
+	vlong v, st;
+	int i, n;
+
+	hangpaint(m->machno, Cmc);
+	splhi();
+	hanging = 1;
+	hangsay(u);
+	b = hangrec[m->machno];
+	be = b + PRINTSIZE;
+	b += strlen(b);
+	rdmsr(0x17A, &v);
+	b = seprint(b, be, " mcg %llux", v);
+	rdmsr(0x179, &v);
+	n = v & 0xFF;
+	for(i = 0; i < n; i++)
+		if(rdmsr(0x401 + 4*i, &st) == 0 && st < 0)
+			b = seprint(b, be, " mc%d %llux", i, st);
+	USED(b);
+	if(!canlock(&first))
+		for(;;)
+			;
+	for(i = 0; i < 300; i++)
+		microdelay(1000);
+	consdump = 1;
+	iprint("machine check\n");
+	for(i = 0; i < conf.nmach; i++)
+		iprint("%s\n", hang[i].said? hangrec[i]: "no answer");
+	hangpaint(conf.nmach, Csaid);
+	for(i = 0; i < 10000; i++)
+		microdelay(1000);
+	hangreset();
 }
 
 void
@@ -643,6 +697,8 @@ hangclock(Ureg *u)
 
 	h = &hang[m->machno];
 	h->round = 0;
+	if(m->ticks % HZ == 0)
+		hangpaint(m->machno, m->ticks/HZ & 1? Ctick: Ctock);
 	if(h->on == 0){
 		h->on = -1;
 		if(hangcounter()){
@@ -677,6 +733,8 @@ hangnmi(Ureg *u)
 	Hang *h;
 
 	h = &hang[m->machno];
+	if(hanging || h->round > 0)
+		hangpaint(m->machno, Cnmi);
 	if(hanging){
 		if(!h->said)
 			hangsay(u);

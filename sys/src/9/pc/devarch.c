@@ -595,6 +595,22 @@ cpuidentify(void)
 				if(bank > 64)
 					bank = 64;
 
+				/* Test: what the last run left, before it is cleared */
+				{
+					vlong st, ad;
+					int i;
+
+					for(i = 0; i < bank; i++){
+						if(rdmsr(0x401 + i*4, &st) != 0 || st == 0)
+							continue;
+						ad = 0;
+						if(st & (1ull<<58))
+							rdmsr(0x402 + i*4, &ad);
+						print("cpu%d: before: mc%d %.16llux addr %.16llux\n",
+							m->machno, i, st, ad);
+					}
+				}
+
 				/* init MCi .. MC1 (except MC0) */
 				while(--bank > 0){
 					wrmsr(0x400 + bank*4, ~0ULL);
