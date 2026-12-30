@@ -1,0 +1,114 @@
+.TH VIDEO 1
+.SH NAME
+video \- play a film in a window
+.SH SYNOPSIS
+.B video
+[
+.B -1v
+] [
+.B -b
+.I box
+] [
+.B -r
+.I rate
+]
+.I file
+.SH DESCRIPTION
+.I Video
+plays the H.264 film in
+.I file
+in its window, over and over.
+The picture is as large as the window allows without changing its shape.
+.PP
+The file is an MP4 file, or a raw H.264 byte stream.
+An MP4 file's AAC sound plays too, if there is a
+.BR /dev/audio ,
+and the picture keeps to the sound's time:
+frames that come too late are left out.
+Without sound the film slows down instead.
+.PP
+The options are:
+.TP
+.B -1
+Play the film once and exit.
+.TP
+.BI -b " box
+Play in a part of the window only:
+.I box
+is one argument,
+.IR "minx miny maxx maxy" ,
+in the screen's coordinates.
+This is for a program that shows a film in its own window.
+It keeps the mouse and the keyboard, and ends
+.I video
+with a note.
+.TP
+.BI -r " rate
+Show
+.I rate
+frames a second, from 1 to 240.
+This is for raw streams that give no rate, or the wrong one;
+the frames of an MP4 file have their own times.
+.TP
+.B -v
+At the end, print how many frames were shown, how many were late, and
+the time spent decoding and drawing each.
+.PP
+The space bar pauses the film and continues it.
+.B q
+or
+.B Del
+quits.
+.PP
+Frames are decoded by the draw device's video file, see
+.IR draw (3),
+where the kernel has a driver for the machine's decoder:
+Intel's Sandy Bridge graphics and the Raspberry Pi 3 at present.
+Elsewhere
+.I video
+uses
+.BR /dev/video ,
+served by
+.IR videofs (4),
+which decodes in software;
+.I video
+starts it if it is not there.
+.SH EXAMPLES
+Play a raw stream once at 25 frames a second and print the times:
+.IP
+.EX
+video -1v -r 25 clip.264
+.EE
+.SH FILES
+.TF /dev/draw/n/video
+.TP
+.BI /dev/draw/ n /video
+the kernel's decoder
+.TP
+.BI /dev/video/ n
+.IR videofs 's
+.TP
+.B /bin/videofs
+.TP
+.B /bin/audio/aacdec
+.SH SOURCE
+.B /sys/src/cmd/video
+.SH SEE ALSO
+.IR audio (1),
+.IR draw (3),
+.IR videofs (4)
+.SH DIAGNOSTICS
+.TP
+.B "video engine in use
+The decoder has as many films as it can take.
+.TP
+.B "this kernel draws no video
+The kernel is older than the draw device's video message.
+.SH BUGS
+Only progressive 8-bit 4:2:0 or grey video in baseline, main or high
+profile plays; interlaced films and fragmented MP4 files do not.
+.PP
+The largest frame is the decoder's: 2048×2048 pixels on Sandy Bridge,
+1920×1088 on the Raspberry Pi 3.
+.PP
+There is no way to move to another place in the film.

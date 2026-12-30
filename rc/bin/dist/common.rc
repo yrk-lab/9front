@@ -86,12 +86,15 @@ fn getsource {
 	tgz=`{get $1 tgz}
 	git=`{get $1 git}
 	~ $tgz(1) $git(1) -* && die $p: bad address
-	if(~ $#tgz 2)
-		gettgz $tgz
-	if not if(~ $#git 2)
+	if(~ $#git 2 3)
 		getgit $git
+	if not if(~ $#tgz 2)
+		gettgz $tgz
 	if not
 		die $p: no source given
+	# a tar file in the repository: its files are the source
+	if(~ $#git 2 3 && ~ $#tgz 1)
+		unpack $w/src/$tgz
 	if(test -d $1/files)
 		bind -a $1/files $w/src || die bind
 }
@@ -118,34 +121,53 @@ fn gettgz {
 		}
 		mv $got.new $got
 	}
-	gunzip <$got >$w/tar && fs/tarfs -m $w/src $w/tar || die $p: cannot unpack
+	unpack $got
 }
 
-# address, commit
+fn unpack {
+	gunzip <$1 >$w/tar && fs/tarfs -m $w/src $w/tar || die $p: cannot unpack $1
+}
+
+# address, commit, and perhaps the one branch to fetch.  Such a branch
+# may start anew with each release, so then it is cloned again.
 fn getgit {
 	~ $2 *[~0-9a-f]* && die $p: bad commit
+	~ $3 -* && die $p: bad branch
 	got=$keep/git
 	tree=$w/git/object/$2/tree
 	mkdir -p $w/git
-	if(! test -d $got/.git)
-		git/clone $1 $got >$w/log >[2=1] || {
-			cat $w/log >[1=2]
-			rm -rf $got
-			die $p: cannot fetch $1
-		}
-	cd $got
-	git/fs -m $w/git || die git/fs
+	branch=()
+	~ $#* 3 && branch=(-b $3)
+	test -d $got/.git || clone $1
+	servegit
 	if(! test -d $tree){
 		unmount $w/git
-		git/pull -f >$w/log >[2=1] || {
-			cat $w/log >[1=2]
-			die $p: cannot fetch $1
+		if(~ $#branch 0)
+			git/pull -f >$w/log >[2=1] || nofetch $1
+		if not {
+			cd /
+			rm -rf $got
+			clone $1
 		}
-		git/fs -m $w/git || die git/fs
+		servegit
 		test -d $tree || die $p: no commit $2 in $1
 	}
 	cd /
 	bind $tree $w/src || die bind
+}
+fn clone {
+	git/clone $branch $1 $got >$w/log >[2=1] || {
+		rm -rf $got
+		nofetch $1
+	}
+}
+fn servegit {
+	cd $got
+	git/fs -m $w/git || die git/fs
+}
+fn nofetch {
+	cat $w/log >[1=2]
+	die $p: cannot fetch $1
 }
 
 # proto, root, db: where the tree at root differs from the db

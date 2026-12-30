@@ -2,13 +2,15 @@
 .SH NAME
 ls, diff, pull, build, rm, pick, init \- programs from outside the system
 .SH SYNOPSIS
+.B dist/pick
+[
+.I name
+]
+.br
 .B dist/ls
 [
 .I name ...
 ]
-.br
-.B dist/diff
-.I name ...
 .br
 .B dist/pull
 [
@@ -20,53 +22,56 @@ ls, diff, pull, build, rm, pick, init \- programs from outside the system
 .B dist/build
 .I name ...
 .br
-.B dist/rm
+.B dist/diff
 .I name ...
 .br
-.B dist/pick
-[
-.I name
-]
+.B dist/rm
+.I name ...
 .br
 .B dist/init
 [
 .I dir
 ]
 .SH DESCRIPTION
-These commands keep programs that are not part of the system in
+These commands install programs that are not part of the system.
+The programs to be had are described in
+.BR /dist/replica/index ,
+see
+.IR dist (6).
+Their files go to
 .BR /n/soft ,
 a tree laid out like
 .B /
 and bound behind it.
-A program is described by two files in
-.BI /dist/replica/index/ name\fR:
-.B source
-says where it comes from, and
-.B proto
-names its files (see
-.IR proto (2)).
-What was installed is recorded in
-.BI /dist/replica/ name .
+.PP
+.I Pick
+shows the programs in a window.
+Typing looks for one, button 3 has what can be done with it,
+and a double click runs it.
 .PP
 .I Ls
-prints a line for each program: its name, state, release and what it is.
-With no names it lists the installed programs.
-The states are
-.B here
-(installed),
+lists the named programs, or the installed ones, with their state:
+.BR here ,
 .B newer
-(the index has another release),
+if there is another release,
 .B edited
-(files were changed here),
+if files were changed here, or
 .B missing
-(its files are gone),
+if they are gone;
 .B unfinished
-(a pull was stopped),
+after a stopped pull; for one not installed,
 .B source
-(not installed, and must be built) and
+if it must be built and
 .B soon
-(it cannot be had yet).
+if it cannot be had yet.
 .PP
+.I Pull
+installs programs or brings them up to date.
+It leaves files that were edited here alone;
+.B -s
+takes the release's copy of
+.I file
+instead.
 .I Diff
 prints what a pull would add
 .RB ( a ),
@@ -74,212 +79,34 @@ change
 .RB ( c )
 or remove
 .RB ( d ),
-and marks with
-.B !
-what was edited here.
-.PP
-.I Pull
-installs programs or brings them to the release in the index.
-A file edited or removed here is left as it is, and named once.
-.B -s
-takes the release's copy of
-.I file
-instead, a path relative to the root.
-Nothing is copied if a file belongs to the system or to another program.
-A stopped pull is completed by pulling again.
-The old copy of a command is kept as
-.BI _ name
-until the next pull, since it may be running.
+and what was edited
+.RB ( ! ).
 .PP
 .I Build
-fetches a program's source, runs
-.B "mk install"
-and installs what that wrote.
-The build sees the system read-only, and no network, keys or home directory;
-commands it writes to
-.B $home/bin/$objtype
-are installed as if written to
-.BR /$objtype/bin .
+does the same for programs that come as source.
 .PP
 .I Rm
 removes programs, except for files edited here.
-.SS "The source file"
-Each line is a keyword and its values.
-.TF "\fLtgz\fP \fIaddress hash\fP"
-.TP
-.BI tgz " address hash"
-a compressed tar file, at a URL or a path, and its SHA-256
-.TP
-.BI git " address commit"
-a git repository and a full commit hash
-.TP
-.BI build " dir"
-source to be built, by the mkfile in
-.I dir
-.TP
-.B soon
-the program is still to come: it is shown, but there is nothing to pull or build
-.TP
-.BI release " text"
-.TP
-.BI licence " text"
-.TP
-.BI title " text"
-the program's name as people write it, for the window
-.TP
-.BI about " text"
-what it is, in a few words
-.TP
-.BI home " url"
-the program's home page
-.TP
-.BI bugs " address"
-where to report them: a web page or a mail address
-.TP
-.BI video " file"
-a film of the program, for the window: an MP4 file's name or web address
-.PD
 .PP
-Files in a directory
-.B files
-beside it are added to the source's,
-for a program that needs a script to start it.
-.SS "The window"
-.I Pick
-shows the programs of the index and the installed ones on a wall,
-the ones that were installed when it started first:
-each has its face, its title, what it is about and at the right its state as
-.I ls
-gives it, or
-.B source
-if it has to be built.
-One the machine has a command of the same name for, though not from
-.IR dist ,
-says
-.B in /bin
-and can be run too.
-Those still to come are last and faded.
-A face is the image
-.B face
-(see
-.IR image (6)),
-square, beside
-.BR source ,
-or else its initial, or those of the first two words of its name, cut out of a box
-whose colour depends on the name and the theme.
-It is scaled to the monitor's dpi, 48 pixels at 112 and
-twice that in place of a picture;
-one of 256 or 512 pixels looks good on every monitor.
-In a dark theme an image
-.B face.dark
-takes its place if there is one, and in a light theme
-.BR face.light .
-Below the wall are a picture and the details of the current program,
-.I name
-at the start, and what the last command said about it.
-The picture is the image
-.B picture
-beside
-.BR source ,
-scaled to fit;
-without one it is made from the face.
-There may be up to three more,
-.B picture.2
-to
-.BR picture.4 :
-all are then in a row below it, and button 1 on one makes it the large one.
-A
-.B video
-is the last of the row and takes the place of the fourth picture.
-Button 1 plays it once where the large picture is, with the command
-.IR video ;
-another click, or going to another program, ends it.
-Until it plays, the image
-.B still
-beside
-.B source
-is shown, or else the first picture.
-In a narrow window the pictures become smaller to leave room for the text.
-The details have the face at the right.
-A file
-.B description
-has a few sentences about the program.
-Its lines are joined; an empty one ends a paragraph.
-.PP
-Typing narrows the wall to the programs with all the words typed in their
-name or in what they are; Esc clears them.
-They can be edited as in
-.IR rio (1):
-button 1 selects, a double click a word,
-button 2 has
-.BR cut ,
-.B paste
-and
-.BR snarf ,
-and the chords and control keys work.
-While there is something typed the left and right arrow keys move in it.
-Button 1 or an arrow key makes a program the current one.
-Button 3 has what can be done with it:
-.TP
-.B run
-Run its command of the same name, or its first, in a new window.
-A double click and Enter do so too.
-A program that draws has the window to itself, unless it fails;
-any other gets a shell, for its arguments to be typed.
-.TP
-.BR pull , " build" , " diff"
-The commands above.
-.TP
-.B remove
-.IR Rm .
-.TP
-.B files
-Send its
-.B source
-to the editor.
-.TP
-.BR website , " bugs"
-Plumb the addresses given as
-.B home
-and
-.BR bugs .
-.PP
-Commands run one after another, while the window stays usable.
-Text selected in the details can be snarfed, plumbed, or looked for on the
-wall with button 2.
-.SS "The place"
 .I Init
-makes the tree's directories in
+makes the tree, once, in
 .IR dir ,
 by default
 .BR /n/other/soft .
-.B /lib/namespace
-binds that to
-.B /n/soft
-and, with
-.BR /lib/namespace.soft ,
-the parts of
-.B /n/soft
-behind the system's directories.
-Until the directories are made, nothing changes.
-.PP
-To keep the programs elsewhere, bind or mount another
-.I dir
-on
+For another
+.IR dir ,
+bind it on
 .B /n/soft
 in
 .BR /lib/namespace.local .
-Programs may only have files in the directories listed in
-.BR /rc/bin/dist/places .
 .SH EXAMPLE
-See what there is, and install a game:
+Install a game:
 .IP
 .EX
-lc /dist/replica/index
 dist/pull openttd
 .EE
 .SH FILES
-.TF /rc/bin/dist/places
+.TF /dist/replica/index
 .TP
 .B /n/soft
 the installed files
@@ -289,19 +116,11 @@ records of what was installed
 .TP
 .B /dist/replica/index
 descriptions
-.TP
-.B /rc/bin/dist/places
 .PD
 .SH SOURCE
 .B /rc/bin/dist
 .br
 .B /sys/src/cmd/aux/distpick.c
 .SH SEE ALSO
-.IR replica (8),
-.IR proto (2),
-.IR namespace (6)
-.SH BUGS
-File names with spaces or quotes are refused.
-.PP
-.I Pick
-does not notice what other windows install or remove until the pointer moves in it.
+.IR dist (6),
+.IR replica (8)

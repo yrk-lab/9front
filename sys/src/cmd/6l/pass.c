@@ -375,6 +375,7 @@ patch(void)
 }
 
 #define	LOG	5
+#define	STEP	32
 void
 mkfwd(void)
 {
@@ -386,7 +387,7 @@ mkfwd(void)
 	for(i=0; i<LOG; i++) {
 		if(i == 0)
 			cnt[i] = 1; else
-			cnt[i] = LOG * cnt[i-1];
+			cnt[i] = STEP * cnt[i-1];
 		dwn[i] = 1;
 		lst[i] = P;
 	}

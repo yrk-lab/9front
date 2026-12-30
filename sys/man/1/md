@@ -1,6 +1,6 @@
 .TH MD 1
 .SH NAME
-md \- format Markdown for troff or as HTML
+md, mdcat \- format Markdown for troff, as HTML or as plain text
 .SH SYNOPSIS
 .B md
 [
@@ -17,6 +17,11 @@ md \- format Markdown for troff or as HTML
 ]
 [
 .I file
+]
+.PP
+.B mdcat
+[
+.I file ...
 ]
 .SH DESCRIPTION
 .I Md
@@ -65,6 +70,20 @@ md paper.md | pic | tbl | eqn | troff -ms | page
 md paper.md | pic | tbl | eqn | troff -ms -Tutf | proof
 md paper.md | tbl | nroff -ms | col
 md -man prog.md >/sys/man/1/prog
+.EE
+.PP
+.I Mdcat
+writes the
+.I files
+or the standard input as plain text, not divided into pages,
+in lines of up to 75 characters.
+Bold, italic and literal text is in Unicode's letters for it,
+as in
+.IR man (1).
+To have ordinary letters instead:
+.IP
+.EX
+mdcat paper.md | tfont R
 .EE
 .SS Markdown
 The syntax is that of CommonMark,
@@ -130,7 +149,10 @@ and
 .B eqn
 are passed to that program as they are,
 without the lines that begin and end its input.
-They are shown as text in HTML.
+They are shown as text in HTML, and, except for
+.BR tbl ,
+in
+.IR nroff .
 .SS Pictures
 A picture is a local file, in PostScript with a bounding box or
 in a format that
@@ -160,6 +182,8 @@ as it does from
 .IB x .ms
 .SH SOURCE
 .B /sys/src/cmd/md
+.br
+.B /rc/bin/mdcat
 .SH SEE ALSO
 .IR eqn (1),
 .IR htmlroff (1),
@@ -168,6 +192,7 @@ as it does from
 .IR pic (1),
 .IR proof (1),
 .IR tbl (1),
+.IR tfont (1),
 .IR troff (1),
 .IR man (6),
 .IR ms (6)

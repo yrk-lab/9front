@@ -150,6 +150,7 @@ int	ishtml(void);
 int	isrfc822(void);
 int	ismbox(void);
 int	islimbo(void);
+int	ismarkdown(void);
 int	istga(void);
 int	ismp3(void);
 int	ismp4(void);
@@ -194,6 +195,7 @@ int	(*call[])(void) =
 	ismbox,		/* mail box */
 	istar,		/* recognizable by tar checksum */
 	iscint,		/* compiler/assembler intermediate */
+	ismarkdown,	/* may have html and code in it */
 	ishtml,		/* html keywords */
 	islimbo,	/* limbo source */
 	isc,		/* c & alef compiler key words */
@@ -1084,6 +1086,42 @@ ishtml(void)
 		}
 	}
 	return 0;
+}
+
+/*
+ * Markdown: each line that starts with # is a heading, after a
+ * blank line, or else a comment in some other language.  One is
+ * enough if it is a title with a sentence below.  Lines of code,
+ * between ```, may have comments.
+ */
+int
+ismarkdown(void)
+{
+	char *p, *e;
+	int n, blank, code, heads;
+
+	heads = 0;
+	code = 0;
+	blank = 1;
+	for(p = (char*)buf; (e = strchr(p, '\n')) != nil; p = e+1){
+		if(strncmp(p, "```", 3) == 0)
+			code = !code;
+		else if(*p == '#' && !code){
+			n = strspn(p, "#");
+			if(!blank || p[n] != ' ')
+				return 0;
+			if(n == 1 && e[1] != '\n' && e[1] != '\0')
+				return 0;
+			heads++;
+			if(p == (char*)buf && isupper(e[2]) && !isupper(e[3]))
+				heads++;
+		}
+		blank = p == e;
+	}
+	if(heads < 2)
+		return 0;
+	print("%s\n", mime ? "text/markdown" : "Markdown text");
+	return 1;
 }
 
 char*	rfc822_string[] =

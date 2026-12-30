@@ -325,8 +325,11 @@ setstate(Call *c)
 	s = gpage(State + Ssurf);
 	if(c->zonly)
 		s[0] = 7<<29 | B8G8R8A8<<18 | 1<<16 | 1<<14;	/* SURFTYPE_NULL */
-	else
+	else{
 		surface(s, c->rtfmt, c->rtga, c->rtw, c->rth, c->rtpitch, 0);
+		if(c->rttiled)
+			s[0] |= 3<<12;		/* Y major */
+	}
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
 	for(i = 0; i < c->ns; i++){	/* the others: the sources */

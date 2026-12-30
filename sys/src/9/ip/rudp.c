@@ -365,6 +365,9 @@ rudpkick(void *x)
 		bp->rp += IPaddrlen;
 		switch(ipforme(f, laddr)){
 		case Runi:
+			/* the null address is only good for dhcp's broadcasts */
+			if(ipcmp(laddr, IPnoaddr) == 0 && ipcmp(raddr, IPv4bcast) != 0)
+				findlocalip(f, laddr, raddr);
 			break;
 		case Rmulti:
 		case Rbcast:

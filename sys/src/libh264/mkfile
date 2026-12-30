@@ -1,0 +1,11 @@
+</$objtype/mkfile
+
+LIB=/$objtype/lib/libh264.a
+OFILES=\
+	h264.$O\
+
+HFILES=\
+	/sys/include/avc.h\
+	/sys/include/h264.h\
+
+</sys/src/cmd/mksyslib

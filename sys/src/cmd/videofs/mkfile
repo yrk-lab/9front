@@ -1,0 +1,23 @@
+</$objtype/mkfile
+
+# in C, or with the machine's vectors
+PIXEL=`{if(test -f pixel-$objtype.s) echo pixel-$objtype.$O; if not echo pixel.$O}
+
+TARG=videofs
+OFILES=\
+	videofs.$O\
+	avc.$O\
+	parse.$O\
+	recon.$O\
+	filter.$O\
+	tab.$O\
+	$PIXEL\
+
+HFILES=\
+	/sys/include/avc.h\
+	/sys/include/h264.h\
+	codec.h\
+	dec.h\
+
+BIN=/$objtype/bin
+</sys/src/cmd/mkone

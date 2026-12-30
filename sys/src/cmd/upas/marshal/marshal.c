@@ -86,6 +86,7 @@ Ctype ctype[] = {
 	{ "text/plain",			"txt",	1,	},
 	{ "text/html",			"html",	1,	},
 	{ "text/html",			"htm",	1,	},
+	{ "text/markdown",		"md",	1,	},
 	{ "text/tab-separated-values",	"tsv",	1,	},
 	{ "text/richtext",		"rtx",	1,	},
 	{ "message/rfc822",		"txt",	1,	},

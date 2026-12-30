@@ -1,0 +1,20 @@
+</$objtype/mkfile
+
+TARG=video
+OFILES=\
+	video.$O\
+	sound.$O\
+	vid.$O\
+	src.$O\
+	mp4.$O\
+
+HFILES=\
+	/sys/include/avc.h\
+	/sys/include/h264.h\
+	mp4.h\
+	sound.h\
+	src.h\
+	vid.h\
+
+BIN=/$objtype/bin
+</sys/src/cmd/mkone

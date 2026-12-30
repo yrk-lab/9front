@@ -8,6 +8,8 @@ fn build {
 	describe
 	sub=`{get $d build}
 	grep -s '^build' $d/source || die $p: is ready made, use dist/pull $p
+	for(i in `{get $d needs})
+		test -f $rec/$i/db || die $p: install $i first, dist/pull $i
 	getsource $d
 
 	log=$keep/log
@@ -17,7 +19,8 @@ fn build {
 	@{ rfork n; system; srvfs -R dist.$pid $sys } || die srvfs
 	mount -c /srv/dist.$pid $w/system || die mount
 	rm -f /srv/dist.$pid
-	@{ closed } >$log >[2=1] || {
+	tools
+	time rc -c 'fn sigexit; closed >$log >[2=1]' >[2]$w/time || {
 		tail -5 $log >[1=2]
 		die $p: build failed, see $log
 	}
@@ -25,7 +28,43 @@ fn build {
 	bind $w/root $w/src
 	compare $d
 	apply $d
+	cost >$rec/$p/cost
 	exit ''
+}
+
+# the installed programs in $w/tools, laid out like /, for the build to
+# use: read only, and without what $p has there, which it makes anew
+tooldirs=(rc/bin $objtype/bin lib sys/lib sys/include (amd64 arm64)^/include (amd64 arm64)^/lib)
+fn tools {
+	mkdir -p $w/soft $w/tools/$tooldirs
+	@{ rfork n; srvfs -R dist.$pid $soft } || die srvfs
+	mount -c /srv/dist.$pid $w/soft || die mount
+	rm -f /srv/dist.$pid
+	db=/dev/null
+	test -f $rec/$p/db && db=$rec/$p/db
+	for(i in $tooldirs){
+		own=`{sed -n 's,^'$i'/([^/ ]+).*,\1,p' $db}
+		for(f in `{ls -p $w/soft/$i}) if(! ~ $f $own){
+			if(test -d $w/soft/$i/$f)
+				mkdir $w/tools/$i/$f
+			if not
+				>$w/tools/$i/$f
+			bind $w/soft/$i/$f $w/tools/$i/$f || die bind
+		}
+	}
+}
+
+# what was fetched, in bytes, what the build took of the processors,
+# in billions of cycles, and how many seconds it lasted
+fn cost {
+	if(test -d $got)
+		size=`{du -s $got/.git | awk '{print $1*1024}'}
+	if not
+		size=`{wc -c <$got}
+	mhz=`{awk '{print $NF}' '#P/cputype'}
+	tail -1 $w/time | awk -v 'size='$size -v 'mhz='$mhz '{
+		printf "size %d\nwork %d\ntime %d\n", size, ($1+$2)*mhz/1000 + 1, $3 + 1
+	}'
 }
 
 # mk install, with the system read only and nothing else of the machine.
@@ -44,6 +83,11 @@ fn closed {
 		bind -c $w/root/$i /$i
 	for(i in lib sys/lib sys/games/lib sys/include $objtype/^(include lib))
 		bind -bc $w/root/$i /$i
+	# and last the installed programs, as in /lib/namespace.soft
+	bind -a $w/tools/rc/bin /bin
+	bind -a $w/tools/$objtype/bin /bin
+	for(i in $tooldirs(3-))
+		bind -a $w/tools/$i /$i
 	for(i in usr srv proc net mnt root dist mail cron cfg adm)
 		if(test -d /$i)
 			bind $w/empty /$i

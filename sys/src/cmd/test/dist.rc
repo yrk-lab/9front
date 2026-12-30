@@ -143,8 +143,12 @@ echo 'install:V:
 	test ! -e /n/other -a ! -e /srv/boot -a ! -e /n/soft/rc' >$t/made/mkfile
 release made 1
 echo build . >>$index/made/source
+echo needs later >>$index/made/source
+expect 'needs another' 'dist/build: made: install later first, dist/pull later' dist/build made
+grep -v '^needs' $index/made/source >$t/s && cp $t/s $index/made/source
 expect 'source only' 'made: source only, use dist/build made' dist/pull made
 expect build '' dist/build made
+expect 'its cost' 'size work time' awk '$2 > 0 {printf "%s ", $1}' /dist/replica/made/cost
 
 mkdir -p $t/homely
 echo 'install:V:
@@ -164,6 +168,55 @@ echo build . >>$index/hdr/source
 expect 'build a library' '' dist/build hdr
 expect 'its header, in the system''s directory' /sys/include/hdr/c++.h walk -f /sys/include/hdr
 expect 'its library' /$objtype/lib/hdr/lib.a walk -f /$objtype/lib/hdr
+
+# a program made with others that dist installed, twice: what it has
+# there itself is not in the way
+mkdir -p $t/user
+echo 'install:V:
+	made made >/dev/null
+	mkdir /sys/include/user
+	cp /sys/include/hdr/c++.h /sys/include/user/user.h
+	if(rc -c ''>/sys/include/hdr/c++.h'' >[2]/dev/null) exit writable
+	echo ''#!/bin/rc'' >/rc/bin/user++' >$t/user/mkfile
+release user 1
+echo build . >>$index/user/source
+expect 'build with installed programs' '' dist/build user
+expect 'and again' '' dist/build user
+expect 'its files' '/n/soft/sys/include/user/user.h /n/soft/rc/bin/user++' walk -f /n/soft/sys/include/user /n/soft/rc/bin/user++
+expect 'theirs are untouched' '' cmp /n/soft/sys/include/hdr/c++.h /sys/include/libc.h
+
+# a tar file on a branch of a repository; the branch starts anew each time
+fn gitrelease {
+	rm -rf $t/repo && mkdir -p $t/repo $t/boxed/sys/lib/boxed
+	echo $1 >$t/boxed/sys/lib/boxed/version
+	release boxed $1
+	@{
+		cd $t/repo && git/init -b files && cp $t/boxed-$1.tgz box.tgz &&
+			git/add box.tgz && git/commit -m $1 box.tgz
+	} >[2=1] >/dev/null || exit gitrelease
+	commit=`{cd $t/repo && git/query HEAD}
+	{
+		echo tgz box.tgz
+		echo git git://127.0.0.1:9418/repo $commit files
+		echo release $1
+		echo about test
+	} >$index/boxed/source
+	cp $index/boxed/source $t/boxed$1
+}
+aux/listen1 -t 'tcp!127.0.0.1!9418' /bin/git/serve -r $t >[2]/dev/null &
+listener=$apid
+sleep 1
+version=/n/soft/sys/lib/boxed/version
+gitrelease 1
+expect 'a file in a repository' '' dist/pull boxed
+expect 'its files' 1 cat $version
+gitrelease 2
+expect 'a branch that starts anew' '' dist/pull boxed
+expect 'new files' 2 cat $version
+cp $t/boxed1 $index/boxed/source
+expect 'a commit that is gone' 'dist/pull: boxed: no commit '^`{awk '$1=="git" {print $3}' $t/boxed1}^' in git://127.0.0.1:9418/repo' dist/pull boxed
+expect 'remove it' '' dist/rm boxed
+echo kill >/proc/$listener/note
 
 mkdir -p $index/blank
 echo release 1 >$index/blank/source

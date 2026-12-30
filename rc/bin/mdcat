@@ -1,0 +1,26 @@
+#!/bin/rc
+# mdcat - show Markdown as plain text, with Unicode's bold, italic and monospaced letters
+rfork e
+
+if(~ $1 -*){
+	echo 'usage: mdcat [file ...]' >[1=2]
+	exit usage
+}
+if(~ $#NROFFTERM 0)
+	NROFFTERM=rich
+if(~ $#* 0)
+	*=/fd/0
+
+# one long page, 75 columns, ragged right, no hyphenation
+setup='.pl 5000i
+.nr LL 7.5i
+.ll 7.5i
+.nr HY 0
+.hy 0
+.nr SJ 0
+.ad l'
+
+for(i)
+	{echo $setup; md $i} | tbl | nroff -ms | col -x |
+	awk 'NF == 0 { blank = 1; next }
+		{ if(blank && any) print ""; blank = 0; any = 1; print }'

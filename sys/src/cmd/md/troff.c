@@ -613,7 +613,7 @@ heading(Node *n)
 	}
 	basefont = 0;
 	curfont = 0;
-	req(".ft 1\n.if n .ul 0");
+	req(".if n .ul 0\n.ft 1");	/* .ul 0 brings the old font back */
 }
 
 static void
@@ -630,6 +630,25 @@ lines(char *s)
 		literal(s);
 		put("\n");
 	}
+}
+
+/* lines as they are, in the font for examples */
+static void
+example(char *s)
+{
+	if(man){
+		req(".IP\n.EX");
+		lines(s);
+		req(".EE");
+		return;
+	}
+	if(indented)
+		req(".RS");
+	req(".P1");
+	lines(s);
+	req(".P2");
+	if(indented)
+		req(".RE");
 }
 
 static void
@@ -663,24 +682,22 @@ code(Node *n)
 	}
 	for(k = 0; raw[k].lang != nil; k++)
 		if(strcmp(i, raw[k].lang) == 0){
+			/* nroff has only tables: it shows the others' source */
+			i = estrdup(s);
+			if(strcmp(raw[k].lang, "tbl") != 0){
+				req(".ie n \\{\\");
+				example(i);
+				req(".\\}\n.el \\{\\");
+			}
 			req("%s", raw[k].start);
 			put(s);
 			req("%s", raw[k].end);
+			if(strcmp(raw[k].lang, "tbl") != 0)
+				req(".\\}");
+			free(i);
 			return;
 		}
-	if(man){
-		req(".IP\n.EX");
-		lines(s);
-		req(".EE");
-	}else{
-		if(indented)
-			req(".RS");
-		req(".P1");
-		lines(s);
-		req(".P2");
-		if(indented)
-			req(".RE");
-	}
+	example(s);
 }
 
 /*
@@ -889,6 +906,8 @@ table(Node *n)
 	h = unsplit(n);
 	if(h > 0)
 		req(".if t .ne %.2fi", h);
+	if(!man)
+		req(".nr mJ \\n(.j");	/* cells change it */
 	req(".TS");
 	if(!man && !indented)
 		req("center;");
@@ -937,7 +956,7 @@ table(Node *n)
 	intable = 0;
 	put("_\n.TE\n");
 	if(!man)
-		req(".ad b");
+		req(".ad \\n(mJ");
 }
 
 static void
@@ -1141,6 +1160,8 @@ troff(Node *doc, int isman)
 			indented = 0;
 		}
 	}
+	if(!man && doc->child == nil)
+		req(".LP");	/* or ms never prints a title alone */
 	newline();
 	Bwrite(bout, sstr(&out), out.n);
 }

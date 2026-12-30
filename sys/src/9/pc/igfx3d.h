@@ -122,7 +122,7 @@ struct Gmap
 	Gmap	*next;	/* made later */
 };
 
-/* the GPU's copy of a depth buffer */
+/* the GPU's copy of a depth buffer, or of a colour target */
 typedef struct Zcopy Zcopy;
 struct Zcopy
 {
@@ -136,7 +136,9 @@ struct Zcopy
 	Gmap	*m;	/* t's pages in the GTT */
 	Rectangle	r;	/* the Memimage's */
 	int	zero, width;
+	ulong	chan;
 	int	state;
+	int	ncpu;	/* a colour target's: times the CPU wanted it back */
 };
 
 enum {
@@ -151,6 +153,8 @@ struct Hw
 {
 	Gmap	*rt, *tex;	/* its pages, as a target and as a texture */
 	Zcopy	*z;	/* a depth buffer's copy */
+	Zcopy	*c;	/* a colour target's */
+	int	untiled;	/* the CPU wants it too often for a copy */
 	u32int	seq;	/* the last batch that drew on or with the image */
 	u32int	drawn;	/* the last that drew on it */
 	uchar	disc;	/* discards' look at the texels, plus 1; 0 not looked */
@@ -251,7 +255,7 @@ struct Csrc
 	int	how;		/* Gsmooth, Gclampu, Gclampv */
 	int	wrapu, wrapv;
 	int	lod;		/* its levels past the first (Gmip) */
-	int	tiled;		/* a depth buffer, Y major */
+	int	tiled;		/* Y major: a depth buffer, or a colour target's copy */
 };
 
 /* the shader of a program's pixel part (igfxprog.c) */
@@ -292,7 +296,7 @@ struct Call
 {
 	Map	m;
 	ulong	rtga, zga;
-	int	rtpitch, rtw, rth, rtfmt;
+	int	rtpitch, rtw, rth, rtfmt, rttiled;
 	int	sw[4];
 	int	gouraud;
 	int	op;
@@ -304,7 +308,6 @@ struct Call
 	Gmap	*gm[5+Maxsrc];	/* the mappings it uses */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	zonly;	/* depth and stencil alone: no shader and no colour (Drawop D) */
-	int	disjoint;	/* no two fragments on one pixel: every thread (igfxcopy) */
 	int	ns;
 	Csrc	s[Maxsrc];
 	int	yuv;	/* a 'V': s are y, u, v and the table */
@@ -353,8 +356,9 @@ struct Igfx {
 	int	init;	/* 1 ready, -1 off, 0 to start */
 	int	resets;	/* after a batch did not finish, each within Resetgap of the last */
 	int	maxthreads;	/* the pixel shader's on this part */
+	int	tilecolour;	/* colour targets are better tiled */
 	int	maxverts;	/* the vertex shader's */
-	int	disjoint;	/* the call being made is igfxcopy's */
+	int	whole;	/* the call being made draws on all of its rectangle (rectdraw) */
 	uvlong	lastreset;	/* when the last was, in fastticks */
 	VGAscr	*scr;
 	u32int	*mmio;
