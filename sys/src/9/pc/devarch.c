@@ -1046,10 +1046,16 @@ dumpmcregs(void)
 	}
 }
 
+extern int hangnmi(Ureg*);
+
 static void
 nmihandler(Ureg *ureg, void*)
 {
-	int status = inb(0x61) & 0xC0;	/* Parity check, Channel check */
+	int status;
+
+	if(hangnmi(ureg))
+		return;
+	status = inb(0x61) & 0xC0;	/* Parity check, Channel check */
 	status |= inb(0x92) & 0x10;		/* Watchdog timer status */
 	iprint("cpu%d: nmi PC %#p, status %x\n", m->machno, ureg->pc, status);
 }

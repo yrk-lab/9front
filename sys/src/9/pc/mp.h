@@ -140,6 +140,8 @@ extern void ioapicrdtr(Apic*, int, int*, int*);
 extern void ioapicrdtw(Apic*, int, int, int);
 
 extern void lapicclock(Ureg*, void*);
+extern void hangclock(Ureg*);
+extern int hangnmi(Ureg*);
 extern int lapiceoi(int);
 extern void lapicerror(Ureg*, void*);
 extern void lapicicr(uvlong);

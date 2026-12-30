@@ -4,6 +4,7 @@
 #include "dat.h"
 #include "fns.h"
 #include "io.h"
+#include "ureg.h"
 
 #include "mp.h"
 
@@ -227,6 +228,23 @@ Retry:
 	print("cpu%d: lapic clock at %lludMHz\n", m->machno, v);
 }
 
+static int hangmute;	/* and stop the printing too */
+
+/* stop this processor, to try the watch below */
+static long
+hangwrite(Chan*, void *a, long n, vlong)
+{
+	static int never;
+	int sleepy;
+
+	sleepy = (m->cpuidcx & Monitor) && n >= 4 && memcmp(a, "halt", 4) == 0;
+	hangmute = n >= 4 && memcmp(a, "mute", 4) == 0;
+	splhi();
+	for(;;)
+		if(sleepy)
+			mwait(&never);
+}
+
 void
 lapicinit(Apic* apic)
 {
@@ -311,6 +329,8 @@ lapicinit(Apic* apic)
 	lapicw(LapicERROR, VectorPIC+IrqERROR);
 
 	lapictimerinit();
+	if(m->machno == 0)
+		addarchfile("hang", 0220, nil, hangwrite);
 
 	/* Acknowledge any outstanding interrupts. */
 	lapiceoi(0);
@@ -484,6 +504,7 @@ lapicclock(Ureg *u, void*)
 	 * we want to do this within the clock tick.
 	 */
 	mtrrclock();
+	hangclock(u);
 	timerintr(u, 0);
 }
 
@@ -497,4 +518,177 @@ void
 lapicintroff(void)
 {
 	lapicw(LapicTPR, 0xFF);
+}
+
+/*
+ * Test: find a processor that stopped taking its clock interrupt.
+ * A counter of busy cycles, set back at each interrupt, raises an NMI
+ * when it runs out; and each processor looks at the next one's ticks.
+ * The first to find a fault has all of them note where they are, and
+ * prints it.  If printing stops too, for the screen's memory may be
+ * what a processor waits for, another resets the machine after 15 s.
+ */
+enum {
+	Pmc		= 0xC1,
+	Pmcsel		= 0x186,
+	Pmcon		= 0x38F,
+	Pmcovfclr	= 0x390,
+
+	Busycycles	= 0x3C,
+	Selall		= 3<<16,	/* user and kernel */
+	Selint		= 1<<20,
+	Selon		= 1<<22,
+
+	Ncycles		= 0x7FFFFFFF,	/* most that fits; under a second */
+	Nround		= 4,
+	Hangms		= 3000,
+	Nframe		= 12,
+};
+
+typedef struct Hang Hang;
+struct Hang
+{
+	int	on;
+	int	round;		/* times the counter ran out since the last interrupt */
+	int	said;
+	ulong	ticks;		/* the next processor's, when they last moved */
+	ulong	since;		/* our ticks then */
+};
+static Hang hang[MAXMACH];
+static int hanging;
+static int hangtold;		/* the text is on the screen */
+static char hangrec[MAXMACH][PRINTSIZE];
+
+static void
+hangarm(void)
+{
+	wrmsr(Pmc, -(vlong)Ncycles);
+	lapicw(LapicPCINT, ApicNMI);
+}
+
+static int
+hangcounter(void)
+{
+	ulong r[4];
+
+	cpuid(0, 0, r);
+	if(r[0] < 0xA)
+		return 0;
+	cpuid(0xA, 0, r);
+	return (r[0] & 0xFF) >= 2 && ((r[0]>>8) & 0xFF) > 0;
+}
+
+static void
+hangsay(Ureg *u)
+{
+	extern ulong etext;
+	uintptr *p, *e;
+	char *b, *be;
+	int n;
+
+	hang[m->machno].said = 1;
+	b = hangrec[m->machno];
+	be = b + PRINTSIZE;
+	b = seprint(b, be, "cpu%d: %s %lud pc %.8lux ticks %lud rounds %d:", m->machno,
+		up? up->text: "idle", up? up->pid: 0, (ulong)u->pc, m->ticks, hang[m->machno].round);
+	p = (uintptr*)(u->sp & ~(sizeof(*p)-1));
+	if(up && u->sp < (uintptr)up && u->sp > (uintptr)up - KSTACK)
+		e = (uintptr*)up;
+	else if(u->sp > (uintptr)m && u->sp < (uintptr)m + MACHSIZE)
+		e = (uintptr*)((uintptr)m + MACHSIZE);
+	else
+		e = p;
+	for(n = 0; p < e && n < Nframe; p++)
+		if(*p > KTZERO && *p < (uintptr)&etext){
+			b = seprint(b, be, " %.8lux", (ulong)*p);
+			n++;
+		}
+	USED(b);
+}
+
+static void
+hangreport(Ureg *u, int n, char *what)
+{
+	Proc *p;
+	int i;
+
+	hanging = 1;
+	hangsay(u);
+	lapicicr(LapicALLEXC|ApicEDGE|LapicASSERT|ApicNMI);
+	for(i = 0; i < 300; i++)
+		microdelay(1000);
+	while(hangmute)
+		;
+	consdump = 1;
+	p = MACHP(n)->proc;
+	iprint("cpu%d %s, last in %s pc %#p\n", n, what,
+		p != nil? p->text: "idle", p != nil? p->pc: 0);
+	for(i = 0; i < conf.nmach; i++)
+		iprint("%s\n", hang[i].said? hangrec[i]: "no answer");
+	hangtold = 1;
+}
+
+static void
+hangreset(void)
+{
+	outb(0xcf9, 0x02);
+	outb(0xcf9, 0x06);
+}
+
+void
+hangclock(Ureg *u)
+{
+	Hang *h;
+	Mach *next;
+
+	h = &hang[m->machno];
+	h->round = 0;
+	if(h->on == 0){
+		h->on = -1;
+		if(hangcounter()){
+			wrmsr(Pmcsel, Busycycles|Selall|Selint|Selon);
+			wrmsr(Pmcon, 1);
+			h->on = 1;
+		}
+		print("cpu%d: hang watch%s\n", m->machno, h->on > 0? "": ", no counter");
+	}
+	if(h->on > 0)
+		hangarm();
+	if(conf.nmach < 2 || active.exiting)
+		return;
+	if(hanging){
+		if(h->since != 0 && !hangtold && TK2MS(m->ticks - h->since) > 15000 + Hangms)
+			hangreset();
+		return;
+	}
+	next = MACHP((m->machno+1) % conf.nmach);
+	if(active.machs[next->machno] == 0 || next->ticks != h->ticks){
+		h->ticks = next->ticks;
+		h->since = m->ticks;
+	}else if(TK2MS(m->ticks - h->since) > Hangms){
+		hangreport(u, next->machno, "takes no clock interrupts");
+	}
+}
+
+/* called for each NMI; 1 if it was ours */
+int
+hangnmi(Ureg *u)
+{
+	Hang *h;
+
+	h = &hang[m->machno];
+	if(hanging){
+		if(!h->said)
+			hangsay(u);
+		return 1;
+	}
+	if(h->on <= 0)
+		return 0;
+	wrmsr(Pmcovfclr, 1);
+	if(++h->round < Nround){
+		hangarm();
+		return 1;
+	}
+	hangreport(u, m->machno, "is stuck");
+	return 1;
 }
