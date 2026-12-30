@@ -14,7 +14,7 @@ enum
 };
 
 #define TYPE(c) 	(int)( (c)->qid.path & 0x7 )
-#define SEG(c)	 	( ((c)->qid.path >> 3) & 0x3f )
+#define SEG(c)	 	( (c)->qid.path >> 3 )
 #define PATH(s, t) 	( ((s)<<3) | (t) )
 
 typedef struct Globalseg Globalseg;
