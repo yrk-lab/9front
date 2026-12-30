@@ -1482,7 +1482,7 @@ pace(void)
 	}
 	if(work > 0)
 		return time/work;
-	return 1.5/speed();
+	return 1.7/speed();
 }
 
 void
