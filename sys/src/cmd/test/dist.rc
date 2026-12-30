@@ -166,6 +166,39 @@ expect 'build a library' '' dist/build hdr
 expect 'its header, in the system''s directory' /sys/include/hdr/c++.h walk -f /sys/include/hdr
 expect 'its library' /$objtype/lib/hdr/lib.a walk -f /$objtype/lib/hdr
 
+# a tar file on a branch of a repository; the branch starts anew each time
+fn gitrelease {
+	rm -rf $t/repo && mkdir -p $t/repo $t/boxed/sys/lib/boxed
+	echo $1 >$t/boxed/sys/lib/boxed/version
+	release boxed $1
+	@{
+		cd $t/repo && git/init -b files && cp $t/boxed-$1.tgz box.tgz &&
+			git/add box.tgz && git/commit -m $1 box.tgz
+	} >[2=1] >/dev/null || exit gitrelease
+	commit=`{cd $t/repo && git/query HEAD}
+	{
+		echo tgz box.tgz
+		echo git git://127.0.0.1:9418/repo $commit files
+		echo release $1
+		echo about test
+	} >$index/boxed/source
+	cp $index/boxed/source $t/boxed$1
+}
+aux/listen1 -t 'tcp!127.0.0.1!9418' /bin/git/serve -r $t >[2]/dev/null &
+listener=$apid
+sleep 1
+version=/n/soft/sys/lib/boxed/version
+gitrelease 1
+expect 'a file in a repository' '' dist/pull boxed
+expect 'its files' 1 cat $version
+gitrelease 2
+expect 'a branch that starts anew' '' dist/pull boxed
+expect 'new files' 2 cat $version
+cp $t/boxed1 $index/boxed/source
+expect 'a commit that is gone' 'dist/pull: boxed: no commit '^`{awk '$1=="git" {print $3}' $t/boxed1}^' in git://127.0.0.1:9418/repo' dist/pull boxed
+expect 'remove it' '' dist/rm boxed
+echo kill >/proc/$listener/note
+
 mkdir -p $index/blank
 echo release 1 >$index/blank/source
 expect 'says nothing about itself' 'blank 1' dist/ls blank

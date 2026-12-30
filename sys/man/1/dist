@@ -110,8 +110,18 @@ Each line is a keyword and its values.
 .BI tgz " address hash"
 a compressed tar file, at a URL or a path, and its SHA-256
 .TP
-.BI git " address commit"
-a git repository and a full commit hash
+.BI git " address commit \fR[\fIbranch\fR]
+a git repository and a full commit hash.
+With
+.I branch
+only that branch is fetched
+.TP
+.BI tgz " file"
+beside
+.BR git :
+a compressed tar file in the repository, whose files are taken instead of the
+repository's.
+A private repository can give a ready made program so
 .TP
 .BI build " dir"
 source to be built, by the mkfile in
