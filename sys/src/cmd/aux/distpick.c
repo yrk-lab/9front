@@ -460,8 +460,8 @@ between(int from, int to, double part)
 }
 
 /*
- * The background goes from the theme's at the top towards another of its
- * colours at the bottom, slowest at both ends.  It is a column of the
+ * The background goes from the theme's at the top part of the way to another
+ * of its colours at the bottom, slowest at both ends.  It is a column of the
  * window's height, repeated, with the screen's coordinates.
  */
 void
@@ -481,10 +481,10 @@ makeback(void)
 	if(backdrop == nil || scrollback == nil)
 		sysfatal("allocimage: %r");
 	themergb(DBack, top);
-	most = 1;
+	most = 0.67;
 	themergb(DOutline, low);
 	if(isdark()){
-		most = 0.85;
+		most = 0.57;
 		themergb(DSelect, low);
 	}
 	for(y = 0; y < h; y++){
