@@ -11,6 +11,8 @@
  * may move blocks freely. The depth buffer is the exception: the
  * GPU draws depth only Y-tiled, so it keeps a tiled copy, and
  * memsync brings memdraw's copy up to date when memdraw touches it.
+ * On Gen6 so are colour targets that depth or a program is drawn
+ * with (tiletarget).
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -339,6 +341,16 @@ zof(Memdata *md)
 
 	h = md->hw;
 	return h != nil ? h->z : nil;
+}
+
+/* its tiled copy's, if a colour target */
+static Zcopy*
+cof(Memdata *md)
+{
+	Hw *h;
+
+	h = md->hw;
+	return h != nil ? h->c : nil;
 }
 
 /*
@@ -743,6 +755,8 @@ discards(Memimage *src, Vertex *v, int n, int plain, ulong srgba)
 	 * often (Warzone 2100's take a whole CPU): the answer is kept
 	 * with the image until it is drawn on (igfxsync, or by the GPU).
 	 */
+	if(cof(src->data) != nil)
+		memsync(src, src->r, Mread);
 	h = ishwimage(src) ? nil : gethw(src->data);
 	if(h != nil && h->disc != 0 && eqrect(h->discr, src->r))
 		k = h->disc - 1;
@@ -900,6 +914,102 @@ getz(Memimage *zb)
 	return z;
 }
 
+/*
+ * A colour target that depth or a program is drawn with gets a tiled
+ * copy as well: Gen6 may draw on that with every pixel shader thread
+ * (mkbatch), on a linear one with 8. The copy is what the GPU draws
+ * on and reads; copytiled brings one side up to date from the other
+ * on the GPU, so that no wait is needed until the CPU touches it.
+ */
+enum {
+	Maxcpu	= 8,	/* a copy the CPU wanted back so often goes */
+};
+
+static int	copytiled(Memdata*, Zcopy*, int);
+static void	todraw(Memimage*);
+
+static int
+sameview(Zcopy *z, Memimage *i)
+{
+	return eqrect(z->r, i->r) && z->zero == i->zero && z->width == i->width && z->chan == i->chan;
+}
+
+/* i's own pixels are what the GPU is to use: bring them up to date */
+static void
+untile(Memimage *i)
+{
+	Zcopy *z;
+
+	z = cof(i->data);
+	if(z != nil && z->state == Zgpu)
+		copytiled(i->data, z, 1);
+}
+
+/* the CPU is to touch them, and write them or all of them */
+static void
+cpucolour(Memdata *md, Rectangle r, int mode)
+{
+	Zcopy *z;
+	Hw *h;
+
+	h = md->hw;
+	z = h->c;
+	if(z->state == Zgpu && !(mode == Mover && rectinrect(z->r, r))){
+		copytiled(md, z, 1);
+		z->ncpu++;
+	}
+	if(mode != Mread)
+		z->state = Zcpu;
+	if(z->ncpu > Maxcpu){
+		gunmap(&z->m);
+		free(z->t);
+		free(z);
+		h->c = nil;
+		h->untiled = 1;
+	}
+}
+
+/*
+ * The copy to draw on, made if i should have one and brought up to
+ * date unless all of it is drawn over; nil to draw on i.
+ */
+static Zcopy*
+tiletarget(Memimage *i, int make, int all)
+{
+	Zcopy *z;
+	Hw *h;
+
+	if(!ig.tilecolour || (h = gethw(i->data)) == nil)
+		return nil;
+	z = h->c;
+	if(z == nil){
+		if(!make || h->untiled || ishwimage(i) || i->data == ig.scr->gscreendata
+		|| i->chan != XRGB32 && i->chan != ARGB32 || i->flags & (Fbuf|Frepl)
+		|| Dx(i->r)*Dy(i->r) < Mindraw || Dx(i->r) > Maxrt || Dy(i->r) > Maxrt)
+			return nil;
+		if((z = mallocz(sizeof *z, 1)) == nil)
+			return nil;
+		z->bpp = 4;
+		z->chan = i->chan;
+		z->r = i->r;
+		z->zero = i->zero;
+		z->width = i->width;
+		z->pitch = (Dx(i->r)*4 + 127) & ~127;
+		z->size = z->pitch*((Dy(i->r) + 31) & ~31);
+		if((z->t = mallocalign(z->size, BY2PG, 0, 0)) == nil){
+			free(z);
+			return nil;
+		}
+		z->state = Zcpu;
+		h->c = z;
+	}
+	if(!sameview(z, i) || z->state == Zcpu && !make)
+		return nil;
+	if(z->state == Zcpu && !all && !copytiled(i->data, z, 0))
+		return nil;
+	return z;
+}
+
 static int	seqdone(ulong);
 static void	drophw(Memdata*);
 
@@ -919,6 +1029,8 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	}
 	if(ishwimage(i))
 		igfxbltwait();	/* the blits, on the screen */
+	if(mode != Mwait && cof(i->data) != nil)
+		cpucolour(i->data, r, mode);
 	if(mode == Mread)
 		hwdrawn(i->data->hw);
 	else
@@ -957,12 +1069,21 @@ seqdone(ulong s)
 	return ig.init <= 0 || (int)(((u32int*)gpage(Hws))[Seqno] - (u32int)s) >= 0;
 }
 
+static void
+dropcopy(Zcopy *z)
+{
+	if(z == nil)
+		return;
+	gdrop(&z->m);
+	free(z->t);
+	free(z);
+}
+
 /* the GPU is done with md, and md is about to go */
 static void
 drophw(Memdata *md)
 {
 	Hw *h;
-	Zcopy *z;
 
 	h = md->hw;
 	md->hw = nil;
@@ -970,12 +1091,8 @@ drophw(Memdata *md)
 		return;
 	gdrop(&h->rt);
 	gdrop(&h->tex);
-	z = h->z;
-	if(z != nil){
-		gdrop(&z->m);
-		free(z->t);
-		free(z);
-	}
+	dropcopy(h->z);
+	dropcopy(h->c);
 	free(h);
 }
 
@@ -1012,7 +1129,7 @@ enum {
 	Mincopy	= 256*256,	/* pixels: below, the CPU's copy is as fast */
 };
 
-/* par's rectangle as two 1:1 triangles; they share no pixel */
+/* par's rectangle as two 1:1 triangles, which leave out no pixel */
 static int
 rectdraw(Memdrawparam *par, int op)
 {
@@ -1040,9 +1157,9 @@ rectdraw(Memdrawparam *par, int op)
 	t.n = 6;
 	t.op = op;
 	t.r = par->r;
-	ig.disjoint = 1;
+	ig.whole = 1;
 	r = igfxtri(&t, par->r, ZP);
-	ig.disjoint = 0;
+	ig.whole = 0;
 	return r;
 }
 
@@ -1053,15 +1170,14 @@ gpudrew(Memimage *i)
 	Hw *h;
 
 	h = i->data->hw;
-	return h != nil && h->rt != nil;
+	return h != nil && (h->rt != nil || h->c != nil);
 }
 
 /*
  * gpudraw: a copy from or to an image the GPU drew on (a finished
  * frame, at swap), or one colour over such an image, sampled at the
  * nearest texel, which is exact. It is queued after the batches that
- * drew the frame, with no wait. The call takes every pixel shader
- * thread (Call.disjoint); 0 leaves it to the CPU.
+ * drew the frame, with no wait; 0 leaves it to the CPU.
  */
 static int
 igfxcopy(Memdrawparam *par)
@@ -1857,6 +1973,123 @@ dqmemdraw(int n)
 	dq.replay = 0;
 }
 
+/* the GPU is to draw on i itself, not on a copy */
+static void
+todraw(Memimage *i)
+{
+	Zcopy *z;
+
+	z = cof(i->data);
+	if(z != nil){
+		untile(i);
+		z->state = Zcpu;
+	}
+}
+
+/* the CPU's way to do copytiled's down, with the engine off */
+static void
+readtiled(Memimage *i, Zcopy *z)
+{
+	int x, y;
+	u32int *p;
+
+	for(y = 0; y < Dy(z->r); y++){
+		p = (u32int*)byteaddr(i, Pt(z->r.min.x, z->r.min.y+y));
+		for(x = 0; x < Dx(z->r); x++)
+			p[x] = *(u32int*)(z->t + ztile(z, x, y));
+	}
+}
+
+/*
+ * Copy md's pixels to its tiled copy z, or, down, z to them, as one
+ * batch of two triangles; as igfxcopy, but of one image. 0 if it
+ * can't: only down, never.
+ */
+static int
+copytiled(Memdata *md, Zcopy *z, int down)
+{
+	static Call c;
+	Memimage i;
+	Csrc *s;
+	Hw *h;
+	Gmap **m;
+	float *g;
+	ulong tiled, linear;
+	int j, k, w, y, n;
+
+	h = md->hw;
+	memset(&i, 0, sizeof i);
+	i.data = md;
+	i.r = z->r;
+	i.zero = z->zero;
+	i.width = z->width;
+	i.depth = 32;
+	w = Dx(z->r);
+	y = Dy(z->r);
+	n = z->width*sizeof(ulong);
+	m = down ? &h->rt : &h->tex;
+	if(ig.init <= 0
+	|| (tiled = gaddr(&z->m, z->t, z->size)) == ~0
+	|| (linear = gaddr(m, byteaddr(&i, i.r.min), (ulong)(y-1)*n + w*4)) == ~0
+	|| slotfree() < 0 || ig.init <= 0){
+		if(!down)
+			return 0;
+		hwwait(h);
+		readtiled(&i, z);
+		z->state = Zsame;
+		return 1;
+	}
+	memset(&c, 0, sizeof c);
+	c.op = S;
+	c.m.tex = 1;
+	c.m.flat = 1;
+	c.m.t[0].nearest = 1;
+	c.m.t[0].tw = w;
+	c.m.t[0].th = y;
+	c.rtw = w;
+	c.rth = y;
+	c.dr = Rect(0, 0, w, y);
+	c.rtfmt = B8G8R8A8;
+	c.rttiled = !down;
+	c.rtga = down ? linear : tiled;
+	c.rtpitch = down ? n : z->pitch;
+	c.gm[0] = z->m;
+	c.gm[1] = *m;
+	c.ns = 1;
+	s = &c.s[0];
+	s->fmt = texfmt(ARGB32, c.sw);
+	s->w = w;
+	s->h = y;
+	s->ga = down ? tiled : linear;
+	s->pitch = down ? z->pitch : n;
+	s->tiled = down;
+	ig.gen->setstate(&c);
+	g = gpage(Vbuf);
+	for(j = 0; j < 6; j++){
+		k = "\0\1\2\2\1\3"[j];
+		*g++ = (k & 1)*w;
+		*g++ = (k>>1)*y;
+		*g++ = 0;
+		*g++ = 1;
+		*g++ = 1;		/* c: white */
+		*g++ = 1;
+		*g++ = 1;
+		*g++ = 1;
+		*g++ = k & 1;
+		*g++ = k>>1;
+		*g++ = 0;
+		*g++ = 1;
+	}
+	drawbatch(&c, 6);
+	gstamp(c.gm[0]);
+	gstamp(c.gm[1]);
+	h->seq = ig.seq;
+	if(down)
+		h->drawn = ig.seq;
+	z->state = Zsame;
+	return 1;
+}
+
 /*
  * The queued draws, as one batch: two triangles each, textured with
  * the mask, whose value the shader multiplies the colour by (sw takes
@@ -1899,7 +2132,7 @@ dqflush(void)
 	c.dr = rectsubpt(dq.bbox, c.m.o);
 	if(!rectclip(&c.dr, Rect(0, 0, c.rtw, c.rth)))
 		return;
-	c.disjoint = n == 1;
+	todraw(dst);
 	if(ig.init <= 0 || (hd = gethw(dst->data)) == nil || (hm = gethw(mask->data)) == nil
 	|| (c.rtga = gaddr(&hd->rt, byteaddr(dst, dst->r.min),
 		(ulong)(c.rth-1)*c.rtpitch + c.rtw*4)) == ~0
@@ -2121,7 +2354,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	Memmips *mip[Maxsrc];
 	Memprog *code;
 	Memprogtris *vt;
-	Zcopy *z, *sz;
+	Zcopy *z, *sz, *tt, *ts[Maxsrc];	/* the tiled copies: dst's, the sources' */
 	Hw *hd, *hs[Maxsrc], *hv, *hi;
 	float *g;
 	ulong ga;
@@ -2172,18 +2405,32 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			return gpuleft("src");
 	if(!rectclip(&r, p->r))
 		return 1;
+
+	/* the copies first: they are batches of their own */
+	for(i = 0; i < nim; i++){
+		ts[i] = nil;
+		tex[i] = mip[i] != nil ? mip[i]->i : im[i];
+		if((ts[i] = cof(tex[i]->data)) == nil)
+			continue;
+		if(ts[i]->state == Zcpu || mip[i] != nil || !sameview(ts[i], tex[i])){
+			untile(tex[i]);
+			ts[i] = nil;
+		}
+	}
+	tt = nil;
+	if(zb == nil || eqpt(subpt(zb->r.min, zoff), dst->r.min))
+		tt = tiletarget(dst, zb != nil || code != nil, p->op == S && ig.whole && eqrect(r, dst->r));
+	if(tt == nil)
+		todraw(dst);
+
 	memset(&c, 0, sizeof c);
-	c.disjoint = ig.disjoint;
 	c.op = p->op;
 	c.mode = p->mode;
 	c.prog = prog;
 	c.ns = nim;
 	for(i = 0; i < nim; i++){
-		tex[i] = im[i];
-		if(mip[i] != nil){
-			tex[i] = mip[i]->i;
+		if(mip[i] != nil)
 			c.s[i].lod = mip[i]->n;
-		}
 		c.s[i].how = i > 0 ? p->more[i-1].how : p->mode & (Gsmooth|Gclampu|Gclampv);
 	}
 
@@ -2319,13 +2566,17 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	/* the pages: the target's rows, the texture's, the depth copy */
 	if((hd = gethw(dst->data)) == nil)
 		return 0;
-	ga = gaddr(&hd->rt, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*(dst->depth/8));
+	if(tt != nil)
+		ga = gaddr(&tt->m, tt->t, tt->size);
+	else
+		ga = gaddr(&hd->rt, byteaddr(dst, c.m.o), (ulong)(c.rth-1)*dst->width*sizeof(ulong) + c.rtw*(dst->depth/8));
 	if(ga == ~0)
 		return 0;
-	c.gm[0] = hd->rt;
+	c.gm[0] = tt != nil ? tt->m : hd->rt;
 	c.rtga = ga;
 	c.rtfmt = dst->chan == ABGR64 ? R16G16B16A16F : B8G8R8A8;
-	c.rtpitch = dst->width*sizeof(ulong);
+	c.rtpitch = tt != nil ? tt->pitch : dst->width*sizeof(ulong);
+	c.rttiled = tt != nil;
 	for(i = 0; i < c.ns; i++){
 		if((hs[i] = gethw(tex[i]->data)) == nil)
 			return 0;
@@ -2336,6 +2587,14 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 				return 0;
 			c.gm[2+i] = sz->m;
 			c.s[i].pitch = sz->pitch;
+			continue;
+		}
+		if(ts[i] != nil){
+			if((c.s[i].ga = gaddr(&ts[i]->m, ts[i]->t, ts[i]->size)) == ~0)
+				return 0;
+			c.gm[2+i] = ts[i]->m;
+			c.s[i].pitch = ts[i]->pitch;
+			c.s[i].tiled = 1;
 			continue;
 		}
 		ga = gaddr(&hs[i]->tex, byteaddr(tex[i], tex[i]->r.min),
@@ -2418,6 +2677,8 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(i > 0){
 		hd->seq = hd->drawn = ig.seq;
 		hd->disc = 0;
+		if(tt != nil)
+			tt->state = Zgpu;
 		for(k = 0; k < c.ns; k++)
 			hs[k]->seq = ig.seq;
 		if(hv != nil)
@@ -2477,7 +2738,6 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 		return gpuleft("dst");
 	memset(&c, 0, sizeof c);
 	c.yuv = 1;
-	c.disjoint = 1;
 	c.opaque = 1;
 	c.op = S;
 	c.m.o = dst->r.min;
@@ -2486,6 +2746,7 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	if(c.rtw > Maxrt || c.rth > Maxrt)
 		return gpuleft("size");
 	c.dr = rectsubpt(r, c.m.o);
+	todraw(dst);
 	if((hd = gethw(dst->data)) == nil)
 		return 0;
 	c.rtfmt = B8G8R8A8;

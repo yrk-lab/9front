@@ -74,6 +74,7 @@ wake(void)
 		ig.maxverts = 60;
 		break;
 	}
+	ig.tilecolour = 1;
 	ig.gtt = (u32int*)((uchar*)ig.mmio + p->mem[0].size/2);
 	ig.ngtt = p->mem[0].size/2/4;
 	if((ig.mmio[Fwack] & 1) == 0){
@@ -321,7 +322,9 @@ setstate(Call *c)
 		s[0] = 1<<29 | c->rtfmt<<18;	/* SURFTYPE_2D */
 		s[1] = c->rtga;
 		s[2] = (c->rth-1)<<19 | (c->rtw-1)<<6;
-		s[3] = (c->rtpitch-1)<<3;	/* linear */
+		s[3] = (c->rtpitch-1)<<3;
+		if(c->rttiled)
+			s[3] |= 1<<1 | 1<<0;	/* tiled, Y major */
 	}
 	s = gpage(State + Sbind);
 	s[0] = Ssurf;			/* entry 0: the target */
