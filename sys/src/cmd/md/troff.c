@@ -1160,6 +1160,8 @@ troff(Node *doc, int isman)
 			indented = 0;
 		}
 	}
+	if(!man && doc->child == nil)
+		req(".LP");	/* or ms never prints a title alone */
 	newline();
 	Bwrite(bout, sstr(&out), out.n);
 }

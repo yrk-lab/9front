@@ -209,6 +209,8 @@ case English short extended alef limbo [Aa]scii assembler c latin rc sh \
 	}
 case HTML
 	uhtml <$temp | html2ms | tbl | troff -ms | $proc/generic
+case Markdown
+	md <$temp | grap | pic | tbl | eqn | troff -ms | $proc/generic
 case *
 	echo $type(2) file is improper for $LPDEST >[1=2]
 }

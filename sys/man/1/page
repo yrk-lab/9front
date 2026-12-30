@@ -31,6 +31,13 @@ device independent output
 file.
 .I Troff
 output is simply converted to PostScript in order to be viewed.
+Markdown, if
+.IR file (1)
+recognizes it, is formatted by
+.IR md (1)
+and
+.IR troff ,
+and HTML in a similar way.
 It can also be used to view any number of
 graphics files
 (such as a 
@@ -187,7 +194,9 @@ man -t page | page -w
 Preview this manual in a new window.
 .SH "SEE ALSO
 .IR gs (1),
+.IR file (1),
 .IR jpg (1),
+.IR md (1),
 .IR troff (1)
 .SH SOURCE
 .B /sys/src/cmd/page.c

@@ -715,6 +715,7 @@ popenfile(Page *p)
 	"application/postscript",	popengs,	nil,
 	"application/troff",		popengs,	"lp -dstdout",
 	"text/plain",			popengs,	"lp -dstdout",
+	"text/markdown",		popengs,	"md | grap | pic | tbl | eqn | troff -ms | lp -dstdout",
 	"text/html",			popengs,	"uhtml | html2ms | tbl | troff -ms | lp -dstdout",
 	"application/dvi",		popengs,	"dvips -Pps -r0 -q1 /fd/0",
 	"application/doc",		popengs,	"doc2ps",
