@@ -193,9 +193,9 @@ inst(u32int *k, int op, int esize, int qtr, Op d, Op s0, Op s1)
  * reply length; 19 header present; and the function's own below 19.
  */
 static u32int*
-send(u32int *k, int esize, int sfid, int dreg, int dfile, int msg, u32int desc)
+send(u32int *k, int op, int esize, int sfid, int dreg, int dfile, int msg, u32int desc)
 {
-	k[0] = Ofsend | esize<<21 | sfid<<24;
+	k[0] = op | esize<<21 | sfid<<24;
 	k[1] = dfile | Tuw<<2 | Fmrf<<5 | Td<<7 | Fimm<<10 | Td<<12 | dreg<<21 | 1<<29;
 	k[2] = msg<<5;
 	k[3] = desc;
@@ -212,7 +212,7 @@ send(u32int *k, int esize, int sfid, int dreg, int dfile, int msg, u32int desc)
 static u32int*
 sample(u32int *k, int esize, int lod, int s, int t, int d)
 {
-	return send(k, esize, Sfsampler, d, Fgrf, 2, ((lod ? 5 : 2)<<25 | 4<<20)<<esize-3
+	return send(k, Ofsend, esize, Sfsampler, d, Fgrf, 2, ((lod ? 5 : 2)<<25 | 4<<20)<<esize-3
 		| esize-2<<16 | (lod ? 2 : 0)<<12 | s<<8 | t);
 }
 
@@ -221,12 +221,14 @@ sample(u32int *k, int esize, int lod, int s, int t, int d)
  * the last (bit 12), of one source, SIMD16 (10:8 0) or SIMD8 (4),
  * mlen 8 or 4 and what depth and a header (bit 19) take, no reply, end
  * of thread. The header, of a program that has kil, says which pixels. Its dst is the null
- * register's encoding as tested (ARF 0x20).
+ * register's encoding as tested (ARF 0x20). The sendc waits for the
+ * threads before on the same pixels, which keeps overlapping triangles
+ * in order.
  */
 static u32int*
 rtwrite(u32int *k, int esize, int mlen, int kil)
 {
-	return send(k, esize, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | kil<<19 | 12<<13 | 1<<12
+	return send(k, Ofsendc, esize, Sfrender, 0x20, Farf, 2, 1<<31 | mlen<<25 | 0<<20 | kil<<19 | 12<<13 | 1<<12
 		| (esize == 3 ? 4 : 0)<<8);
 }
 
@@ -239,7 +241,7 @@ static u32int*
 pull(u32int *k, int d, int a)
 {
 	k = argno(threadhead(k, 1), 2, a);
-	return send(k, 3, Sfdata, d, Fgrf, 1, 2<<25 | 1<<20 | 1<<19 | 2<<13 | Bargs);
+	return send(k, Ofsend, 3, Sfdata, d, Fgrf, 1, 2<<25 | 1<<20 | 1<<19 | 2<<13 | Bargs);
 }
 
 /*
@@ -250,7 +252,7 @@ static u32int*
 vwrite(u32int *k, int n)
 {
 	k = threadhead(k, 0);
-	return send(k, 3, Sfurb, 0x20, Farf, 0, 1<<31 | n<<25 | 1<<19 | 1<<15 | 1<<14 | 1<<10);
+	return send(k, Ofsend, 3, Sfurb, 0x20, Farf, 0, 1<<31 | n<<25 | 1<<19 | 1<<15 | 1<<14 | 1<<10);
 }
 
 /* RENDER_SURFACE_STATE of a texture */
@@ -543,15 +545,7 @@ mkbatch(Call *c, int n)
 	b[i++] = 0;			/* no scratch */
 	b[i++] = 1<<31			/* statistics */
 		| setup<<16;		/* constants and setup data from */
-	/*
-	 * Threads: from about 24, overlapping triangles a few apart in
-	 * a batch lose colour writes now and then (a later one's write
-	 * lost or landing before an earlier one's) on this linear
-	 * target; a Y-tiled target loses none at 40 or 80. Frames are
-	 * as fast at 8. A call none of whose fragments share a pixel
-	 * (igfxcopy's) has nothing to order and takes every thread.
-	 */
-	b[i++] = ((c->disjoint ? ig.maxthreads : 8)-1)<<25	/* threads */
+	b[i++] = (ig.maxthreads-1)<<25	/* threads */
 		| (c->zdiscard || kn != nil && kn->kil)<<21	/* the shader computes depth */
 		| (c->zdiscard || kn != nil && kn->kil)<<20	/* from the source depth */
 		| !c->zonly<<19		/* dispatch enable; depth alone needs no shader, as Mesa */
