@@ -1054,7 +1054,7 @@ procansw(Query *qp, Dest *p, DNSmsg *mp)
 	Query nq;
 	DN *ndp;
 	RR *tp, *soarr;
-	int rv, rcode;
+	int rv, rcode, forw;
 
 	mp->responder = p;
 	if(mp->an == nil)
@@ -1146,11 +1146,14 @@ procansw(Query *qp, Dest *p, DNSmsg *mp)
 
 	/*
 	 *  Any reply from an authoritative server
+	 *  or a recursive one we forward to
 	 *  that does not provide more nameservers,
 	 *  or a positive reply terminates the search.
 	 *  A negative response now also terminates the search.
 	 */
-	if(mp->an || (mp->flags & Fauth) && mp->ns == nil){
+	forw = rcode == Rok && (mp->flags & Fcanrec) != 0
+		&& strncmp(qp->nsrp->owner->name, "local#", 6) == 0;
+	if(mp->an || ((mp->flags & Fauth) || forw) && mp->ns == nil){
 		if(mp->an == nil && rcode == Rname)
 			qp->dp->respcode = Rname;
 		else
