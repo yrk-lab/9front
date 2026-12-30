@@ -28,6 +28,7 @@ enum
 	Ncolour	= 8,
 	Scrollwid	= 12,
 	Detaillines	= 14,
+	Nneed	= 8,		/* programs that one needs to be built */
 	Npicture	= 4,		/* of one program, its video included */
 	Overscale	= 3,		/* of the icon behind itself, against the box */
 	Dblms	= 500,		/* between the clicks of a double click */
@@ -50,6 +51,7 @@ struct Prog
 	char	*home;		/* its home page */
 	char	*video;		/* a film of it, a URL or a file */
 	char	*bugs;		/* where to report them, a page or a mail address */
+	char	*needs;		/* names of the programs a build needs */
 	double	size;		/* bytes to fetch, or 0 if not known */
 	double	work;		/* of a build, in billions of cycles, or 0 */
 	int	build;		/* source only */
@@ -301,6 +303,7 @@ addprog(char *name)
 	p->home = estrdup("");
 	p->video = estrdup("");
 	p->bugs = estrdup("");
+	p->needs = estrdup("");
 	p->here = estrdup("");
 	p->state = estrdup("");
 	p->said = estrdup("");
@@ -387,6 +390,8 @@ readsource(Prog *p, char *dir)
 				setstr(&p->video, f[1]);
 			else if(strcmp(f[0], "bugs") == 0)
 				setstr(&p->bugs, f[1]);
+			else if(strcmp(f[0], "needs") == 0)
+				setstr(&p->needs, f[1]);
 			else if(strcmp(f[0], "size") == 0)
 				p->size = atof(f[1]);
 			else if(strcmp(f[0], "work") == 0)
@@ -611,6 +616,26 @@ int
 available(Prog *p)
 {
 	return installed(p) || p->inbin;
+}
+
+/* the programs to install before p can be built, at most n */
+int
+lacking(Prog *p, Prog **need, int n)
+{
+	char *names, *f[Nneed];
+	Prog *q;
+	int i, nf, nneed;
+
+	names = estrdup(p->needs);
+	nf = tokenize(names, f, nelem(f));
+	nneed = 0;
+	for(i = 0; i < nf && nneed < n; i++){
+		q = findprog(f[i]);
+		if(q != nil && !installed(q))
+			need[nneed++] = q;
+	}
+	free(names);
+	return nneed;
 }
 
 int
@@ -1127,6 +1152,9 @@ can(Prog *p, int verb)
 void
 act(Prog *p, int verb)
 {
+	Prog *need[Nneed];
+	int i, n;
+
 	switch(verb){
 	case Run:
 		runprog(p);
@@ -1141,6 +1169,14 @@ act(Prog *p, int verb)
 		plumb(nil, p->bugs, strlen(p->bugs));
 		break;
 	default:
+		if(verb == Build){
+			n = lacking(p, need, nelem(need));
+			for(i = 0; i < n; i++)
+				if(can(need[i], Pull))
+					ask(need[i], Pull);
+				else if(can(need[i], Build))
+					ask(need[i], Build);
+		}
 		ask(p, verb);
 	}
 }
@@ -1450,6 +1486,15 @@ pace(void)
 }
 
 void
+howmuch(Fmt *f, double bytes)
+{
+	if(bytes < 1e6)
+		fmtprint(f, "%.0f KB", bytes/1e3);
+	else
+		fmtprint(f, "%.0f MB", bytes/1e6);
+}
+
+void
 howlong(Fmt *f, double sec)
 {
 	int min;
@@ -1477,7 +1522,8 @@ showfacts(Prog *p, int y)
 	Fmt f;
 	Point pt;
 	char all[1024], *best, *cmds, *values;
-	int n, x, maxy, fetch, build;
+	int i, n, x, maxy, fetch, build, needs;
+	Prog *need[Nneed];
 
 	x = detailx() + stringwidth(font, "commands") + 4*pad;
 	best = commands(p, all, sizeof all);
@@ -1487,7 +1533,8 @@ showfacts(Prog *p, int y)
 	free(best);
 	fetch = p->size > 0 && (!installed(p) || newer(p));
 	build = p->build && p->work > 0 && (!installed(p) || newer(p));
-	n = 3 + fetch + build;
+	needs = p->build && p->needs[0] != 0 && (!installed(p) || newer(p));
+	n = 3 + fetch + build + needs;
 	if(p->from[0] != 0)
 		n++;
 	if(cmds != nil)
@@ -1513,10 +1560,17 @@ showfacts(Prog *p, int y)
 	}
 	if(fetch){
 		fact(&f, "download", &pt);
-		if(p->size < 1e6)
-			fmtprint(&f, "%.0f KB", p->size/1e3);
-		else
-			fmtprint(&f, "%.0f MB", p->size/1e6);
+		howmuch(&f, p->size);
+	}
+	if(needs){
+		fact(&f, "needs", &pt);
+		fmtprint(&f, "%s", p->needs);
+		n = lacking(p, need, nelem(need));
+		for(i = 0; i < n; i++)
+			if(need[i]->size > 0){
+				fmtprint(&f, "%s", i == 0? ", a download of ": " and ");
+				howmuch(&f, need[i]->size);
+			}
 	}
 	if(build){
 		fact(&f, "build", &pt);
@@ -2506,24 +2560,48 @@ progat(Point p)
 	return nil;
 }
 
+/* the menu's word for a build, which says what is installed first */
+char*
+buildword(Prog *p)
+{
+	Prog *need[Nneed];
+	Fmt f;
+	char *s;
+	int i, n;
+
+	n = lacking(p, need, nelem(need));
+	fmtstrinit(&f);
+	for(i = 0; i < n; i++)
+		fmtprint(&f, "%s%s", i == 0? "get ": ", ", need[i]->name);
+	fmtprint(&f, "%sbuild", n > 0? " and ": "");
+	s = fmtstrflush(&f);
+	if(s == nil)
+		sysfatal("fmtstrflush: %r");
+	return s;
+}
+
 void
 progmenu(void)
 {
-	char *words[Nverb+1];
+	char *words[Nverb+1], *build;
 	int which[Nverb];
 	Menu m;
 	int i, n;
 
+	build = buildword(current);
 	n = 0;
 	for(i = 0; i < Nverb; i++)
 		if(can(current, i)){
 			words[n] = verbs[i].word;
+			if(i == Build)
+				words[n] = build;
 			which[n++] = i;
 		}
 	words[n] = nil;
 	memset(&m, 0, sizeof m);
 	m.item = words;
 	i = menuhit(3, mctl, &m, nil);
+	free(build);
 	if(i >= 0)
 		act(current, which[i]);
 }
