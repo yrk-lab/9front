@@ -1,7 +1,7 @@
-tgz https://github.com/yrk-lab/llvm-project/releases/download/plan9-23.1.7-1/clang-23.1.7-1-9front-amd64.tgz sha256=f035ff0388727a7947c016b7b242529e5bfdda2d52d862780049ebf14518bea3
-release 23.1.7-1
+tgz https://github.com/yrk-lab/llvm-project/releases/download/plan9-23.1.7-2/clang-23.1.7-2-9front-amd64.tgz sha256=fc2af2b4f1b70283753b4437e12015fbc50dba95641aebb7634d82d5f2418511
+release 23.1.7-2
 licence Apache-2.0
 title Clang
 about C and C++ compiler
 home https://clang.llvm.org
-size 74387317
+size 74373846
