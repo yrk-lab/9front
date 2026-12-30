@@ -119,15 +119,11 @@ to restart with
 into the new kernel while the old one is still the installed one,
 and to install it once it has been seen to work.
 .SH EXAMPLE
-See what the last commit asks for, and do it, without the programs
-kept in
-.B /n/soft
-in the way (see
-.IR dist (1)):
+See what the last commit asks for, and do it:
 .IP
 .EX
 sysrebuild 'HEAD^' HEAD >/tmp/todo
-dist/without rc /tmp/todo
+rc /tmp/todo
 .EE
 .SH SOURCE
 .B /rc/bin/sysinfo

@@ -49,6 +49,12 @@ fn locked {
 	$* <>[9]$lock
 }
 
+# $sys is the system alone, from a mount of its own that nothing is bound to
+fn system {
+	sys=`{echo $"rootdir | sed 's,^/root,,; s,^,/n/system,'}
+	mount /srv/boot /n/system $rootspec || die cannot mount the system
+}
+
 # the words after a keyword in a description's source
 fn get { sed -n 's/^'$2'[ 	]+//p' $1/source }
 
@@ -207,7 +213,8 @@ fn compare {
 
 # stop if a name in $w/added is taken by the system, another program or anybody
 fn clash {
-	has=`{$lib/without ls -d /^`{awk '{print $3}' $w/added | sort -u} >[2]/dev/null}
+	system
+	has=`{cd $sys && ls -d `{awk '{print $3}' $w/added | sort -u} >[2]/dev/null | sed 's,^,/,'}
 	~ $#has 0 || die $p: not installed, the system has $has
 
 	others=`{ls $rec/*/db $rec/*/db.new >[2]/dev/null | grep -v '^'$rec/$p/}

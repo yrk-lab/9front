@@ -1,8 +1,0 @@
-#!/bin/rc
-# run a command without the installed programs, as for sysupdate
-rfork en
-for(i in `{awk 'NF==2 {print $1}' /rc/bin/dist/places}){
-	unmount /n/soft/$i /$i >[2]/dev/null
-	~ $i */bin && unmount /n/soft/$i /bin >[2]/dev/null
-}
-exec $*

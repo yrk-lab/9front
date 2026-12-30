@@ -13,7 +13,8 @@ fn build {
 	log=$keep/log
 	mkdir -p $w/tmp/src $w/tmp/bin/$objtype $w/root/$places $w/empty $w/system
 	dircp $w/src $w/tmp/src
-	$lib/without srvfs -R dist.$pid $rootdir/. || die srvfs
+	# srvfs would never end if the mount below were in its own name space
+	@{ rfork n; system; srvfs -R dist.$pid $sys } || die srvfs
 	mount -c /srv/dist.$pid $w/system || die mount
 	rm -f /srv/dist.$pid
 	@{ closed } >$log >[2=1] || {

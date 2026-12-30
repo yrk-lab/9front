@@ -6,7 +6,12 @@
 rfork en
 url=https://github.com/yrk-lab/9front
 branch=next
-cd /
+
+# Work in a mount of its own of the root.  In / a new file would be
+# written into one of the same name that is bound there, see dist(1).
+root=`{echo $"rootdir | sed 's,^/root,,; s,^,/n/system,'}
+mount -c /srv/boot /n/system $rootspec || exit mount
+cd $root || exit root
 
 # files pulled in 1970 would look old, see sysrebuild
 if(! test `{date -n} -gt 1000000000){
@@ -14,8 +19,8 @@ if(! test `{date -n} -gt 1000000000){
 	exit clock
 }
 
-for(i in /dist/9front /dist/plan9front) if(! test -d /.git && test -d $i/.git)
-	bind -ac $i /
+for(i in /dist/9front /dist/plan9front) if(! test -d .git && test -d $i/.git)
+	bind -ac $i .
 
 # in braces, to be read whole: the pull may replace this file
 {
@@ -49,7 +54,7 @@ for(i in /dist/9front /dist/plan9front) if(! test -d /.git && test -d $i/.git)
 
 	if(test -d /sys/lib/news){
 		bind /sys/lib/news /lib/news
-		news -t /.git/newstime >[1=2]
+		news -t .git/newstime >[1=2]
 	}
 	if(! ~ $old $new)
 		sysrebuild $old $new

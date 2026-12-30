@@ -1,6 +1,6 @@
 .TH DIST 1
 .SH NAME
-ls, diff, pull, build, rm, pick, init, without \- programs from outside the system
+ls, diff, pull, build, rm, pick, init \- programs from outside the system
 .SH SYNOPSIS
 .B dist/ls
 [
@@ -31,12 +31,6 @@ ls, diff, pull, build, rm, pick, init, without \- programs from outside the syst
 .B dist/init
 [
 .I dir
-]
-.br
-.B dist/without
-.I command
-[
-.I arg ...
 ]
 .SH DESCRIPTION
 These commands keep programs that are not part of the system in
@@ -109,16 +103,6 @@ are installed as if written to
 .PP
 .I Rm
 removes programs, except for files edited here.
-.PP
-.I Without
-runs a command with the installed programs out of sight.
-Use it for
-.B sysupdate
-and for
-.B "mk install"
-in
-.BR /sys/src ,
-which might otherwise write into a program's file of the same name.
 .SS "The source file"
 Each line is a keyword and its values.
 .TF "\fLtgz\fP \fIaddress hash\fP"
