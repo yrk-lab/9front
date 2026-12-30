@@ -1655,7 +1655,9 @@ gfill(ulong ga, ulong off, int pitch, Rectangle r, int bpp, u32int v)
  * gpudraw: a big SoverD through a full mask, of an image with alpha
  * or a translucent colour, as two triangles. The shader's
  * colour is the source's, and the blender rounds the rest once; near
- * a half it may go the other way than memdraw, one off.
+ * a half it may go the other way than memdraw, one off. Or a copy of what
+ * the GPU drew to an image with alpha from one without, or back, which
+ * memdraw converts pixel by pixel.
  */
 static int
 i915blend(Memdrawparam *par)
@@ -1664,13 +1666,22 @@ i915blend(Memdrawparam *par)
 	Memtriparam t;
 	Vertex v[6];
 	Point d;
+	Hw *h;
 	int i, r;
 	static int corner[6] = { 0, 1, 2, 2, 1, 3 };
 
 	src = par->src;
-	if(par->op != SoverD || (par->state & Fullmask) != Fullmask)
+	if((par->state & Fullmask) != Fullmask)
 		return 0;
-	if(par->state & Simplesrc){
+	if(par->op == S){
+		h = src->data->hw;
+		if(h == nil || h->rt == nil || (src->flags & Frepl) != 0
+		|| !(src->chan == ARGB32 && par->dst->chan == XRGB32)
+		&& !(src->chan == XRGB32 && par->dst->chan == ARGB32))
+			return 0;
+	}else if(par->op != SoverD)
+		return 0;
+	else if(par->state & Simplesrc){
 		if((par->srgba & 0xFF) == 0xFF)
 			return 0;
 	}else if((src->flags & Falpha) == 0 || src->depth != 32)
@@ -1693,7 +1704,7 @@ i915blend(Memdrawparam *par)
 	t.sp = par->sr.min;
 	t.v = v;
 	t.n = 6;
-	t.op = SoverD;
+	t.op = par->op;
 	t.r = par->r;
 	r = i915tri(&t, par->r, ZP);
 	if(r){
