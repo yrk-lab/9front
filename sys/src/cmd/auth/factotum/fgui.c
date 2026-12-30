@@ -47,6 +47,7 @@ static void	confirm(Request*);
 static void	resizeconfirm(Controlset*);
 static void	needkey(Request*);
 static void	resizeneedkey(Controlset*);
+static Point	needkeysize(void);
 
 Control *b_remember;
 Control *b_accept;
@@ -251,6 +252,43 @@ resizecontrolset(Controlset *cs)
 }
 
 /*
+ *  the window just big enough for its controls: inner size sz,
+ *  the window's own frame added (wctl gives its outer rectangle)
+ */
+static void
+fitwindow(Point sz)
+{
+	char buf[128], *f[6];
+	int fd, n;
+	Rectangle o;
+
+	fd = open("/dev/wctl", ORDWR);
+	if(fd < 0)
+		return;
+	n = read(fd, buf, sizeof buf-1);
+	if(n > 0){
+		buf[n] = 0;
+		if(tokenize(buf, f, nelem(f)) >= 4){
+			o = Rect(atoi(f[0]), atoi(f[1]), atoi(f[2]), atoi(f[3]));
+			sz.x += Dx(o) - Dx(screen->r);
+			sz.y += Dy(o) - Dy(screen->r);
+			if(sz.x != Dx(o) || sz.y != Dy(o))
+				fprint(fd, "resize -dx %d -dy %d", sz.x, sz.y);
+		}
+	}
+	close(fd);
+}
+
+/* a new size: the window cleared to the theme's back before the controls */
+static void
+newwindow(void)
+{
+	if(getwindow(display, Refnone) < 0)
+		ctlerror("resize failed: %r");
+	draw(screen, screen->r, display->theme[DBack], nil, ZP);
+}
+
+/*
  *  hide window when not in use
  */
 static void
@@ -290,46 +328,53 @@ setupconfirm(Request *r)
 	Controlset *cs;
 	Channel *c;
 	Attr *a;
+	Point sz;
+	char *s;
+	int n, w;
 
 	/* create a new control set for the confirmation */
 	openkmr();
 	cs = newcontrolset(screen, kbdc, mousec, resizec);
 
 	createtext(cs, "msg");
-	chanprint(cs->ctl, "msg image paleyellow");
+	chanprint(cs->ctl, "msg image backalt");
 	chanprint(cs->ctl, "msg border 1");
 	chanprint(cs->ctl, "msg add 'The following key is being used:'");
-	for(a = r->a; a != nil; a = a->next)
+	sz.x = stringwidth(font, "Remember this answer for future confirmations")+2*ButtonDim;
+	n = 1;
+	for(a = r->a; a != nil; a = a->next){
 		chanprint(cs->ctl, "msg add '    %s = %s'", a->name,
 				a->val);
-
-	namectlimage(display->white, "i_white");
-	namectlimage(display->black, "i_black");
+		s = smprint("    %s = %s", a->name, a->val);
+		if(s != nil){
+			w = stringwidth(font, s);
+			if(w > sz.x)
+				sz.x = w;
+			free(s);
+		}
+		n++;
+	}
+	/* as resizeconfirm lays them out */
+	sz.x += 20+16;
+	sz.y = 20 + n*font->height+font->height + 3*ButtonDim + font->height+4 + 4;
 
 	b_remember = createbutton(cs, "b_remember");
 	chanprint(cs->ctl, "b_remember border 1");
-	chanprint(cs->ctl, "b_remember mask i_white");
-	chanprint(cs->ctl, "b_remember image i_white");
-	chanprint(cs->ctl, "b_remember light i_black");
+	chanprint(cs->ctl, "b_remember light text");
 
 	createtext(cs, "t_remember");
-	chanprint(cs->ctl, "t_remember image white");
-	chanprint(cs->ctl, "t_remember bordercolor white");
+	chanprint(cs->ctl, "t_remember bordercolor back");
 	chanprint(cs->ctl, "t_remember add 'Remember this answer for future confirmations'");
 
 	b_accept = createtextbutton(cs, "b_accept");
 	chanprint(cs->ctl, "b_accept border 1");
 	chanprint(cs->ctl, "b_accept align center");
 	chanprint(cs->ctl, "b_accept text Accept");
-	chanprint(cs->ctl, "b_accept image i_white");
-	chanprint(cs->ctl, "b_accept light i_black");
 
 	b_refuse = createtextbutton(cs, "b_refuse");
 	chanprint(cs->ctl, "b_refuse border 1");
 	chanprint(cs->ctl, "b_refuse align center");
 	chanprint(cs->ctl, "b_refuse text Refuse");
-	chanprint(cs->ctl, "b_refuse image i_white");
-	chanprint(cs->ctl, "b_refuse light i_black");
 
 	c = chancreate(sizeof(char*), 0);
 	controlwire(b_remember, "event", c);
@@ -342,6 +387,7 @@ setupconfirm(Request *r)
 	activate(b_refuse);
 	r->rt->cs = cs;
 	unhide();
+	fitwindow(sz);
 	resizecontrolset(cs);
 
 	return c;
@@ -359,8 +405,7 @@ resizeconfirm(Controlset *cs)
 	fontwidth = font->height;
 
 	/* get usable window rectangle */
-	if(getwindow(display, Refnone) < 0)
-		ctlerror("resize failed: %r");
+	newwindow();
 	r = insetrect(screen->r, 10);
 
 	/* message box fills everything not needed for buttons */
@@ -558,13 +603,9 @@ setupneedkey(Request *r)
 		return nil;
 	}
 
-	namectlimage(display->white, "i_white");
-	namectlimage(display->black, "i_black");
-
-	/* create controls */
+	/* create controls, in the theme's colours */
 	msg = createtext(cs, "msg");
-	chanprint(cs->ctl, "msg image white");
-	chanprint(cs->ctl, "msg bordercolor white");
+	chanprint(cs->ctl, "msg bordercolor back");
 	chanprint(cs->ctl, "msg add 'You need the following key.  Fill in the blanks'");
 	chanprint(cs->ctl, "msg add 'and click on the DONE button.'");
 
@@ -573,19 +614,18 @@ setupneedkey(Request *r)
 		snprint(cn, sizeof cn, "name_%d", i);
 		if(entry[i].a->name == nil){
 			entry[i].name = createentry(cs, cn);
-			chanprint(cs->ctl, "%s image paleyellow", cn);
+			chanprint(cs->ctl, "%s image backalt", cn);
 			chanprint(cs->ctl, "%s border 1", cn);
 		} else {
 			entry[i].name = createtext(cs, cn);
-			chanprint(cs->ctl, "%s image white", cn);
-			chanprint(cs->ctl, "%s bordercolor white", cn);
+			chanprint(cs->ctl, "%s bordercolor back", cn);
 			chanprint(cs->ctl, "%s add '%s'", cn, a->name);
 		}
 
 		snprint(cn, sizeof cn, "val_%d", i);
 		if(a->type == AttrQuery){
 			entry[i].val = createentry(cs, cn);
-			chanprint(cs->ctl, "%s image paleyellow", cn);
+			chanprint(cs->ctl, "%s image backalt", cn);
 			chanprint(cs->ctl, "%s border 1", cn);
 			if(a->name != nil){
 				if(strcmp(a->name, "user") == 0)
@@ -595,13 +635,13 @@ setupneedkey(Request *r)
 			}
 		} else {
 			entry[i].val = createtext(cs, cn);
-			chanprint(cs->ctl, "%s image white", cn);
+			chanprint(cs->ctl, "%s bordercolor back", cn);
 			chanprint(cs->ctl, "%s add %q", cn, a->val);
 		}
 
 		snprint(cn, sizeof cn, "eq_%d", i);
 		entry[i].eq = createtext(cs, cn);
-		chanprint(cs->ctl, "%s image white", cn);
+		chanprint(cs->ctl, "%s bordercolor back", cn);
 		chanprint(cs->ctl, "%s add ' = '", cn);
 	}
 
@@ -609,15 +649,11 @@ setupneedkey(Request *r)
 	chanprint(cs->ctl, "b_done border 1");
 	chanprint(cs->ctl, "b_done align center");
 	chanprint(cs->ctl, "b_done text Done");
-	chanprint(cs->ctl, "b_done image palegreen");
-	chanprint(cs->ctl, "b_done light palegreen");
 
 	b_cancel = createtextbutton(cs, "b_cancel");
 	chanprint(cs->ctl, "b_cancel border 1");
 	chanprint(cs->ctl, "b_cancel align center");
 	chanprint(cs->ctl, "b_cancel text Cancel");
-	chanprint(cs->ctl, "b_cancel image i_white");
-	chanprint(cs->ctl, "b_cancel light i_black");
 
 	/* wire controls for input */
 	c = chancreate(sizeof(char*), 0);
@@ -642,9 +678,34 @@ setupneedkey(Request *r)
 	/* change the display */
 	r->rt->cs = cs;
 	unhide();
+	fitwindow(needkeysize());
 	resizecontrolset(cs);
 
 	return c;
+}
+
+/* the inner size resizeneedkey lays the controls out in */
+static Point
+needkeysize(void)
+{
+	Point sz;
+	int i, n, mid;
+
+	mid = 0;
+	for(i = 0; i < entries; i++){
+		if(entry[i].a->name == nil)
+			continue;
+		n = strlen(entry[i].a->name);
+		if(n > mid)
+			mid = n;
+	}
+	mid = (mid+2) * font->height;
+	sz.x = 20 + 2*font->height + mid + 20*font->height;
+	n = stringwidth(font, "You need the following key.  Fill in the blanks") + 20 + 8;
+	if(sz.x < n)
+		sz.x = n;
+	sz.y = 20 + 2*font->height+2 + entries*(font->height+2) + 10 + font->height+2;
+	return sz;
 }
 
 /*
@@ -657,8 +718,7 @@ resizeneedkey(Controlset *cs)
 	int mid, i, n, lasty;
 
 	/* get usable window rectangle */
-	if(getwindow(display, Refnone) < 0)
-		ctlerror("resize failed: %r");
+	newwindow();
 	r = insetrect(screen->r, 10);
 
 	/* find largest name */
