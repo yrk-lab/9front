@@ -94,11 +94,18 @@ are for those themes
 shown until the video plays
 .PD
 .PP
-A build sees the system read-only, and no network, keys or home directory.
+A build sees the system and the programs that
+.IR dist (1)
+installed, such as compilers, read-only,
+and no network, keys or home directory.
 What it writes to
 .B $home/bin/$objtype
 is installed in
 .BR /$objtype/bin .
+.PP
+A program that needs compilers from outside the system, such as clang,
+should be described ready made and kept up to date,
+so that nobody has to install a compiler to use it.
 .SH SEE ALSO
 .IR dist (1),
 .IR image (6),

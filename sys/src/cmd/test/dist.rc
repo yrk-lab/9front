@@ -166,6 +166,22 @@ expect 'build a library' '' dist/build hdr
 expect 'its header, in the system''s directory' /sys/include/hdr/c++.h walk -f /sys/include/hdr
 expect 'its library' /$objtype/lib/hdr/lib.a walk -f /$objtype/lib/hdr
 
+# a program made with others that dist installed, twice: what it has
+# there itself is not in the way
+mkdir -p $t/user
+echo 'install:V:
+	made made >/dev/null
+	mkdir /sys/include/user
+	cp /sys/include/hdr/c++.h /sys/include/user/user.h
+	if(rc -c ''>/sys/include/hdr/c++.h'' >[2]/dev/null) exit writable
+	echo ''#!/bin/rc'' >/rc/bin/user++' >$t/user/mkfile
+release user 1
+echo build . >>$index/user/source
+expect 'build with installed programs' '' dist/build user
+expect 'and again' '' dist/build user
+expect 'its files' '/n/soft/sys/include/user/user.h /n/soft/rc/bin/user++' walk -f /n/soft/sys/include/user /n/soft/rc/bin/user++
+expect 'theirs are untouched' '' cmp /n/soft/sys/include/hdr/c++.h /sys/include/libc.h
+
 # a tar file on a branch of a repository; the branch starts anew each time
 fn gitrelease {
 	rm -rf $t/repo && mkdir -p $t/repo $t/boxed/sys/lib/boxed

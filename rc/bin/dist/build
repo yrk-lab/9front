@@ -17,6 +17,7 @@ fn build {
 	@{ rfork n; system; srvfs -R dist.$pid $sys } || die srvfs
 	mount -c /srv/dist.$pid $w/system || die mount
 	rm -f /srv/dist.$pid
+	tools
 	time rc -c 'fn sigexit; closed >$log >[2=1]' >[2]$w/time || {
 		tail -5 $log >[1=2]
 		die $p: build failed, see $log
@@ -27,6 +28,28 @@ fn build {
 	apply $d
 	cost >$rec/$p/cost
 	exit ''
+}
+
+# the installed programs in $w/tools, laid out like /, for the build to
+# use: read only, and without what $p has there, which it makes anew
+tooldirs=(rc/bin $objtype/bin lib sys/lib sys/include (amd64 arm64)^/include (amd64 arm64)^/lib)
+fn tools {
+	mkdir -p $w/soft $w/tools/$tooldirs
+	@{ rfork n; srvfs -R dist.$pid $soft } || die srvfs
+	mount -c /srv/dist.$pid $w/soft || die mount
+	rm -f /srv/dist.$pid
+	db=/dev/null
+	test -f $rec/$p/db && db=$rec/$p/db
+	for(i in $tooldirs){
+		own=`{sed -n 's,^'$i'/([^/ ]+).*,\1,p' $db}
+		for(f in `{ls -p $w/soft/$i}) if(! ~ $f $own){
+			if(test -d $w/soft/$i/$f)
+				mkdir $w/tools/$i/$f
+			if not
+				>$w/tools/$i/$f
+			bind $w/soft/$i/$f $w/tools/$i/$f || die bind
+		}
+	}
 }
 
 # what was fetched, in bytes, what the build took of the processors,
@@ -58,6 +81,11 @@ fn closed {
 		bind -c $w/root/$i /$i
 	for(i in lib sys/lib sys/games/lib sys/include $objtype/^(include lib))
 		bind -bc $w/root/$i /$i
+	# and last the installed programs, as in /lib/namespace.soft
+	bind -a $w/tools/rc/bin /bin
+	bind -a $w/tools/$objtype/bin /bin
+	for(i in $tooldirs(3-))
+		bind -a $w/tools/$i /$i
 	for(i in usr srv proc net mnt root dist mail cron cfg adm)
 		if(test -d /$i)
 			bind $w/empty /$i
