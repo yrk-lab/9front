@@ -61,7 +61,8 @@ When something new came,
 .I sysupdate
 ends by running
 .I sysrebuild
-on the commits before and after.
+without arguments,
+which lists also what an earlier pull brought and nobody built.
 Its list goes to standard output and all else to standard error.
 .IR Webfs (4)
 has to be running, as for any
