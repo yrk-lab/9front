@@ -152,6 +152,7 @@ struct Hw
 	Gmap	*rt, *tex;	/* its pages, as a target and as a texture */
 	Zcopy	*z;	/* a depth buffer's copy */
 	u32int	seq;	/* the last batch that drew on or with the image */
+	u32int	drawn;	/* the last that drew on it */
 	uchar	disc;	/* discards' look at the texels, plus 1; 0 not looked */
 	Rectangle	discr;	/* of this rectangle of them */
 };

@@ -304,17 +304,31 @@ gethw(Memdata *md)
 }
 
 /*
- * Wait for the batches that drew on or with an image (h its Hw): one
- * with no Hw never was. memsyncall goes off once none is in flight.
+ * Wait for batch n, the last that matters. memsyncall goes off once
+ * none is in flight.
  */
 static int
-hwwait(Hw *h)
+batchwait(u32int n)
 {
-	if(h != nil && waitseq(h->seq) < 0)
+	if(waitseq(n) < 0)
 		return -1;
 	if(ig.init > 0 && (int)(((u32int*)gpage(Hws))[Seqno] - ig.seq) >= 0)
 		memsyncall = igfxbltpending() != 0 || dq.n != 0;
 	return 0;
+}
+
+/* for those that drew on or with an image: one with no Hw never was */
+static int
+hwwait(Hw *h)
+{
+	return batchwait(h != nil ? h->seq : 0);
+}
+
+/* before it is read, only for those that drew on it */
+static int
+hwdrawn(Hw *h)
+{
+	return batchwait(h != nil ? h->drawn : 0);
 }
 
 /* the image's depth copy, if any */
@@ -905,7 +919,10 @@ igfxsync(Memimage *i, Rectangle r, int mode)
 	}
 	if(ishwimage(i))
 		igfxbltwait();	/* the blits, on the screen */
-	hwwait(i->data->hw);
+	if(mode == Mread)
+		hwdrawn(i->data->hw);
+	else
+		hwwait(i->data->hw);
 	if(mode == Mwait)
 		return;
 	if(mode != Mread && i->data->hw != nil)
@@ -1177,6 +1194,7 @@ static int
 igfxdraw(Memdrawparam *par)
 {
 	Memimage *dst;
+	Hw *h;
 	Zcopy *z;
 	u32int v;
 	ulong i, n;
@@ -1191,7 +1209,8 @@ igfxdraw(Memdrawparam *par)
 		v = par->sval;
 		/* on the ring, after the batches using it */
 		if(igfxzclear(z, v)){
-			((Hw*)dst->data->hw)->seq = ig.seq;
+			h = dst->data->hw;
+			h->seq = h->drawn = ig.seq;
 			return 1;
 		}
 		/* else on the CPU, after them */
@@ -1223,9 +1242,9 @@ igfxdraw(Memdrawparam *par)
 	/* what the CPU or the blitter draws waits for the batches using its images */
 	hwwait(dst->data->hw);
 	if(par->src != nil)
-		hwwait(par->src->data->hw);
+		hwdrawn(par->src->data->hw);
 	if(par->mask != nil)
-		hwwait(par->mask->data->hw);
+		hwdrawn(par->mask->data->hw);
 	return 0;
 }
 
@@ -1926,7 +1945,7 @@ dqflush(void)
 	drawbatch(&c, 6*n);
 	gstamp(c.gm[0]);
 	gstamp(c.gm[1]);
-	hd->seq = ig.seq;
+	hd->seq = hd->drawn = ig.seq;
 	hd->disc = 0;
 	hm->seq = ig.seq;
 	gpu2dcalls++;
@@ -2399,7 +2418,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 	for(k = 0; k < nelem(c.gm); k++)
 		gstamp(c.gm[k]);
 	if(i > 0){
-		hd->seq = ig.seq;
+		hd->seq = hd->drawn = ig.seq;
 		hd->disc = 0;
 		for(k = 0; k < c.ns; k++)
 			hs[k]->seq = ig.seq;
@@ -2407,8 +2426,10 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			hv->seq = ig.seq;
 		if(hi != nil)
 			hi->seq = ig.seq;
-		if(z != nil)
-			((Hw*)zb->data->hw)->seq = ig.seq;
+		if(z != nil){
+			hd = zb->data->hw;
+			hd->seq = hd->drawn = ig.seq;
+		}
 	}
 	if(i < n)
 		return i == 0 ? 0 : 1;
@@ -2550,7 +2571,7 @@ igfxyuv(Memyuvparam *par, Rectangle r)
 	drawbatch(&c, 6);
 	for(i = 0; i < nelem(c.gm); i++)
 		gstamp(c.gm[i]);
-	hd->seq = ig.seq;
+	hd->seq = hd->drawn = ig.seq;
 	hd->disc = 0;
 	for(i = 0; i < 3; i++)
 		h[i]->seq = ig.seq;
