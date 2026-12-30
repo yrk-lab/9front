@@ -1,6 +1,7 @@
 # iso: on demand, build this branch on 9front (p9vm's bin/next), make
-# the amd64 ISO (.github/iso.rc), boot it by BIOS and by UEFI
-# (.github/isotest), and publish it as a release, unless told not to.
+# the amd64 ISO (.github/iso.rc), boot it by BIOS and by UEFI, install
+# from it on a disk and boot that (.github/isotest), and publish it as
+# a release, unless told not to.
 # Run it from the Actions page, or: gh workflow run iso.yml
 name: iso
 run-name: iso ${{ github.ref_name }}
@@ -60,7 +61,7 @@ jobs:
           mv p9vm/work/iso/9front.amd64.iso $name
           echo "name=$name" >>$GITHUB_ENV
           ls -l $name
-      - name: boot it
+      - name: boot it, install it, boot that
         run: |
           mkdir screens
           ci/.github/isotest $name bios $commit $PWD/screens/bios & a=$!
@@ -68,14 +69,14 @@ jobs:
           r=0; wait $a || r=1; wait $b || r=1; exit $r
       - name: screens
         if: always()
-        run: for i in bios uefi; do convert screens/$i.ppm screens/$i.png; done
+        run: for i in screens/*.ppm; do convert $i ${i%ppm}png; done
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: screens
           path: |
             screens/*.png
-            screens/*.serial
+            screens/*.log
       - run: |
           gzip $name
           sha256sum $name.gz >$name.gz.sha256

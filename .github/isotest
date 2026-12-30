@@ -1,63 +1,168 @@
-#!/bin/bash
+#!/usr/bin/python3
 # isotest: boot the ISO in QEMU, answering each question with Enter,
-# until the terminal's shell can say on the serial line which commit
-# the ISO's repository is at; leaves the screen in out.ppm
+# until there is a shell; start one on the serial line, install the
+# system from it on a blank disk, and boot that.  Both times the
+# repository there must be at commit.  Leaves out.log, the serial
+# line, and out.ppm, the last screen.
 # usage: isotest iso bios|uefi commit out
-iso=$1 how=$2 commit=$3 out=$4
-case $how in
-bios)	dev="-cdrom $iso -boot d" ;;
-uefi)	dev="-bios /usr/share/ovmf/OVMF.fd -device qemu-xhci -device usb-storage,drive=u
-		-drive file=$iso,format=raw,if=none,id=u,readonly=on" ;;
-*)	echo "usage: isotest iso bios|uefi commit out" >&2; exit 2 ;;
-esac
-cpu=max,-sha-ni		# see p9vm's bin/boot
-test -w /dev/kvm && cpu=max
-qemu-system-x86_64 -accel kvm -accel tcg -cpu $cpu -smp 2 -m 2G \
-	-display none -vga std -nic user,model=e1000 \
-	-monitor "unix:$out.mon,server=on,wait=off" -serial "file:$out.serial" \
-	$dev >"$out.err" 2>&1 &
-trap 'kill %1 2>/dev/null' EXIT
+import os, re, select, socket, subprocess, sys, time
 
-mon()
-{
-	socat - "unix:$out.mon" >/dev/null 2>&1
-}
+iso, how, commit, out = sys.argv[1:]
+disk = out + '.disk'
+# bios: a disk with an mbr and cwfs; uefi: gpt and gefs
+fs, table = {'bios': ('cwfs64x', 'mbr'), 'uefi': ('gefs', 'gpt')}[how]
+log = open(out + '.log', 'wb')
 
-# type s: its characters as keys, then Enter
-type()
-{
-	local i c
-	for ((i = 0; i < ${#1}; i++))
-	do
-		c=${1:i:1}
-		case $c in
-		' ')	c=spc ;;
-		/)	c=slash ;;
-		.)	c=dot ;;
-		'>')	c=shift-dot ;;
-		esac
-		echo "sendkey $c"
-		sleep .1
-	done | mon
-	echo 'sendkey ret' | mon
-}
+keys = {' ': 'spc', '/': 'slash', '-': 'minus', '<': 'shift-comma',
+	'>': 'shift-dot', '[': 'bracket_left', ']': 'bracket_right', '=': 'equal'}
 
-# the questions, for longer than they take even when emulated
-for ((i = 0; i < 25; i++))
-do
-	sleep 4
-	type ''
-done
-ok=1
-for ((i = 0; i < 10; i++))
-do
-	type 'cat /dist/9front/.git/refs/heads/next >/dev/eia0'
-	sleep 5
-	grep -q "$commit" "$out.serial" && ok=0 && break
-done
-echo "screendump $out.ppm" | mon
-sleep 1
-test $ok = 0 && echo "$how: booted, at $commit" && exit
-echo "$how: did not boot, or not at $commit" >&2
-cat "$out.err" "$out.serial" >&2
-exit 1
+# the installer's questions; Enter takes the default of any other.
+# >>> is fdisk's, edisk's and prep's, who suggest a partition: w, q
+answers = [
+	(r'File system \(.*: $', fs),
+	(r'Plan 9 FAT partition .*sdF0/esp.*: $', '/dev/sdF0/esp'),
+	(r'Disk to partition \(.*: $', 'sdF0'),
+	(r'Install mbr or gpt \(.*: $', table),
+	(r'(Install the Plan 9 master boot record|Mark the Plan 9 partition active) \(.*: $', 'yes'),
+	(r'\[no default\]: $', None),
+	(r'\]: $', ''),
+	(r'^w\n(.*\n)*>>> $', 'q'),
+	(r'>>> $', 'w'),
+]
+
+
+class Failed(Exception):
+	pass
+
+
+class Machine:
+	def __init__(self, *dev):
+		cpu = 'max' if os.access('/dev/kvm', os.W_OK) else 'max,-sha-ni'  # p9vm's bin/boot
+		if how == 'uefi':
+			dev += '-bios', '/usr/share/ovmf/OVMF.fd'
+		for s in 'mon', 'ser':
+			if os.path.exists(f'{out}.{s}'):
+				os.remove(f'{out}.{s}')
+		self.qemu = subprocess.Popen(['qemu-system-x86_64', '-accel', 'kvm', '-accel', 'tcg',
+			'-cpu', cpu, '-smp', '2', '-m', '3G', '-display', 'none', '-vga', 'std',
+			'-no-reboot', '-nic', 'user,model=e1000',
+			'-monitor', f'unix:{out}.mon,server=on,wait=off',
+			'-serial', f'unix:{out}.ser,server=on,wait=off',
+			'-drive', f'file={disk},format=raw,if=virtio', *dev])
+		time.sleep(2)
+		self.mon, self.ser = [socket.socket(socket.AF_UNIX) for i in range(2)]
+		self.mon.connect(out + '.mon')
+		self.ser.connect(out + '.ser')
+		self.got = ''	# since the last answer
+
+	def monitor(self, s):
+		self.mon.sendall(s.encode() + b'\n')
+		time.sleep(.1)
+		while select.select([self.mon], [], [], 0)[0] and self.mon.recv(4096):
+			pass
+
+	def type(self, s):
+		for c in s:
+			self.monitor('sendkey ' + keys.get(c, c))
+		self.monitor('sendkey ret')
+
+	def send(self, s):
+		log.write(b'<' + s.encode() + b'>')
+		self.got = ''
+		self.ser.sendall(s.encode() + b'\n')
+
+	# read for up to t seconds; false if nothing came
+	def read(self, t):
+		if not select.select([self.ser], [], [], t)[0]:
+			return False
+		b = self.ser.recv(4096)
+		if not b:
+			raise EOFError
+		log.write(b)
+		log.flush()
+		self.got += b.decode(errors='replace').replace('\r', '')
+		return True
+
+	def wait(self, pat, t):
+		end = time.time() + t
+		while not re.search(pat, self.got):
+			if time.time() > end:
+				raise Failed(f'no {pat!r} in {t} s')
+			self.read(1)
+
+	# Enter to the questions of the boot, then a shell on the serial line
+	def shell(self):
+		time.sleep(35)	# a key would stop the boot loader
+		for i in range(18):
+			self.type('')
+			time.sleep(4)
+		self.type('rc -i </dev/eia0 >/dev/eia0 >[2=1]')
+		self.wait('% $', 30)
+		self.send('cat /dist/9front/.git/refs/heads/next; df | grep boot')
+		self.wait('% $', 30)
+		if commit not in self.got:
+			raise Failed('not at ' + commit)
+
+	def install(self):
+		self.send('inst/start')
+		end = time.time() + 1800
+		last = time.time()
+		while not re.search('completed the install', self.got):
+			if self.read(1):
+				last = time.time()
+				continue
+			if time.time() > end or time.time() - last > 600:
+				raise Failed('the installer stopped')
+			for pat, a in answers:
+				if re.search(pat, self.got):
+					if a is None:
+						raise Failed('no answer to: ' + self.got[-200:])
+					w = a == 'w'
+					self.send(a)
+					if w:
+						self.got = 'w\n'
+					break
+
+	def off(self):
+		try:
+			self.monitor(f'screendump {out}.ppm')
+			time.sleep(1)
+		except OSError:
+			pass
+		self.qemu.kill()
+		self.qemu.wait()
+
+
+def check(what, *dev, then=None):
+	t = time.time()
+	m = Machine(*dev)
+	try:
+		m.shell()
+		print(f'{how}: {what} booted, at {commit}, {time.time() - t:.0f} s', flush=True)
+		if then:
+			then(m)
+			print(f'{how}: installed ({fs}, {table}), {time.time() - t:.0f} s', flush=True)
+			try:
+				m.qemu.wait(120)
+			except subprocess.TimeoutExpired:
+				raise Failed('no reboot after the install')
+	finally:
+		m.off()
+
+
+with open(disk, 'wb') as f:
+	f.truncate(16 << 30)
+cd = ['-cdrom', iso, '-boot', 'd']
+if how == 'uefi':
+	cd = ['-device', 'qemu-xhci', '-device', 'usb-storage,drive=u,bootindex=0',
+		'-drive', f'file={iso},format=raw,if=none,id=u,readonly=on']
+try:
+	check('the ISO', *cd, then=Machine.install)
+	check('the disk')
+except (Failed, EOFError, OSError) as e:
+	# the screen too, as a picture in the log
+	subprocess.run(f'convert {out}.ppm {out}.png; echo {out}.png; base64 -w0 {out}.png; echo',
+		shell=True)
+	sys.exit(f'{how}: {e!r}')
+finally:
+	os.remove(disk)
