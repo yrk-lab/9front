@@ -2124,11 +2124,11 @@ memoptdraw(Memdrawparam *par)
 	op = par->op;
 
 	/*
-	 * If we have an opaque mask and source is one opaque pixel we can convert to the
-	 * destination format and just replicate with memset.
+	 * If we have an opaque mask and source is one pixel that replaces the destination,
+	 * we can convert it to the destination format and just replicate with memset.
 	 */
 	m = Simplesrc|Simplemask|Fullmask;
-	if((par->state&m)==m && (par->srgba&0xFF) == 0xFF && (op == S || op == SoverD)){
+	if((par->state&m)==m && (op == S || op == SoverD && (par->srgba&0xFF) == 0xFF)){
 		int d, dwid, ppb, np, nb;
 		uchar *dp, lm, rm;
 
