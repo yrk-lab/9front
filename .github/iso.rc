@@ -1,0 +1,15 @@
+#!/bin/rc
+# iso.rc: make the amd64 ISO of the root on /mnt/host/src9, in a
+# machine that runs from that same root (p9vm); to /mnt/host/out
+rfork e
+
+# bin/next does not make the boot loaders
+for(i in pc efi) @{
+	cd /sys/src/boot/$i && mk clean && mk install && mk clean
+} >[2=1] || exit boot$i
+
+bind /mnt/host/src9 /n/src9 || exit bind
+cd /sys/lib/dist || exit cd
+mk /tmp/9front.amd64.iso >[2=1] || exit iso
+cp /tmp/9front.amd64.iso /mnt/host/out/ || exit cp
+exit ''

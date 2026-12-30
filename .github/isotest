@@ -1,0 +1,63 @@
+#!/bin/bash
+# isotest: boot the ISO in QEMU, answering each question with Enter,
+# until the terminal's shell can say on the serial line which commit
+# the ISO's repository is at; leaves the screen in out.ppm
+# usage: isotest iso bios|uefi commit out
+iso=$1 how=$2 commit=$3 out=$4
+case $how in
+bios)	dev="-cdrom $iso -boot d" ;;
+uefi)	dev="-bios /usr/share/ovmf/OVMF.fd -device qemu-xhci -device usb-storage,drive=u
+		-drive file=$iso,format=raw,if=none,id=u,readonly=on" ;;
+*)	echo "usage: isotest iso bios|uefi commit out" >&2; exit 2 ;;
+esac
+cpu=max,-sha-ni		# see p9vm's bin/boot
+test -w /dev/kvm && cpu=max
+qemu-system-x86_64 -accel kvm -accel tcg -cpu $cpu -smp 2 -m 2G \
+	-display none -vga std -nic user,model=e1000 \
+	-monitor "unix:$out.mon,server=on,wait=off" -serial "file:$out.serial" \
+	$dev >"$out.err" 2>&1 &
+trap 'kill %1 2>/dev/null' EXIT
+
+mon()
+{
+	socat - "unix:$out.mon" >/dev/null 2>&1
+}
+
+# type s: its characters as keys, then Enter
+type()
+{
+	local i c
+	for ((i = 0; i < ${#1}; i++))
+	do
+		c=${1:i:1}
+		case $c in
+		' ')	c=spc ;;
+		/)	c=slash ;;
+		.)	c=dot ;;
+		'>')	c=shift-dot ;;
+		esac
+		echo "sendkey $c"
+		sleep .1
+	done | mon
+	echo 'sendkey ret' | mon
+}
+
+# the questions, for longer than they take even when emulated
+for ((i = 0; i < 25; i++))
+do
+	sleep 4
+	type ''
+done
+ok=1
+for ((i = 0; i < 10; i++))
+do
+	type 'cat /dist/9front/.git/refs/heads/next >/dev/eia0'
+	sleep 5
+	grep -q "$commit" "$out.serial" && ok=0 && break
+done
+echo "screendump $out.ppm" | mon
+sleep 1
+test $ok = 0 && echo "$how: booted, at $commit" && exit
+echo "$how: did not boot, or not at $commit" >&2
+cat "$out.err" "$out.serial" >&2
+exit 1
