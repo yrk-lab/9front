@@ -1,3 +1,5 @@
+#pragma	src	"/sys/src/libh264"
+
 /*
  * A frame of H.264 (AVC) as a decoder that is programmed from
  * parameters takes it: progressive, 8-bit 4:2:0 or grey. draw(3) has
