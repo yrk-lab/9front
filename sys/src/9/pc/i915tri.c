@@ -191,6 +191,7 @@ enum {
 	Factone	= 2,
 	Factsrcalpha	= 5,
 	Factinvsrcalpha	= 6,
+	Factdstcolor	= 9,
 
 	/* the map state */
 	Mapsurf8	= 1<<7,
@@ -3110,6 +3111,9 @@ mkbatch(Call *c, float *g, int n)
 	case DoutS:
 		s6 |= S6blend | 0<<12 | Factzero<<8 | Factinvsrcalpha<<4;	/* D·(1 − αs) */
 		break;
+	case SmulD:
+		s6 |= S6blend | 0<<12 | Factdstcolor<<8 | Factinvsrcalpha<<4;	/* S·D + D·(1 − αs) */
+		break;
 	}
 	if(c->z != nil){
 		/* Zless 1, Zequal 2, Zgreater 4 to the compare functions */
@@ -3391,6 +3395,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 		break;
 	case DinS:
 	case DoutS:
+	case SmulD:
 		/* blends of the target only; memdraw's depth writes under them are left to it */
 		if(p->mode & Zwrite)
 			return gpuleft("depth");
