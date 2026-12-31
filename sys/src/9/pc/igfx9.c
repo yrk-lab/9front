@@ -29,7 +29,7 @@ enum {
 	Ggc	= 0x50,		/* PCI: bits 7:6, the GTT's size, 1<<n MB */
 	Hwspga	= 0x2080/4,	/* the status page's graphics address */
 	Mimode	= 0x209c/4,	/* masked bits; 8 stops the ring, 9 says it is idle */
-	Resetctl	= 0x20d0/4,	/* masked: 0 asks for a reset, 1 ready for it, 2 a fatal error */
+	Resetctl	= 0x20d0/4,	/* masked: 0 asks for a reset, 1 ready for it */
 	Gfxmode	= 0x229c/4,	/* masked: 15 context lists, 3 the 48-bit page tables */
 	Gttpat	= 0x40e0/4,	/* how the memory of a GTT entry is cached */
 	Rtcr	= 0x4260/4,	/* 1 drops the render engine's translations */
@@ -64,21 +64,21 @@ enum {
 };
 
 /*
- * Bits to clear and to set in registers of the whole GPU, which i915
- * sets on every Skylake for errata, some of them hangs of the machine:
- * intel_workarounds.c, gen9_gt_workarounds_init, skl_gt_workarounds_init
- * and rcs_engine_wa_init. A reset of the engine loses some. Those of a
+ * Bits to clear and to set in registers of the whole GPU, which the
+ * firmware leaves wrong: what the manual says of each, or i915
+ * (intel_workarounds.c) where the manual gives no reason. Those of a
  * context are in regs, below.
  */
 static u32int gtregs[][3] = {
-	{ 0x0fdc, 3<<26|3<<24, 0 },	/* the slice reads of the rest are of */
-	{ 0x4090, 0, 1<<25|1<<8 },	/* GAM_ECOCHK: no HDC invalidation, no kill logic */
-	{ 0x4ddc, 0, 1<<31|1<<27 },	/* MMCD_MISC_CTRL */
-	{ 0x940c, 0, 1<<14 },		/* UCGCTL4: the clock of GAFS stays on */
-	{ 0xb004, 0, 1<<7 },		/* GARBCNTL: GAPS TSV credit fix */
-	{ 0xb008, 1<<0, 0 },		/* no atomics in the L3: they hang it */
-	{ 0xb118, 1<<22, 1<<21 },	/* L3SQCREG4: nor these; flush coherent lines */
-	{ 0xb11c, 1<<8, 1<<2 },		/* SCRATCH1: LBS SLA retry timer */
+	{ 0x0fdc, 3<<26|3<<24, 0 },	/* reads of the registers each slice has are of the first's */
+	{ 0x4090, 0, 1<<25|1<<8 },	/* no HDC invalidation (i915), no kill logic: can hang the machine */
+	{ 0x940c, 0, 1<<14 },		/* the clock of GAFS stays on (i915) */
+	{ 0xb004, 0, 1<<7 },		/* GAPS TSV credit fix, always to be set */
+	/* atomics not in the L3, as they hang it (i915); the three are to agree */
+	{ 0xb008, 1<<0, 0 },
+	{ 0xb118, 1<<22, 0 },
+	/* LBS SLA retry timer: without it answers to snoops can livelock */
+	{ 0xb11c, 1<<8, 1<<2 },
 };
 
 static int
@@ -118,7 +118,6 @@ wake(void)
 	ig.mmio[Mimode] = 1<<8<<16;
 	for(i = 0; i < nelem(gtregs); i++)
 		ig.mmio[gtregs[i][0]/4] = ig.mmio[gtregs[i][0]/4] & ~gtregs[i][1] | gtregs[i][2];
-	ig.mmio[0x20d4/4] = 1<<2<<16 | 1<<2;	/* CSFE_CHICKEN1: TLB invalidation at a switch */
 	/*
 	 * Entry 0 of the table, every GTT entry's: uncached, for the
 	 * display does not look in the caches; what is not the screen's
@@ -159,48 +158,34 @@ sethws(void)
 }
 
 /*
- * As i915: the ring is stopped first, and the engine says when it is
- * ready. Resetting one in the middle of a batch can hang the machine,
- * so one that neither stops nor gets ready is left as it is.
+ * The ring is stopped first, and the engine says when it is ready.
+ * Resetting one in the middle of a batch can hang the machine, so one
+ * that neither stops nor gets ready is left as it is.
  */
 static int
 reset(void)
 {
-	int i, j, r;
-	u32int ask;
+	int i;
 
 	ig.mmio[Mimode] = 1<<8<<16 | 1<<8;
 	for(i = 0; i < 1000 && (ig.mmio[Mimode] & 1<<9) == 0; i++)
 		microdelay(100);
-	ask = ig.mmio[Resetctl] & 1<<2;
-	if(ask != 0){	/* after a fatal error it is never ready, and clears the bit instead */
-		ig.mmio[Resetctl] = ask<<16 | ask;
-		for(i = 0; i < 700 && (ig.mmio[Resetctl] & ask) != 0; i++)
-			microdelay(10);
-		r = (ig.mmio[Resetctl] & ask) != 0;
-	}else{
-		ig.mmio[Resetctl] = 1<<0<<16 | 1<<0;
-		for(i = 0; i < 700 && (ig.mmio[Resetctl] & 1<<1) == 0; i++)
-			microdelay(10);
-		r = (ig.mmio[Resetctl] & 1<<1) == 0;
-	}
-	if(r && (ig.mmio[Mimode] & 1<<9) == 0){
+	ig.mmio[Resetctl] = 1<<0<<16 | 1<<0;
+	for(i = 0; i < 700 && (ig.mmio[Resetctl] & 1<<1) == 0; i++)
+		microdelay(10);
+	if((ig.mmio[Resetctl] & 1<<1) == 0 && (ig.mmio[Mimode] & 1<<9) == 0){
 		print("igfx: the engine is not ready for a reset: mode %#ux resetctl %#ux\n",
 			ig.mmio[Mimode], ig.mmio[Resetctl]);
 		ig.mmio[Resetctl] = 1<<0<<16;
 		return -1;
 	}
-	r = 0;
-	for(j = 0; j < 2 && r == 0; j++){	/* the second waits for the first's end */
-		ig.mmio[Gdrst] = 1<<1;
-		for(i = 0; i < 500 && (ig.mmio[Gdrst] & 1<<1) != 0; i++)
-			microdelay(1000);
-		if(ig.mmio[Gdrst] & 1<<1)
-			r = -1;
-	}
-	microdelay(50);
+	ig.mmio[Gdrst] = 1<<1;
+	for(i = 0; i < 500 && (ig.mmio[Gdrst] & 1<<1) != 0; i++)
+		microdelay(1000);
+	if(ig.mmio[Gdrst] & 1<<1)
+		return -1;	/* only the hardware can clear it */
 	ig.mmio[Resetctl] = 1<<0<<16;
-	return r;
+	return 0;
 }
 
 static void
