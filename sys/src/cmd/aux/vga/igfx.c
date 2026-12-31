@@ -4088,23 +4088,23 @@ gmbusunlock(Igfx *igfx)
 		csr(igfx, 0xC2020, 1<<31, 0);
 }
 
-static int gmbusread1(Igfx*, int, int, uchar*, int);
+static int gmbusread1(Igfx*, int, int, int, uchar*, int);
 
 static int
-gmbusread(Igfx *igfx, int port, int addr, uchar *data, int len)
+gmbusread(Igfx *igfx, int port, int addr, int off, uchar *data, int len)
 {
 	int n;
 
 	if(igfx->gmbus[GMBUSCP].a == 0)
 		return -1;
 	gmbuslock(igfx);
-	n = gmbusread1(igfx, port, addr, data, len);
+	n = gmbusread1(igfx, port, addr, off, data, len);
 	gmbusunlock(igfx);
 	return n;
 }
 
 static int
-gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
+gmbusread1(Igfx *igfx, int port, int addr, int off, uchar *data, int len)
 {
 	u32int x, y;
 	int n, t;
@@ -4113,8 +4113,11 @@ gmbusread1(Igfx *igfx, int port, int addr, uchar *data, int len)
 	wr(igfx, igfx->gmbus[GMBUSCP].a, port);
 	wr(igfx, igfx->gmbus[GMBUSIX].a, 0);
 
-	/* bus cycle without index and stop, byte count, slave address, read */
-	wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<30 | 5<<25 | len<<16 | addr<<1 | 1);
+	/*
+	 * bus cycle with index and stop, byte count, offset, slave address,
+	 * read.  Not every device goes on where the last read ended.
+	 */
+	wr(igfx, igfx->gmbus[GMBUSCS].a, 1<<30 | 7<<25 | len<<16 | off<<8 | addr<<1 | 1);
 
 	n = 0;
 	while(len > 0){
@@ -4176,9 +4179,9 @@ snarfgmedid(Igfx *igfx, int port, int addr)
 	for(i=0; i<3; i++){
 		if(i > 0)
 			sleep(20);
-		if(gmbusread(igfx, port, addr, buf, 128) != 128)
+		if(gmbusread(igfx, port, addr, 0, buf, 128) != 128)
 			continue;
-		if(gmbusread(igfx, port, addr, buf + 128, 128) != 128)
+		if(gmbusread(igfx, port, addr, 128, buf + 128, 128) != 128)
 			continue;
 		return parseedid128(edidshift(buf));
 	}
