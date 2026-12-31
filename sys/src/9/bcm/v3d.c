@@ -2853,7 +2853,7 @@ v3dtri(Memtriparam *p, Rectangle r, Point zoff)
 	if(p->op != S && p->op != SoverD)
 		return nogo("drawop");
 	if(p->mode & Gstencil)
-		return nogo("stencil");
+		return nogo("depth");
 	if(dst->flags&Fbuf || zb != nil && !(zb->flags&Fbuf))
 		return nogo("dst");
 	if(dst->chan != XRGB32 && dst->chan != ARGB32)

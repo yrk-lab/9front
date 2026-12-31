@@ -2557,7 +2557,7 @@ igfxtri(Memtriparam *p, Rectangle r, Point zoff)
 			if((p->mode & Zalways) != Zless && (p->mode & Zalways) != (Zless|Zequal))
 				return gpuleft("depth");
 			if(c.stencil != nil && failwrites(c.stencil))
-				return gpuleft("stencil");
+				return gpuleft("depth");
 			c.zdiscard = 1;
 			break;
 		}
