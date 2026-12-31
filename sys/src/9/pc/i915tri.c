@@ -2386,6 +2386,7 @@ struct Call
 	Gmap	*gm[3+Maxsrc];	/* the target's, the depth's, the stage's, the textures' */
 	u32int	*code;		/* a program's constants and shader (progcode) */
 	int	ncode;
+	int	direct[Maxpass];	/* 1+the source a passed-on value is only read by tex of, scaled in pack; else 0 */
 	Rectangle	dr;	/* the drawing rectangle, from the origin */
 	int	yuv;	/* a 'V', of these maps: y, u, v and the table */
 	int	smooth;	/* a 'V''s samples */
@@ -2606,6 +2607,7 @@ struct Pc
 	int	when[Maxtemp];	/* the phase each temporary was last written in */
 	int	konst[Maxkonst];	/* what is in each constant: the args, the constants, the sources */
 	int	nkonst;
+	int	*direct;	/* Call's */
 	int	fail;
 };
 
@@ -2764,8 +2766,14 @@ progins(Pc *c, Tex *t, u32int *w)
 		break;
 	case Otex:
 	case Otxl:
-		/* from the source's corner, in its sizes: progkonst's */
 		t += w[2];
+		sw = t->depth ? SW(0, 4, 4, 5) : t->rgba ? Swrgba : Swid;	/* 4 is 0, 5 is 1 */
+		if(op == Otex && SFILE(w[1]) == Rin && c->direct[REG(w[1])]){
+			/* scaled in pack: a read that starts no phase */
+			b = pa(Rt, REG(w[1]), Swid);
+			goto Sample;
+		}
+		/* from the source's corner, in its sizes: progkonst's */
 		if(op == Otxl && t->lod > 0)	/* the chip only has a bias */
 			c->fail = 1;
 		a[1] = konst(c, c->p->narg/4 + c->p->n[Hconst] + w[2], SW(2, 3, 3, 3));
@@ -2775,8 +2783,8 @@ progins(Pc *c, Tex *t, u32int *w)
 		}
 		a[1].sw = SW(0, 1, 1, 1);
 		arith(c, Amul, Rr, c->tmp, 3, a, 2);
-		sw = t->depth ? SW(0, 4, 4, 5) : t->rgba ? Swrgba : Swid;	/* 4 is 0, 5 is 1 */
 		b = pa(Rr, c->tmp, Swid);
+	Sample:
 		if(sw == Swid && mask == 0xF && type == Rr)
 			sample(c, Ttexld, type, nr, w[2], b);
 		else{
@@ -2817,9 +2825,44 @@ progkonst(u32int *k, Memtriparam *p, Tex *t, int what)
 	}
 }
 
+/*
+ * Which passed-on values the pixel part m reads only as tex's
+ * coordinate, x and y as they are, of one source: direct[i] is 1 plus
+ * that source, else 0. pack scales those to the source's size, so
+ * the shader samples them without arithmetic first, and on this chip
+ * such a read starts no phase.
+ */
+static void
+directpass(Memprog *m, int *direct)
+{
+	u32int *w, a;
+	int i, j, op, r, bad[Maxpass];
+
+	memset(bad, 0, sizeof bad);
+	memset(direct, 0, Maxpass*sizeof direct[0]);
+	for(i = 0; i < m->npix; i++){
+		w = m->ins[1] + i*Pins;
+		op = OP(w[0]);
+		for(j = 0; j < _opinfo[op].nsrc; j++){
+			a = w[1+j];
+			if(SFILE(a) != Rin || (r = REG(a)) >= Maxpass)
+				continue;
+			if(op != Otex || j != 0 || a & (Oneg|Orel)
+			|| SORDER(a, 0) != 0 || SORDER(a, 1) != 1
+			|| direct[r] != 0 && direct[r] != 1+w[2])
+				bad[r] = 1;
+			else
+				direct[r] = 1+w[2];
+		}
+	}
+	for(i = 0; i < Maxpass; i++)
+		if(bad[i])
+			direct[i] = 0;
+}
+
 /* the constants and the shader of p->code, its sources t, at b; their length, or 0 */
 static int
-progcode(u32int *b, Memtriparam *p, Tex *t)
+progcode(u32int *b, Memtriparam *p, Tex *t, int *direct)
 {
 	static Pc c;
 	Memprog *m;
@@ -2829,6 +2872,8 @@ progcode(u32int *b, Memtriparam *p, Tex *t)
 	m = p->code;
 	memset(&c, 0, sizeof c);
 	c.p = m;
+	c.direct = direct;
+	directpass(m, direct);
 	c.tmp = m->ntemp[1];
 	if(c.tmp >= Maxtemp)
 		return 0;
@@ -2879,6 +2924,14 @@ packc(float *g)
 	return cbyte(g[7])<<24 | cbyte(g[4])<<16 | cbyte(g[5])<<8 | cbyte(g[6]);
 }
 
+/* passed-on u, v at g in t's sizes, from its corner, as progins' tex has them */
+static void
+scalepass(u32int *p, float *g, Tex *t)
+{
+	p[0] = fu((g[0] + t->bx)*t->itw);
+	p[1] = fu((g[1] + t->by)*t->ith);
+}
+
 /* the vertices in the batch at b */
 static int
 pack(u32int *b, Call *c, float *g, int n)
@@ -2891,6 +2944,9 @@ pack(u32int *b, Call *c, float *g, int n)
 		memmove(p, g, 16);
 		p[4] = 0;
 		memmove(p+5, g+4, 16*c->m.npass);
+		for(j = 0; j < c->m.npass; j++)
+			if(c->direct[j])
+				scalepass(p+5+4*j, g+4+4*j, &c->m.t[c->direct[j]-1]);
 		p += 5 + 4*c->m.npass;
 	}
 	for(; i < n; i++, g += Vfloats){
@@ -3372,7 +3428,7 @@ i915tri(Memtriparam *p, Rectangle r, Point zoff)
 	}
 	if(p->code != nil){
 		c.code = code;
-		if((c.ncode = progcode(code, p, c.m.t)) == 0)
+		if((c.ncode = progcode(code, p, c.m.t, c.direct)) == 0)
 			return gpuleft("program");
 		c.m.prog = 1;
 		c.m.npass = p->code->npass;
