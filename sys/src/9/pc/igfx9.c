@@ -492,6 +492,7 @@ side(Stencilside *t, int fail, int zfail, int pass, int func)
 static int
 mkbatch(Call *c, int n)
 {
+	static u32int cmds[] = { 0x7815, 0x7816, 0x7817, 0x7819, 0x781a };	/* 3DSTATE_CONSTANT_VS, GS, PS, HS, DS */
 	Kern *kn;
 	Vkern *v;
 	u32int *b, w;
@@ -569,6 +570,15 @@ mkbatch(Call *c, int n)
 		b[i++] = 0x78300000 + (j<<16);
 		b[i++] = 12<<25;
 	}
+	/*
+	 * An erratum before stepping J0: constants may hang the engine
+	 * unless those of a stage without any are put into effect twice,
+	 * as its binding table does.
+	 */
+	for(j = 0; j < 5; j++)
+		i += off(b+i, cmds[j]<<16, 11);
+	for(j = 0; j < 5; j++)
+		i += off(b+i, 0x78260000 + (j<<16), 2);
 	i += off(b+i, 0x78150000, 11);	/* 3DSTATE_CONSTANT_VS, GS, PS, HS, DS */
 	if(v != nil){
 		b[i-11] |= Mcached<<8;	/* as the PS's below */
