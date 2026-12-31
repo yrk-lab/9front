@@ -334,7 +334,7 @@ tmfill(Tm *tm, vlong abs, vlong nsec)
 	tm->yday = d - 1;
 	for(i = 0; i < m - 1; i++)
 		tm->yday += mdays[i];
-	if(m > 1 && isleap(y))
+	if(m > 2 && isleap(y))
 		tm->yday++;
 	tm->year = y - 1900;
 	tm->mon = m - 1;
