@@ -1,8 +1,8 @@
-tgz https://github.com/yrk-lab/colobot9/releases/download/v0.3.0-20261230-2/colobot-0.3.0-20261230-2-9front-amd64.tgz sha256=a26eb81eec65a2e5823f0cb33fddc0cb6d21cbba29452ef823a17e792643e3f8
-release 0.3.0-20261230-2
+tgz https://github.com/yrk-lab/colobot9/releases/download/v0.3.0-20261231-1/colobot-0.3.0-20261231-1-9front-amd64.tgz sha256=b89df4c988d0147cee8eaedb7ad9b00a923ca626a3480881a9170f4df6655a4f
+release 0.3.0-20261231-1
 licence GPL-3.0+
 title Colobot
 about programming strategy game
 home https://colobot.info
 bugs https://github.com/yrk-lab/colobot9/issues
-size 98714766
+size 98715381
