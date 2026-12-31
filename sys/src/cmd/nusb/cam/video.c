@@ -207,6 +207,19 @@ Err:
 	return -1;
 }
 
+/*
+ * From its first marker to its last, and something between them.  Capture
+ * dongles send an empty picture where they have no new one, and a few cut
+ * short when they start.
+ */
+static int
+wholejpeg(uchar *p, int n)
+{
+	while(n > 4 && p[n-1] == 0)	/* padding */
+		n--;
+	return n > 4 && p[0] == 0xFF && p[1] == 0xD8 && p[n-2] == 0xFF && p[n-1] == 0xD9;
+}
+
 /* a frame ends in b: if it is whole, it is now the newest; returns what to fill next */
 static Buf*
 frame(Cam *c, Buf *b, int bad)
@@ -214,7 +227,7 @@ frame(Cam *c, Buf *b, int bad)
 	Buf *n;
 
 	if(c->fmt->mjpeg){
-		if(b->n < 2 || b->p[0] != 0xFF || b->p[1] != 0xD8)
+		if(!wholejpeg(b->p, b->n))
 			bad = 1;
 	}else if(b->n != c->frsz)
 		bad = 1;
